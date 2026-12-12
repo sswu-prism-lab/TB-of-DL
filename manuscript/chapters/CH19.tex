@@ -1,0 +1,796 @@
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{표현 학습이란 무엇인가}\labch{CH19}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}신}{경망} 구조는 다양한 것을 가정한다. 합성곱은 이동을, 어텐션은 순열을, 등변 망은 군을 가정했고, 그 가정이 맞을 때 표본 효율이 오르고 틀릴 때 무너졌다. 4부는 물음을 한 칸 옮긴다. \textbf{학습이 끝난 뒤, 그 망의 중간층에 무엇이 들어 있는가.} 이 물음은 앞의 물음과 성격이 다르다. 구조는 우리가 적어 넣은 것이라 읽을 수 있지만, 표현은 학습이 만든 것이라 \emph{측정}해야만 알 수 있다. 그리고 측정에는 도구가 필요하다.
+
+이 장은 그 도구들을 만들고, 만들자마자 각각을 의심한다. 도구가 결론을 만들어 버리는 일이 이 분야에서 유난히 자주 일어나기 때문이다. 프로브의 용량을 키우면 `어느 층에 정보가 있는가'의 답이 바뀌고(\refsec{19.3}), 유사도 측정치를 바꾸면 `두 모델이 같은 것을 배웠는가'의 답이 바뀌며(\refsec{19.4}), 풀림 지표를 바꾸면 모델 순위가 통째로 뒤집힌다(\refsec{19.5}). \textbf{4부를 관통하는 위험은 우리가 무엇을 재고 있는지 모른 채 재는 것이다.} 그래서 이 장의 모든 절은 도구의 정의, 그 도구가 실제로 재는 것, 그리고 그 도구가 속는 방식을 한 묶음으로 다룬다\sidecite{bengio2013representation}.
+
+구성은 다음과 같다. \refsec{19.1}에서 표현이 무엇이고 그 좋음이 왜 과제족에 상대적일 수밖에 없는지를 형식화한 뒤, 손수 만든 특징과 학습된 특징이 실제로 무엇을 맞바꾸는지를 실측한다. \refsec{19.2}는 가장 널리 쓰이는 도구인 선형 프로브를 프로토콜까지 포함해 정의하고, \refsec{19.3}은 그 도구가 무너지는 방식과 무너짐을 막는 세 가지 보정(통제 과제, 선택성, 최소 서술 길이)을 준다. \refsec{19.4}는 두 표현을 비교하는 문제로 옮겨 가 불변성 요구가 곧 측정치를 결정한다는 것을 증명과 반례로 보이고, \refsec{19.5}는 `풀림'이라는 말이 왜 여러 개의 서로 다른 개념이었는지를 불가능성 정리와 함께 정리한다. 마지막 \refsec{19.6}은 전이 가능성을 형식화하고, 그 답을 본격적으로 전개할 24장으로 다리를 놓는다.
+
+\section{특징 공학에서 표현 학습으로}\labsec{19.1}
+표현을 재려면 먼저 표현이 무엇인지 적어야 하고, 그 좋고 나쁨을 판정할 기준을 함께 적어야 한다. 이 절은 그 두 가지를 정의하고, 정의 자체에서 \textbf{좋음이 과제족 없이는 성립하지 않는다}는 결론이 따라 나오는 것을 본다. 그리고 사람이 특징을 정하는 방식과 데이터가 특징을 정하는 방식이 실제로 무엇을 맞바꾸는지를 숫자로 확인한다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item `좋은 표현'은 무엇에 대해서만 정의되는가?
+	\item 사람이 특징을 정하는 것과 학습으로 얻는 것은 무엇을 맞바꾸는가?
+	\item 표현 학습은 특징 공학을 대체했는가?
+\end{enumerate}
+
+\subsection{표현의 정의와 과제족에 상대적인 좋음}\labsubsec{19.1.1}
+표현은 사상이다. 그 이상도 이하도 아니다.
+
+\begin{definition}[표현과 과제족]\labdef{19.1.1-rep}
+	입력 공간 $\mathcal{X}$에 대한 \textbf{표현}\mycmt{representation}은 사상 $\varphi:\mathcal{X}\mapsto\bbR^d$이다. \textbf{과제족}\mycmt{task family}은 레이블 공간 $\mathcal{Y}_\tau$와 분포 $P_\tau$의 쌍들의 집합 $\mathcal{T}=\{\tau\}$이며, 각 $\tau$는 $\mathcal{X}\times\mathcal{Y}_\tau$ 위의 결합분포다. 판독기 집합\mycmt{readout class} $\mathcal{H}$가 주어졌을 때, 표현 $\varphi$의 과제 $\tau$에 대한 \textbf{성취}는
+	\begin{equation}
+		A_\tau(\varphi;\mathcal{H})=\sup_{h\in\mathcal{H}}\ \bbE_{(x,y)\sim P_\tau}[\bbone\{h(\varphi(x))=y\}]
+		\labeq{19.1.1-ach}
+	\end{equation}
+	이고, 과제족 $\mathcal{T}$에 대한 좋음은 가중치 $w_\tau$에 대한 $\sum_\tau w_\tau A_\tau(\varphi;\mathcal{H})$이다.
+\end{definition}\index{표현}\index{과제족}
+
+정의를 이렇게 적고 나면 곧바로 따라 나오는 것이 있다. \textbf{$\mathcal{T}$와 $\mathcal{H}$를 고정하지 않으면 $A$는 값이 없다.} 두 표현 중 어느 쪽이 좋은지 묻는 문장은, 과제족과 판독기 집합을 지정하지 않는 한 답이 없는 문장이다. 이것이 이 부 전체에서 반복될 첫 번째 규율이다.
+
+판독기 집합을 왜 따로 두는가. $\mathcal{H}$가 모든 가측 함수라면 $A_\tau$는 $\varphi$가 정보를 버리지 않는 한 항상 베이즈 최적에 도달하므로($\varphi$가 단사이기만 하면 된다) 표현들을 구분하지 못한다\sidecite{alain2016understanding}. 정보가 \emph{있는가}가 아니라 \emph{쉽게 꺼낼 수 있는가}를 재려면 $\mathcal{H}$가 작아야 한다. 관행적으로 $\mathcal{H}$를 선형 함수족으로 잡는 이유가 이것이고, 그 선택의 결과가 \refsec{19.2}의 선형 프로브다.
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[scale=0.72, font=\scriptsize]
+		\node[box, fill=okSky!16, minimum width=1.5cm] (x) at (0,0) {$\mathcal{X}$};
+		\node[box, fill=okOrange!20, minimum width=1.5cm] (z) at (2.6,0) {$\bbR^d$};
+		\draw[flow] (x) -- node[above, font=\tiny] {$\varphi$} (z);
+		\node[box, fill=okGreen!16, minimum width=1.1cm] (t1) at (5.0,1.3) {$\tau_1$};
+		\node[box, fill=okGreen!16, minimum width=1.1cm] (t2) at (5.0,0) {$\tau_2$};
+		\node[box, fill=okGreen!16, minimum width=1.1cm] (t3) at (5.0,-1.3) {$\tau_3$};
+		\draw[flow] (z) -- node[above, font=\tiny] {$h_1$} (t1);
+		\draw[flow] (z) -- node[above, font=\tiny] {$h_2$} (t2);
+		\draw[flow] (z) -- node[below, font=\tiny] {$h_3$} (t3);
+		\node[lab, anchor=north, text width=4.6cm, align=center] at (2.6,-2.1)
+		{같은 $\varphi$라도 $\mathcal{T}$가 바뀌면 순위가 바뀐다};
+	\end{tikzpicture}
+	\caption{표현의 좋음은 과제족 $\mathcal{T}$와 판독기 집합 $\mathcal{H}$가 정해진 뒤에만 값을 갖는다.}
+	\labfig{19.1.1-tf}
+\end{marginfigure}
+
+\begin{example}
+	$\mathcal{X}=\bbR^2$이고 $\varphi_1(x)=x$, $\varphi_2(x)=(\lVert x\rVert,\ \arctan(x_2/x_1))$라 하자. 과제 $\tau_a$가 ``원점에서의 거리가 1보다 큰가''이면 $\varphi_2$ 위의 선형 판독기가 완벽히 풀지만 $\varphi_1$ 위의 선형 판독기는 우연 수준이다. 과제 $\tau_b$가 ``$x_1>0$인가''이면 정확히 반대다. 두 표현의 우열은 $\mathcal{T}$가 $\tau_a$를 담는지 $\tau_b$를 담는지에 전적으로 달려 있다.
+\end{example}
+
+\subsection{특징 공학과의 자유도$\cdot$표본 복잡도 교환}\labsubsec{19.1.2}
+사람이 $\varphi$를 정하는 것과 데이터로 $\varphi$를 학습하는 것의 차이를 \refsec{1.6}의 삼분할로 읽으면 회계가 분명해진다. 사람이 정한 $\varphi_{\text{h}}$는 고정된 사상이므로, 그 위에서 학습되는 것은 판독기 $h\in\mathcal{H}$뿐이다. 반면 학습된 $\varphi_{\hat\theta}$는 가설 공간이 $\Phi\times\mathcal{H}$로 커진다.
+
+\begin{proposition}[표본 복잡도의 두 항]\labprop{19.1.2-sc}
+	가설 공간 $\mathcal{G}$의 복잡도를 $\mathfrak{C}(\mathcal{G})$로 쓰고 균등 수렴 형태의 일반화 상계를 가정하면, 손수 만든 특징 위의 학습은
+	\begin{equation*}
+		R(\hat h\circ\varphi_{\text{h}})\leq\underbrace{\inf_{h}R(h\circ\varphi_{\text{h}})}_{\text{근사 오차 (설계로 고정)}}+O  \left(\sqrt{\mathfrak{C}(\mathcal{H})/n}\right)
+	\end{equation*}
+	를, 표현까지 학습하는 경우는
+	\begin{equation*}
+		R(\hat h\circ\varphi_{\hat\theta})\leq\underbrace{\inf_{\varphi\in\Phi,h}R(h\circ\varphi)}_{\text{근사 오차 (더 작다)}}+O  \left(\sqrt{\mathfrak{C}(\Phi\times\mathcal{H})/n}\right)
+	\end{equation*}
+	를 만족한다. 두 상계의 첫 항은 후자가 작고 둘째 항은 후자가 크다.
+\end{proposition}
+
+이 두 줄이 교환의 전부다. 설계는 근사 오차를 사람의 지식으로 지불하고 추정 오차를 아끼며, 학습은 반대다. 그래서 표본이 적을수록 설계가 유리하고 많을수록 학습이 유리하다는 예측이 나온다. \refsubsec{19.1.5}에서 이 예측을 실측과 대조할 것이며, 실측은 예측을 부분적으로만 승인한다.
+
+한 가지를 더 세어야 한다. $\varphi_{\hat\theta}$를 학습하는 데 쓴 표본은 다운스트림 표본과 \emph{별개의 예산}이다. 전이 학습 문헌에서 흔히 보이는 `$n=50$으로 90\%'라는 문장은, 사전학습에 쓴 수백만 표본을 장부에서 빼놓은 회계다. 그것이 부정직하다는 뜻은 아니다. 사전학습 비용을 여러 다운스트림 과제가 나눠 쓰기 때문이다. 다만 \textbf{어느 장부를 쓰고 있는지 밝히지 않으면 비교가 성립하지 않는다}는 것이 요점이다.
+
+\subsection{역사적 전환을 만든 세 요인}\labsubsec{19.1.3}
+표현 학습이 특징 공학을 밀어낸 시점은 대략 2012년 전후이며, 원인은 새 아이디어가 아니었다. 역전파는 1980년대에, 합성곱은 1989년에, 대조 목적의 원형은 1990년대에 이미 있었다. 바뀐 것은 셋이다\sidecite{bengio2013representation}. \textbf{데이터}(레이블 붙은 대규모 데이터셋의 등장), \textbf{계산}(GPU에서의 밀집 행렬 곱), 그리고 \textbf{학습 가능성의 공학}(초기화$\cdot$활성$\cdot$정규화$\cdot$정칙화, 즉 이 책의 2부 전체)이다. 셋 중 무엇이 빠져도 전환은 일어나지 않았다.
+
+여기서 배울 것은 연표가 아니라 구조다. \emph{왜 하필 그때였는가}에 대한 답이 `데이터와 계산이 임계점을 넘었기 때문'이라면, 같은 논리가 지금 우리가 ``아직 안 된다''고 말하는 것들에도 적용된다. \refsubsec{1.9.1}에서 딥러닝이 약하다고 했던 표 형식 데이터가 그 후보이며, \refsubsec{22.4.6}에서 다시 만난다.
+
+\subsection{손수 만든 특징과 학습된 특징의 비교 실험 설계}\labsubsec{19.1.4}
+\begin{exercise}
+	같은 데이터 위에서 두 표현을 공정하게 비교하는 실험을 설계하라. 최소한 다음 다섯 가지를 명시해야 한다. (i) 판독기 집합 $\mathcal{H}$를 무엇으로 고정하는가, (ii) 두 표현의 차원을 맞추는가 맞추지 않는가, 그리고 그 선택이 결론에 어떤 편향을 주는가, (iii) 표현 학습에 쓴 표본을 다운스트림 표본 축에 포함시키는가, (iv) 어떤 표본 수 범위를 훑는가, (v) 무작위 초기화 표현이라는 대조군을 두는가.
+\end{exercise}
+
+설계의 핵심은 (iii)이다. 이 항목을 어떻게 정하는지에 따라 같은 실험이 정반대의 문장을 지지한다. 그래서 결과 보고는 두 축 모두에서 하는 것이 옳다. (v)를 두는 이유는 \refsec{19.3}에서 밝혀진다. 무작위 표현조차 상당한 성능을 내므로, 그 기준선이 없으면 `학습이 만든 이득'을 과대평가하게 된다.
+
+\subsection{소규모 비교 실험의 수행}\labsubsec{19.1.5}
+설계대로 실험하면 예상은 세 번 중 두 번 배반당한다. 여기서 쓴 무대는 $8\times8$ 숫자 이미지이고, 손수 만든 특징은 사람이 숫자 인식을 생각하며 고른 20개(행$\cdot$열 잉크 분포, 좌우$\cdot$상하 대칭, 사분면 밀도, 무게중심, 중심 이차 모멘트 등)이며, 학습된 특징은 분리된 사전학습 분할에서 학습한 작은 CNN의 마지막 은닉층 20차원이다. 판독기는 양쪽 모두 같은 로지스틱 회귀다.
+
+첫째, \textbf{다운스트림 표본 축에서는 교차가 없었다.} 표본이 10개일 때조차 학습된 특징이 0.851로 손수 만든 특징(0.534)과 원 픽셀(0.564)을 크게 앞선다. \refprop{19.1.2-sc}가 예측한 교차는 이 축에서 일어나지 않는다. 이유는 회계에 있다. 이 축의 $n$은 다운스트림 레이블 수일 뿐, 표현은 이미 700개의 레이블로 학습되어 있었다.
+
+둘째, \textbf{교환은 다른 축에 있었다.} 사전학습 예산을 30까지 줄이면 학습된 특징의 성능이 0.957에서 0.814로 내려앉고, 60--120 사이 어딘가에서 원 픽셀 기준선(0.854)과 교차한다. \refprop{19.1.2-sc}의 $\mathfrak{C}(\Phi\times\mathcal{H})$ 항이 실제로 지불되는 곳은 \emph{표현을 배우는 표본}의 축이었다.
+
+셋째, 그리고 가장 뜻밖으로, \textbf{설계한 불변성이 배운 불변성에 졌다.} 시험 이미지를 한 칸 평행이동시키면 무게중심 기준 중심 모멘트로 이동에 둔감하도록 \emph{설계한} 특징이 0.866에서 0.373으로 무너지는 동안, 아무 불변성도 선언하지 않은 CNN 특징은 0.970에서 0.730에 머문다. 풀링이 주는 근사적 관용이 손으로 고른 불변량보다 강했다. 결과 그림은 \reffig{19.1.5-fig1}에 있다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH19/19_1_5_hand_vs_learned.ipynb}에 공개되어 있다.}.
+
+\begin{figure*}[!htb]
+	\includegraphics[width=1.49\textwidth]{fig_19_1_5}
+	\caption{(a) 다운스트림 표본 수를 훑어도 학습된 특징이 모든 구간에서 앞선다. 손수 만든 20개 특징은 원 픽셀조차 이기지 못한다, (b) 진짜 교환이 있는 축은 \emph{표현을 배우는 표본}이다. 사전학습 예산을 30까지 줄이면 학습된 특징이 원 픽셀 기준선 아래로 내려간다, (c) 사전학습에 쓴 레이블 700개를 x축에 더한 정직한 장부. 같은 총예산에서 두 방법의 격차는 크게 줄어든다, (d) 예상의 배반: 이동 불변을 \emph{설계한} 특징이 이동에서 가장 크게 무너지고, 아무것도 선언하지 않은 CNN 특징이 가장 강건하다.}
+	\labfig{19.1.5-fig1}
+\end{figure*}
+
+\subsection{특징 공학이 여전히 남아 있는 자리}\labsubsec{19.1.6}
+\refsubsec{19.1.5}의 셋째 결과를 ``특징 공학은 쓸모없다''로 읽으면 안 된다. 무너진 것은 \emph{저수준 불변량을 손으로 고르는 일}이고, 그것은 원래도 특징 공학의 본진이 아니었다. 오늘날 특징 공학은 이름을 바꾸어 살아 있다.
+
+\textbf{토큰화}가 그 첫째다. 무엇을 하나의 단위로 자를 것인가는 그 뒤의 모든 것을 결정하며(\refsubsec{22.4.2}), 숫자를 자릿수로 자를지 통째로 자를지가 산술 능력을 좌우한다. \textbf{정규화}가 둘째다. 어떤 통계로 무엇을 나눌 것인지는 순수한 설계 결정이고(8장), 모달리티마다 자연스러운 정규화가 다르다는 사실이 멀티모달 학습의 실패 원인이 된다(\refsubsec{22.4.7}). \textbf{증강 설계}가 셋째이자 가장 큰 것이다. 자기지도 학습에서 무엇을 ``같다''고 볼 것인지를 정하는 증강 목록이 곧 표현을 정하며, 그 목록이 특정 데이터셋에 맞춰 조정된 것이라면 그것은 이미 지도 정보다(\refsubsec{21.8.7}). 즉 ``레이블을 안 썼다''와 ``사전 지식을 안 썼다''는 다른 문장이다.
+
+그래서 정확한 서술은 이렇다. \textbf{표현 학습은 특징 공학을 대체한 것이 아니라 그것이 개입하는 지점을 옮겼다.} 픽셀 수준의 특징 설계에서 데이터 파이프라인과 목적함수 설계로 옮겨 갔을 뿐이며, 설계 결정의 총량은 줄지 않았다.
+
+\subsection{다운스트림 없이는 정의되지 않는 표현의 좋음}\labsubsec{19.1.7}
+\refdef{19.1.1-rep}에서 이미 나왔지만, 이 부 전체의 근본 난점이라 따로 못 박아 둔다. \textbf{표현의 좋음은 내재적 성질이 아니다.} 재구성 오차가 작다, 성분이 독립이다, 이방성이 낮다, 압축률이 높다. 이 중 어느 것도 그 자체로 좋음이 아니며, 각각은 특정 과제족에 대한 좋음과 \emph{상관}이 있을 수도 없을 수도 있는 대리 지표다.
+
+이 난점이 실제로 어떻게 물리는지는 두 곳에서 본다. \refsubsec{19.5.5}에서 풀림 지표가 높은 표현과 다운스트림 성능이 좋은 표현이 갈라지고, \refsubsec{21.10.5}에서 같은 표현 집합의 순위가 평가 프로토콜에 따라 뒤집힌다. 그때마다 돌아올 곳이 \refdef{19.1.1-rep}이다. 순위가 뒤집혔다는 것은 모순이 아니라, \emph{서로 다른 $\mathcal{T}$와 $\mathcal{H}$를 쓴 두 개의 다른 질문에 답한 것}이다.
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{층을 따라 무엇이 달라지는가}\labsec{19.2}
+망의 중간층을 열어 보는 가장 값싼 도구가 선형 프로브다. 표현을 얼리고 그 위에 선형 분류기 하나를 얹어 성능을 재는 것이 전부다. 그런데 이 단순한 도구가 무엇을 재는지는 단순하지 않다. 이 절은 프로브의 프로토콜을 정의의 일부로 취급하고, 프로브 정확도가 무엇의 하한인지를 정확히 진술한 뒤, 층별 곡선이 과제 수준에 따라 어떻게 갈리는지를 본다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 프로브의 프로토콜은 왜 정의의 일부인가?
+	\item 프로브 정확도는 무엇의 하한인가?
+	\item 마지막 층이 언제나 가장 좋은 표현인가?
+\end{enumerate}
+
+\subsection{선형 프로브의 정의와 프로토콜 명세}\labsubsec{19.2.1}
+\begin{definition}[선형 프로브]\labdef{19.2.1-probe}
+	층 $\ell$의 표현을 $\varphi_\ell:\mathcal{X}\mapsto\bbR^{d_\ell}$이라 하자. 과제 $\tau$와 정칙화 계수 $\lambda$, 프로브 학습 집합 $S$가 주어졌을 때 \textbf{선형 프로브}는
+	\begin{equation}
+		\hat W_\ell=\arg\min_{W}\frac{1}{|S|}\sum_{(x,y)\in S}\ell_{\mathrm{CE}}(W\varphi_\ell(x),  y)+\lambda\lVert W\rVert_F^2
+		\labeq{19.2.1-probe}
+	\end{equation}
+	의 해이며, \textbf{프로브 정확도}는 $\hat W_\ell$의 별도 시험 분할에서의 정확도다. 이때 $\varphi_\ell$의 파라미터는 갱신되지 않는다.
+\end{definition}\index{선형 프로브}
+
+정의에 $\lambda$와 $S$가 들어 있다는 것이 요점이다. 이 둘을 밝히지 않은 프로브 정확도는 값이 정해지지 않은 양이다\sidecite{belinkov2022probing}. 실무에서 최소한 명시해야 할 항목을 \refalg{19.2-probe}에 프로토콜 형태로 적어 둔다.
+
+\begin{algorithm}[h]
+	\caption{선형 프로브 --- 정의의 일부인 프로토콜}\labalg{19.2-probe}
+	\KwIn{동결된 망 $f$, 층 목록 $\mathcal{L}$, 과제 $\tau$, 정칙화 격자 $\Lambda$, 분할 $(S_{\text{tr}},S_{\text{val}},S_{\text{te}})$}
+	\KwOut{층별 프로브 정확도와 프로토콜 기록}
+	\ForEach{$\ell\in\mathcal{L}$}{
+		$Z_{\text{tr}},Z_{\text{val}},Z_{\text{te}}\leftarrow$ 각 분할에 대해 \texttt{no\_grad}로 $\varphi_\ell$ 계산  
+		$\mu,\sigma\leftarrow Z_{\text{tr}}$의 평균과 표준편차 \tcp*[r]{시험 분할 통계를 쓰면 누출이다}
+		$Z_\bullet\leftarrow(Z_\bullet-\mu)/\sigma$  
+		\ForEach{$\lambda\in\Lambda$}{
+			$W_\lambda\leftarrow$ \refeq{19.2.1-probe}의 해를 $Z_{\text{tr}}$에서 구함  
+			$a_\lambda\leftarrow$ $W_\lambda$의 $Z_{\text{val}}$ 정확도  
+		}
+		$\lambda^\star\leftarrow\arg\max_\lambda a_\lambda$;\ \ $\mathrm{acc}_\ell\leftarrow W_{\lambda^\star}$의 $Z_{\text{te}}$ 정확도  
+	}
+	\Return $\{\mathrm{acc}_\ell\}$ 와 함께 $\Lambda$, 분할 크기, 표준화 방식, 최적화기 설정을 기록  
+\end{algorithm}
+
+\begin{figure}[h]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize,
+		bk/.style   = {box, minimum width=0.80cm, minimum height=0.58cm},
+		grad/.style = {-{Stealth[length=2.4mm]}, okVerm, dashed, line width=0.9pt},
+		stopb/.style= {okVerm, line width=1.4pt}]
+		
+		% ---- 동결 구간 배경 ----
+		\fill[black!6, rounded corners=4pt] (1.20,-0.42) rectangle (5.20,0.42);
+		
+		% ---- 몸통 ----
+		\node[bk, fill=okSky!14, minimum width=1.0cm] (x)  at (0,0)    {$x$};
+		\node[bk, fill=okSky!22] (l1) at (1.70,0) {$\ell_1$};
+		\node[bk, fill=okSky!30] (l2) at (3.20,0) {$\ell_2$};
+		\node[bk, fill=okSky!38] (l3) at (4.70,0) {$\ell_3$};
+		\draw[flow] (x) -- (l1);  \draw[flow] (l1) -- (l2);  \draw[flow] (l2) -- (l3);
+		
+		% ---- 동결 표시 ----
+		\draw[black!55, line width=0.7pt]
+		(1.30,0.52) -- (1.30,0.66) -- (5.10,0.66) -- (5.10,0.52);
+		\node[slab, black!60, anchor=south] at (3.20,0.70) {동결 --- 갱신하지 않는다};
+		
+		% ---- 프로브 ----
+		\node[bk, fill=okOrange!30] (w)  at (3.20,-1.55) {$W$};
+		\node[bk, fill=okGreen!14]  (yh) at (5.30,-1.55) {$\hat y$};
+		\node[bk, fill=black!6]     (L)  at (7.20,-1.55) {$L$};
+		\draw[flow] (l2.south) -- (w.north);
+		\draw[flow] (w) -- (yh);
+		\draw[flow] (yh) -- (L);
+		\node[slab, okOrange!80!black, anchor=east] at (2.68,-1.55) {학습};
+		
+		% ---- 기울기: L 에서 W 까지만 ----
+		\draw[grad] (L.south) -- (7.20,-2.55) -- (3.20,-2.55) -- (w.south);
+		\node[slab, okVerm, anchor=south] at (5.20,-2.50) {기울기};
+		
+		% ---- 여기서 멈춘다 ----
+		\draw[grad] (3.20,-1.27) -- (3.20,-0.88);
+		\draw[stopb] (2.96,-0.80) -- (3.44,-0.80);
+		\node[slab, okVerm, anchor=west] at (3.58,-0.80) {여기서 멈춘다};
+		
+%		\node[slab, anchor=north west, text width=9.5cm] at (-0.55,-3.05)
+%		{프로브는 표현을 \emph{읽기만} 한다 --- 기울기가 $\ell$ 위로 올라가는 순간
+%			그것은 프로브가 아니라 미세조정이며, 측정하려던 ``표현의 선형 분리도''가
+%			아니라 ``적응 후 성능''을 재게 된다.};
+		
+	\end{tikzpicture}
+	\caption{프로브는 표현을 \emph{읽기만} 한다. 기울기가 $\ell$ 위로 올라가는 순간 그것은 프로브가 아니라 미세조정이며, 측정하려던 `표현의 선형 분리도'가 아니라 `적응 후 성능'을 재게 된다.}
+	\labfig{19.2.1-frozen}
+\end{figure}
+
+\subsection{선형 접근 가능한 정보의 하한으로서의 프로브}\labsubsec{19.2.2}
+프로브 정확도가 무엇을 재는지 정확히 말해야 한다. 그것은 \textbf{\boldmath$\varphi_\ell$에 정보가 있는가}를 재지 않고 \textbf{\boldmath$\varphi_\ell$에서 선형으로 정보를 꺼낼 수 있는가}를 잰다. 게다가 유한 표본으로 학습한 프로브이므로, 그 값은 도달 가능한 최대치의 하한이다.
+
+\begin{proposition}[프로브 정확도의 위치]\labprop{19.2.2-bound}
+	$A^{\text{lin}}_\tau(\varphi_\ell)$을 무한 표본에서 최적 선형 판독기가 얻는 정확도, $A^{\ast}_\tau(\varphi_\ell)$을 임의의 가측 판독기가 얻는 정확도라 하면
+	\begin{equation*}
+		\bbE[\mathrm{acc}_\ell]\ \leq\ A^{\text{lin}}_\tau(\varphi_\ell)\ \leq\ A^{\ast}_\tau(\varphi_\ell)\ \leq\ A^{\ast}_\tau(x)
+	\end{equation*}
+	가 성립한다. 마지막 부등식은 데이터 처리 부등식이며, $\varphi_\ell$이 $x$의 함수라는 사실에서 따라온다.
+\end{proposition}
+
+세 부등식 각각이 서로 다른 해석 오류를 막는다. 첫째는 ``프로브 정확도가 낮으므로 정보가 없다''를 막고(표본이 부족했을 수 있다), 둘째는 ``프로브 정확도가 낮으므로 어떤 방법으로도 못 꺼낸다''를 막으며, 셋째는 ``깊은 층이 얕은 층보다 정보가 많다''를 막는다. 깊이는 정보를 늘리지 못한다. 늘리는 것은 \emph{접근 가능성}뿐이다.
+
+\subsection{과제 수준에 따른 층별 프로브 곡선의 형태}\labsubsec{19.2.3}
+전형적인 형태는 두 가지다. 픽셀 통계나 표면적 성질을 묻는 저수준 과제는 입력과 초기 층에서 정점을 찍고 깊어질수록 내려간다. 깊은 층이 그 정보를 \emph{버리기} 때문이다. 반대로 학습 목표에 가까운 고수준 과제는 깊어질수록 올라간다.
+
+두 곡선이 만나는 지점이 해석상 가장 흥미롭다. 그 지점을 `이 망이 표면 통계를 버리고 과제 관련 추상을 만들기 시작한 층'으로 읽고 싶은 유혹이 크지만, 조심해야 한다. 곡선의 형태는 프로브 프로토콜에도 의존하므로(\refsubsec{19.2.5}의 실측), 교차 지점은 망의 성질이자 측정의 성질이다.
+
+\subsection{정보의 존재와 모델의 사용을 구분하기}\labsubsec{19.2.4}
+연습문제를 직접 풀어보며 확인하자.
+\begin{exercise}
+	다음 두 명제의 논리적 관계를 정식화하라. (A) ``층 $\ell$의 표현에서 속성 $y$를 선형으로 읽을 수 있다.'' (B) ``이 망은 최종 예측을 만들 때 속성 $y$를 사용한다.'' (A)에서 (B)가 따라 나오지 않는 반례를 구성하고, (B)를 검증하려면 어떤 종류의 실험이 필요한지 쓰라.
+\end{exercise}
+
+반례는 쉽게 만들어진다. 입력 $x$가 $(u,v)$이고 망이 $u$만 써서 예측한다고 하자. 층 $\ell$이 $x$를 그대로 통과시키는 항등 사상이라면 $v$도 선형으로 읽힌다. (A)는 참이고 (B)는 거짓이다. 즉 (A)는 표현에 대한 진술이고 (B)는 \emph{계산 경로}에 대한 진술이며, 둘은 다른 대상을 가리킨다.
+
+(B)를 검증하려면 개입이 필요하다. 해당 방향을 표현에서 제거하거나 값을 바꾼 뒤 출력이 변하는지를 보는 것이며, 그 방법론은 \refsec{47.6}에서 본격적으로 다룬다.
+
+\subsection{저수준$\cdot$고수준 두 과제군의 프로브 곡선 교차}\labsubsec{19.2.5}
+실측 무대는 임의 각도로 회전시킨 숫자 이미지이며, 망은 클래스 0  --  4의 5분류만으로 학습되었다. 프로브 과제는 셋이다. 저수준(잉크 총량 4분위), 학습 과제 그 자체(클래스 0  --  4), 그리고 망이 한 번도 본 적 없는 고수준 과제(클래스 5  --  9).
+
+세 결과가 나왔다. 첫째, \textbf{교차가 뚜렷하다.} 저수준 과제는 입력에서 0.792로 시작해 로짓에서 {0.498}까지 단조 감소하고, 학습 과제는 입력에서 0.481로 시작해 \texttt{fc2}에서 {0.826}까지 오른다. 두 곡선은 \texttt{conv2} 부근에서 만난다.
+
+둘째, \textbf{프로토콜이 순위를 바꾼다.} 정칙화 세기만 $C=0.01$로 바꾸면 최선 층이 \texttt{conv2}에서 \texttt{conv1}로 옮겨 간다. 나머지 조건은 전부 동일하다.
+
+셋째, \textbf{동결을 풀면 층 신호가 지워진다.} 같은 층에서 출발하되 가중치를 함께 갱신하면 어느 층에서 시작하든 {0.657--0.681}로 수렴한다. 동결된 프로브가 {0.602}에서 {0.405}까지 뚜렷하게 달라졌던 것과 대조된다. 재고 있던 것이 표현에서 망 전체의 용량으로 바뀐 것이다. 결과 그림은 \reffig{19.2.5-fig1}에 있다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH19/19_2_5_layerwise_probe.ipynb}에 공개되어 있다.}.
+
+\begin{figure*}[!htb]
+	\includegraphics[width=1.49\textwidth]{fig_19_2_5}
+	\caption{(a) 저수준 과제(잉크 총량)는 입력에서 정점을 찍고 단조 감소하며, 학습 과제는 반대로 상승한다. 두 곡선의 교차가 표면 통계에서 과제 추상으로 넘어가는 지점이다, (b) 정칙화 계수 하나만 바꾸어도 `최선의 층'이 옮겨 간다. 프로브 결과를 인용할 때 $\lambda$가 적혀 있어야 하는 이유, (c) 동결을 풀면 모든 층이 비슷해진다 --- 그때 재는 것은 표현이 아니라 용량이다, (d) 본 적 없는 고수준 과제에서 최선의 층은 \texttt{conv2}이고 로짓은 20.6\%p 낮다. 마지막 층은 최선이 아니다.}
+	\labfig{19.2.5-fig1}
+\end{figure*}
+
+\subsection{동결하지 않은 것은 프로브가 아니다}\labsubsec{19.2.6}
+\refsubsec{19.2.5}의 셋째 결과를 규칙으로 승격시킨다. \textbf{표현을 갱신하는 순간 그것은 프로브가 아니라 미세조정이며, 잰 값은 표현의 성질이 아니다.} 논문에서 `프로브'라는 단어를 만나면 확인할 것은 셋이다. 동결했는가, 정칙화를 어떻게 골랐는가, 프로브 학습 표본이 몇 개인가. 셋 중 하나라도 없으면 그 숫자는 다른 논문의 숫자와 비교할 수 없다.
+
+이것은 사소한 서지 사항이 아니다. \refsubsec{21.10.7}에서 보겠지만, 전체 미세조정으로 평가한 자기지도 방법의 순위와 선형 프로브로 평가한 순위는 서로 다르며, 두 프로토콜이 섞여 인용될 때 문헌 전체가 일관성을 잃는다.
+
+\subsection{마지막 층이 최선이 아닌 경우}\labsubsec{19.2.7}
+\refsubsec{19.2.5}의 (d)가 그 사례다. 학습 과제에는 로짓이 최선이지만, 본 적 없는 클래스 5--9의 분류에서는 \texttt{conv2}가 {0.611}로 최선이고 로짓은 {0.405}에 그친다. 20.6\%p의 차이다.
+
+왜 그런가. 마지막 층은 학습 과제의 결정 경계를 만드는 데 필요 없는 정보를 적극적으로 버리도록 학습된다. 그 버림이 극단까지 진행된 형태가 \textbf{신경 붕괴}이며, 클래스 내 변동이 소멸하고 클래스 평균만 남는 구조가 된다. 학습 과제에는 최적이지만, 다른 과제에 필요한 정보가 그 클래스 내 변동 안에 있었다면 그 정보는 이미 사라진 뒤다. 이 설명의 완전한 형태는 \refsec{23.3}에서 제공한다. 지금은 실무 규칙 하나만 챙겨 두자. \textbf{전이할 때는 마지막 층을 기본값으로 두지 말고 층을 훑어라.}
+
+\clearpage
+\section{프로브의 함정: 프로브가 대신 계산해 버릴 때}\labsec{19.3}
+프로브가 강력해지면 표현이 아니라 프로브가 문제를 푼다. 그러면 우리가 잰 것은 ``이 층에 정보가 있다''가 아니라 ``이 프로브가 똑똑하다''가 된다. 이 절은 그 붕괴를 실측으로 보이고, 붕괴를 막는 세 가지 보정을 차례로 세운다. 그리고 그중 하나를 이 부의 첫 번째 대조군 요구로 승격시킨다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 무작위 표현에서도 프로브 정확도가 높아지는 이유는 무엇인가?
+	\item 선택성 지표는 무엇을 어떻게 보정하는가?
+	\item 높은 프로브 정확도는 인과적 사용을 뜻하는가?
+\end{enumerate}
+
+\subsection{프로브 용량이 커질 때 무작위 표현에서 나오는 정확도}\labsubsec{19.3.1}
+무작위 초기화된 망의 중간층은 왜 쓸 만한가\sidecite{saxe2011random}. 이유는 두 개이다.
+
+첫째, 무작위 비선형 사상은 그 자체로 유용한 특징 확장이다. 무작위 특징 이론이 말하는 것이 정확히 이것이며(\refsubsec{4.1.4}$\cdot$\refsec{34.2}의 신경 접선 커널과 같은 계보), 폭이 충분한 무작위 사상 위의 선형 판독기는 어떤 커널 기계에 가까워진다. 둘째, 구조가 이미 사전 지식이다. 합성곱과 풀링을 통과한 무작위 특징은 국소성과 이동 관용을 이미 갖고 있다(\refsec{11.2}). 학습이 하나도 일어나지 않아도 이 둘이 남는다.
+
+여기에 프로브 용량을 더하면 정확도는 더 오른다. 프로브가 비선형이면 표현이 하지 못한 계산을 프로브가 대신하기 때문이다. 극단적으로, 프로브가 임의의 함수족이면 프로브 정확도는 $\varphi$가 단사인 한 언제나 베이즈 최적이고, 표현들 사이의 차이는 완전히 사라진다.
+
+\begin{proposition}[용량이 차이를 지운다]\labprop{19.3.1-cap}
+	$\mathcal{H}_1\subseteq\mathcal{H}_2$이면 모든 $\varphi$에 대해 $A_\tau(\varphi;\mathcal{H}_1)\leq A_\tau(\varphi;\mathcal{H}_2)$이다. 특히 $\mathcal{H}$가 모든 가측 함수를 포함하고 $\varphi_1,\varphi_2$가 모두 단사이면 $A_\tau(\varphi_1;\mathcal{H})=A_\tau(\varphi_2;\mathcal{H})=A^\ast_\tau(x)$이다.
+\end{proposition}
+
+증명은 정의에서 곧바로 나온다($\sup$의 단조성과, 단사 사상은 가역이므로 $h\circ\varphi$가 임의의 함수를 표현할 수 있다는 사실). 이 자명해 보이는 명제가 실무의 경고다. \textbf{프로브를 키우는 것은 측정의 해상도를 높이는 일이 아니라 낮추는 일이다.}
+
+\subsection{통제 과제와 선택성 지표의 정의}\labsubsec{19.3.2}
+보정의 첫째는 대조군을 만드는 것이다\sidecite{hewitt2019designing}.
+
+\begin{definition}[통제 과제와 선택성]\labdef{19.3.2-sel}
+	과제 $\tau$와 같은 입력 집합, 같은 레이블 공간을 갖되 레이블이 입력의 \textbf{구조 없는 결정적 함수}로 배정된 과제 $\tau^{\text{ctrl}}$을 \textbf{통제 과제}\mycmt{control task}라 한다. 프로브족 $\mathcal{H}$에 대한 \textbf{선택성}\mycmt{selectivity}은
+	\begin{equation}
+		\mathrm{Sel}(\varphi;\mathcal{H})=A_\tau(\varphi;\mathcal{H})-A_{\tau^{\text{ctrl}}}(\varphi;\mathcal{H})
+		\labeq{19.3.2-sel}
+	\end{equation}
+	이다.
+\end{definition}\index{통제 과제}\index{선택성}
+
+통제 과제의 두 요구를 모두 지켜야 한다. \emph{결정적}이어야 하는 이유는 원리상 학습 가능해야 하기 때문이다(무작위 잡음 레이블은 아무도 못 맞히므로 프로브 용량을 재지 못한다). \emph{구조가 없어야} 하는 이유는 표현이 담고 있을 법한 의미와 무관해야 하기 때문이다. 언어 데이터에서는 단어 유형마다 무작위 레이블을 배정하는 것이 표준이고, 이미지에서는 원 픽셀의 고정된 무작위 해시로 유형을 만들 수 있다.
+
+\begin{algorithm}[h]
+	\caption{통제 과제 구성과 선택성 계산}\labalg{19.3-ctrl}
+	\KwIn{입력 집합 $X$, 실제 레이블 $y$, 유형 수 $T$, 프로브족 $\mathcal{H}$, 표현 $\varphi$}
+	\KwOut{선택성 $\mathrm{Sel}$}
+	$P\leftarrow$ 고정 시드의 무작위 투영 $\bbR^{\dim x}\to\bbR^{\log_2 T}$  
+	
+	$b_i\leftarrow\bbone\{(x^\top P)_i>\mathrm{median}_i\}$ \tcp*[r]{중앙값 분할 --- 유형 크기의 균형}
+	$t(x)\leftarrow\sum_i b_i 2^{i}$ \tcp*[r]{유형은 입력만의 함수 (표현과 무관)}
+	$c\leftarrow$ 각 유형에 배정한 무작위 레이블 (클래스가 고르게 나오도록 순열로 배정)  
+	
+	$y^{\text{ctrl}}(x)\leftarrow c[t(x)]$  
+	
+	$a\leftarrow$ $\varphi$ 위에서 $\mathcal{H}$로 $y$를 학습한 시험 정확도  
+	
+	$a^{\text{ctrl}}\leftarrow$ \textbf{같은 프로브족$\cdot$같은 분할$\cdot$같은 최적화 설정}으로 $y^{\text{ctrl}}$을 학습한 시험 정확도  
+	
+	\Return $a-a^{\text{ctrl}}$  
+\end{algorithm}
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[font=\footnotesize]
+		
+		\draw[axis] (0,0) -- (4.05,0);
+		\draw[axis] (0,0) -- (0,2.90);
+		\node[slab, anchor=south east] at (3.98,0.06) {용량};
+		\node[slab, anchor=south west] at (0.08,2.60) {정확도};
+		
+		\draw[okOrange, line width=1.1pt]
+		(0.25,1.75) .. controls (1.80,2.15) .. (3.50,2.30);
+		\draw[okSky, line width=1.1pt, dashed]
+		(0.25,0.40) .. controls (1.80,1.05) .. (3.50,1.65);
+		
+		\node[slab, okOrange!80!black, anchor=west] at (1.25,2.36) {실제 과제};
+		\node[slab, okSky!55!black,  anchor=west] at (1.25,0.62) {통제 과제};
+		
+		\draw[{Stealth[length=2mm]}-{Stealth[length=2mm]}, okVerm, line width=1.0pt]
+		(3.20,1.543) -- (3.20,2.271);
+		\node[slab, okVerm, anchor=east] at (3.06,1.72) {선택성};
+		
+	\end{tikzpicture}
+	\caption{용량이 커지면 두 곡선이 함께 오른다. 선택성은 그 공통 상승분을 걷어낸다.}
+	\labfig{19.3.2-sel}
+\end{marginfigure}
+
+\subsection{최소 서술 길이 프로빙과 학습 비용의 계산}\labsubsec{19.3.3}
+보정의 둘째는 회계를 바꾸는 것이다\sidecite{voita2020information}. 정확도는 ``마지막에 얼마나 맞혔는가''만 세지만, 최소 서술 길이\mycmt{minimum description length; MDL} 프로빙은 ``거기까지 가는 데 얼마를 지불했는가''까지 센다.
+
+온라인(예측적) 부호화로 유도한다. 데이터를 $x_1,\dots,x_n$ 순서로 놓고 레이블을 차례로 전송한다고 하자. 수신자는 이미 받은 레이블로 프로브를 학습해 다음 레이블의 분포를 예측하고, 송신자는 그 예측 분포로 산술 부호화한다. 전송에 드는 총 비트 수는
+\begin{equation}
+	L_{\text{online}}(\varphi)=-\sum_{i=1}^{n}\log_2 p_{\hat W(x_{1:i-1})}(y_i|\varphi(x_i))
+	\labeq{19.3.3-mdl}
+\end{equation}
+이며, 실무에서는 블록 단위로 근사한다. 블록 경계 $n_1<n_2<\cdots<n_K=n$을 두고, 각 블록의 레이블을 앞 블록들로 학습한 프로브로 부호화한다. 첫 블록은 균등 부호로 보낸다.
+
+\begin{proposition}[MDL이 용량에 벌점을 매기는 방식]\labprop{19.3.3-mdl}
+	\refeq{19.3.3-mdl}의 총 부호 길이는 최종 정확도에 의존하지 않고 \emph{학습 곡선 전체}에 의존한다. 두 프로브가 같은 최종 정확도에 도달하더라도, 적은 표본으로 먼저 도달한 쪽의 부호 길이가 짧다.
+\end{proposition}
+
+이것이 요점이다. 큰 프로브는 결국 같은 정확도에 도달하지만 초반 블록에서 많이 틀리므로 비트를 더 지불한다. 표현이 좋다는 것은 곧 \textbf{레이블을 짧게 부호화하게 해 준다}는 것이고, 그 짧음은 프로브를 키워서 살 수 없다.
+
+\begin{lstlisting}[caption={온라인 부호 길이. 블록마다 앞부분으로만 학습해 다음 블록을 부호화한다}, language=Python, style=kaolstplain, captionpos=t]
+def mdl_bits(Z, y, probe_factory, marks, C=10):
+    total = marks[0] * math.log2(C)  # block 1: uniform
+    for a, b in zip(marks[:-1], marks[1:]):
+        p = probe_factory()      # a fresh probe per block
+        fit(p, Z[:a], y[:a])     # trained on the PAST
+        with torch.no_grad():
+            nll = F.cross_entropy(
+                p(Z[a:b]), y[a:b], reduction='sum')
+        total += float(nll) / math.log(2)
+    return total
+
+# Accuracy asks: how well does it end up?
+# This asks: how much did it cost to get there?
+# A big probe pays for its capacity in early blocks.
+\end{lstlisting}
+
+\subsection{무작위 레이블 통제 과제의 설계}\labsubsec{19.3.4}
+연습문제를 직접 풀어보며 확인하자.
+\begin{exercise}
+	클래스 수가 $C$이고 유형 수가 $T$인 통제 과제를 만들었다. 프로브 학습 표본이 $n$개일 때 (i) 프로브가 유형을 완벽히 식별할 수 있다면 시험 정확도의 기댓값은 얼마인가, (ii) 프로브가 유형을 전혀 식별하지 못한다면 얼마인가, (iii) $T$를 키우면 두 값 사이의 간격은 어떻게 변하며, $n$과의 관계에서 $T$를 어떻게 골라야 하는가.
+\end{exercise}
+
+(i)은 1, (ii)는 최빈 클래스 비율(균형이면 $1/C$)이다. (iii)에서 $T$가 커지면 유형당 표본이 $n/T$로 줄어 프로브가 유형을 다 외우지 못하므로 상한이 1보다 낮아진다. 즉 $T$는 `프로브가 원리상 외울 수 있되 쉽게 외워지지는 않는' 범위에 두어야 하며, $T\ll n$이 최소 요구다. 통제 과제의 난이도 자체가 설계 변수라는 점이 이 지표의 약점이자 정직하게 밝혀야 할 부분이다.
+
+\subsection{프로브 용량에 따른 두 정확도 곡선과 선택성}\labsubsec{19.3.5}
+실측은 임의 회전 숫자 무대에서, 학습된 CNN의 128차원 특징과 \emph{같은 구조의 무작위 초기화 망}의 128차원 특징을 나란히 놓고 수행했다. 통제 과제는 원 픽셀의 4비트 해시로 만든 16개 유형에 무작위 클래스를 배정한 것이다.
+
+\textbf{무작위 표현도 용량만으로 오른다.} 선형 프로브에서 0.710이던 무작위 표현의 실제 과제 정확도가 폭 512의 프로브에서 0.787이 된다. 같은 구간에서 통제 과제 정확도도 0.463에서 0.541로 함께 오른다. 오른 것은 표현이 아니라 프로브다.
+
+\textbf{선택성은 두 표현을 갈라놓는다.} 학습된 표현의 선택성은 폭과 무관하게 0.36  --  0.41에 머물고 무작위 표현은 0.12  --  0.26이다. 정확도 격차(0.90 대 0.79)보다 선택성 격차가 훨씬 크다.
+
+\textbf{MDL이 가장 크게 벌린다.} 선형 프로브에서 학습된 표현은 균등 부호 대비 4.59배 압축이고 무작위 표현은 1.54배다. 세 배의 차이이며, 정확도가 보여 준 0.11의 격차와는 규모가 다르다. 그리고 프로브 폭을 512로 키우면 학습된 표현의 압축률이 4.59에서 3.28로 \emph{떨어진다}. 정확도는 그대로인데 값이 떨어지는 것이 \refprop{19.3.3-mdl}의 실측이다. 결과 그림은 \reffig{19.3.5-fig1}에 있다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH19/19_3_5_probe_capacity.ipynb}에 공개되어 있다.}.
+
+\begin{figure*}[!htb]
+	\includegraphics[width=1.49\textwidth]{fig_19_3_5}
+	\caption{(a) 프로브 폭을 키우면 무작위 표현의 실제 과제 정확도(0.710→0.787)와 통제 과제 정확도(0.463→0.541)가 함께 오른다. 오른 것은 표현이 아니라 프로브다, (b) 선택성은 그 공통 상승분을 걷어낸다. 학습된 표현 0.36--0.41, 무작위 표현 0.12--0.26으로 격차가 정확도보다 뚜렷하다, (c) MDL 압축률. 선형 프로브에서 4.59배 대 1.54배로 세 배 벌어지고, 프로브를 키우면 학습된 표현의 압축률이 오히려 떨어진다, (d) 폭 512에서 세 지표의 판정 비교 --- 정확도만 보면 두 표현이 비슷해 보인다.}
+	\labfig{19.3.5-fig1}
+\end{figure*}
+
+\subsection{무작위 표현 기준선이 없는 결과의 무의미함}\labsubsec{19.3.6}
+이제 규칙으로 승격시킨다.
+
+\begin{remark}[4부의 첫 번째 대조군 요구]\labremark{19.3.6-ctrl}
+	``층 $\ell$에 정보 $X$가 있다''는 주장은 \emph{같은 프로브족$\cdot$같은 분할$\cdot$같은 최적화 설정}으로 잰 (i) 무작위 초기화 표현의 정확도와 (ii) 통제 과제의 정확도를 함께 보고할 때만 검증 가능하다.
+\end{remark}
+
+이것은 논문을 읽을 때의 규칙이자 쓸 때의 규칙이다. 읽을 때: 두 기준선이 없으면 보고된 정확도의 어느 부분이 표현의 몫인지 알 수 없으므로, 그 결과는 ``이 표현이 이 정도의 정확도를 허용한다''는 약한 진술로만 읽는다. 쓸 때: 두 기준선을 돌리는 비용은 본 실험의 두 배 이하이며, 그 비용을 지불하지 않은 실험은 재현 연구에서 가장 먼저 무너진다.
+
+같은 구조의 요구가 이 부에서 다섯 번 더 나온다. \refsubsec{19.4.5}의 무작위 모델 쌍, \refsubsec{21.10.6}의 복수 프로토콜, \refsubsec{22.7.6}의 단일 모달리티 기준선, \refsubsec{24.1.5}의 동일 예산 처음부터 학습, \refsubsec{24.4.5}의 동일 메모리 단순 리플레이가 그것이다. 4부 마무리에서 여섯을 한 표로 모은다.
+
+\subsection{상관과 인과를 가르는 개입의 필요}\labsubsec{19.3.7}
+선택성과 MDL을 모두 통과해도 남는 간극이 있다. \textbf{그 정보를 모델이 실제로 쓰는가.} \refsubsec{19.2.4}에서 정식화한 (A)와 (B)의 차이이며, 관찰만으로는 메울 수 없다.
+
+메우려면 개입해야 한다.\sidecite{ravfogel2020null,elazar2021amnesic} 표현에서 해당 방향을 제거하고(투영 제거, 개념 삭제) 출력이 얼마나 바뀌는지를 보거나, 값을 다른 예제의 값으로 갈아 끼우고(활성 패치) 예측이 따라 바뀌는지를 본다. 두 방법 모두 ``이 방향을 건드리면 출력이 바뀐다''는 인과적 진술을 만들며, 그 방법론과 함정은 \refsec{47.6}에서 다룬다. 이 절에서 챙길 것은 경계선 하나다. \textbf{프로브는 인과를 재는 도구가 아니며, 그렇게 쓰이는 순간 틀린다.}
+
+\clearpage
+\section{표현 유사도 측정 --- CKA$\cdot$SVCCA와 그 함정}\labsec{19.4}
+지금까지는 표현 하나를 재는 도구였다. 이제 두 표현을 비교한다. ``시드만 다른 두 모델이 같은 것을 배웠는가'', ``구조가 다르면 표현도 다른가'', ``서로 다른 모달리티의 모델이 같은 표현으로 수렴하는가''. 이 물음들은 모두 유사도 측정치를 요구한다. 그런데 유사도를 정의하려면 먼저 \emph{무엇을 같다고 볼 것인지}를 정해야 하고, 그 결정이 곧 결론을 정한다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 어떤 변환에 불변이어야 `같은 표현'인가?
+	\item 불변성이 지나치면 무엇이 잘못되는가?
+	\item 측정치들이 서로 어긋날 때 무엇을 믿을 것인가?
+\end{enumerate}
+
+\subsection{불변성 요구 목록이 측정치를 결정한다}\labsubsec{19.4.1}
+표현 $Z\in\bbR^{n\times d}$($n$개 입력, $d$차원)를 놓고 묻는다. $Z$와 $ZQ$($Q$는 직교행렬)는 같은 표현인가. 대부분 그렇다고 답할 것이다. 뉴런의 순서와 좌표축의 방향은 임의적이기 때문이다. 그렇다면 $Z$와 $cZ$($c>0$)는? 역시 같다고 하기 쉽다. 그렇다면 $Z$와 $ZA$($A$는 임의의 가역 행렬)는?
+
+여기서 갈린다. 가역 선형 변환은 정보를 하나도 버리지 않으므로 `정보의 관점'에서는 같다. 그러나 판독기가 선형이라면 $ZA$는 $Z$와 정확히 같은 것을 허용하고, 판독기가 \emph{정칙화된} 선형이라면 다르다(축의 스케일이 정칙화의 강도를 바꾸므로). 즉 답은 ``무엇을 위해 재는가''에 달려 있다.
+
+\begin{table}[!htb]
+	\caption{불변성 요구와 그에 대응하는 측정치. 위로 갈수록 불변성이 좁고 판정이 엄격하다.}
+	\labtab{19.4.1-inv}
+	\centering
+	\small
+	\begin{tabular}{lll}
+		\toprule
+		\bfseries 불변 요구 & \bfseries 대표 측정치 & \bfseries 성격\\
+		\midrule
+		순열 & 뉴런 짝짓기 상관 & 뉴런 대응을 요구\\
+		직교 $+$ 등방 스케일 & 선형 CKA & 각도 구조 보존\\
+		가역 선형 변환 & CCA$\cdot$SVCCA & 부분공간만 봄\\
+		미분동형 & 위상 지표 (\refsec{23.5}) & 모양만 봄\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+표를 위에서 아래로 내려가며\sidecite{kornblith2019similarity} 불변성이 넓어질수록 ``같다''고 판정되는 쌍이 많아진다. 그리고 지나치게 넓으면 서로 다른 표현을 같다고 말하게 된다. 이것이 \refsubsec{19.4.3}의 논점이다.
+
+\subsection{CKA의 정의와 불변성, 상관 기반 측정치와의 차이}\labsubsec{19.4.2}
+\begin{definition}[중심 커널 정렬]\labdef{19.4.2-cka}
+	중심화 행렬을 $H=I-\frac{1}{n}\mathbf{1}\mathbf{1}^{  \top}$이라 하고 두 표현의 그람 행렬을 $K=ZZ^{  \top}$, $L=YY^{  \top}$이라 하자. \textbf{중심 커널 정렬}\mycmt{centered kernel alignment; CKA}은
+	\begin{equation}
+		\begin{gathered}
+			\mathrm{HSIC}(K,L)=\frac{1}{(n-1)^2}\mathrm{tr}(KHLH)\\[2pt]
+			\mathrm{CKA}(K,L)=\frac{\mathrm{HSIC}(K,L)}{\sqrt{\mathrm{HSIC}(K,K)\mathrm{HSIC}(L,L)}}
+		\end{gathered}
+		\labeq{19.4.2-cka}
+	\end{equation}
+	이다. 선형 커널의 경우 특징 행렬로 다시 쓰면
+	\begin{equation}
+		\mathrm{CKA}_{\text{lin}}(Z,Y)=\frac{\lVert \tilde Y^{\top}\tilde Z\rVert_F^2}{\lVert \tilde Z^{\top}\tilde Z\rVert_F \lVert \tilde Y^{\top}\tilde Y\rVert_F},\ \ \tilde Z=HZ
+		\labeq{19.4.2-ckalin}
+	\end{equation}
+	가 된다.
+\end{definition}\index{CKA}\index{중심 커널 정렬}
+
+\begin{proposition}[CKA의 불변성]\labprop{19.4.2-inv}
+	직교행렬 $Q$와 상수 $c\neq0$에 대해 $\mathrm{CKA}_{\text{lin}}(ZQ,  cY)=\mathrm{CKA}_{\text{lin}}(Z,Y)$이다. 그러나 일반의 가역 행렬 $A$에 대해서는 $\mathrm{CKA}_{\text{lin}}(ZA,Y)\neq\mathrm{CKA}_{\text{lin}}(Z,Y)$일 수 있다.
+\end{proposition}
+
+\begin{proof}
+	$\tilde{(ZQ)}=HZQ=\tilde ZQ$이므로 $\lVert \tilde Y^{  \top}\tilde ZQ\rVert_F^2=\mathrm{tr}(Q^{  \top}\tilde Z^{  \top}\tilde Y\tilde Y^{  \top}\tilde ZQ)=\lVert \tilde Y^{  \top}\tilde Z\rVert_F^2$이고, 분모의 $\lVert (\tilde ZQ)^{  \top}(\tilde ZQ)\rVert_F=\lVert Q^{  \top}\tilde Z^{  \top}\tilde ZQ\rVert_F=\lVert \tilde Z^{  \top}\tilde Z\rVert_F$이다(프로베니우스 노름의 직교 불변성). $c$에 대해서는 분자가 $c^2$배, 분모가 $c^2$배가 되어 상쇄된다. 반례는 \refsubsec{19.4.5}의 (d)에서 구성한다.
+\end{proof}
+
+CCA 계열은 다르다.\sidecite{raghu2017svcca,morcos2018insights} 두 표현을 각각 백색화한 뒤 정준 상관을 계산하므로, \emph{백색화가 가역 선형 변환을 지워 버린다}. 따라서 CCA는 가역 선형 변환 전체에 불변이며, 이는 \reftab{19.4.1-inv}의 셋째 줄이다. SVCCA는 백색화 전에 특잇값이 작은 방향을 잘라 잡음을 줄인 판이고, PWCCA는 정준 상관을 그 방향의 기여도로 가중 평균한 판이다.
+
+\begin{lstlisting}[caption={선형 CKA와 평균 CCA. 두 측정치의 차이는 세 줄 안에 있다}, language=Python, style=kaolstplain, captionpos=t]
+fro = lambda A: np.linalg.norm(A, 'fro')
+
+def center(X):
+    return X - X.mean(0, keepdims=True)
+
+def cka(X, Y):       # invariant: rotation + iso scale
+    X, Y = center(X), center(Y)
+    num = fro(Y.T @ X) ** 2
+    den = fro(X.T @ X) * fro(Y.T @ Y)
+    return num / (den + 1e-12)
+
+def mean_cca(X, Y, eps=1e-6):  # inv: ANY invertible
+    def basis(A):            # whitening widens it
+        U, S, _ = np.linalg.svd(center(A),
+                                full_matrices=False)
+        return U[:, S > eps * S[0]]
+    s = np.linalg.svd(basis(X).T @ basis(Y),
+                      compute_uv=False)
+    return np.clip(s, 0, 1).mean()
+\end{lstlisting}
+
+\subsection{지나친 불변성이 만드는 오판정}\labsubsec{19.4.3}
+가역 선형 변환에 불변인 측정치는 다음을 구분하지 못한다. 표현 $Z$의 클래스 정보가 분산이 큰 방향에 있는 경우와, 같은 정보가 분산이 $10^{-6}$인 방향에 숨어 있는 경우다. 두 표현은 가역 선형 변환으로 연결되므로 CCA는 1을 보고한다. 그러나 유한 표본으로 정칙화된 선형 판독기를 학습하면 후자에서는 그 방향이 잡음에 묻혀 사실상 꺼낼 수 없다.
+
+정보 이론적으로는 같고 실용적으로는 다른 두 표현을 같다고 판정하는 것 --- 이것이 지나친 불변성의 대가다. 반대 방향의 대가는 \refsubsec{19.4.7}에서 본다. 불변성이 좁으면(CKA) 지배적 방향에만 반응해 실질적 차이를 놓친다.
+
+\subsection{두 측정치가 상반된 판정을 내리도록 구성하기}\labsubsec{19.4.4}
+연습문제를 직접 풀어보며 확인하자.
+\begin{exercise}
+	표현 $Z\in\bbR^{n\times d}$의 주성분 방향을 $v_1,\dots,v_d$(분산 내림차순)라 하자. 대각행렬 $D_g=\mathrm{diag}(1,\dots,1,g,\dots,g)$(앞 $k$개는 1, 나머지 $d-k$개는 $g$)에 대해 $Z_g=ZV D_g V^{  \top}$을 정의한다. (i) $Z_g$는 $Z$의 가역 선형 변환임을 확인하고, (ii) $g\to\infty$일 때 $\mathrm{CKA}(Z,Z_g)$의 극한을 논증하며, (iii) 같은 극한에서 평균 CCA의 값을 구하라.
+\end{exercise}
+
+(i)은 $g\neq0$이면 $D_g$가 가역이므로 자명하다. (ii)에서 $g$가 커지면 $Z_g$의 그람 행렬이 하위 $d-k$차원 부분공간에 지배되고, 그 부분공간과 $Z$의 상위 부분공간의 정렬이 낮으므로 CKA는 0으로 간다. (iii)에서 CCA는 부분공간 전체를 보고 백색화하므로 $g$와 무관하게 1이다. 실측이 이 예측을 정확히 확인한다.
+
+\subsection{시드$\cdot$구조$\cdot$무작위 모델의 층별 유사도 행렬}\labsubsec{19.4.5}
+같은 숫자 데이터에서 같은 구조의 CNN 두 벌(시드만 다름), MLP 한 벌, 그리고 \emph{학습하지 않은} CNN 한 벌을 놓고 층 대 층 CKA 행렬을 계산했다.
+
+\textbf{대조군이 없으면 대각선이 무의미하다.} 시드만 다른 두 CNN의 대각 평균 CKA는 0.867이다. 층 대응이 뚜렷해 보인다. 그런데 학습된 CNN과 \emph{무작위} CNN의 대각 평균도 0.686이다. ``대응이 보인다''는 관찰의 상당 부분이 학습이 아니라 구조와 입력 통계가 만든 것이다.
+
+\textbf{CKA 0.94가 정보 보존을 뜻하지 않는다.} 표현의 주성분을 상위 2개만 남기면 CKA는 0.939로 여전히 `매우 비슷함'을 보고하지만, 같은 표현 위의 선형 프로브 정확도는 0.987에서 0.746으로 떨어진다. CKA는 분산이 큰 방향에 지배되고, 클래스 정보의 일부는 작은 방향에 있었다.
+
+\textbf{가역 변환 하나로 두 측정치가 갈라진다.} \refsubsec{19.4.4}에서 구성한 $Z_g$에 대해, $g=100$에서 CKA는 0.025로 `완전히 다른 표현'이라 말하고 평균 CCA는 1.000으로 `동일한 표현'이라 말한다. 정보는 하나도 버려지지 않았다. 결과 그림은 \reffig{19.4.5-fig1}에 있다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH19/19_4_5_cka_matrix.ipynb}에 공개되어 있다.}.
+
+\begin{figure*}[!htb]
+	\includegraphics[width=1.49\textwidth]{fig_19_4_5}
+	\caption{(a) 시드만 다른 두 CNN의 층별 CKA 행렬. 대각 평균 0.87, (b) 학습된 CNN과 무작위 초기화 CNN의 CKA 행렬. 대각 평균이 0.69로 여전히 높다 --- 대각 구조의 상당 부분은 학습이 아니라 구조가 만든다, (c) 상위 주성분만 남기며 CKA와 프로브 정확도를 함께 추적. 주성분 2개에서 CKA 0.94인데 프로브 정확도는 24\%p 손실, (d) 하위 주성분만 증폭하는 가역 변환에서 CKA는 0.025로, 평균 CCA는 1.000으로 간다. 같은 정보에 대한 정반대 판정.}
+	\labfig{19.4.5-fig1}
+\end{figure*}
+
+\subsection{표현 수렴 가설과 그 증거의 한계}\labsubsec{19.4.6}
+서로 다른 구조, 서로 다른 데이터, 심지어 서로 다른 모달리티로 학습한 대형 모델들의 표현이\sidecite{huh2024platonic} 점점 서로 닮아 간다는 주장이 있다. 규모가 커질수록 여러 모델의 표현이 하나의 공통 구조로 수렴한다는 것이며, 그 근거로 제시되는 것이 주로 표현 유사도 지표의 증가다.
+
+이 주장을 평가할 때 챙겨야 할 것은 \refsubsec{19.4.5}의 세 결과 전부다. 첫째, 무작위 모델 쌍의 유사도가 이미 상당히 높으므로 ``유사도가 0.8이다''는 문장만으로는 정보가 없다. 둘째, CKA는 지배적 주성분에 지배되므로 유사도의 증가가 ``큰 방향들이 비슷해졌다''는 것 이상을 뜻하지 않을 수 있다. 셋째, 측정치를 바꾸면 결론이 바뀔 수 있다.
+
+가설이 틀렸다는 말이 아니다. \textbf{측정 도구의 한계가 곧 주장의 한계}이며, 현재의 도구로는 그 주장을 강하게 확인할 수도 반증할 수도 없다는 것이 정확한 상태 서술이다. 대학원생에게 이것은 연구 기회이기도 하다. 무작위 기준선을 고정한 정규화 유사도, 저분산 방향에 민감한 측정치, 그리고 다운스트림 전이 가능성과 연결되는 유사도가 모두 열려 있는 문제다.
+
+\subsection{지배적 주성분에 좌우되는 측정의 취약점}\labsubsec{19.4.7}
+\refsubsec{19.4.5}의 (c)를 규칙으로 정리한다. \textbf{CKA는 분산이 큰 방향의 유사도를 재는 지표이며, 낮은 분산 방향의 차이를 보지 못한다.} \refeq{19.4.2-ckalin}의 분자 $\lVert\tilde Y^{  \top}\tilde Z\rVert_F^2$가 특잇값의 제곱에 비례하는 항들의 합이므로, 최대 특잇값이 지배적이면 나머지 항의 기여가 상대적으로 사라진다.
+
+같은 이유로 CKA는 이상치에 민감하다.\sidecite{ding2021grounding} 소수의 극단적 활성이 그람 행렬의 큰 성분을 만들면 그 표본들이 유사도를 좌우한다. 실무 처방은 셋이다. 활성을 표준화한 판과 하지 않은 판을 함께 보고할 것, 표본을 나눠 유사도의 분산을 보고할 것, 그리고 무작위 모델 쌍의 값을 항상 함께 실을 것.
+
+\subsection{측정치의 선택이 결론을 정하는 문제}\labsubsec{19.4.8}
+정리하면 이렇다. CKA와 CCA는 서로 다른 불변성 요구에서 유도된 서로 다른 질문이고, 둘이 어긋나는 것은 오류가 아니라 \emph{서로 다른 질문에 서로 다른 답을 낸 것}이다. 문제는 논문이 대개 하나만 보고한다는 점, 그리고 그 하나가 결론을 뒷받침하는 쪽으로 선택되었을 가능성을 독자가 확인할 수 없다는 점이다.
+
+\begin{example}
+	``우리 방법은 원 모델의 표현을 잘 보존한다''는 주장을 CKA로만 뒷받침한 논문이 있다고 하자. \refsubsec{19.4.5}의 (c)에 따르면, 이 주장은 원 모델의 상위 주성분을 보존했다는 것 이상을 뜻하지 않을 수 있고, 실제로는 다운스트림에 필요한 저분산 방향이 파괴되었을 수 있다. 반대로 CCA로만 뒷받침했다면, 정보는 남았지만 선형으로 꺼낼 수 없게 되었을 가능성을 배제하지 못한다. \textbf{두 측정치를 함께 보고하고, 어긋나면 어긋난 대로 보고하는 것}이 정직한 서술이다.
+\end{example}
+
+그래서 이 절의 실무 결론은 짧다. \emph{유사도 하나로 결론을 내리지 말 것.} 유사도는 가설을 만드는 데 쓰고, 검증은 다운스트림 성능이나 개입 실험으로 할 것.
+
+\clearpage
+\section{얽힘과 풀림, 그리고 그 정의의 모호함}\labsec{19.5}
+`풀린 표현\mycmt{disentangled representation}'은 표현 학습에서 가장 자주 쓰이면서 가장 덜 정의된 말이다. 대략 `각 성분이 하나의 생성 인자에 대응하는 표현'을 뜻하지만, 이 문장을 수식으로 옮기는 방법이 여럿이고 그 여럿이 서로 다른 답을 준다. 이 절은 그 여럿을 나열하고, 귀납 편향 없이는 애초에 불가능하다는 정리를 증명하며, 실측으로 순위가 뒤집히는 것을 확인한다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 풀림 지표들은 서로 일치하는가?
+	\item 귀납 편향 없이 생성 인자를 식별할 수 있는가?
+	\item 풀린 표현이 다운스트림에 더 좋다는 주장의 근거는 무엇인가?
+\end{enumerate}
+
+\subsection{풀림의 여러 정의와 지표들의 불일치}\labsubsec{19.5.1}
+참 생성 인자 $z\in\bbR^m$과 학습된 표현 $r\in\bbR^K$이 있다고 하자.\sidecite{higgins2017beta,chen2018isolating,eastwood2018framework,kumar2018variational} 널리 쓰이는 네 지표는 서로 다른 것을 잰다.
+
+\textbf{상호정보 격차}\mycmt{mutual information gap; MIG}는 각 인자 $z_j$에 대해 상호정보가 가장 큰 성분과 두 번째로 큰 성분의 격차를 인자 엔트로피로 정규화해 평균한다.
+\begin{equation}
+	\mathrm{MIG}=\frac{1}{m}\sum_{j=1}^{m}\frac{I(r_{(1)};z_j)-I(r_{(2)};z_j)}{H(z_j)}
+	\labeq{19.5.1-mig}
+\end{equation}
+여기서 $r_{(1)},r_{(2)}$는 $I(\cdot;z_j)$ 기준 1위와 2위 성분이다. \textbf{SAP}는 상호정보 대신 성분별 회귀 $R^2$를 쓴 같은 형태다. \textbf{DCI 풀림도}는 인자를 예측하는 회귀 모델에서 각 \emph{성분}의 중요도 분포가 얼마나 한 인자에 집중되어 있는지를 엔트로피로 재고 중요도 가중 평균한다. \textbf{모듈성}은 각 성분이 한 인자에만 상호정보를 몰아 주는 정도다.
+
+\begin{algorithm}[h]
+	\caption{MIG 계산 --- 참 인자를 아는 데이터에서만 가능하다}\labalg{19.5-mig}
+	\KwIn{표현 $R\in\bbR^{n\times K}$, 참 인자 $Z\in\bbR^{n\times m}$, 이산화 구간 수 $B$}
+	\KwOut{MIG}
+	\ForEach{$j\in\{1,\dots,m\}$}{
+		$\tilde z_j\leftarrow$ $Z_{:,j}$를 분위수 기준 $B$구간으로 이산화  
+		
+		$H_j\leftarrow$ $\tilde z_j$의 엔트로피  
+	}
+	\ForEach{$i\in\{1,\dots,K\}$}{
+		$\tilde r_i\leftarrow$ $R_{:,i}$를 분위수 기준 $B$구간으로 이산화  
+		
+		\ForEach{$j$}{$M_{ij}\leftarrow \hat I(\tilde r_i;\tilde z_j)$ \tcp*[r]{결합 히스토그램으로 추정}}
+	}
+	\ForEach{$j$}{
+		$s\leftarrow M_{:,j}$를 내림차순 정렬
+		
+		$g_j\leftarrow(s_1-s_2)/H_j$  
+	}
+	\Return $\frac{1}{m}\sum_j g_j$ \tcp*[r]{$Z$가 없으면 이 알고리즘은 실행 불가}
+\end{algorithm}
+
+네 지표가 서로 다른 것을 재므로 불일치는 놀랄 일이 아니다. 놀라운 것은 불일치의 크기이며, 그것을 \refsubsec{19.5.5}에서 잰다.
+
+\subsection{귀납 편향 없는 비지도 풀림의 불가능성}\labsubsec{19.5.2}
+\begin{theorem}[비지도 풀림의 불가능성]\labthm{19.5.2-imposs}
+	$z\in\bbR^m$이 성분별로 독립인 연속 확률변수이고 각 성분의 분포가 비특이라 하자. 그러면 관측 분포 $p(x)$만으로는 $z$를 식별할 수 없다. 구체적으로, 성분별로 독립이고 \emph{$z$와 같은 관측 분포를 낳는} 다른 잠재변수 $\hat z=f(z)$가 항상 존재한다.
+\end{theorem}
+
+\begin{proof}
+	먼저 $z$의 각 성분을 자기 자신의 누적분포함수로 보내 $u_j=F_j(z_j)\sim\mathrm{Unif}(0,1)$을 얻고, 다시 표준정규의 분위수 함수로 보내 $w_j=\Phi^{-1}(u_j)$를 얻는다. 성분별 변환이므로 독립성이 보존되고, 따라서 $w\sim\mathcal{N}(0,I_m)$이다. 이제 임의의 직교행렬 $Q$에 대해 $w'=Qw$라 하면 $w'\sim\mathcal{N}(0,QQ^{  \top})=\mathcal{N}(0,I_m)$이므로 $w'$의 성분들도 서로 독립인 표준정규다. 마지막으로 역변환 $\hat z_j=F_j^{-1}(\Phi(w'_j))$를 적용하면 $\hat z$의 각 성분은 $z_j$와 같은 주변분포를 갖고 서로 독립이다.
+
+	그런데 $\hat z=f(z)$이고 $f$는 가역이므로, 생성기 $g$가 $x=g(z)$를 만들었다면 $\tilde g=g\circ f^{-1}$이 $x=\tilde g(\hat z)$를 만든다. 두 생성 모델 $(z,g)$와 $(\hat z,\tilde g)$는 정확히 같은 $p(x)$를 낳는다. $Q$가 항등이 아니면 $\hat z$의 좌표는 $z$의 좌표와 다르므로, 관측만으로 둘을 구분할 방법이 없다.
+\end{proof}
+
+증명의 핵심은 \textbf{가우시안의 회전 불변성}이다.\sidecite{hyvarinen1999nonlinear,locatello2019challenging} 독립성이라는 조건은 좌표계를 고정하지 못하며, 회전 자유도가 $\binom{m}{2}$차원만큼 남는다. 따라서 `성분이 독립이면 풀린 것'이라는 기준은 비지도 상황에서 공허하다. 무언가를 더 가정해야 하고, 그 무언가가 곧 귀납 편향이다.
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[scale=0.62, font=\footnotesize]
+		\begin{scope}
+			\draw[axis] (-1.7,0) -- (1.7,0); \draw[axis] (0,-1.7) -- (0,1.7);
+			\foreach \i in {1,...,60} {
+				\pgfmathsetmacro{\a}{rnd*360}
+				\pgfmathsetmacro{\rr}{sqrt(-2*ln(rnd))*0.42}
+				\fill[okSky!70] ({\rr*cos(\a)},{\rr*sin(\a)}) circle (0.035);}
+			\node[lab] at (0,-2.15) {$z\sim\mathcal{N}(0,I)$};
+		\end{scope}
+		\begin{scope}[xshift=4.1cm]
+			\draw[axis, rotate=32] (-1.7,0) -- (1.7,0);
+			\draw[axis, rotate=32] (0,-1.7) -- (0,1.7);
+			\foreach \i in {1,...,60} {
+				\pgfmathsetmacro{\a}{rnd*360}
+				\pgfmathsetmacro{\rr}{sqrt(-2*ln(rnd))*0.42}
+				\fill[okOrange!80] ({\rr*cos(\a)},{\rr*sin(\a)}) circle (0.035);}
+			\node[lab] at (0,-2.15) {$Qz$도 독립인 $\mathcal{N}(0,I)$};
+		\end{scope}
+		\draw[flow] (1.9,0) -- node[above] {$Q$} (2.4,0);
+	\end{tikzpicture}
+	\caption{점 구름은 같고 좌표축만 돌았다. 독립성 조건은 어느 축이 참인지 말해 주지 않는다.}
+	\labfig{19.5.2-rot}
+\end{marginfigure}
+
+\subsection{식별 가능성을 회복시키는 조건}\labsubsec{19.5.3}
+\refthm{19.5.2-imposs}는 ``불가능하다''가 아니라 ``이것만으로는 불가능하다''를 말한다. 회전 자유도를 깨는 추가 구조가 있으면 식별 가능성이 돌아온다. 비선형 독립 성분 분석 계열이 확인한 조건은 크게 셋이다.\sidecite{hyvarinen2019nonlinear,khemakhem2020variational}
+
+\textbf{보조 변수.} 관측되는 보조 변수 $u$(시간 색인, 환경 표지, 클래스 등)가 있고 $z$의 성분들이 $u$가 주어졌을 때 조건부로 독립이며 그 조건부 분포가 $u$에 따라 충분히 다양하게 변한다면, $z$는 성분별 변환을 제외하고 식별 가능하다. 핵심은 \emph{다양성}이다. $u$가 $z$의 분포를 충분히 여러 방향으로 흔들어야 회전 자유도가 고정된다.
+
+\textbf{시간 구조.} $z_t$가 성분별로 독립인 시계열이고 성분마다 자기상관 구조가 다르면 회전이 깨진다. 회전은 성분들을 섞어 자기상관 구조를 망가뜨리기 때문이다.
+
+\textbf{희소성.} 생성기 $g$의 야코비안이 희소하다는 제약, 즉 각 관측 좌표가 소수의 잠재 성분에만 의존한다는 가정도 회전을 깬다.
+
+세 조건 모두 \emph{데이터에 대한 추가 가정}이다. \refsubsec{1.4.1}의 언어로 하면 귀납 편향이고, \refsec{1.5}의 공짜 점심 정리가 이 자리에서 다시 작동한다. \textbf{아무 가정 없이 옳은 좌표계를 찾는 방법은 없다.}
+
+\subsection{회전 불변 반례로 완성하는 불가능성 논증}\labsubsec{19.5.4}
+연습문제를 직접 풀어보며 확인하자.
+\begin{exercise}
+	$z_1,z_2\stackrel{iid}{\sim}\mathcal{N}(0,1)$이고 $Q$가 각도 $\theta$의 회전이라 하자. (i) $Qz$의 두 성분이 서로 독립임을 결합 밀도를 직접 계산해 확인하라. (ii) $z_1,z_2\stackrel{iid}{\sim}\mathrm{Unif}(-1,1)$일 때 같은 계산을 하고 어떻게 달라지는지 설명하라. (iii) (ii)의 결과가 \refthm{19.5.2-imposs}와 모순되지 않는 이유를 서술하라.
+\end{exercise}
+
+(i)은 $\mathcal{N}(0,I)$의 밀도가 $\lVert z\rVert$만의 함수이므로 회전에 불변이고, 회전 후에도 밀도가 $\frac{1}{2\pi}e^{-\lVert w\rVert^2/2}$ 형태로 인수분해된다는 데서 나온다. (ii)에서는 균등분포의 지지집합이 정사각형이라 회전하면 마름모가 되고, 마름모 위의 균등분포는 인수분해되지 않는다. 즉 회전이 종속을 만든다. (iii)의 답이 중요하다. \refthm{19.5.2-imposs}의 증명은 \emph{먼저 가우시안으로 변환한 뒤} 회전한다. 균등분포에서도 그 경로를 따르면 여전히 반례가 만들어지며, 다만 반례의 변환이 성분별 비선형 변환을 포함할 뿐이다. 실측에서 균등분포의 상호정보가 회전각에 따라 크게 변하는 것은 \emph{직접 회전}했을 때의 이야기다.
+
+\subsection{지표에 따라 뒤바뀌는 모델 순위}\labsubsec{19.5.5}
+참 인자를 아는 합성 무대를 만들었다. $12\times12$ 격자 위의 가우시안 얼룩 하나이고, 인자는 가로 위치$\cdot$세로 위치$\cdot$폭 셋이며 독립 균등이다. 비교 대상은 여덟이다. $\beta$-VAE 넷($\beta\in\{0.5,1,4,16\}$), 참 인자, \emph{회전된} 참 인자, PCA, 무작위 투영.
+
+\textbf{불가능성이 수치로 보인다.} 독립 표준정규를 어느 각도로 돌려도 추정 상호정보는 0.0044  --  0.0061에 머문다(추정 편향 수준). 독립 균등을 돌리면 0.0054에서 0.2370까지 오른다. \refsubsec{19.5.4}의 (ii)와 (iii)이 그림 한 장에 함께 있다.
+
+\textbf{순위가 뒤집힌다.} 회전된 참 인자는 MIG에서 4위인데 DCI에서는 8위(꼴찌)다. $\beta=16$으로 붕괴한 VAE는 모듈성에서 2위인데 MIG에서는 7위다. MIG와 모듈성의 순위 상관은 $-0.10$, 즉 아무 관계가 없다.
+
+\textbf{결정적인 한 쌍이 나왔다.} 참 인자와 회전된 참 인자의 다운스트림 정확도는 둘 다 0.984로 소수점 셋째 자리까지 같다. 같은 정보의 가역 변환이니 당연하다. 그런데 MIG는 0.993 대 0.172로 여섯 배 차이를 보고한다. \textbf{풀림 점수가 재는 것은 좌표계의 선택이지 표현의 유용성이 아니다.}
+
+\textbf{다운스트림과의 상관은 약하고 때로 음수다.} 모듈성과 다운스트림 정확도의 순위 상관은 $-0.54$다. 붕괴한 표현이 모듈성 최고점을 받기 때문이다. 결과 그림은 \reffig{19.5.5-fig1}에 있다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH19/19_5_5_metric_disagreement.ipynb}에 공개되어 있다.}.
+
+\begin{figure*}[!htb]
+	\includegraphics[width=1.49\textwidth]{fig_19_5_5}
+	\caption{(a) 불가능성 논증의 수치 확인. 독립 가우시안은 어떤 각도로 돌려도 상호정보가 추정 편향 수준에 머물고, 독립 균등은 회전이 종속을 만든다, (b) 여덟 표현에 대한 네 지표. 지표마다 다른 모델을 1위로 뽑는다, (c) 지표 간 순위 상관. MIG와 모듈성은 $-0.10$으로 무관하다, (d) 풀림 점수와 다운스트림 정확도. 모듈성은 $\rho=-0.54$로 음의 상관이며, 참 인자와 회전된 참 인자는 다운스트림이 동일한데 MIG는 여섯 배 차이를 보고한다.}
+	\labfig{19.5.5-fig1}
+\end{figure*}
+
+\subsection{풀림과 다운스트림 성능을 잇는 근거의 취약함}\labsubsec{19.5.6}
+대규모 재현 연구가 확인한 것은 두 가지다.\sidecite{locatello2019challenging} 첫째, 비지도 방법들 사이에서 풀림 점수와 다운스트림 성능의 상관은 데이터셋과 지표에 따라 들쭉날쭉하며 일관되게 양의 상관을 보이지 않는다. 둘째, 같은 방법$\cdot$같은 하이퍼파라미터에서 \emph{시드만 바꿔도} 풀림 점수의 분산이 방법 간 차이보다 큰 경우가 흔하다.
+
+\refsubsec{19.5.5}의 결정적 한 쌍이 그 이유를 설명한다. 풀림 점수는 좌표계를 재고, 다운스트림 성능은 정보의 접근 가능성을 잰다. 둘이 자동으로 연결될 이유가 없다. 연결되려면 ``다운스트림 과제가 인자 하나씩을 요구하고, 판독기가 매우 제한적이며, 표본이 극히 적다''는 조건이 필요하다. 그런 조건은 실재하지만 좁다.
+
+그래서 정확한 서술은 이렇다. \textbf{풀림은 그 자체로 목표가 아니라 특정 과제족에 대한 가설이다.} 그 가설이 맞는 무대에서는 값을 하고, 아닌 무대에서는 하지 않는다. \refsubsec{20.4.6}의 이방성, \refsubsec{23.3.7}의 신경 붕괴 완화가 정확히 같은 구조의 이야기이며, 지표가 목적이 되는 순간 \refsec{55.6}의 굿하트 법칙이 작동한다.
+
+\subsection{참 생성 인자를 알아야만 계산되는 지표의 제약}\labsubsec{19.5.7}
+\refalg{19.5-mig}의 마지막 줄이 이 항의 전부다. MIG$\cdot$SAP$\cdot$DCI$\cdot$모듈성 모두 참 인자 $Z$를 입력으로 요구하며, $Z$를 아는 데이터는 우리가 직접 만든 합성 데이터뿐이다. 실제 이미지$\cdot$텍스트$\cdot$음성에서는 이 지표들을 계산할 수 없다.
+
+결과는 두 겹의 제약이다. 첫째, \textbf{풀림 연구의 실증은 구조적으로 합성 데이터에 갇혀 있다.} 합성 데이터에서 확인된 순위가 실제 데이터로 옮겨 간다는 보장이 없고, 옮겨 갔는지 확인할 방법도 없다. 둘째, 그래서 실제 데이터에서는 대리 지표(다운스트림 소수 표본 성능, 개입 일관성, 조합 일반화)가 쓰이는데, 이들은 \refsubsec{19.5.1}의 지표들과 또 다른 것을 잰다.
+
+이 제약을 알고 나면 문헌의 문장들이 다르게 읽힌다. ``우리 방법이 더 잘 푼다''는 합성 데이터에서 특정 지표로 그렇다는 뜻이며, 그 두 한정어를 지운 인용이 문헌에 재생산될 때 과장이 만들어진다.
+
+\clearpage
+\section{전이 가능한 표현의 조건}\labsec{19.6}
+표현이 값을 하는 가장 흔한 방식은 다른 과제로 옮겨 가는 것이다. 이 절은 전이를 형식화하고, 일반성과 특수성이 층을 따라 어떻게 갈리는지를 정리하며, 이득이 언제 크고 언제 사라지는지를 실측한다. 답의 본격적인 전개는 24장의 몫이고, 여기서는 문제를 정확히 세운다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 전이 가능성은 어떻게 형식화되는가?
+	\item 일반성과 특수성은 층을 따라 어떻게 갈리는가?
+	\item 전이 이득은 언제 커지는가?
+\end{enumerate}
+
+\subsection{공변량$\cdot$레이블$\cdot$과제 이동으로 나눈 전이 설정}\labsubsec{19.6.1}
+원 분포를 $P_S(x,y)$, 목표 분포를 $P_T(x,y)$라 하자. 둘의 관계를 어디가 달라졌는지로 분류한다.
+
+\begin{definition}[세 가지 이동]\labdef{19.6.1-shift}
+	\textbf{공변량 이동}\mycmt{covariate shift}은 $P_S(x)\neq P_T(x)$이고 $P_S(y| x)=P_T(y| x)$인 경우, \textbf{레이블 이동}\mycmt{label shift}은 $P_S(y)\neq P_T(y)$이고 $P_S(x| y)=P_T(x| y)$인 경우, \textbf{과제 이동}\mycmt{task shift}은 레이블 공간 자체가 다른 경우($\mathcal{Y}_S\neq\mathcal{Y}_T$)를 말한다.
+\end{definition}\index{공변량 이동}\index{레이블 이동}\index{과제 이동}
+
+세 이동은 필요한 처방이 다르다. 공변량 이동은 입력 분포만 다르므로 표현이 두 분포를 모두 덮으면 되고, 중요도 가중이나 도메인 적응이 듣는다(49장). 레이블 이동은 사전확률만 다르므로 출력층의 편향 보정으로 상당 부분 해결된다. 과제 이동은 판독기를 새로 배워야 하며, 이때 표현이 목표 과제에 필요한 정보를 담고 있는지가 관건이다. 이 장의 실측(\refsubsec{19.6.5})은 회전 각도로 공변량 이동을 만들고 판독기는 새로 배우게 하므로, 공변량 이동과 과제 이동이 섞인 설정이다.
+
+\begin{marginfigure}[-2.5cm]
+	\centering
+	\begin{tikzpicture}[scale=0.85, font=\scriptsize]
+		\node[box, fill=okSky!16, minimum width=1.5cm] (s) at (0,1.4) {$P_S(x,y)$};
+		\node[box, fill=okGreen!16, minimum width=1.5cm] (t) at (0,-1.4) {$P_T(x,y)$};
+		\draw[flow] (s) -- (t);
+		\node[lab, anchor=west, text width=3.2cm] at (0.9,0.75)
+		{공변량: $P(x)$만 다름};
+		\node[lab, anchor=west, text width=3.2cm] at (0.9,0.0)
+		{레이블: $P(y)$만 다름};
+		\node[lab, anchor=west, text width=3.2cm] at (0.9,-0.75)
+		{과제: $\mathcal{Y}$가 다름};
+	\end{tikzpicture}
+	\caption{어디가 달라졌는가에 따라 처방이 갈린다. 49장과 표기를 통일해 둔다.}
+	\labfig{19.6.1-shift}
+\end{marginfigure}
+
+\subsection{일반성--특수성 교환과 그 측정}\labsubsec{19.6.2}
+층이 깊어질수록 표현이 원 과제에 특수해진다는 관찰은 오래되었고 재현성도 높다\sidecite{yosinski2014transferable}. 측정 방법은 셋이다.
+
+첫째, \textbf{층별 전이 성능}이다. 층 $\ell$까지를 동결하고 그 위를 목표 과제로 새로 학습해 성능을 재는 것이며, 곡선이 중간에서 정점을 찍으면 그 층이 일반성과 특수성의 균형점이다. 둘째, \textbf{층별 프로브 정확도의 과제별 곡선}이다(\refsubsec{19.2.5}). 셋째, \textbf{미세조정 전후의 층별 유사도}이며 \refsec{19.4}의 도구를 그대로 쓴다. 어느 층이 실제로 변하는지를 재는 이 방법은 \refsubsec{24.2.5}에서 본격적으로 쓰인다.
+
+세 방법이 같은 답을 준다는 보장은 없다. 그리고 그것이 이 부의 주제다.
+
+\subsection{부정적 전이가 일어나는 조건}\labsubsec{19.6.3}
+전이가 손해가 되는 경우가 실제로 있다. 조건은 대략 셋이다.
+
+\textbf{원 과제가 목표 과제에 해로운 불변성을 심었을 때:} 원 과제가 회전 불변을 요구했는데 목표 과제가 방향을 구분해야 한다면, 사전학습이 지운 정보를 목표 학습이 되살려야 한다. 처음부터 시작하는 편이 빠르다.
+
+\textbf{최적화가 나쁜 분지에 갇힐 때:} 사전학습 가중치는 목표 손실 지형에서 특정 분지의 안쪽에 있고, 그 분지가 목표 과제에 좋은 해를 담고 있지 않으면 미세조정이 빠져나오지 못한다. 학습률을 키우면 빠져나오지만 그러면 ``전이''의 이득도 함께 사라진다.
+
+\textbf{목표 데이터가 충분할 때\sidecite{he2019rethinking}:} 이 경우 이득이 0에 수렴하는 것을 넘어 음수가 될 수 있다. 사전학습이 만든 편향이 남아 있고 그것을 지우는 데 예산이 들기 때문이다.
+
+\subsection{사전학습 규모와 미세조정 규모의 교환 추정}\labsubsec{19.6.4}
+연습문제를 직접 풀어보며 확인하자.
+\begin{exercise}
+	목표 과제의 오차가 $\varepsilon(n_T,n_S)=a  n_T^{-\alpha}+b  n_S^{-\beta}+c$ 형태로 근사된다고 하자($n_T$는 목표 표본 수, $n_S$는 사전학습 표본 수, $c$는 도달 불가능한 하한). (i) 목표 오차를 일정하게 유지하면서 $n_S$를 두 배로 늘릴 때 $n_T$를 얼마나 줄일 수 있는지 $\alpha,\beta$로 표현하라. (ii) $n_T\to\infty$일 때 $n_S$의 기여가 사라지는 것을 확인하고, 그것이 \refsubsec{19.6.6}의 주장과 어떻게 연결되는지 쓰라. (iii) 실제로 $\alpha$와 $\beta$를 추정하려면 어떤 격자 실험이 필요한지 설계하라.
+\end{exercise}
+
+(i)에서 $a  n_T^{-\alpha}+b  n_S^{-\beta}$가 일정하려면 $\Delta(a n_T^{-\alpha})=-\Delta(b n_S^{-\beta})=b n_S^{-\beta}(1-2^{-\beta})$이므로, $n_T$의 감소율은 $\alpha,\beta$와 두 항의 상대 크기에 함께 의존한다. 요점은 (ii)다. $n_T$가 크면 첫 항이 이미 작아 둘째 항을 줄여도 총합이 거의 변하지 않는다. 즉 \textbf{사전학습의 값어치는 목표 데이터가 적을 때만 크다}가 이 모델에서 자동으로 따라 나온다. (iii)의 설계가 \refsubsec{19.6.5}의 격자다.
+
+\subsection{과제 유사도에 따른 전이 이득 곡선}\labsubsec{19.6.5}
+유사도를 손잡이로 만들기 위해, 원 과제는 회전 없는 숫자 분류로 두고 목표 과제는 같은 숫자를 각도 $\theta$만큼 돌린 분류로 두었다. 이득은 \emph{같은 걸음 수$\cdot$같은 학습률$\cdot$같은 표본}에서 사전학습 가중치로 시작한 경우와 무작위 초기화로 시작한 경우의 차이다. 초기값만 다르다.
+
+\begin{figure*}[!htb]
+	\includegraphics[width=1.49\textwidth]{fig_19_6_5}
+	\caption{(a) 유사도의 눈금으로 쓴 제로샷 정확도. $90^\circ$에서 0.101로 바닥을 치고 $180^\circ$에서 0.394로 다시 오른다 --- 숫자의 반회전 대칭 때문이며, 각도가 유사도의 대리일 뿐임을 보여 준다, (b) 각도가 커지면 이득이 줄고 $45^\circ$부터 음수가 된다, (c) 이득 지도(\%p). 왼쪽 위(가깝고 데이터가 적은) 칸에 이득이 몰려 있다, (d) $\theta=0$에서 전이와 처음부터의 두 곡선이 데이터가 늘면서 만난다.}
+	\labfig{19.6.5-fig1}
+\end{figure*}
+
+\textbf{유사도부터 재야 한다.} 미세조정 없이 목표 데이터에 그대로 적용한 제로샷 정확도가 유사도의 조작적 정의다. $0^\circ$에서 0.987, $15^\circ$에서 0.579, $45^\circ$에서 0.178, $90^\circ$에서 0.101로 떨어진다. 그런데 $180^\circ$에서 0.394로 \emph{다시 오른다}. 0$\cdot$1$\cdot$8이 반회전 대칭이고 6과 9가 서로 바뀌기 때문이다. 각도는 유사도의 대리일 뿐이며, 대리 변수를 유사도라고 부르는 순간 이런 비단조성을 놓친다.
+
+\textbf{이득은 두 손잡이의 곱으로 정해진다.} $\theta=0^\circ$, $n=20$에서 이득은 $+23.2$\%p로 최대이고, 같은 $\theta$에서 $n=900$이면 $+1.7$\%p로 줄어든다. $\theta=15^\circ$에서는 $+18.2$\%p에서 $+3.0$\%p로 줄어든다.
+
+\textbf{부정적 전이가 관찰된다.} $\theta\geq45^\circ$의 거의 모든 칸에서 이득이 음수다. $\theta=45^\circ$, $n=20$에서 $-8.4$\%p가 최악이며, 사전학습 가중치로 시작한 쪽이 무작위 초기화보다 나쁘다. \refsubsec{19.6.3}의 첫째 조건이 작동한 것이다. 결과 그림은 \reffig{19.6.5-fig1}에 있다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH19/19_6_5_transfer_gain.ipynb}에 공개되어 있다.}.
+
+\subsection{목표 데이터가 충분할 때 사라지는 전이 이득}\labsubsec{19.6.6}
+$\theta=0^\circ$, 즉 원 과제와 목표 과제가 \emph{완전히 같은} 최상의 조건에서도 $n=900$이면 이득이 $+1.7$\%p로 줄어든다. 목표 데이터가 충분하면 처음부터 학습이 따라잡는다.\sidecite{he2019rethinking,kornblith2019better}
+
+이 결론의 구조는 \refsubsec{18.6.6}에서 이미 만났다. 등변 구조가 주는 이득도 데이터가 늘면 증강 학습에 따라잡혔다. 두 경우 모두 \textbf{사전 지식의 값어치는 데이터가 부족한 만큼}이라는 같은 원리의 표현이다. 그리고 두 경우 모두, 데이터가 충분한 영역에서 여전히 남는 것은 \emph{분포 밖 강건성}이라는 다른 축의 이득이다.
+
+실무 규칙으로 옮기면 이렇다. 전이의 값어치를 주장하려면 \textbf{목표 데이터량 축에서 이득 곡선을 그려야} 하고, 한 점에서의 이득만 보고하는 비교는 그 점이 어디인지에 따라 아무 결론이나 지지할 수 있다.
+
+\subsection{뒤에서 본격적으로 전개될 물음}\labsubsec{19.6.7}
+이 절은 문제를 세우는 자리였고, 답은 24장에서 나온다. 남겨 둔 물음 셋을 명시해 둔다.
+
+\textbf{전이 이득은 표현의 몫인가 최적화의 몫인가.} 사전학습 가중치는 좋은 표현이자 좋은 초기값이다. 둘을 분리하는 실험 설계가 \refsubsec{24.1.2}의 주제이며, 분리해 보면 상당 부분이 최적화의 몫으로 밝혀진다.
+
+\textbf{미세조정은 표현을 무엇으로 바꾸는가.} 분포 내 성능이 오르는 동안 분포 밖 성능이 조용히 떨어지는 현상과 그 기제가 \refsec{24.2}의 주제다. 진단 도구는 \refsec{19.4}의 CKA이며, 이 장의 도구가 그 장의 계측기가 된다.
+
+\textbf{여러 과제를 순차로 배우면 무엇이 지워지는가.} 파국적 망각을 표현 수준과 판독기 수준으로 나누어 진단하는 일에 \refsec{19.2}의 프로브가 쓰인다(\refsubsec{24.3.5}). 4부의 첫 장에서 만든 두 도구가 4부의 마지막 장에서 계측기로 돌아오는 것이 이 부의 설계다.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{fig_19_helmholtz.jpg}
+	\caption{헤르만 폰 헬름홀츠}
+\end{marginfigure}
+
+\begin{kaobox}[title=우리는 감각을 보는 것이 아니라 원인을 추론한다]
+	망막에 맺히는 것은 2차원의 밝기 배열이지만, 우리가 보는 것은 3차원 공간에 놓인 물체이다. 그 사이 간극은 누가 메우는가. 헤르만 폰 헬름홀츠\mycmt{Herman von Helmholtz}(1821-1894)의 답은 추론이었다. 시각계는 감각을 그대로 받아들이는 것이 아니라, 그 감각을 만들어 냈을 원인을 역으로 추정한다는 것이다.
+	
+	표현을 이해하는 방식이 이것이다. 관측 뒤에 생성 인자가 있고, 표현이란 그것의 추정이라는 관점이다.
+
+	헬름홀츠는 가난해서 군의관이 되는 조건으로 장학금을 받아 의학을 공부했고, 포츠담의 병영에서 복무하며 자기 방을 실험실로 썼다. 스물여섯에 쓴 에너지 보존에 관한 논문이 그 방에서 나왔다.
+	
+	그는 의학으로 시작해 생리학을 거쳐 베를린 대학의 물리학 정교수로 생을 마쳤다. 검안경을 발명했고, 색각과 청각의 이론을 세웠으며, 음악의 협화음을 배음 구조로 설명했다. 피아노를 잘 쳤다.
+\end{kaobox}

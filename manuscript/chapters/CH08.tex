@@ -1,0 +1,1309 @@
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{정규화 층}\labch{CH08}
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}초}{기화} 알고리즘은 아름다운 이론들의 목록이었고, 동시에 그 이론들이 어떤 전제 위에 서 있는지의 목록이었다. 무한 폭, 정규화 없음, 잔차 없음, 초기화 시점. 그 가운데 하나를 이 장이 걷어낸다. 정규화 층은 초기화가 애써 맞춰 놓은 분산을 \emph{매 스텝} 다시 맞춘다. 초기화가 출발선에서 한 번 한 일을 층마다 상시로 하는 장치이므로, 7장의 이론이 통제하려던 양을 아예 상수로 고정해 버린다. 그러면 7장은 쓸모없어지는가. 그렇지 않다. \refsec{8.8}이 보여 주듯 정규화를 걷어내고 학습하려면 7장의 분석을 손으로 다시 해야 하고, 그때 필요한 것이 정확히 분산 예산과 신호 전파의 언어다.
+
+이 장의 성격을 미리 적어 둔다. 여기서 다루는 대상은 \textbf{이론이 가장 뒤처져 있는 영역}이다. 배치 정규화는 2015년에 제안되어 즉시 표준이 되었고, 제안 논문이 붙인 설명(내부 공변량 변화)은 2018년에 실험으로 반증되었으며, 그 뒤로 나온 여러 대안 설명 가운데 합의된 것이 아직 없다. 그러므로 이 장은 왜 듣는가에 대해 하나의 답을 주지 않는다. 대신 \emph{무엇이 반증되었고 무엇이 아직 정황인지}를 구분하는 법, 그리고 그 불확실성 속에서도 확실하게 말할 수 있는 것(정의에서 따라 나오는 항등식들)을 분리하는 법을 익힌다. \refsec{8.5}와 \refsec{8.6}이 후자에 해당하고, 이 두 절이 이 장에서 가장 단단한 부분이다.
+
+\section{배치 정규화의 정의와 학습$\cdot$추론의 비대칭}\labsec{8.1}
+배치 정규화는 딥러닝에서 가장 널리 쓰이면서 가장 자주 오해되는 층이다. 오해의 상당 부분은 이 층이 \textbf{학습과 추론에서 서로 다른 함수}라는 사실에서 나온다. 이 절은 정의와 역전파를 완전히 유도하고, 그 비대칭이 만드는 실무의 함정들을 차례로 짚는다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 배치 정규화의 역전파에는 왜 세 갈래 경로가 생기는가?
+	\item 학습과 추론에서 서로 다른 통계를 쓰는 까닭은 무엇인가?
+	\item 배치 정규화는 표본 사이의 독립성에 무엇을 하는가?
+\end{enumerate}
+
+\subsection{배치 통계 표준화와 학습$\cdot$추론 통계의 비대칭}\labsubsec{8.1.1}
+배치 정규화\mycmt{batch normalization}\sidecite{ioffe2015batch}를 먼저 알아보자. 이를 위해 미니배치 $\{x_1,x_2,...,x_m\}$가 주어졌다고 가정하고 이 배치의 한 특징 차원을 보자:
+\begin{gather}
+	\begin{aligned}
+		&\mu=\frac1m\sum_{i=1}^m x_i\\ 
+		&\sigma^2=\frac1m\sum_{i=1}^m (x_i-\mu)^2\\
+		&\hat x_i=\frac{x_i-\mu}{\sqrt{\sigma^2+\varepsilon}}\\ 
+		&y_i=\gamma\hat x_i+\beta.
+	\end{aligned}\labeq{8.1.1-bn}
+\end{gather}
+\index{배치 정규화}앞 두 항이 \textbf{통계}이고 셋째 항이 \textbf{표준화}, 넷째 항이 \textbf{복원}이다. 넷째 항이 왜 필요한지부터 짚자. 표준화는 그 층이 표현할 수 있는 함수의 집합을 좁힌다. 평균 0, 분산 1로 고정된 값만 다음 층에 넘어가므로, 예컨대 시그모이드의 포화 영역을 쓰고 싶어도 쓸 수 없다. $\gamma,\beta$는 그 제약을 되돌릴 수 있는 자유를 학습으로 준다. $\gamma=\sqrt{\sigma^2+\varepsilon}$, $\beta=\mu$이면 항등이 되므로, \textbf{배치 정규화는 항등 사상을 포함하는 층}이다. 이 사실이 정규화를 넣어서 표현력이 줄었다는 걱정을 원리적으로 잠재운다.
+
+이제 이 장 전체의 뿌리가 되는 비대칭을 본다. \refeq{8.1.1-bn}의 $\mu,\sigma^2$는 \emph{배치}의 함수다. 그런데 추론에서는 표본 하나를 넣는 일이 흔하고, 그러면 배치 통계라는 것이 존재하지 않는다. 존재하더라도 쓰면 안 된다. 쓰는 순간 한 표본의 예측이 함께 들어온 다른 표본에 의존하게 되어, 모델이 더 이상 $x\mapsto f(x)$인 함수가 아니게 되기 때문이다. 그래서 학습 중에 이동 평균\mycmt{running average}으로 모집단 통계를 추정해 두고 추론에서 그것을 쓴다.
+\begin{equation}
+	\hat\mu\leftarrow(1-\rho)\hat\mu+\rho \mu,\ 
+	\hat\sigma^2\leftarrow(1-\rho)\hat\sigma^2+\rho \sigma^2.
+	\labeq{8.1.1-ema}
+\end{equation}
+\refalg{8.1-bn}이 두 모드를 한자리에 적은 것이다. 눈여겨볼 것은 \textbf{학습 모드의 순전파가 이동 통계를 전혀 쓰지 않는다}는 점이다. \marginnote{이동 통계는 학습에 아무 영향도 주지 않고 그저 관측될 뿐이며, 오직 추론에서만 쓰인다.} \refsubsec{8.1.4}의 실습이 이 성질을 이용해 매우 깨끗한 대조를 만든다.
+
+\begin{algorithm}[h]
+	\caption{배치 정규화의 순전파 --- 학습 모드와 추론 모드}\labalg{8.1-bn}
+	\KwIn{미니배치 $\{x_1,\dots,x_m\}$, 파라미터 $\gamma,\beta$, 모멘텀 $\rho$, 상수 $\varepsilon$, 모드}
+	\KwOut{출력 $\{y_1,\dots,y_m\}$, 갱신된 이동 통계 $(\hat\mu,\hat\sigma^2)$}
+	\uIf{모드 $=$ 학습}{
+		$\mu\leftarrow\frac1m\sum_i x_i$ \tcp*[r]{배치 평균}
+		$\sigma^2\leftarrow\frac1m\sum_i(x_i-\mu)^2$ \tcp*[r]{편향 추정($m$으로 나눔)}
+		$\hat\mu\leftarrow(1-\rho)\hat\mu+\rho\mu$ \tcp*[r]{학습에는 쓰이지 않는다}
+		$\hat\sigma^2\leftarrow(1-\rho)\hat\sigma^2+\rho \frac{m}{m-1}\sigma^2$ \tcp*[r]{여기서만 불편 보정}
+	}
+	\Else{
+		$\mu\leftarrow\hat\mu$, \quad $\sigma^2\leftarrow\hat\sigma^2$ \tcp*[r]{배치와 무관}
+	}
+	\For{$i\leftarrow1$ \KwTo $m$}{
+		$\hat x_i\leftarrow(x_i-\mu)/\sqrt{\sigma^2+\varepsilon}$, \quad $y_i\leftarrow\gamma\hat x_i+\beta$ 
+	}
+	\Return $\{y_i\}$ 
+\end{algorithm}
+
+\refalg{8.1-bn}에서 $\sigma^2$에만 $m/(m-1)$이 붙는 관행에 주의하자. 배치 안의 표준화에는 편향 추정($m$으로 나눈 것)을 쓰고, 이동 평균에 넣을 때만 불편 추정으로 바꾼다. 전자는 표준화가 배치 안에서 정확히 평균 0, 분산 1을 만들도록 하기 위함이고, 후자는 모집단 분산의 추정치로서 편향을 없애기 위함이다. 두 목적이 다르므로 두 셈법이 다르다. 구현을 읽을 때 이 한 줄이 어긋나 있으면 작은 배치에서 학습$\cdot$추론 격차가 체계적으로 생긴다.
+
+\subsection{배치 정규화 역전파의 완전한 유도}\labsubsec{8.1.2}
+역전파가 이 장에서 갖는 뜻은 계산이 아니라 \emph{구조}다. 세 갈래 경로가 생기는 이유와 그 결과가 무엇인지를 보려면 끝까지 유도해야 한다. $g_i=\partial L/\partial y_i$에서 출발한다. $\gamma,\beta$부터는 쉽다.
+\begin{equation*}
+	\frac{\partial L}{\partial\gamma}=\sum_{i}g_i\hat x_i,\ 
+	\frac{\partial L}{\partial\beta}=\sum_i g_i.
+\end{equation*}
+문제는 $\partial L/\partial x_i$다. $x_i$는 세 경로로 손실에 닿는다. (i) 자기 자신으로서 분자 $x_i-\mu$에, (ii) $\mu$를 통해 모든 $\hat x_j$에, (iii) $\sigma^2$를 통해 다시 모든 $\hat x_j$에. 이것이 세 갈래의 정확한 내용이며, \reffig{8.1.2-three}가 그 계산 그래프다.
+
+\begin{marginfigure}
+	\begin{tikzpicture}[font=\footnotesize]
+		
+		\node[box, fill=okSky!14,   minimum width=1.0cm] (x)  at ( 0.0, 3.00) {$x_i$};
+		\node[box, fill=okGreen!14, minimum width=1.0cm] (mu) at (-1.90,1.70) {$\mu$};
+		\node[box, fill=okOrange!18,minimum width=1.0cm] (s2) at ( 1.90,1.70) {$\sigma^2$};
+		\node[box, fill=okPurple!14,minimum width=1.0cm] (xh) at ( 0.0, 0.40) {$\hat x_i$};
+		\node[box, fill=black!5,    minimum width=1.0cm] (L)  at ( 0.0,-0.90) {$L$};
+		
+		% x -> mu, x -> sigma^2
+		\draw[flow, okGreen]  (x) -- (mu);
+		\draw[flow, okOrange] (x) -- (s2);
+		
+		% mu -> sigma^2  (아래로 완만하게 돌아간다)
+		\draw[flow, black!50] (mu.east) to[bend right=26] (s2.west);
+		
+		% (ii), (iii)
+		\draw[flow, okGreen]  (mu) -- node[slab, okGreen!55!black, pos=0.52,
+		anchor=east, xshift=-2pt] {(ii)} (xh);
+		\draw[flow, okOrange] (s2) -- node[slab, okOrange!80!black, pos=0.52,
+		anchor=west, xshift=2pt] {(iii)} (xh);
+		
+		% (i) 직접 경로 — 가운데를 곧게. mu->sigma^2 호를 흰 테두리로 넘어간다
+		\draw[flow, okSky, preaction={draw, white, line width=2.8pt}]
+		(x) -- node[slab, okSky!55!black, pos=0.30,
+		anchor=west, xshift=3pt] {(i)} (xh);
+		
+		\draw[flow] (xh) -- (L);
+	\end{tikzpicture}
+	\caption{배치 정규화의 세 갈래 경로. $x_i$는 자기 자신으로서, 그리고 $\mu$와 $\sigma^2$를 거쳐 두 번 더 손실에 닿는다. 뒤의 두 경로가 배치 안의 모든 표본을 서로 묶는다.}
+	\labfig{8.1.2-three}
+\end{marginfigure}
+
+\begin{proposition}[배치 정규화의 역전파]\labprop{8.1.2-back}
+	$s=\sqrt{\sigma^2+\varepsilon}$이라 두면
+	\begin{equation}
+		\frac{\partial L}{\partial x_i}
+		=\frac{\gamma}{m s}\left(m g_i-\sum_{j=1}^m g_j-\hat x_i\sum_{j=1}^m g_j\hat x_j\right).
+		\labeq{8.1.2-back}
+	\end{equation}
+\end{proposition}
+\begin{proof}
+	세 경로를 차례로 계산한다. 먼저 $\partial L/\partial\hat x_i=\gamma g_i$이다. 다음으로 $\sigma^2$ 경로는
+	\begin{equation*}
+		\frac{\partial L}{\partial\sigma^2}
+		=\sum_j\gamma g_j\cdot(x_j-\mu)\cdot\Bigl(-\frac12\Bigr)(\sigma^2+\varepsilon)^{-3/2}
+		=-\frac{\gamma}{2s^2}\sum_j g_j\hat x_j,
+	\end{equation*}
+	여기서 $x_j-\mu=s\hat x_j$를 썼다. $\mu$ 경로는 두 항으로 나뉜다. 하나는 분자를 통해, 다른 하나는 $\sigma^2$가 $\mu$에 의존해서 생긴다.
+	\begin{equation*}
+		\frac{\partial L}{\partial\mu}
+		=-\frac{\gamma}{s}\sum_j g_j
+		+\frac{\partial L}{\partial\sigma^2}\cdot\frac{-2}{m}\sum_j(x_j-\mu).
+	\end{equation*}
+	둘째 항의 합 $\sum_j(x_j-\mu)$는 $\mu$의 정의에 의해 정확히 0이므로 사라진다. 이것이 유도를 크게 줄여 주는 자리다. 이제 사슬규칙을 모으면
+	\begin{align*}
+		\frac{\partial L}{\partial x_i}
+		&=\underbrace{\frac{\gamma g_i}{s}}_{\text{(i)}}
+		+\underbrace{\frac{\partial L}{\partial\mu}\cdot\frac1m}_{\text{(ii)}}
+		+\underbrace{\frac{\partial L}{\partial\sigma^2}\cdot\frac{2(x_i-\mu)}{m}}_{\text{(iii)}}\\
+		&=\frac{\gamma}{s}\left(g_i-\frac1m\sum_j g_j-\frac{\hat x_i}{m}\sum_j g_j\hat x_j\right)
+	\end{align*}
+	이고, $\gamma/(m s)$로 묶으면 \refeq{8.1.2-back}이 된다.
+\end{proof}
+
+\refeq{8.1.2-back}의 괄호 안을 벡터로 읽으면 구조가 드러난다. $g=(g_1,\dots,g_m)$, $\hat x=(\hat x_1,\dots,\hat x_m)$이라 할 때 $\sum_j g_j=\langle g,\mathbf 1\rangle$이고 $\sum_j g_j\hat x_j=\langle g,\hat x\rangle$이며, 배치 안에서 $\|\mathbf 1\|^2=m$이고 $\|\hat x\|^2=m$이다. 그러면
+\begin{equation}
+	\frac{\partial L}{\partial x}=\frac{\gamma}{s}\left(g-\frac{\langle g,\mathbf1\rangle}{\|\mathbf1\|^2}\mathbf1-\frac{\langle g,\hat x\rangle}{\|\hat x\|^2}\hat x\right)
+	\labeq{8.1.2-proj}
+\end{equation}
+가 되어, \textbf{역전파는 기울기에서 두 방향 $\mathbf1$과 $\hat x$의 성분을 빼내는 사영}임을 알 수 있다. $\mathbf1$ 방향은 배치 전체를 함께 올리거나 내리는 성분이고 $\hat x$ 방향은 배치의 퍼짐을 함께 키우거나 줄이는 성분이다. 정규화가 그 둘을 무효로 만들었으니 기울기에서도 그 둘이 지워지는 것이 당연하다. 그리고 두 방향은 직교한다($\langle\mathbf1,\hat x\rangle=\sum_i\hat x_i=0$). 그러므로 \refeq{8.1.2-proj}은 정확히 2차원 부분공간의 직교 여집합으로의 사영이고, 남는 자유도가 $m-2$다. 이 숫자가 다음 항의 극단적인 결론으로 이어진다.
+
+\begin{algorithm}[h]
+	\caption{배치 정규화의 역전파 (\refeq{8.1.2-back})}\labalg{8.1-bnback}
+	\KwIn{상류 기울기 $\{g_i\}$, 순전파에서 저장한 $\{\hat x_i\}$, $s=\sqrt{\sigma^2+\varepsilon}$, $\gamma$}
+	\KwOut{$\{\partial L/\partial x_i\}$, $\partial L/\partial\gamma$, $\partial L/\partial\beta$}
+	$S_0\leftarrow\sum_i g_i$ \tcp*[r]{$\mathbf1$ 방향 성분}
+	$S_1\leftarrow\sum_i g_i\hat x_i$ \tcp*[r]{$\hat x$ 방향 성분}
+	$\partial L/\partial\gamma\leftarrow S_1$, \quad $\partial L/\partial\beta\leftarrow S_0$ 
+	\For{$i\leftarrow1$ \KwTo $m$}{
+		$\partial L/\partial x_i\leftarrow\dfrac{\gamma}{m s}\bigl(m g_i-S_0-\hat x_i S_1\bigr)$ 
+	}
+	\Return 세 기울기 
+\end{algorithm}
+
+\refalg{8.1-bnback}가 실제 구현이다. 유도는 세 경로였지만 계산은 배치 합 두 개($S_0,S_1$)만 있으면 끝난다. 이 점이 실무에서 중요하다. 순진하게 계산 그래프를 그대로 따라가면 $\mu,\sigma^2$의 중간 기울기를 각각 저장해야 하지만, \refeq{8.1.2-back}으로 접으면 저장할 것이 $\hat x$와 $s$뿐이다. 프레임워크의 융합 커널\mycmt{fused kernel}이 하는 일이 정확히 이 접기다.
+
+\subsection{배치 크기 2에서의 출력과 기울기 계산}\labsubsec{8.1.3}
+\begin{example}
+	배치 크기 $m=2$이고 $\varepsilon=0$이라 하자. 임의의 두 입력 $x_1,x_2$($x_1\neq x_2$)에 대해 표준화된 값 $\hat x_1,\hat x_2$를 구하고, 이어서 임의의 상류 기울기 $g_1,g_2$에 대해 $\partial L/\partial x_i$를 구하라.
+\end{example}
+
+먼저 순전파다. $\mu=(x_1+x_2)/2$이므로 $x_1-\mu=(x_1-x_2)/2$이고 $x_2-\mu=-(x_1-x_2)/2$이다. 분산은
+\begin{equation*}
+	\sigma^2=\frac12\Bigl[\Bigl(\frac{x_1-x_2}{2}\Bigr)^2+\Bigl(\frac{x_2-x_1}{2}\Bigr)^2\Bigr]=\frac{(x_1-x_2)^2}{4}
+\end{equation*}
+이므로 $s=|x_1-x_2|/2$이고
+\begin{equation*}
+	\hat x_1=\frac{(x_1-x_2)/2}{|x_1-x_2|/2}=\operatorname{sign}(x_1-x_2),\  \hat x_2=-\hat x_1.
+\end{equation*}
+즉 $\hat x$는 \textbf{두 입력의 값과 무관하게} $(+1,-1)$ 또는 $(-1,+1)$이다. 두 입력이 $(0.1,0.2)$이든 $(-1000,3000)$이든 출력은 $\pm\gamma+\beta$ 두 값뿐이고, 남는 정보는 둘 중 어느 쪽이 큰가라는 1비트가 전부다.
+
+역전파는 더 극적이다. $m=2$, $\hat x_1=-\hat x_2=\pm1$을 \refeq{8.1.2-back}에 넣자. $\hat x_1=1$인 경우로 두면 $S_0=g_1+g_2$, $S_1=g_1-g_2$이므로
+\begin{equation*}
+	\frac{\partial L}{\partial x_1}=\frac{\gamma}{2s}\bigl(2g_1-(g_1+g_2)-1\cdot(g_1-g_2)\bigr)=\frac{\gamma}{2s}\cdot0=0
+\end{equation*}
+이고 $x_2$도 대칭으로 0이다. \textbf{배치 크기 2에서 배치 정규화의 입력 기울기는 상류 기울기가 무엇이든 정확히 0이다.} \refeq{8.1.2-proj}로 보면 이유가 한 줄이다. $m=2$일 때 $\mathbf1$과 $\hat x$가 이미 $\bbR^2$ 전체를 펼치므로, 두 성분을 빼면 남는 것이 없다. 자유도 $m-2=0$이다.
+
+여기서 두 가지를 조심하자. 첫째, 이것이 학습이 완전히 멈춘다는 뜻은 아니다. $\gamma,\beta$의 기울기는 살아 있고, 배치 정규화 층 \emph{위쪽}은 정상적으로 학습한다. 죽는 것은 그 층 \emph{아래로} 내려가는 신호다. 둘째, 실제 구현에서 완전히 0이 되지 않는 것은 오직 $\varepsilon$ 때문이다. \refsubsec{8.7.4}의 측정에서 $\varepsilon=0$이면 기울기가 $10^{-7}$ 규모(부동소수점 0)이고 $\varepsilon=10^{-5}$이면 $10^{-3}$ 규모로 되살아난다. 학습이 수치 안정화 상수 하나에 의존하게 되는 상황이며, 좋은 상황일 리 없다. 배치 크기 2로 학습해야 한다면 배치 정규화가 아니라 \refsec{8.3}의 대안을 써야 하는 이유가 이 손계산 하나에 다 들어 있다.
+
+\subsection{이동 평균 모멘텀에 따른 학습$\cdot$추론 성능 격차}\labsubsec{8.1.4}
+이 항의 실습은 \refeq{8.1.1-ema}의 모멘텀 $\rho$가 실제로 무엇을 정하는지를 잰다. 먼저 신경망을 걷어내고 정규화 층 하나만 굴려 추정 오차를 재고, 다음으로 망 안에서 두 모드의 정확도를 비교한다. 핵심 설계는 \refsubsec{8.1.1}에서 확인한 성질을 이용한 것이다. 학습 모드의 순전파가 이동 통계를 쓰지 않으므로, 망 하나를 학습시키면서 서로 다른 모멘텀의 이동 통계를 \emph{나란히} 굴릴 수 있다. 그러면 가중치는 글자 그대로 같고 통계만 다른 완전한 대조가 된다. 결과 그림은 \reffig{8.1.4-fig1}에 있다.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.48\textwidth]{fig_8_1_4}
+	\caption{(a) 고정된 모집단에서 이동 평균의 추정 오차: 모멘텀이 작을수록 정확하다, (b) 모집단이 스텝마다 이동하는 국면: 순서가 뒤집힌다, (c) 같은 가중치 궤적 위에서 네 모멘텀의 추론 정확도, (d) 학습이 끝난 망의 통계만 바꿔 가며 평가한 결과}
+	\labfig{8.1.4-fig1}
+\end{figure*}
+
+(a)는 예상대로다. 마지막 100스텝 평균 절대오차가 $\rho=0.01$에서 $0.022$, $0.05$에서 $0.046$, $0.1$에서 $0.065$, $0.3$에서 $0.120$이다. 이동 평균은 유효 표본 수가 대략 $1/\rho$개인 추정이므로 작은 $\rho$가 이긴다. 그런데 (b)에서 순서가 뒤집힌다. 모집단이 스텝마다 조금씩 이동하는 국면에서는 같은 지표가 $0.981$, $0.179$, $0.094$, $0.121$이 되어 $\rho=0.01$이 압도적 꼴찌다. 과거를 오래 기억하는 추정은 움직이는 표적을 따라가지 못하고 편향이 고정되기 때문이다. \textbf{모멘텀은 작을수록 좋다는 처방은 절반만 맞다.} 학습 초반의 은닉층 통계가 정확히 (b)의 국면이라는 것이 실무적 함의다.
+
+(c)가 앞에서 말한 통제된 대조다. 네 곡선의 가중치는 완전히 같다. 초반 40스텝 근처에서 $\rho=0.01$이 $0.302$, $\rho=0.5$가 $0.393$으로 (b)의 이야기가 그대로 재현되고, 학습이 굳으면 네 곡선이 모인다. (d)는 학습이 끝난 망의 통계만 바꾼 것이다. 배치 통계 $0.709$, $\rho=0.01$ $0.721$, $\rho=0.1$ $0.732$, $\rho=0.5$ $0.716$, $\rho=0.9$ $0.672$, 전체 데이터로 정확히 다시 잰 통계 $0.717$. 읽을 것이 둘이다. 첫째, $\rho=0.9$만 확실히 나쁘고 시드 산포도 $0.066$까지 커진다. 둘째, \emph{정확한 통계가 항상 최선}이라는 직관이 성립하지 않는다. 전체 데이터로 다시 잰 통계는 $\rho=0.1$의 이동 평균과 시드 산포 안에서 구별되지 않는다. 가중치를 한 번도 건드리지 않았는데 점수가 달라진다는 것, 그래서 정규화 층은 파라미터 말고도 \textbf{통계라는 상태}를 들고 다닌다는 것이 이 그림의 요지다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH08/8_1_4_bn_momentum_gap.ipynb}에 공개되어 있다.}.
+
+\subsection{표본 간 독립성이 깨지는 지점}\labsubsec{8.1.5}
+정규화 층이 없는 망에서 미니배치의 표본들은 순전파에서 서로를 전혀 보지 않는다. 손실을 통해 평균될 뿐이고, 표본 $i$의 출력은 오직 $x_i$의 함수다. 배치 정규화는 그 성질을 깬다. \refeq{8.1.1-bn}의 $\mu,\sigma^2$가 배치 전체의 함수이므로 표본 $i$의 출력은 $y_i=f(x_i; x_1,\dots,x_m)$ 꼴이 되고, 손실 자체도 더 이상 표본별 손실의 합으로 분해되지 않는다. 이 결합이 낳는 결과를 세 층위로 나누어 적어 두자.
+
+첫째는 \emph{이론의 층위}다. 3장에서 미니배치 기울기가 전체 기울기의 불편 추정량이라고 했던 근거는 표본별 손실의 독립 표본 평균이라는 데 있었다. 배치 정규화가 들어오면 그 논증이 그대로는 성립하지 않는다. 미니배치 손실의 기댓값이 전체 손실과 다르기 때문이다. 실용적으로 무시할 만한 차이지만, SGD는 전체 경사의 불편 추정이라는 문장이 무조건 참은 아니라는 것을 알아 두는 편이 낫다.
+
+둘째는 \emph{정칙화의 층위}다. 배치가 바뀌면 같은 입력의 출력이 달라지므로, 학습 중에 각 표본은 매번 조금씩 다른 함수를 통과한다. 이것은 드롭아웃과 같은 종류의 잡음이고, 실제로 배치 정규화를 쓰면 드롭아웃이 덜 필요해진다는 관찰이 여기서 온다. \refsubsec{8.7.1}에서 이 잡음의 이중성, 즉 작은 배치에서 정칙화이면서 동시에 추정 오차라는 성질을 다시 본다.
+
+셋째는 \emph{추론의 층위}다. 학습 모드로 평가하는 순간 예측이 배치 구성에 의존한다. \refsubsec{8.7.4}의 측정에서, 표본 하나를 고정하고 같은 배치의 동료만 다시 뽑았을 때 예측 라벨이 바뀐 표본의 비율이 배치 2에서 $0.945$, 배치 8에서 $0.230$, 배치 128에서 $0.015$였다. 이것이 \refsubsec{8.7.3}의 정보 누출 논쟁이 시작되는 자리다. 그리고 이 셋 가운데 실무에서 사고를 내는 것은 압도적으로 셋째다.
+
+\subsection{모드 전환 누락의 증상과 진단}\labsubsec{8.1.6}
+학습 모드와 추론 모드를 바꾸는 것은 프레임워크에서 함수 호출 한 줄이고, 그래서 빠뜨리기 쉽다. 증상은 겉보기에 정규화와 무관해 보인다. 검증 정확도가 학습 정확도보다 이상하게 높거나 낮다, 같은 체크포인트를 두 번 평가했는데 점수가 다르다, 배치 크기를 바꿨더니 점수가 바뀐다, 표본을 하나씩 넣으면 예측이 무너진다. 네 증상 모두 원인은 하나다.
+
+\begin{lstlisting}[caption={모드 전환 누락을 잡는 최소 진단 --- 같은 데이터, 같은 가중치, 두 모드}, language=Python, style=kaolstplain, captionpos=t]
+import torch
+
+def diagnose(model, x, y):
+    # 1) two modes on identical data. A large gap points at the statistics.
+    model.train()
+    with torch.no_grad():
+        acc_train_mode = (model(x).argmax(1) == y).float().mean().item()
+    model.eval()
+    with torch.no_grad():
+        acc_eval_mode = (model(x).argmax(1) == y).float().mean().item()
+
+    # 2) permutation test. In eval mode the score cannot depend on the order.
+    p = torch.randperm(len(x))
+    with torch.no_grad():
+        acc_permuted = (model(x[p]).argmax(1) == y[p]).float().mean().item()
+
+    # 3) batch-size test. In eval mode every chunk size must agree.
+    sizes, scores = [1, 8, 64, len(x)], []
+    with torch.no_grad():
+        for b in sizes:
+            c = sum((model(x[i:i+b]).argmax(1) == y[i:i+b]).sum().item()
+                    for i in range(0, len(x), b))
+            scores.append(c / len(x))
+    return acc_train_mode, acc_eval_mode, acc_permuted, scores
+\end{lstlisting}
+
+이 진단이 알려 주는 것은 이렇다. 첫째 검사에서 두 값의 차이가 크면 이동 통계가 나쁘거나 배치가 작다. 둘째 검사에서 순서를 섞었을 뿐인데 점수가 바뀌면 추론 모드가 아니다. 셋째 검사에서 배치 크기별 점수가 갈리면 역시 추론 모드가 아니다. 정규화 층이 없거나 추론 모드가 제대로 켜졌다면 둘째와 셋째는 \emph{반올림 오차 범위에서} 같은 값을 준다. 이 두 검사가 좋은 이유는 정답 라벨 없이 예측의 일치율만으로도 돌릴 수 있고, 따라서 배포된 모델에도 그대로 쓸 수 있다는 데 있다.
+
+한 가지 더. 미세조정\mycmt{fine-tuning}에서는 반대 방향의 실수가 잦다. 사전학습된 망의 배치 정규화를 학습 모드로 두고 아주 작은 배치로 미세조정하면, 잘 추정되어 있던 이동 통계가 몇 스텝 만에 작은 배치의 잡음으로 덮인다. 그래서 미세조정에서 정규화 층을 추론 모드로 얼려 두는 관행이 생겼다. 어느 쪽이 옳은지는 데이터 분포가 얼마나 바뀌었는지에 달렸고, \reffig{8.1.4-fig1}(b)가 그 판단의 근거를 준다. 분포가 이동했으면 통계를 다시 배워야 하고, 그대로면 얼려 두는 편이 낫다.
+
+\subsection{정규화 직전 층의 편향이 무의미한 이유}\labsubsec{8.1.7}
+$z=Wx+b$ 뒤에 곧바로 배치 정규화가 오면 $b$는 학습되지만 아무 일도 하지 않는다. 배치 평균이 $\mu_z=W\mu_x+b$이므로 $z-\mu_z=W(x-\mu_x)$가 되어 $b$가 소거되기 때문이다. 분산에도 나타나지 않는다. 그러므로 편향이 하던 일은 정확히 $\beta$가 이어받는다.
+
+이 관찰은 사소해 보이지만 실무에서 세 가지로 이어진다. 첫째, 파라미터 수를 줄일 수 있다. 합성곱 뒤에 정규화가 오는 구조에서 편향을 끄는 관행이 여기서 나온다. 둘째, 진단에 쓸 수 있다. 편향의 기울기가 정확히 0이 아니라 아주 작은 값이라면 그 사이에 무언가(활성이나 잔차 합)가 끼어 있다는 뜻이다. 셋째, \emph{언제 소거되지 않는지}를 알아야 한다. 층 정규화, 인스턴스 정규화, 그룹 정규화는 모두 평균을 빼므로 편향이 소거된다. 그러나 RMSNorm은 평균을 빼지 않으므로 \textbf{편향이 소거되지 않는다}(\refsubsec{8.4.1}). 규칙을 정규화 앞 편향은 쓸모없다로 외우면 이 예외에서 틀린다. 정확한 규칙은 \emph{재중심화}하는 정규화 앞의 편향은 쓸모없다이다.
+
+\subsection{배치 크기 4에서 역전파를 사영으로 읽는 계산}\labsubsec{8.1.8}
+연습문제를 직접 풀어보며 확인하자.
+\begin{exercise}\labexercise{8.1.8}
+	한 특징 차원의 미니배치가 $x=(2,4,4,6)$이고 $\gamma=2$, $\beta=1$, $\varepsilon=0$이라 하자.
+	\begin{enumerate}
+		\item \refeq{8.1.1-bn}으로 $\mu$, $\sigma^2$, $s=\sqrt{\sigma^2}$, $\hat x_i$, $y_i$를 모두 구하라. $\sum_i\hat x_i$와 $\frac1m\sum_i\hat x_i^2$이 각각 얼마인지 확인하라.
+		\item 상류 기울기가 $g=(1,2,0,1)$일 때 \refeq{8.1.2-back}으로 네 개의 $\partial L/\partial x_i$와 $\partial L/\partial\gamma$, $\partial L/\partial\beta$를 구하라.
+		\item (2)의 결과가 \refeq{8.1.2-proj}이 말한 대로 $\mathbf1$과 $\hat x$ 두 방향에 직교함을 확인하라. \refprop{8.1.2-back}이 남기는 자유도가 $m-2$이므로 $m=2$에서는 $\partial L/\partial x$가 항상 0임을 증명하라.
+		\item \refeq{8.1.1-ema}에서 $\hat\mu_0=0$이고 배치 평균이 매 걸음 상수 $\mu$라 하자. $\hat\mu_T$를 $T$의 식으로 적고, $\hat\mu_T\geq0.99\mu$가 되는 최소 $T$를 $\rho=0.1$과 $\rho=0.01$에서 각각 구하라.
+		\item \refalg{8.1-bn}에서 배치 안의 표준화에는 $m$으로 나눈 분산을, 이동 통계에는 $m/(m-1)$을 곱한 분산을 쓴다. 이 한 줄을 빠뜨린 구현이 $m=4$에서 만드는 추론 시 스케일 오차를 백분율로 계산하고, \refsubsec{8.1.5}의 결합과는 별개의 문제임을 적으라.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{배치 정규화는 왜 듣는가 --- 내부 공변량 변화 설명의 반증}\labsec{8.2}
+배치 정규화가 왜 듣는지에 대한 첫 설명은 내부 공변량 변화였고, 그 설명은 이후 실험으로 반증되었다. 이 절은 그 반증 실험을 재현하고 대안 설명 둘을 소개한 뒤, \textbf{아직 합의된 단일 설명이 없다}는 사실을 그대로 적는다. 반증된 설명이 교과서와 논문에 계속 살아남는 현상 자체도 이 절의 주제다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 내부 공변량 변화 주장은 어떤 실험으로 반증되었는가?
+	\item 대안 설명들은 각각 무엇을 주장하는가?
+	\item 반증된 설명은 왜 여전히 인용되는가?
+\end{enumerate}
+
+\subsection{내부 공변량 변화 주장과 그 정식화의 어려움}\labsubsec{8.2.1}
+원 논문\sidecite{ioffe2015batch}의 설명은 이렇다. 학습 중에 앞 층의 파라미터가 바뀌면 뒤 층이 받는 입력의 분포가 바뀐다. 뒤 층은 움직이는 표적을 좇는 셈이라 학습이 느려진다. 이 현상을 \textbf{내부 공변량 변화}\mycmt{internal covariate shift}\index{내부 공변량 변화}라 부르고, 배치 정규화는 층 입력의 분포를 고정해 이를 없앤다는 것이다.
+
+설명은 직관적이고 그림도 잘 그려지지만, 과학적 주장으로 다루려면 정식화가 필요하다. 여기서 첫 번째 난점이 나온다. \emph{분포가 바뀐다를 무엇으로 잴 것인가.} 후보가 여럿이고 서로 다른 답을 준다. (i) 층 입력의 평균과 분산의 변화량, (ii) 분포 전체의 거리(예컨대 바서슈타인 거리), (iii) 앞 층을 갱신하기 전과 후에 이 층이 받는 기울기의 차이. 셋 가운데 어느 것도 자명하게 옳지 않고, 특히 (i)은 배치 정규화가 정의상 0으로 만드는 양이라 순환 논증이 된다. 정규화가 평균과 분산을 고정하니 그 지표로 잰 값은 당연히 작다. 그것으로 없애서 잘된다를 주장하면 아무것도 말하지 않은 것이 된다.
+
+두 번째 난점은 인과다. 이 양이 크면 느리다는 상관을 보였다 하더라도, 둘 다 세 번째 원인의 결과일 수 있다. 두 난점을 함께 넘으려면 \textbf{원인이라 지목된 양은 크게 두면서 결과는 유지하는} 개입이 필요하다. 그것이 다음 항이다.
+
+\subsection{잡음 주입 반증 실험의 설계}\labsubsec{8.2.2}
+Santurkar 등\sidecite{santurkar2018how}의 설계는 단순하고 결정적이다. 정규화를 한 \emph{뒤에} 시간에 따라 변하는 잡음을 주입한다. 스텝마다 새로 뽑은 이동과 스케일을 곱하므로 뒤 층이 받는 입력의 평균과 분산이 매 스텝 크게 흔들린다. 즉 정규화가 없앴다는 바로 그것을 인위적으로 되살린다. 그런데 학습 속도는 정규화 판과 거의 같다.
+
+\begin{algorithm}[h]
+	\caption{반증 실험의 개입 --- 정규화 뒤에 시간 가변 잡음 주입}\labalg{8.2-noise}
+	\KwIn{세 판(정규화 없음 / 정규화 / 정규화$+$잡음), 잡음 세기 $\nu$, 스텝 수 $T$, 측정 주기 $K$}
+	\KwOut{판별표(학습 속도, 두 방식으로 잰 분포 이동 지표)}
+	\For{$t\leftarrow1$ \KwTo $T$}{
+		미니배치 $B_t$를 뽑는다 
+		\ForEach{정규화 층 $\ell$}{
+			$u\leftarrow \mathrm{BN}_\ell(\text{입력})$ 
+			\If{판 $=$ 정규화$+$잡음}{
+				$a\sim\mathcal U(1-\nu, 1+\nu)$, \quad $b\sim\mathcal U(-\nu, \nu)$ \tcp*[r]{스텝마다 새로}
+				$u\leftarrow a\odot u+b$ \tcp*[r]{평균 $\neq0$, 분산 $\neq1$}
+			}
+		}
+		손실을 역전파하고 갱신한다 
+		\If{$t \bmod K=0$}{
+			분포 지표 $\leftarrow\ \|(\mu_t,\sigma_t)-(\mu_{t-K},\sigma_{t-K})\|/\|(\mu_{t-K},\sigma_{t-K})\|$ 
+			$G\leftarrow\nabla_{\theta_\ell}L(B_t)$ 
+			앞 층들만 한 스텝 갱신한 뒤 같은 배치로 $G'\leftarrow\nabla_{\theta_\ell}L(B_t)$ 
+			기울기 지표 $\leftarrow\|G-G'\|/\|G\|$ 
+			갱신을 되돌린다 
+		}
+	}
+\end{algorithm}
+
+\refalg{8.2-noise}에서 눈여겨볼 것은 두 가지다. 첫째, 잡음이 정규화 \emph{뒤}에 들어간다. 앞에 넣으면 정규화가 다시 표준화해 버려 개입이 무효가 된다. 둘째, 지표를 두 방식으로 잰다. 분포 기반 지표는 직관적이지만 앞에서 말한 순환의 위험이 있고, 기울기 기반 지표는 원 논문이 쓴 정의에 가까우며 뒤 층이 겪는 표적의 움직임을 더 직접 잰다.\marginnote{두 지표가 같은 결론을 제공하므로 반증이 훨씬 단단해진다.}
+
+\subsection{대안 설명 하나: 손실 지형의 평활화}\labsubsec{8.2.3}
+같은 논문이 내놓은 대안은 배치 정규화가 손실 지형을 \textbf{평활하게} 만든다는 것이다. 정확히는 손실의 립시츠 상수와 기울기의 립시츠 상수($\beta$-평활도)가 작아진다는 주장이며, 이것은 배치 정규화를 쓰면 학습률을 키울 수 있다는 널리 알려진 관찰과 맞물린다.\marginnote{실용적 귀결은 같은 방향으로 더 크게 걸어도 안전하다는 것이다.}
+
+측정 가능한 형태로 옮기면 이렇다. 현재 위치에서 기울기 반대 방향으로 보폭 $\eta$만큼 이동해 보고, 손실이 얼마나 튀는지와 기울기 방향이 얼마나 달라지는지를 $\eta$의 함수로 그린다. 앞이 이 방향으로 걸을 수 있는 거리이고 뒤가 기울기가 얼마나 오래 유효한가다. \refsubsec{8.2.5}이 두 지표를 모두 잰다. 이 설명의 매력은 정규화가 하는 일과 직접 이어진다는 데 있다. \refsubsec{8.5.1}에서 보겠지만 정규화 앞 가중치는 스케일 불변이고, 그러면 손실은 방향에만 의존하는 함수가 된다. 유계인 구면 위의 함수는 무계인 공간 위의 함수보다 다루기 쉽고, 이것이 평활화의 한 근원이다. \marginnote{다만 이 논증은 정규화 앞 가중치에만 적용되고 망 전체의 지형에 대한 주장으로 곧장 확장되지는 않는다.}
+
+\subsection{대안 설명 둘: 유효 학습률의 조절}\labsubsec{8.2.4}
+두 번째 대안은 훨씬 구체적이고, 이 장에서 가장 잘 확립된 이야기이기도 하다. 정규화 앞 가중치는 스케일 불변이므로 그 노름은 함수를 바꾸지 않지만 \emph{보폭}을 바꾼다. \refsec{8.5}에서 유도하듯 실제 이동량은 $\eta/\|w\|^2$에 비례하고, 노름은 학습 중에 자란다. 그러면 배치 정규화가 딸려 오게 하는 것은 아무도 설정하지 않은 학습률 일정이다.
+
+이 설명이 강한 이유는 \emph{예측을 낳기} 때문이다. 노름이 자라는 방식이 항등식으로 주어지고(\refprop{8.6.2-grow}), 가중치 감쇠와의 균형이 평형 노름을 정하며, 그러면 $\eta$와 $\lambda$가 곱으로만 작용해야 한다. 이 예측들이 모두 측정 가능하고, \refsubsec{8.5.5}과 \refsubsec{8.6.3}에서 실제로 검증한다.\marginnote{반면 왜 빨라지는가에 대한 완전한 답은 아니다. 학습률 일정이 성능을 정한다는 것과 그 일정이 \emph{좋은} 일정이라는 것은 다른 주장이고, 후자는 아직 증명되지 않았다.}
+
+\subsection{반증 실험의 축소 재현}\labsubsec{8.2.5}
+\refalg{8.2-noise}를 작은 규모로 그대로 돌린다. 결과 그림은 \reffig{8.2.5-fig1}에 있다.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.48\textwidth]{fig_8_2_5}
+	\caption{(a) 세 판의 학습 곡선: 잡음을 부어도 속도가 유지된다, (b) 두 정의로 잰 분포 이동 지표: 잡음 판이 가장 크다, (c) 기울기 방향으로 걸을 때 손실의 널뜀, (d) 기울기 방향의 변화로 잰 예측성}
+	\labfig{8.2.5-fig1}
+\end{figure*}
+
+(a)가 반증의 핵심이다. 150스텝 손실이 정규화 없음 $0.552$, 정규화 $0.063$, 정규화$+$잡음 $0.105$이고 최종 시험 정확도는 $0.962$, $0.988$, $0.984$다. 층 입력의 분포를 스텝마다 크게 흔들었는데도 잡음 판이 정규화 판을 거의 그대로 따라간다. (b)에서 지표를 직접 재면 어긋남이 숫자로 남는다. 분포 이동으로 잰 값이 $0.476$, $0.075$, $0.547$이고 기울기 변화로 잰 값이 $0.623$, $0.381$, $1.732$로, \textbf{두 정의 모두에서 잡음 판이 가장 크다}. \marginnote{지목된 양이 가장 큰 판이 가장 빠른 판과 같은 속도라는 이 한 줄이 인과 주장을 무너뜨린다. 상관조차 남지 않는다.}
+
+(c)와 (d)는 대안 쪽 측정이고, 결과가 갈린다. 같은 스텝에서 뜬 스냅숏을 기울기 방향으로 밀면 보폭 $3.0$에서 손실이 정규화 없는 판은 $+17.2$ 튀어 오르고 정규화 판은 $+0.54$, 잡음 판은 $+0.43$에 그친다. 30배가 넘는 차이이며 \refsubsec{8.2.3}의 주장을 지지한다. 그런데 같은 절이 내세우는 다른 지표, 기울기 방향의 변화는 중간 보폭에서 정규화 없음 $0.605$, 정규화 $0.599$로 사실상 같다. \marginnote{\emph{대안 설명의 근거 두 가지 가운데 하나만 이 규모에서 재현된다.}} 반증은 깨끗하고 대안은 아직 정황이라는 다음 항의 결론이 이 비대칭에 있다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH08/8_2_5_ics_refutation.ipynb}에 공개되어 있다.}.
+
+\subsection{합의된 단일 설명이 아직 없다는 사실}\labsubsec{8.2.6}
+반증된 것은 \emph{층 입력 분포의 안정화가 속도의 원인}이라는 주장이다. 반증의 형태는 개입 실험이고, 개입은 원인이라 지목된 양만 되살리면서 결과는 유지했다.\marginnote{이것이 인과 주장을 무너뜨리는 표준적인 방식이며, 상관을 아무리 많이 보여도 이 한 번의 개입을 이기지 못한다.}
+
+반면 확립된 것은 훨씬 적다. 지형 평활화는 이론적 뒷받침이 있고 일부 지표에서 재현되지만, 평활해서 빨라진다는 인과의 고리는 아직 개입 실험으로 검증되지 않았다. 유효 학습률 설명은 예측력이 가장 높고 이 장에서 여러 번 검증하지만, 그것이 \emph{전부}인지는 열려 있다. \marginnote{정칙화 효과, 최적화 지형의 조건수 개선, 잔차 구조와의 상호작용 등 다른 후보들도 각자의 증거를 갖고 있다.}
+
+이 상태를 어떻게 다룰 것인가. 세 가지를 권한다. 첫째, \emph{정의에서 따라 나오는 것}과 \emph{경험적으로 관찰되는 것}을 항상 분리해 적자. \refsec{8.5}와 \refsec{8.6}의 명제들은 앞에 속하고 무조건 참이다. 왜 빠른가는 뒤에 속한다. 둘째, 설명 없이 쓰는 것을 부끄러워하지 말자. 배치 정규화는 작동하고, 그 작동을 신뢰할 근거는 광범위한 재현이다. 셋째, 그럼에도 설명을 찾는 일을 포기하지 말자. 설명이 없으면 \refsec{8.8}처럼 걷어내려 할 때 무엇을 대신 설계해야 할지 알 수 없다.
+
+\subsection{반증된 설명의 존속과 문헌을 읽는 태도}\labsubsec{8.2.7}
+내부 공변량 변화 설명은 2018년에 반증되었는데도 2020년대의 강의 자료와 교과서에 여전히 등장한다.
+
+첫째, \emph{설명이 좋다.} 직관적이고 그림이 잘 그려지며 이름이 있다. 좋은 설명은 옳은 설명보다 오래 산다. 둘째, \emph{반증이 어렵게 쓰여 있다.} 원 주장은 두 문장이고 반증은 논문 한 편이다. 셋째, \emph{대안이 하나가 아니다.} A가 아니라 B다는 쉽게 전파되지만 A가 아니고 B, C, D가 후보인데 아직 모른다는 전파되지 않는다.
+
+여기서 문헌을 읽는 실무적 태도가 하나 나온다. \textbf{어떤 기법의 성능 주장과 설명 주장을 분리해서 읽자.} 성능 주장은 재현으로 검증되고 대체로 견고하다. 설명 주장은 저자의 가설이고, 논문이 채택된 이유가 성능이었다면 설명은 심사에서 거의 검증되지 않았다고 보는 편이 안전하다. 배치 정규화 논문의 실험은 지금도 재현되지만 그 설명은 무너졌다. 두 운명이 다르다는 것 자체가 이 분야가 어떻게 굴러가는지를 말해 준다. 그리고 이 태도는 이 책을 읽을 때도 그대로 적용된다. 이 장에 적힌 명제들은 유도가 있으니 검산하면 되고, 그래서 빠르다 같은 문장에는 항상 어느 정도의 유보를 붙여 읽는 것이 옳다.
+
+\clearpage
+\section{층 정규화$\cdot$그룹 정규화$\cdot$인스턴스 정규화}\labsec{8.3}
+정규화 방법들의 차이는 하나뿐이다. \emph{평균과 분산을 어느 축에서 취하는가.} 이 절은 네 방법을 그 하나의 축으로 통일해 정리하고, 배치 축을 쓰는가 아닌가가 만드는 실무적 귀결 --- 작은 배치에서의 붕괴, 추론 통계의 필요, 표본 간 독립성 --- 을 차례로 본다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 네 정규화는 어떤 하나의 차이로 통일되는가?
+	\item 배치 독립성은 어떤 실무적 귀결을 낳는가?
+	\item 정규화가 버리는 정보는 언제 이득이고 언제 손해인가?
+\end{enumerate}
+
+\subsection{평균을 취하는 축의 차이로 통일하기}\labsubsec{8.3.1}
+합성곱망의 활성 텐서를 $x\in\bbR^{N\times C\times H\times W}$라 하자. 네 정규화는 모두 같은 세 줄을 쓴다. 어떤 원소 집합 $\mathcal S_i$를 정하고, 그 위에서 평균과 분산을 재고, 표준화한 뒤 채널별 $\gamma,\beta$로 복원한다.
+\begin{equation}
+	\mu_i=\frac{1}{|\mathcal S_i|}\sum_{k\in\mathcal S_i}x_k,\ 
+	\sigma_i^2=\frac{1}{|\mathcal S_i|}\sum_{k\in\mathcal S_i}(x_k-\mu_i)^2,\ 
+	y_i=\gamma_c\frac{x_i-\mu_i}{\sqrt{\sigma_i^2+\varepsilon}}+\beta_c.
+	\labeq{8.3.1-unified}
+\end{equation}
+\textbf{네 방식의 차이는 오직 $\mathcal S_i$를 어떻게 정하느냐 하나다.} 원소 $i=(n,c,h,w)$에 대해
+\begin{itemize}
+	\item 배치 정규화: $\mathcal S_i=\{(n',c,h',w')\}$ --- 채널 $c$를 고정하고 $N,H,W$에 대해 평균\sidecite{ioffe2015batch}
+	\item 층 정규화\mycmt{layer normalization}: $\mathcal S_i=\{(n,c',h',w')\}$ --- 표본 $n$을 고정하고 $C,H,W$에 대해 평균\sidecite{ba2016layer}
+	\item 인스턴스 정규화\mycmt{instance normalization}: $\mathcal S_i=\{(n,c,h',w')\}$ --- 표본과 채널을 모두 고정\sidecite{ulyanov2016instance}
+	\item 그룹 정규화\mycmt{group normalization}: $\mathcal S_i=\{(n,c',h',w'):\lfloor c'/(C/G)\rfloor=\lfloor c/(C/G)\rfloor\}$ --- 표본을 고정하고 채널을 $G$개 묶음으로 나누어 묶음 안에서 평균\sidecite{wu2018group}
+\end{itemize}
+\index{층 정규화}\index{그룹 정규화}\index{인스턴스 정규화}이 정의에서 곧바로 두 가지가 따라 나온다. 첫째, 그룹 정규화는 $G=1$이면 층 정규화이고 $G=C$이면 인스턴스 정규화이므로 \textbf{두 극단을 잇는 하나의 손잡이}다. 둘째, 배치 정규화만이 $\mathcal S_i$에 $n'$을 포함한다. 나머지 셋은 표본 $n$ 안에서만 평균을 내므로 \emph{표본끼리 서로를 보지 않고}, 따라서 \refsubsec{8.1.5}이 말한 결합이 처음부터 생기지 않는다. \reffig{8.3.1-axes}가 이 차이를 한 장으로 보여 준다.
+
+\refeq{8.3.1-unified}가 하나이므로 구현도 하나다. 아래 코드가 네 방식을 축 하나로 덮는다.
+
+\begin{lstlisting}[caption={네 정규화는 한 함수다. 바뀌는 것은 reduce 축뿐이다}, language=Python, style=kaolstplain, captionpos=t]
+import torch
+
+def normalize(x, kind, G=1, eps=1e-5):
+    # x: (N, C, H, W). Only the reduction axes change between the four kinds.
+    N, C, H, W = x.shape
+    if kind == 'batch':
+        dims, shape = (0, 2, 3), x.shape          # share statistics across N
+    elif kind == 'layer':
+        dims, shape = (1, 2, 3), x.shape          # one sample, all channels
+    elif kind == 'instance':
+        dims, shape = (2, 3), x.shape             # one sample, one channel
+    elif kind == 'group':
+        x = x.reshape(N, G, C // G, H, W)         # split channels into G groups
+        dims, shape = (2, 3, 4), x.shape
+    mu = x.mean(dim=dims, keepdim=True)
+    var = x.var(dim=dims, unbiased=False, keepdim=True)
+    y = (x - mu) / torch.sqrt(var + eps)
+    return y.reshape(N, C, H, W)
+\end{lstlisting}
+
+이 코드를 읽는 요령은 `dims` 한 줄만 보는 것이다. 축 목록에 0(배치 차원)이 들어 있는 방식은 배치 정규화뿐이고, 그 사실 하나에서 이 절의 나머지가 전부 따라 나온다. 실무에서 정규화 방식을 고를 때 이 축에 배치가 들어가도 되는가만 물으면 대부분 결정이 난다.
+
+\begin{figure}[h]
+	\begin{tikzpicture}[scale=0.62]
+		\foreach \panel/\dx/\dy/\name in {0/0/0/{배치 정규화}, 1/8.4/0/{층 정규화}, 2/0/-5.2/{인스턴스 정규화}, 3/8.4/-5.2/{그룹 정규화 ($G=3$)}} {
+			\begin{scope}[xshift=\dx cm, yshift=\dy cm]
+				\foreach \n in {0,...,3} {
+					\foreach \c in {0,...,5} {
+						\pgfmathsetmacro{\sel}{
+							ifthenelse(\panel==0, ifthenelse(\c==2,1,0),
+							ifthenelse(\panel==1, ifthenelse(\n==1,1,0),
+							ifthenelse(\panel==2, ifthenelse(\n==1 && \c==2,1,0),
+							ifthenelse(\n==1 && \c>1 && \c<4,1,0))))}
+						\pgfmathsetmacro{\shade}{ifthenelse(\sel>0.5, 60, 7)}
+						\draw[fill=okSky!\shade, draw=black!45, line width=0.4pt]
+						({\n*0.86},{\c*0.55}) rectangle ({\n*0.86+0.74},{\c*0.55+0.46});
+					}
+				}
+				\draw[axis] ({-0.35},{-0.3}) -- ({3.75},{-0.3});
+				\node[slab] at ({1.7},{-0.78}) {$N$ (배치)};
+				\draw[axis] ({-0.35},{-0.3}) -- ({-0.35},{3.5});
+				\node[slab, rotate=90] at ({-0.82},{1.7}) {$C$ (채널)};
+				\node[tag] at ({1.7},{3.85}) {\name};
+			\end{scope}
+		}
+	\end{tikzpicture}
+	\caption{네 정규화의 유일한 차이. 칸 하나가 한 표본의 한 채널, 즉 $H\times W$ 평면 하나다. 진하게 칠한 칸들이 함께 평균되는 집합 $\mathcal S_i$이며, 배치 정규화만 가로(배치) 방향으로 뻗는다. 그룹 정규화는 세로 방향의 일부만 묶으므로 $G=1$에서 층 정규화, $G=C$에서 인스턴스 정규화가 된다.}
+	\labfig{8.3.1-axes}
+\end{figure}
+
+\subsection{배치 독립성 여부와 그 실무적 귀결}\labsubsec{8.3.2}
+$\mathcal S_i$에 배치 차원이 없다는 것은 표현상의 사소한 차이가 아니라 \textbf{층의 계약이 달라지는} 일이다. 배치 독립인 정규화에서는
+
+\begin{enumerate}
+	\item 학습 모드와 추론 모드가 \emph{같은 계산}이다. 이동 통계라는 상태가 아예 없고, 따라서 \refsubsec{8.1.1}의 비대칭이 존재하지 않는다.
+	\item 배치 크기가 1이어도 정의가 그대로다. 표본 하나 안에 이미 $C\cdot H\cdot W$개의 원소가 있으므로 통계가 잘 정의된다.
+	\item 표본 사이의 결합이 없다. $y_i=f(x_i)$가 유지되므로 \refsubsec{8.1.5}의 세 가지 층위가 모두 사라진다.
+	\item 분산 학습에서 장치 사이 통신이 필요 없다. \refsubsec{8.7.2}에서 다룰 동기화 비용이 0이다.
+	\item 순환 구조에 자연스럽게 들어간다. 시점마다 배치 통계를 따로 두어야 하는 문제가 없어서, 12장의 순환망과 13장의 트랜스포머가 층 정규화를 쓰는 직접적 이유가 된다.
+\end{enumerate}
+
+\refsubsec{8.3.4}의 측정이 (1)을 극적으로 확인한다. 배치 크기를 1부터 128까지 훑는 동안 층$\cdot$그룹$\cdot$인스턴스 정규화의 학습 모드와 추론 모드 정확도 차이는 모든 배치 크기에서 \emph{정확히} 0이었고, 배치 정규화만 배치 2에서 $-0.220$까지 벌어졌다. 이 0은 근사가 아니라 정의에서 따라 나오는 항등이다.
+
+대가도 분명하다. 배치 정규화가 딸려 오게 하던 잡음, 즉 \refsubsec{8.1.5}이 정칙화로 해석했던 성분이 사라진다. 그래서 층 정규화로 바꾸면 드롭아웃이나 데이터 증강을 더 넣어야 하는 경우가 있다. 그리고 뒤에서 볼 성능 문제도 있다. 배치 독립 정규화는 표본 하나의 통계에 의존하므로, 그 표본 안에서 통계가 의미를 갖지 않는 과제에서는 정보를 잘못 버린다(\refsubsec{8.3.5}).
+
+\subsection{같은 텐서에 네 정규화를 적용한 수치 비교}\labsubsec{8.3.3}
+\begin{example}
+	$N=2$, $C=4$, $H=W=1$인 아주 작은 텐서
+	\begin{equation*}
+		x[0,:]=(1, 3, 5, 7),\  x[1,:]=(2, 2, 2, 10)
+	\end{equation*}
+	에 네 정규화를 적용하고($\varepsilon=0$, $\gamma=1$, $\beta=0$, 그룹 정규화는 $G=2$), 결과를 비교하라.
+\end{example}
+
+\textbf{층 정규화}부터 간다. 표본별로 네 채널에 대해 평균을 낸다. 첫 표본은 $\mu=4$, $\sigma^2=\frac14(9+1+1+9)=5$이므로 $\sigma=\sqrt5\approx2.236$이고
+\begin{equation*}
+	y[0,:]=(-1.342, -0.447, 0.447, 1.342).
+\end{equation*}
+둘째 표본은 $\mu=4$, $\sigma^2=\frac14(4+4+4+36)=12$, $\sigma\approx3.464$이므로 $y[1,:]=(-0.577,-0.577,-0.577,1.732)$이다.
+
+\textbf{배치 정규화}는 채널별로 두 표본을 함께 본다. 채널 0은 $\{1,2\}$이므로 $\mu=1.5$, $\sigma=0.5$, 표준화하면 $(-1,+1)$. 채널 1은 $\{3,2\}$이므로 $(+1,-1)$. 채널 2는 $\{5,2\}$이므로 $(+1,-1)$. 채널 3은 $\{7,10\}$이므로 $(-1,+1)$. \refsubsec{8.1.3}에서 본 대로 $m=2$이므로 모든 채널에서 값이 $\pm1$ 두 개뿐이고, 원래 값의 크기 차이가 완전히 지워졌다. 채널 3의 $7$과 $10$이 채널 0의 $1$과 $2$와 똑같이 $(-1,+1)$이 된다.
+
+\textbf{인스턴스 정규화}는 $H=W=1$이므로 $\mathcal S_i$의 원소가 하나뿐이다. 그러면 $\mu=x_i$이고 $\sigma^2=0$이라 분자가 0이 된다. 이 예제의 규약대로 $\varepsilon=0$이면 $0/0$이라 값이 정의되지 않고, 실제 구현이 늘 그러하듯 $\varepsilon>0$이면 $\hat x_i=0/\sqrt\varepsilon=0$이다. 후자에서 \textbf{모든 출력이 0}이고 정보가 전부 사라진다. 이것이 인스턴스 정규화를 $1\times1$ 공간 해상도에서 쓸 수 없는 이유이며, 완전연결층에 쓸 수 없다는 말과 같은 뜻이다.
+
+\textbf{그룹 정규화}($G=2$)는 채널을 $\{0,1\}$과 $\{2,3\}$으로 나눈다. 첫 표본의 첫 그룹은 $\{1,3\}$이므로 $\mu=2$, $\sigma=1$, 값은 $(-1,+1)$. 둘째 그룹은 $\{5,7\}$이므로 $\mu=6$, $\sigma=1$, 값은 $(-1,+1)$. 첫 표본에 대해 $y[0,:]=(-1,1,-1,1)$이 된다. 층 정규화가 보존했던 채널 2,3이 채널 0,1보다 크다는 정보가 여기서는 사라졌다.
+
+이 작은 예가 네 방식의 성격을 다 보여 준다. 표를 만들어 두자.
+\begin{table*}[h]
+	\centering
+	\caption{같은 텐서에 네 정규화를 적용한 결과(첫 표본). 어떤 정보가 지워지는지가 방식마다 다르다.}
+	\labtab{8.3.3-four}
+	\begin{tabular}{lllll}
+		\toprule
+		\bfseries 방식 & \boldmath$|\mathcal S_i|$ &\bfseries 첫 표본의 출력 &\bfseries 배치 의존 &\bfseries 지워지는 정보\\
+		\midrule
+		배치 정규화 & $2$ & $(-1,1,1,-1)$ & 있음 & 채널별 표본 간 크기 차\\
+		층 정규화 & $4$ & $(-1.342,-0.447,0.447,1.342)$ & 없음 & 표본의 전체 밝기$\cdot$대비\\
+		인스턴스 정규화 & $1$ & $(0,0,0,0)$ & 없음 & 전부\\
+		그룹 정규화 & $2$ & $(-1,1,-1,1)$ & 없음 & 그룹 사이의 크기 차\\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+\reftab{8.3.3-four}의 마지막 열이 \refsubsec{8.3.5}의 주제다. 정규화는 언제나 무언가를 버리며, 버리는 것이 과제에 무관한 성분이면 이득이고 과제에 필요한 성분이면 손해다.
+
+\subsection{배치 크기에 따른 성능 곡선과 붕괴 지점}\labsubsec{8.3.4}
+이 항의 실습은 배치 크기를 1에서 128까지 훑으며 네 정규화와 정규화 없음을 비교한다. 설계에서 한 가지를 통제했다. 배치를 줄이면 같은 에폭에서 스텝 수가 늘어나므로 정규화의 차이와 갱신 횟수의 차이가 섞인다. 그래서 \emph{스텝 수를 고정}하고 배치만 바꿨다. 결과 그림은 \reffig{8.3.4-fig1}에 있다.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.48\textwidth]{fig_8_3_4}
+	\caption{(a) 배치 크기별 시험 정확도, (b) 학습 모드와 추론 모드의 정확도 차이, (c) 분산 추정의 상대 표준편차와 이론선 $\sqrt{2/(m-1)}$, (d) 그룹 수 $G$를 1에서 $C$까지 민 결과}
+	\labfig{8.3.4-fig1}
+\end{figure*}
+
+(a)에서 예상과 어긋나는 것이 하나 나온다. 배치 2에서 배치 정규화는 $0.825$인데 층 정규화는 $0.101$, 그룹 정규화는 $0.101$이다. \textbf{작은 배치에서 배치 정규화가 가장 먼저 무너진다는 통념이 이 측정에서는 성립하지 않는다.} 배치 통계의 잡음이 큰 것은 사실이지만, 같은 스텝 수 안에서는 그 잡음이 손해로 나타나지 않았다. 문헌이 보고하는 붕괴는 대개 큰 데이터에서 \emph{에폭}을 고정하고 잰 것이라, 무엇을 고정했는지가 결론을 바꾼다는 것을 여기서 배운다.
+
+(b)는 통념이 아니라 정의가 보장하는 것을 보여 준다. 학습 모드와 추론 모드의 정확도 차이가 배치 정규화에서만 0이 아니고, 나머지 셋은 배치 크기와 무관하게 정확히 0이다. 배치 2에서 $-0.220$까지 벌어지는 것은 \refsubsec{8.1.3}의 손계산이 예고한 자리다. (c)가 그 잡음의 크기를 통계학 한 줄로 예측한다. 표본 $m$개로 잰 분산의 상대 표준편차는 정규 표본에서 $\sqrt{2/(m-1)}$이고, 실측이 $m=2$에서 $1.38$(이론 $1.41$), $m=8$에서 $0.541$($0.535$), $m=32$에서 $0.255$($0.254$)로 겹친다. 같은 자리에서 층 정규화는 표본 하나 안의 2048개 원소를 쓰므로 $0.031$에 고정된다. 45배 차이다.
+
+(d)에서도 통념이 하나 걸린다. 이 규모에서는 곡선이 $G=1$($0.928$)에서 $G=C$($0.979$)까지 단조로 올라가며, 가운데가 좋다는 중간 최적이 나타나지 않는다. 채널이 32개뿐이고 공간이 $8\times8$인 망에서는 채널을 묶어 얻을 통계적 이득이 크지 않기 때문으로 보인다. \textbf{그룹 수의 최적은 규모에 의존하므로 남의 설정을 그대로 가져오면 안 된다}는 것이 이 그림에서 가져갈 실무 교훈이다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH08/8_3_4_batch_size_sweep.ipynb}에 공개되어 있다.}.
+
+\subsection{정규화가 버리는 정보와 과제에 따른 득실}\labsubsec{8.3.5}
+정규화는 $\mathcal S_i$ 위의 평균과 분산을 상수로 만든다. 뒤집어 말하면 \textbf{그 두 통계에 담겨 있던 정보를 버린다}. 무엇을 버리는지가 방식마다 다르고, 그래서 과제마다 맞는 방식이 다르다.
+
+인스턴스 정규화가 가장 선명한 예다. 표본별$\cdot$채널별 평균과 분산을 지우는데, 영상에서 그 두 통계는 대체로 \emph{화풍}에 해당한다. 밝기, 대비, 색조 같은 것들이다. 그래서 화풍 변환\mycmt{style transfer}에서 인스턴스 정규화가 강력하다. 내용은 남기고 화풍만 지우는 연산이기 때문이다. 반대로 분류에서 밝기가 단서인 과제라면 같은 연산이 정보를 파괴한다. 의료 영상에서 밝기가 조영제 농도를 뜻한다면 인스턴스 정규화는 진단 정보를 지우는 셈이다.
+
+층 정규화는 표본 전체의 밝기와 대비를 지운다. 언어 모델에서 이것은 대체로 무해하다. 토큰 표현의 전체 스케일이 의미를 담는 경우가 드물기 때문이다. 그러나 회귀 과제에서 출력의 절대 스케일이 중요하다면 마지막 정규화가 그 스케일을 지운다는 점을 의식해야 한다.
+
+배치 정규화가 버리는 것은 조금 다르다. 채널별로 \emph{배치 안 표본들 사이의} 평균과 분산을 지우므로, 한 표본이 다른 표본들에 견주어 얼마나 밝은가라는 정보가 사라진다. 배치가 데이터 분포에서 무작위로 뽑힌 것이라면 이 정보는 대체로 잡음이라 지워도 좋다. 그런데 배치가 무작위가 아니라면, 예컨대 같은 환자의 슬라이스가 한 배치에 몰려 있다면, 지워지는 것이 잡음이 아니라 신호일 수 있다.
+
+정리하면 판단 기준은 하나다. \textbf{$\mathcal S_i$ 위의 평균과 분산이 과제에 필요한 정보를 담고 있는가.} 담고 있지 않으면 지우는 편이 낫고(잡음이 줄고 최적화가 쉬워진다), 담고 있으면 다른 축을 골라야 한다. 이 질문은 데이터를 보면 대개 답할 수 있고, 답하지 못하겠으면 \reffig{8.3.4-fig1}처럼 훑어 보면 된다.
+
+\subsection{층 정규화를 합성곱망에 그대로 쓰기 어려운 이유}\labsubsec{8.3.6}
+층 정규화는 완전연결층과 트랜스포머에서 잘 듣는데 합성곱망에서는 배치 정규화만 못한 경우가 많다. 이유가 몇 가지 겹쳐 있다.
+
+첫째, \emph{채널이 이질적이다}. 합성곱의 채널은 서로 다른 특징 검출기이고, 어떤 채널은 원래 활성이 크고 어떤 채널은 작다. 층 정규화는 모든 채널을 한 통에 넣고 평균을 내므로 이 이질성을 뭉갠다. 학습된 $\gamma_c,\beta_c$가 어느 정도 되돌리지만, 되돌리는 것은 \emph{고정된} 스케일이지 표본마다 다른 스케일이 아니다. 완전연결층에서는 단위들이 상대적으로 동질적이라 이 문제가 약하다.
+
+둘째, \emph{공간이 함께 들어간다}. $\mathcal S_i$가 $C\cdot H\cdot W$ 전체이므로 공간적으로 활성이 몰려 있는 영상에서는 통계가 그 몰림에 지배된다. 배경이 넓고 물체가 작으면 통계가 사실상 배경의 통계가 된다.
+
+셋째, 그래서 \emph{그룹 정규화가 절충으로 등장한다}. 채널을 묶되 전부 묶지는 않으므로 이질성을 어느 정도 존중하고, 배치 독립성은 그대로 유지한다. 원 논문\sidecite{wu2018group}이 보고한 것도 정확히 이 위치다. 배치가 클 때는 배치 정규화와 비슷하고 배치가 작아지면 배치 정규화를 넘어선다. 다만 \reffig{8.3.4-fig1}(d)가 보여 주듯 최적 그룹 수는 망의 규모에 의존하며, 작은 망에서는 중간 최적이 아예 나타나지 않을 수도 있다.
+
+\subsection{평균 집합의 크기와 통계 개수의 계산}\labsubsec{8.3.7}
+연습문제를 직접 풀어보며 확인하자.
+\begin{exercise}\labexercise{8.3.7}
+	활성 텐서가 $x\in\bbR^{N\times C\times H\times W}$이고 $N=8$, $C=32$, $H=W=16$이라 하자.
+	\begin{enumerate}
+		\item \refeq{8.3.1-unified}의 $\mathcal S_i$에 대해 네 정규화 각각의 $|\mathcal S_i|$를 구하라. 그룹 정규화는 $G=8$로 둔다.
+		\item 네 정규화가 각각 몇 쌍의 $(\mu_i,\sigma_i^2)$를 계산하는지 세라. 통계 하나가 평균하는 원소 수와 통계 개수의 곱이 네 경우 모두 같음을 확인하고, 그 값이 무엇인지 적으라.
+		\item 그룹 정규화에서 $G=1$과 $G=C$가 각각 어느 정규화와 일치하는지 \refeq{8.3.1-unified}의 $\mathcal S_i$ 정의로 보이라. $C=32$에서 $G$가 취할 수 있는 값을 모두 나열하라.
+		\item \refsubsec{8.3.2}의 다섯 귀결 가운데 $\mathcal S_i$에 배치 축이 없다는 사실만으로 곧바로 따라 나오는 것을 고르고, 나머지가 왜 추가 논증을 요구하는지 적으라.
+		\item $N=1$로 추론할 때 네 정규화 가운데 정의가 그대로 성립하는 것을 고르고, 성립하지 않는 것이 무엇을 대신 쓰는지 적으라. 입력이 $H=W=1$인 완전연결 특징 벡터일 때 인스턴스 정규화가 어떤 상수 사상이 되는지 계산하고, 이것이 \refsubsec{8.3.5}이 말한 정보 손실의 극단임을 설명하라.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{RMSNorm, 그리고 Pre-LN과 Post-LN}\labsec{8.4}
+현대 언어 모델은 층 정규화를 그대로 쓰지 않는다. 재중심화를 생략한 RMSNorm을 쓰고, 정규화를 잔차 경로의 어디에 놓는지도 바뀌었다. 이 절은 두 변경을 각각 유도하고, Pre-LN과 Post-LN의 차이가 깊이에 따른 기울기 크기와 warmup 의존성으로 어떻게 나타나는지 본다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 평균 빼기를 생략해도 되는 근거는 무엇인가?
+	\item 두 배치 순서의 핵심 차이는 어디에 있는가?
+	\item Post-LN이 warmup을 요구하는 구조적 이유는 무엇인가?
+\end{enumerate}
+
+\subsection{RMSNorm의 정의와 재중심화 생략의 근거}\labsubsec{8.4.1}
+층 정규화는 재중심화(평균 빼기)와 재스케일링(표준편차 나누기)을 함께 한다. RMSNorm\sidecite{zhang2019root}은 앞을 버리고 뒤만 남긴다. $x\in\bbR^d$에 대해
+\begin{equation*}
+	\mathrm{RMS}(x)=\sqrt{\frac1d\sum_{j=1}^d x_j^2},\ 
+	y=\gamma\odot\frac{x}{\mathrm{RMS}(x)+\varepsilon}.
+\end{equation*}
+\index{RMSNorm}근거는 두 갈래다. 첫째는 \emph{실험적}이다. 원 논문이 재중심화와 재스케일링을 따로 껐다 켜 보고 성능을 결정하는 것이 뒤쪽임을 보였다. 둘째는 \emph{계산적}이다. 평균을 빼지 않으면 통과 횟수가 줄고 역전파에서 저장할 것도 준다. 대형 언어 모델처럼 정규화 층이 수백 개 쌓이는 구조에서 이 절약이 무시할 수 없는 크기가 된다.
+
+한편 두 연산은 성질이 다르다. 층 정규화는 $x\mapsto x+c\mathbf1$에 불변이고 RMSNorm은 그렇지 않다. 대신 둘 다 $x\mapsto cx$에는 불변이다. 즉 \textbf{RMSNorm은 스케일 불변성만 갖고 이동 불변성은 갖지 않는다}. 이 차이가 \refsubsec{8.1.7}에서 예고한 예외를 만든다. RMSNorm 앞의 편향은 소거되지 않으므로 여전히 의미가 있다. 다만 실제 구현이 편향을 유지한다는 뜻은 아니다. LLaMA 계열처럼 RMSNorm을 쓰면서 편향을 아예 없앤 구현이 오히려 표준에 가까우며, 그것은 편향이 소거되기 때문이 아니라 파라미터와 계산을 줄이려는 별도의 선택이다.
+
+\begin{lstlisting}[caption={층 정규화와 RMSNorm --- 한 줄이 빠졌을 뿐이지만 불변성이 달라진다}, language=Python, style=kaolstplain, captionpos=t]
+import torch, torch.nn as nn
+
+class LayerNorm(nn.Module):
+    def __init__(self, d, eps=1e-5):
+        super().__init__()
+        self.g = nn.Parameter(torch.ones(d))
+        self.b = nn.Parameter(torch.zeros(d))
+        self.eps = eps
+    def forward(self, x):
+	    # re-centering
+        mu = x.mean(-1, keepdim=True)             
+        var = x.var(-1, unbiased=False, keepdim=True)
+        return self.g * (x - mu) / torch.sqrt(var + self.eps) + self.b
+
+class RMSNorm(nn.Module):
+    def __init__(self, d, eps=1e-5):
+        super().__init__()
+        # no beta: nothing to re-center
+        self.g = nn.Parameter(torch.ones(d))      
+        self.eps = eps
+    def forward(self, x):
+        rms = torch.sqrt(x.pow(2).mean(-1, keepdim=True))
+        return self.g * x / (rms + self.eps)
+
+# invariance check: LayerNorm ignores a constant shift, RMSNorm does not
+x = torch.randn(4, 16)
+ln, rn = LayerNorm(16), RMSNorm(16)
+print((ln(x) - ln(x + 3.0)).abs().max()) # ~0
+print((rn(x) - rn(x + 3.0)).abs().max()) # clearly nonzero
+\end{lstlisting}
+
+\subsection{Pre-LN과 Post-LN의 잔차 경로 비교}\labsubsec{8.4.2}
+잔차 블록에 정규화를 넣는 자리는 두 곳이다.
+\begin{equation}
+	\begin{aligned}
+		&\text{Post-LN}:\ x_{\ell+1}=\mathrm{LN}(x_\ell+F_\ell(x_\ell))\\
+		&\text{Pre-LN}:\ x_{\ell+1}=x_\ell+F_\ell(\mathrm{LN}(x_\ell))
+	\end{aligned}
+	\labeq{8.4.2-prepost}
+\end{equation}
+원 트랜스포머\sidecite{vaswani2017attention}는 앞을 썼고 이후의 대다수 구현은 뒤로 옮겼다\sidecite{xiong2020layer}. 차이는 한 곳이지만 귀결이 크다. \reffig{8.4.2-block}이 그 한 곳을 보여 준다.
+
+\begin{figure}[h]
+	\begin{tikzpicture}[font=\footnotesize,
+		op/.style   = {circle, draw, fill=white, line width=0.7pt, inner sep=1.6pt},
+		idpath/.style = {-{Stealth[length=2.6mm]}, okGreen, line width=1.5pt},
+		cut/.style    = {-{Stealth[length=2.6mm]}, okVerm,  line width=1.5pt},
+		junc/.style = {circle, fill=black, inner sep=0pt, minimum size=3.2pt}]
+		
+		\def\dx{5.20}   % 두 블록 사이 간격
+		\def\bx{1.75}   % 곁가지의 가로 위치
+		
+		% ================= Post-LN =================
+		\begin{scope}
+			\node[slab, anchor=south] at (0.85,4.52) {\textbf{Post-LN}};
+			
+			\node[box, fill=okSky!12,  minimum width=1.2cm] (pi) at (0,3.85)   {$x_\ell$};
+			\node[box, fill=okGreen!14, minimum width=1.0cm] (pf) at (\bx,3.15) {$F_\ell$};
+			\node[op]                                        (pp) at (0,2.35)   {$+$};
+			\node[box, fill=okVerm!16, minimum width=1.0cm]  (pn) at (0,1.35)   {LN};
+			\node[box, fill=okSky!12,  minimum width=1.2cm]  (po) at (0,0.45)   {$x_{\ell+1}$};
+			
+			% 항등 경로 (초록) — 덧셈까지는 그대로
+			\draw[idpath] (pi.south) -- (pp.north);
+			\node[junc] at (0,3.15) {};
+			% 곁가지
+			\draw[flow, black!55] (0,3.15) -- (pf.west);
+			\draw[flow, black!55] (pf.south) -- (\bx,2.35) -- (pp.east);
+			% 여기서 끊긴다 (주황)
+			\draw[cut] (pp.south) -- (pn.north);
+			\draw[cut] (pn.south) -- (po.north);
+			
+			\node[slab, anchor=north, align=center, text width=4.0cm] at (0.85,-0.12)
+			{$x_{\ell+1}=\mathrm{LN}\big(x_\ell+F_\ell(x_\ell)\big)$ \\[1pt]
+				\textcolor{okVerm}{항등 경로가 정규화를 통과한다}};
+		\end{scope}
+		
+		% ================= Pre-LN =================
+		\begin{scope}[shift={(\dx,0)}]
+			\node[slab, anchor=south] at (0.85,4.52) {\textbf{Pre-LN}};
+			
+			\node[box, fill=okSky!12,  minimum width=1.2cm] (qi) at (0,3.85)   {$x_\ell$};
+			\node[box, fill=okVerm!16, minimum width=1.0cm] (qn) at (\bx,3.15) {LN};
+			\node[box, fill=okGreen!14, minimum width=1.0cm](qf) at (\bx,2.15) {$F_\ell$};
+			\node[op]                                       (qp) at (0,1.35)   {$+$};
+			\node[box, fill=okSky!12,  minimum width=1.2cm] (qo) at (0,0.45)   {$x_{\ell+1}$};
+			
+			% 항등 경로 (초록) — 끊기지 않는다
+			\draw[idpath] (qi.south) -- (qp.north);
+			\node[junc] at (0,3.15) {};
+			\draw[idpath] (qp.south) -- (qo.north);
+			% 곁가지
+			\draw[flow, black!55] (0,3.15) -- (qn.west);
+			\draw[flow, black!55] (qn.south) -- (qf.north);
+			\draw[flow, black!55] (qf.south) -- (\bx,1.35) -- (qp.east);
+			
+			\node[slab, anchor=north, align=center, text width=4.0cm] at (0.85,-0.12)
+			{$x_{\ell+1}=x_\ell+F_\ell\big(\mathrm{LN}(x_\ell)\big)$ \\[1pt]
+				\textcolor{okGreen!60!black}{항등 경로가 그대로 통과한다}};
+		\end{scope}
+		
+		\draw[black!25, dashed, line width=0.5pt] (3.45,-1.15) -- (3.45,4.60);
+		
+	\end{tikzpicture}
+	\caption{두 배치의 유일한 차이. Post-LN 에서는 항등 경로가 블록마다 정규화를 지나므로 역전파의 야코비안에 $1/\sigma$ 인자가 곱해져 쌓이고, Pre-LN 에서는 입력에서 출력까지 정규화를 거치지 않는 경로가 남는다.}
+	\labfig{8.4.2-block}
+\end{figure}
+
+Pre-LN의 결정적 성질은 \textbf{입력에서 출력까지 아무 연산도 거치지 않는 경로가 존재한다}는 것이다. 그러면 $\partial x_L/\partial x_\ell=I+(\text{나머지})$ 꼴이 되어, 7장의 잔차 논의(\refsubsec{7.7.1})가 그대로 적용된다. 항등이 보장하는 하한이 있으므로 깊이에 따른 기울기 소실이 구조적으로 막힌다.
+
+Post-LN에는 그런 경로가 없다. 항등 성분도 매 블록 정규화를 통과하므로 역전파에서
+\begin{equation*}
+	\frac{\partial x_{\ell+1}}{\partial x_\ell}=J_{\mathrm{LN}}\left(I+\frac{\partial F_\ell}{\partial x_\ell}\right),
+	\  J_{\mathrm{LN}}=\frac{1}{\sigma_\ell}\left(I-\frac{1}{d}\mathbf1\mathbf1^\top-\frac{1}{d}\hat x\hat x^\top\right)
+\end{equation*}
+가 되어 $L$개의 $1/\sigma_\ell$이 곱으로 쌓인다. $\sigma_\ell$은 잔차 합의 표준편차이고 블록마다 분기가 더해지면서 커지는 경향이 있으므로, 이 곱은 일반적으로 1이 아니다. 그리고 $J_{\mathrm{LN}}$의 괄호 안이 \refsubsec{8.1.2}에서 본 것과 같은 사영이라는 점도 눈여겨보자. 층 정규화의 역전파 역시 두 방향을 지우는 사영이다.
+
+한 가지 더. Pre-LN에서는 잔차 흐름의 분산이 블록마다 누적되어 커진다($\mathrm{Var}[x_{\ell+1}]\approx\mathrm{Var}[x_\ell]+\mathrm{Var}[F_\ell]$, \refsubsec{7.7.1}). 그러면 뒤쪽 블록의 $\mathrm{LN}$이 나누는 $\sigma_\ell$이 커지고, 분기의 상대적 기여가 줄어든다. \refsubsec{8.4.5}이 이 성질의 대가를 다룬다.
+
+\subsection{Post-LN에서 깊이에 따라 커지는 기울기}\labsubsec{8.4.3}
+\refeq{8.4.2-prepost}의 두 배치를 두고 문헌에서 널리 인용되는 정량적 결과는 Xiong 등\sidecite{xiong2020layer}의 것이다. 초기화 시점에 마지막 층 파라미터가 받는 기울기의 크기가 Post-LN에서는 $O(d\sqrt{\ln d})$로 \emph{깊이와 무관}하고, Pre-LN에서는 $O(d\sqrt{\ln d/L})$로 깊이에 따라 준다는 것이다. 그러면 깊은 Post-LN 트랜스포머는 초기 스텝에서 과도하게 큰 갱신을 받게 되고, 그것이 warmup이 필요한 이유라는 설명이 뒤따른다.
+
+이 결과를 인용할 때 두 가지를 함께 적어야 정직하다. 첫째, 유도가 특정 가정 위에 있다. 폭 $d$가 크고, 어텐션과 MLP의 특정 초기화를 쓰며, 초기화 시점만 본다. 둘째, \refsubsec{8.4.4}의 측정에서 이 진단이 \textbf{재현되지 않았다}. 폭 64의 GELU MLP 블록 사슬에서 깊이 24를 재면 블록별 파라미터 기울기의 최대÷최소가 Post-LN은 $1.28$, Pre-LN은 $4.08$로 오히려 Pre-LN 쪽이 더 불균형했다. 잔차 흐름을 타고 내려오는 기울기 $\|\partial L/\partial x_\ell\|$로 바꿔 재도 Post-LN은 깊이 4에서 48까지 첫÷끝 비가 $1.02$에서 $0.99$ 사이로 거의 정확히 1이고, Pre-LN은 $1.43$에서 $4.56$으로 자랐다.
+
+그러면 이 절의 주장이 틀린 것인가. 그렇지 않다. \refsubsec{8.4.4}에서 보듯 \emph{학습 가능성}은 두 판이 결정적으로 갈린다. 정확히 말하면 이렇다. \textbf{초기 기울기라는 한 장의 사진으로는 두 배치의 차이가 보이지 않고, 차이는 학습이 진행되면서 만들어진다.}\marginnote{널리 인용되는 진단이 특정 폭$\cdot$특정 구성에서 유도된 것이며 다른 설정에 그대로 옮기면 성립하지 않을 수 있다는 것, 그리고 그럼에도 실무적 결론(Post-LN은 깊어지면 학습이 어렵고 warmup을 요구한다)은 견고하다는 것을 함께 기억해야 한다. \refsubsec{7.6.3}에서 배운 증상과 원인은 다르다의 8장 판본이다.}
+
+\subsection{깊이별 초기 기울기 노름과 warmup의 성패}\labsubsec{8.4.4}
+이 항의 실습은 앞 두 항의 주장을 각각 다른 방식으로 시험한다. 초기 기울기를 두 가지로 재고, 이어서 깊이$\times$warmup 격자에서 학습을 돌리고, 마지막으로 학습률 안전 구간을 훑는다. 결과 그림은 \reffig{8.4.4-fig1}에 있다.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.48\textwidth]{fig_8_4_4}
+	\caption{(a) 깊이 24에서 블록별 초기 파라미터 기울기, (b) 잔차 흐름을 타고 내려오는 기울기, (c) 깊이와 warmup의 격자, (d) 깊이 24에서 학습률을 훑은 안전 구간}
+	\labfig{8.4.4-fig1}
+\end{figure*}
+
+(a)와 (b)가 \refsubsec{8.4.3}에서 적은 어긋남이다. 두 진단 모두 Post-LN을 범인으로 지목하지 않으며, 오히려 Pre-LN 쪽이 더 불균형하다. Pre-LN의 항등 경로가 블록마다 분산을 더해 커지므로 뒤쪽 블록의 정규화가 나누는 $\sigma$가 커지고, 그만큼 뒤쪽 분기의 기울기가 눌리기 때문이다.
+
+(c)에서 판이 갈린다. 학습률 $4\times10^{-3}$에서 깊이 24의 Post-LN은 warmup 없이 $0.441$, warmup을 넣으면 $0.848$로 살아난다. 깊이 48에서는 warmup을 넣어도 $0.120$으로 죽는다. Pre-LN은 네 깊이 모두 $0.94$ 이상이다. \textbf{warmup은 깊이를 조금 사 줄 뿐 문제를 없애지 않는다.} (d)의 학습률 훑기가 같은 이야기를 폭으로 보여 준다. 깊이 24에서 Pre-LN은 $8\times10^{-2}$까지 견디고 Post-LN은 $2.7\times10^{-3}$을 넘기면 무너진다. 30배 차이이며, warmup을 넣어도 이 경계는 사실상 그대로다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH08/8_4_4_pre_post_ln_warmup.ipynb}에 공개되어 있다.}.
+
+여기서 warmup의 정체가 분명해진다. warmup은 최종 성능을 올리는 장치가 아니라 \emph{초기 구간을 살아서 통과하게 하는} 장치다. 초기 몇 스텝에서 보폭을 줄여 파라미터가 위험한 영역을 지나가게 하고, 일단 통과하면 그 뒤로는 큰 학습률을 써도 된다. 그래서 warmup의 길이는 문제가 있는 구간의 길이에 맞춰야 하고, 그 구간이 얼마나 긴지는 깊이와 구조가 정한다.
+
+\subsection{안정성과 최종 성능 사이의 절충안}\labsubsec{8.4.5}
+Pre-LN이 이렇게 안정적이면 왜 Post-LN이 아직도 쓰이는가. 보고되는 이유는 \emph{잘 학습되기만 하면 Post-LN이 조금 더 좋다}는 것이다. 이 현상의 구조적 설명은 \refsubsec{8.4.2}의 마지막 문단에 있다.
+
+Pre-LN에서 잔차 흐름의 분산은 블록마다 누적되므로 깊이 $\ell$에서 대략 $\ell$에 비례해 커진다. 그러면 블록 $\ell$의 분기가 흐름에 더하는 상대적 기여가 $1/\sqrt\ell$ 규모로 준다. 즉 \textbf{깊은 Pre-LN 망의 뒤쪽 블록들은 점점 덜 일한다}. \reffig{8.4.4-fig1}(b)의 측정에서 분기와 항등 경로의 크기비가 깊이 4에서 $0.624$, 48에서 $0.260$으로 준 것이 이 현상이다. 층을 더 쌓아도 유효 깊이가 그만큼 늘지 않는다는 뜻이고, 이것이 순해지는 대신 이득도 준다는 절충의 내용이다.
+
+절충안들이 이 자리를 겨냥한다. 첫째, \textbf{$1/\sqrt L$ 스케일링}(\refsubsec{7.7.2})으로 Post-LN의 초기 갱신 크기를 눌러 안정화한다. 같은 자리를 겨냥하되 눈금이 다른 것이 DeepNet의 DeepNorm\sidecite{wang2022deepnet}이다. 잔차 합을 $\alpha x_\ell+F_\ell(x_\ell)$로 쓰고, $N$층 망에서 $\alpha=(2N)^{1/4}$로 항등 쪽을 키우는 대신 분기 가중치의 초기화 눈금을 $\beta=(8N)^{-1/4}$로 줄인다. 둘째, \textbf{학습 가능한 스칼라를 0이나 그에 가까운 작은 값에서 출발}시켜 초기에는 항등이거나 항등에 가깝게 두고 학습이 필요할 때만 분기를 켠다. ReZero\sidecite{bachlechner2021rezero}가 정확히 0에서 출발하고, LayerScale\sidecite{touvron2021going}은 0이 아닌 작은 양수에서 출발한다. 셋째, \textbf{두 정규화를 다 넣는} 방식(분기 안에 하나, 잔차 합 뒤에 하나)도 쓰인다. 넷째, Pre-LN을 쓰되 깊이가 주는 이득을 되찾기 위해 분기의 초기 스케일을 키운다. 어느 쪽도 공짜가 아니고, 선택은 깊이와 계산 예산이 정한다.
+
+정리하면 이렇다. \emph{Pre-LN은 안정성을 사고 유효 깊이를 판다.} 얕거나 중간 깊이에서는 Post-LN이 조금 나을 수 있고, 깊어질수록 Pre-LN이 아니면 학습 자체가 되지 않는다. 오늘날 대형 모델이 압도적으로 Pre-LN인 것은 깊이가 그만큼 깊어졌기 때문이지 Post-LN이 원리적으로 나쁘기 때문이 아니다.
+
+\subsection{마지막 정규화 층 누락이 부르는 출력 스케일 발산}\labsubsec{8.4.6}
+Pre-LN 구조에는 함정이 하나 있다. 블록이 $x\mapsto x+F(\mathrm{LN}(x))$이므로 \textbf{마지막 블록의 출력은 정규화되지 않은 채로 나온다}. 잔차 흐름의 분산이 블록마다 누적되었으므로 깊이 $L$에서 출력의 스케일은 $\sqrt L$ 규모로 커져 있다.\marginnote{그 상태로 분류 헤드에 들어가면 로짓이 통째로 부풀고, 소프트맥스가 뾰족해지며, 초기 손실이 커지고 기울기가 튄다.}
+
+그래서 Pre-LN 구조에는 관례적으로 \textbf{마지막 블록 뒤에 정규화를 하나 더} 붙인다(최종 정규화\mycmt{final layer norm}). 구현에서 이 한 줄이 빠지는 일이 잦고, 증상은 다음과 같다. 학습 초기 손실이 이론값($\ln K$)보다 훨씬 크다, 깊이를 늘렸더니 초기 손실이 함께 커진다, warmup을 길게 해야 겨우 안정된다. 세 증상 모두 출력 스케일이 깊이에 딸려 커진다는 하나의 원인을 가리킨다.
+
+진단은 간단하다. 초기화 직후 모델을 한 번 돌려 로짓의 표준편차를 재고, 깊이를 두 배로 늘려 다시 재면 된다. 최종 정규화가 있으면 두 값이 비슷하고, 없으면 $\sqrt2$ 배 근처로 커진다. \refsubsec{8.6.5}에서 볼 로짓 스케일과 확률 보정의 관계가 여기서도 그대로 작동한다. 정확도는 멀쩡한데 확률만 과신으로 나온다면 이 자리를 먼저 의심하는 것이 좋다.
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{정규화와 가중치 감쇠가 만드는 유효 학습률}\labsec{8.5}
+정규화 층 앞의 가중치는 스케일이 무의미하다. 두 배로 키워도 출력이 같기 때문이다. 그런데 기울기는 스케일에 따라 달라지므로, \textbf{가중치 노름이 유효 학습률을 결정한다}는 결론이 따라 나온다. 이 절은 그 관계를 유도하고, 가중치 감쇠가 이 설정에서 정칙화가 아니라 학습률 제어 장치라는 것을 보인다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 정규화 앞 가중치의 스케일 불변성은 무엇을 함의하는가?
+	\item 유효 학습률은 무엇에 반비례하는가?
+	\item 스케일 불변 파라미터에 대한 L2는 정칙화인가?
+\end{enumerate}
+
+이 절과 다음 절은 이 장에서 가장 단단한 부분이다. 여기 나오는 것들은 가설이 아니라 \emph{정의에서 따라 나오는 항등식}이고, 따라서 어떤 데이터에서도 어떤 구조에서도 참이다. \refsubsec{8.5.5}의 수치 확인이 네 자리까지 정확히 맞는 것도 그래서다.
+
+\subsection{정규화 앞 가중치의 스케일 불변성}\labsubsec{8.5.1}
+$z=Wx$ 뒤에 정규화가 오는 구조를 보자. 배치 정규화든 층 정규화든 상관없다. 핵심은 정규화가 자기 입력을 그 입력의 표준편차로 나눈다는 것 하나다.
+
+\begin{proposition}[정규화 앞 가중치의 스케일 불변성]\labprop{8.5.1-scale}
+	$\mathrm{N}$을 $\mathrm{N}(u)=(u-\mu(u))/\sigma(u)$ 꼴의 정규화라 하고 $\varepsilon=0$이라 하자. 임의의 $c>0$에 대해
+	\begin{equation*}
+		\mathrm{N}(cWx)=\mathrm{N}(Wx)
+	\end{equation*}
+	가 성립한다. 즉 정규화의 출력은 앞 가중치의 스케일에 불변이다.
+\end{proposition}\index{스케일 불변성}
+
+\begin{proof}
+	$u=Wx$라 두면 $cu$의 평균은 $\mu(cu)=c\mu(u)$이고 표준편차는 $\sigma(cu)=c\sigma(u)$이다(둘 다 1차 동차). 그러므로
+	\begin{equation*}
+		\mathrm{N}(cu)=\frac{cu-c\mu(u)}{c\sigma(u)}=\frac{u-\mu(u)}{\sigma(u)}=\mathrm{N}(u).
+	\end{equation*}
+	RMSNorm처럼 평균을 빼지 않는 경우에도 $\mathrm{RMS}(cu)=c \mathrm{RMS}(u)$이므로 결론이 같다.
+\end{proof}
+
+여기서 $\varepsilon=0$이라는 단서가 중요하다. $\varepsilon>0$이면 분모가 $\sqrt{c^2\sigma^2+\varepsilon}$이 되어 $c$가 완전히 소거되지 않는다. \textbf{$\varepsilon$은 불변성을 깨는 유일한 항}이며, $c$가 작을 때 특히 그렇다. \refsubsec{8.5.5}의 수치 확인에서 $\varepsilon$을 $10^{-12}$로 낮추고 배정밀도로 재면 잔차가 $10^{-10}$ 규모로 떨어진다. 반대로 말하면 기본값 $\varepsilon=10^{-5}$에서 가중치를 아주 작게 만들면 이 절의 이야기가 성립하지 않는다.
+
+명제가 말하는 것을 정확히 새기자. 학습되는 파라미터 $W$ 가운데 \emph{방향}만 함수를 정하고 \emph{크기}는 함수를 전혀 바꾸지 않는다. 파라미터 공간의 한 차원이 통째로 잉여인 것이다. 그런데 최적화 알고리즘은 그 사실을 모른다. 잉여 차원에서도 계속 움직이고, 그 움직임이 나머지 차원의 보폭에 영향을 준다. 이 절의 나머지가 그 영향을 정량화한다.
+
+\subsection{스케일 변환에 따른 기울기 크기의 변화}\labsubsec{8.5.2}
+\begin{proposition}[스케일 불변 함수의 기울기]\labprop{8.5.2-grad}
+	$f$가 $f(cw)=f(w)$($\forall c>0$)를 만족하는 미분가능 함수라 하자. 그러면 모든 $w\neq0$과 $c>0$에 대해
+	\begin{equation}
+		\langle\nabla f(w), w\rangle=0
+		\ \text{그리고}\ 
+		\nabla f(cw)=\frac1c\nabla f(w).
+		\labeq{8.5.2-two}
+	\end{equation}
+\end{proposition}
+
+\begin{proof}
+	$c$에 대해 $f(cw)=f(w)$의 양변을 미분하면 좌변은 $\langle\nabla f(cw),w\rangle$이고 우변은 0이다. $c=1$을 넣으면 첫째 식이 나온다. 둘째는 $w$에 대해 미분한다. 좌변의 사슬규칙이 $c \nabla f(cw)$이고 우변이 $\nabla f(w)$이므로 $c \nabla f(cw)=\nabla f(w)$이다.
+\end{proof}
+
+두 결론이 각각 하나씩 일을 한다. 첫째, \textbf{기울기가 항상 가중치에 수직}이다. 그러므로 경사하강의 갱신 $w\mapsto w-\eta\nabla f(w)$는 언제나 $w$에 수직인 방향으로 움직인다. 노름을 직접 늘리거나 줄이려는 성분이 아예 없다는 뜻이며, 그럼에도 노름이 자란다는 것이 \refsec{8.6}의 내용이다. 둘째, \textbf{기울기의 크기가 노름에 반비례}한다. 가중치를 10배로 키우면 기울기가 10분의 1이 된다. 함수는 하나도 안 바뀌었는데 기울기만 바뀌는 것이다.
+
+이 두 성질은 검산하기 쉽다. \refsubsec{8.5.5}의 수치 확인에서 직교성의 코사인이 $3\times10^{-12}$, 스케일 법칙 $\|\nabla f(cw)\| c/\|\nabla f(w)\|$가 4개 $c$ 값들에서 모두 $1.000000$으로 나왔다. \emph{근사가 아니라 항등식}이라는 것이 이 숫자들의 뜻이다.
+
+\subsection{가중치 노름으로 결정되는 유효 학습률}\labsubsec{8.5.3}
+이제 두 성질을 합친다. 함수를 정하는 것이 방향뿐이므로, 한 스텝이 실제로 한 일은 방향이 얼마나 돌았는가로 재야 한다.
+
+\begin{proposition}[유효 학습률]\labprop{8.5.3-eff}
+	$f$가 스케일 불변이고 경사하강 갱신이 $w'=w-\eta\nabla f(w)$라 하자. $\hat w=w/\|w\|$라 두면 방향의 변화량은 근사적으로
+	\begin{equation}
+		\angle(w,w')\approx\frac{\eta \|\nabla f(w)\|}{\|w\|}=\frac{\eta}{\|w\|^2} \bigl\|\nabla f(\hat w)\bigr\|
+		\labeq{8.5.3-eff}
+	\end{equation}
+	이다. 즉 스케일 불변 파라미터의 \textbf{유효 학습률}\mycmt{effective learning rate}은 $\eta/\|w\|^2$에 비례한다.
+\end{proposition}\index{유효 학습률}
+\begin{proof}
+	\refprop{8.5.2-grad}, 즉 \refeq{8.5.2-two}의 첫째 식에 의해 $\nabla f(w)\perp w$이므로 갱신은 $w$에 수직인 성분만 더한다. 수직 성분의 길이가 $\eta\|\nabla f(w)\|$이고 밑변이 $\|w\|$인 직각삼각형에서 사잇각은 $\tan\theta=\eta\|\nabla f(w)\|/\|w\|$이며, 작은 각에서 $\theta\approx\tan\theta$이다. 여기에 스케일 법칙 $\nabla f(w)=\nabla f(\hat w)/\|w\|$를 넣으면 둘째 등식이 된다.
+\end{proof}
+
+\begin{marginfigure}
+	\begin{tikzpicture}[scale=0.95]
+		\draw[black!25, line width=0.7pt] (0,0) circle (2.1);
+		\draw[axis] (0,0) -- ({1.05},{1.82}) node[pos=0.55, left, slab] {$w$};
+		\draw[flow, okVerm] ({1.05},{1.82}) -- ++({0.95},{-0.55})
+		node[pos=1.05, right, slab, okVerm] {$-\eta\nabla f$};
+		\draw[axis, okGreen] (0,0) -- ({2.0},{1.27}) node[pos=0.62, below, slab, okGreen] {$w'$};
+		\draw[black!55] ({1.05},{1.82}) ++({0.16},{-0.09}) -- ++({-0.09},{-0.16}) -- ++({-0.16},{0.09});
+		\draw[okBlue, line width=0.9pt] ({0.62},{1.08}) arc (60:32.4:1.25);
+		\node[slab, okBlue] at ({1.15},{0.72}) {$\theta$};
+		\node[slab] at ({0},{-2.55}) {$\theta\approx\eta\|\nabla f(\hat w)\|/\|w\|^2$};
+	\end{tikzpicture}
+	\caption{스케일 불변 파라미터의 한 스텝. 기울기가 $w$에 수직이므로 갱신은 접선 방향이고, 실제로 일어난 일은 방향이 $\theta$만큼 돈 것뿐이다. 밑변 $\|w\|$가 길수록 같은 보폭이 만드는 각이 작다.}
+	\labfig{8.5.3-sphere}
+\end{marginfigure}
+
+\reffig{8.5.3-sphere}가 이 계산을 그림 한 장으로 옮긴 것이다. \refeq{8.5.3-eff}이 이 절의 결론이고, 함의가 세 갈래다.
+
+첫째, \textbf{명시적 학습률과 실제 보폭이 다르다.} $\eta$를 고정해도 $\|w\|$가 자라면 실제 이동량이 준다. 아무도 설정하지 않은 학습률 감쇠 일정이 배경에서 돌고 있는 셈이다.
+
+둘째, \textbf{초기 가중치의 크기가 학습률을 정한다.} 초기화를 두 배로 키우면 초기 유효 학습률이 4분의 1이 된다. \refsec{7.2}에서 초기화 눈금이 신호 전파를 정한다고 했는데, 정규화가 들어오면 신호 전파는 정규화가 책임지고 초기화 눈금은 \emph{학습률}을 정하는 역할로 바뀐다. 같은 손잡이가 전혀 다른 일을 하게 되는 것이다.
+
+셋째, \textbf{가중치 감쇠가 학습률 손잡이가 된다.} 감쇠는 $\|w\|$를 줄이므로 유효 학습률을 올린다. 정칙화 강도를 올렸다고 생각하고 감쇠를 키웠는데 실제로는 학습률을 키운 것이라면, 관찰되는 변화의 원인을 정반대로 해석하게 된다. \refsubsec{8.5.6}이 이 문제를 정면으로 다룬다.
+
+\subsection{노름과 방향의 분리, 그리고 구면 위의 최적화}\labsubsec{8.5.4}
+\begin{example}
+	$w\in\bbR^{d}$가 스케일 불변 파라미터이고 $\|w\|=2$, $\|\nabla f(\hat w)\|=1$, $\eta=0.1$이라 하자. (i) 한 스텝의 각도 변화를 구하라. (ii) 같은 각도 변화를 $\|w\|=8$에서 얻으려면 $\eta$를 얼마로 해야 하는가. (iii) 1000스텝 동안 방향이 90도 돌게 하려면 $\eta$가 얼마여야 하는가(노름이 일정하다고 가정).
+\end{example}
+
+(i) \refeq{8.5.3-eff}에서 $\theta\approx0.1\cdot1/2^2=0.025$ 라디안, 약 $1.43$도다. (ii) $\eta/\|w\|^2$가 같아야 하므로 $\eta=0.1\times(8/2)^2=1.6$이다. 노름이 4배가 되면 같은 이동을 위해 학습률을 16배로 올려야 한다. (iii) 90도는 $\pi/2\approx1.571$ 라디안이고 스텝당 $\theta=1.571/1000=1.571\times10^{-3}$이므로 $\eta=\theta\|w\|^2=6.28\times10^{-3}$이다.
+
+이 계산이 보여 주는 그림은 이렇다. 스케일 불변 파라미터의 학습은 $\bbR^d$ 위의 최적화가 아니라 \textbf{단위 구면 $S^{d-1}$ 위의 최적화}다. 노름 $\|w\|$는 목적함수에 아무 영향이 없는 잉여 좌표이고, 그 좌표가 하는 유일한 일은 구면 위에서의 보폭을 정하는 것이다. 이것을 명시적으로 만든 것이 \refsubsec{8.6.1}의 가중치 정규화이고, 더 나아가 아예 구면 위에서 최적화하는 방법들도 있다.
+
+한 가지 주의를 덧붙인다. 방향 $\hat w$ 하나만 남는다고 해서 문제가 쉬워지는 것은 아니다. 구면은 여전히 $d-1$차원이고 $f$의 비볼록성도 그대로다. 달라지는 것은 \emph{좌표계}이고, 좋은 좌표계는 알고리즘의 거동을 이해하기 쉽게 만들지 문제를 풀어 주지는 않는다. 다만 이 좌표계에서 보면 학습률이 뭘 하는가라는 질문의 답이 훨씬 선명해진다.
+
+\subsection{가중치 노름과 유효 학습률의 학습 중 추적}\labsubsec{8.5.5}
+이 항의 실습은 두 부분이다. 먼저 \refprop{8.5.1-scale}과 \refprop{8.5.2-grad}의 세 항등식을 수치로 확인하고, 이어서 학습 중에 $\|w\|$, $\eta/\|w\|^2$, 스텝당 방향 변화 각도를 추적한다. 마지막으로 $(\eta,\lambda)$ 격자에서 두 손잡이가 하나로 접히는지를 본다. 결과 그림은 \reffig{8.5.5-fig1}에 있다.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.48\textwidth]{fig_8_5_5}
+	\caption{(a) 감쇠 계수별 가중치 노름의 궤적, (b) 유효 학습률 $\eta/\|w\|^2$, (c) 스텝당 방향 변화 각도, (d) $\sqrt{\eta\lambda}$ 대 측정된 유효 학습률}
+	\labfig{8.5.5-fig1}
+\end{figure*}
+
+수치 확인부터다. $\varepsilon=10^{-12}$, 배정밀도에서 스케일 불변성의 잔차가 $10^{-10}$ 규모, 직교성의 코사인이 $3\times10^{-12}$, 스케일 법칙이 네 값 모두 $1.000000$이었다. \emph{항등식이 항등식이라는 것}이 확인되었으므로 이 절의 나머지는 무조건 참이다.
+
+(a)에서 감쇠가 0이면 노름이 $1.78$에서 $5.57$로 단조로 오른다. 감쇠를 넣으면 오르는 힘과 줄이는 힘이 균형을 이루어 어떤 값에 머문다. (b)가 그 귀결이다. $\eta$를 고정했는데도 유효 학습률이 열 배 가까이 준다. (c)는 실제로 움직인 양을 각도로 잰 것으로, 4000스텝짜리 긴 판에서 구간별 평균 각도 보폭이 $2.65^\circ$, $1.25^\circ$, $0.58^\circ$, $0.32^\circ$, $0.27^\circ$로 줄었다. 여기서 정직하게 적을 것이 하나 있다. 같은 구간에서 손실도 $0.561$에서 $0.012$로 줄었으니 기울기가 작아진 몫을 의심할 만하지만, 산수는 반대를 말한다. 노름이 $3.5$배 자랐으면 \refeq{8.5.3-eff}의 $1/\|w\|^2$만으로 $3.5^2\approx12$배 감속이 예측되어, 관측된 열 배를 이미 넘는다. 이 감속은 노름 성장으로 다 설명되고도 남으며, 남는 차이는 정규화된 기울기 노름이 그사이 오히려 조금 커졌다는 뜻이다.
+
+(d)가 \refsubsec{8.2.4}이 예고한 예측의 검증이다. $\eta$와 $\lambda$를 따로 훑은 열두 판을 $\sqrt{\eta\lambda}$ 대 측정된 유효 학습률로 찍으면 로그-로그에서 상관 $0.914$, 기울기 $1.147$로 한 줄에 모인다(이론 예측 1). 두 하이퍼파라미터가 독립이 아니라 곱 하나로 상태를 정한다는 뜻이다. 다만 \emph{정확도까지 곱으로 정렬되지는 않았다}($0.751$에서 $0.899$ 사이에 뚜렷한 추세 없음). 유효 학습률이 접힌다는 것과 성능이 접힌다는 것은 다른 주장이고, 이 규모의 실험은 앞만 말해 준다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH08/8_5_5_effective_lr_tracking.ipynb}에 공개되어 있다.}.
+
+\subsection{스케일 불변 파라미터에 대한 L2의 정체}\labsubsec{8.5.6}
+가중치 감쇠\mycmt{weight decay}는 보통 정칙화로 소개된다. 목적함수에 $\frac\lambda2\|w\|^2$를 더하면 큰 가중치가 벌을 받고, 벌받는 만큼 모델이 단순해진다는 이야기다. 그런데 \refprop{8.5.1-scale}이 성립하는 파라미터에서는 이 이야기가 통째로 무너진다.
+
+이유는 한 줄이다. \textbf{$\|w\|$가 함수를 전혀 바꾸지 않으므로, $\|w\|$에 벌을 주는 것은 함수의 복잡도에 벌을 주는 것이 아니다.} 두 가중치 $w$와 $10w$는 정확히 같은 함수를 나타내고 같은 예측을 하며 같은 손실을 갖는다. 하나에는 $\frac\lambda2\|w\|^2$의 벌이, 다른 하나에는 그 100배의 벌이 붙는데, 벌의 차이가 함수의 차이에 대응하지 않는다.
+
+그러면 감쇠가 하는 일은 무엇인가. \refprop{8.5.3-eff}이 답한다. \emph{감쇠는 $\|w\|$를 줄여 유효 학습률을 올린다.} 즉 스케일 불변 파라미터에 대한 L2는 정칙화가 아니라 \textbf{학습률 손잡이}다\sidecite{vanlaarhoven2017l2, hoffer2018norm}. 이 관점이 실무에서 설명해 주는 것이 여럿이다.
+
+첫째, 감쇠를 키웠더니 \emph{학습이 빨라지는} 관찰. 정칙화 관점에서는 이상하지만 학습률 관점에서는 당연하다. 둘째, 학습률과 감쇠의 최적값이 서로 얽혀 있는 현상. \reffig{8.5.5-fig1}(d)가 그 얽힘의 형태를 보여 준다. 유효 학습률이 $\sqrt{\eta\lambda}$에 비례하므로, $\eta$를 두 배로 올리면 $\lambda$를 절반으로 내려야 같은 자리에 있게 된다. 셋째, 감쇠를 정규화 앞 가중치에는 걸고 $\gamma,\beta$와 편향에는 걸지 않는 관행. 후자는 스케일 불변이 아니므로 감쇠의 의미가 다르고, 그래서 따로 다루는 것이 옳다.
+
+주의할 점도 있다. 망 전체가 스케일 불변인 것은 아니다. 마지막 분류 헤드, $\gamma$와 $\beta$, 정규화가 없는 층의 가중치는 모두 불변이 아니고, 그 파라미터들에 대해 L2는 여전히 통상적인 정칙화다. 그러므로 ``가중치 감쇠는 정칙화가 아니다''라는 문장은 틀렸고, 정확한 문장은 ``\emph{정규화 앞 가중치에 대한} 가중치 감쇠는 정칙화가 아니라 학습률 조절이다''이다.
+
+\subsection{감쇠 없이 학습할 때 학습이 멈추는 방식}\labsubsec{8.5.7}
+감쇠를 0으로 두면 무슨 일이 일어나는가. \refsec{8.6}에서 증명하듯 노름은 단조로 자라고, 따라서 유효 학습률은 단조로 준다. 학습이 점점 느려지다 사실상 멈춘다. 문제는 이 정지가 \textbf{수렴처럼 보인다}는 데 있다.
+
+증상을 나란히 놓아 보자. 손실 곡선이 평평해진다. 파라미터가 거의 안 움직인다. 학습률을 올려도 잠깐 반응하다 다시 평평해진다. 세 증상은 최적점에 도달했을 때도 같고 유효 학습률이 죽었을 때도 같다. 두 상황을 구분하려면 \emph{기울기}를 봐야 한다. 수렴이라면 $\|\nabla f(\hat w)\|$가 작고, 유효 학습률 고갈이라면 $\|\nabla f(\hat w)\|$는 그대로인데 $\|w\|$가 커서 각도 보폭만 작다.
+
+\begin{lstlisting}[caption={유효 학습률 추적 --- 수렴과 보폭 고갈을 구분하는 세 숫자}, language=Python, style=kaolstplain, captionpos=t]
+import torch
+
+@torch.no_grad()
+def effective_lr_report(params, lr, prev=None):
+    # params: the scale-invariant weights (those feeding a normalization layer)
+    rows = []
+    for i, p in enumerate(params):
+        n = p.norm().item()
+        g = p.grad.norm().item() if p.grad is not None else 0.0
+        # gradient norm at unit scale: invariant to the redundant coordinate
+        g_unit = g * n
+        # angular step in degrees, the quantity that actually matters
+        theta = torch.rad2deg(torch.atan(torch.tensor(lr * g / max(n, 1e-12)))).item()
+        drift = None if prev is None else (n - prev[i]) / max(prev[i], 1e-12)
+        rows.append(dict(layer=i, norm=n, grad_unit=g_unit,
+                         eff_lr=lr / n ** 2, angle_deg=theta, norm_drift=drift))
+    return rows
+
+# reading the report:
+#   angle_deg falling while grad_unit stays flat  -> the step size died, not the loss
+#   angle_deg and grad_unit both falling          -> genuine convergence
+#   norm_drift positive and large                 -> consider weight decay
+\end{lstlisting}
+
+이 진단이 실무에서 갖는 값은 \emph{처방이 정반대}라는 데 있다. 수렴이면 학습을 끝내거나 구조를 바꿔야 하고, 보폭 고갈이면 감쇠를 넣거나 학습률 일정을 다시 짜야 한다. 두 상황을 구분하지 않고 학습률만 올리면, 고갈된 경우에는 잠깐 살아났다 다시 죽고 수렴한 경우에는 발산한다.
+
+한 가지 덧붙인다. 실제 학습에서 감쇠 0이 파국을 부르는 일은 드물다. \reffig{8.5.5-fig1}(a)에서 1500스텝 동안 노름이 세 배 남짓 자랐고, 그만큼 유효 학습률이 열 배쯤 줄었다. 이 정도면 오히려 그럴듯한 학습률 감쇠 일정처럼 보이고, 실제로 잘 작동하는 경우가 많다. \marginnote{문제는 그 일정이 \emph{우연히} 좋을 뿐이고 통제할 수 없다는 것이다. 데이터가 바뀌거나 배치 크기가 바뀌면 노름 성장 속도가 바뀌고, 그러면 아무것도 안 바꿨는데 학습률 일정이 바뀐다. 재현성을 원한다면 이 우연을 제어 가능하도록 명시적으로 바꿔 두는 편이 낫다.}
+
+\subsection{스케일 불변성 세 항등식과 유효 학습률의 계산}\labsubsec{8.5.8}
+연습문제를 직접 풀어보며 확인하자.
+\begin{exercise}\labexercise{8.5.8}
+	$w\in\bbR^2$에 대해 $f(w)=w_1/\lVert w\rVert$로 두자. 이 $f$는 정규화 앞 가중치가 갖는 성질의 가장 작은 표본이다.
+	\begin{enumerate}
+		\item $f(cw)=f(w)$가 모든 $c>0$에서 성립함을 보이고, $\nabla f(w)$를 명시적으로 계산하라. $w=(3,4)^{\top}$에서 \refeq{8.5.2-two}의 두 항등식 $\langle\nabla f(w),w\rangle=0$과 $\nabla f(cw)=\nabla f(w)/c$를 각각 수치로 확인하라.
+		\item (1)의 $w=(3,4)^{\top}$에서 $\lVert\nabla f(\hat w)\rVert$를 구하라. \refprop{8.5.2-grad}의 어느 등식이 이 계산을 $\lVert\nabla f(w)\rVert$ 하나로 끝내 주는가.
+		\item \refeq{8.5.3-eff}으로 $\lVert w\rVert=3$, $\lVert\nabla f(\hat w)\rVert=2$, $\eta=0.05$일 때 한 스텝의 각도 변화를 라디안과 도 단위로 구하라. 같은 각도를 $\lVert w\rVert=6$에서 얻으려면 $\eta$를 얼마로 해야 하는가.
+		\item \refprop{8.5.1-scale}의 증명은 $\varepsilon=0$을 쓴다. $\varepsilon>0$일 때 $\mathrm{N}(cWx)$를 다시 적고, $c$가 소거되지 않는 항을 지목하라. $\sigma(Wx)=1$, $\varepsilon=10^{-5}$에서 $c=10^{-2}$과 $c=10^{2}$ 각각의 상대 오차를 계산하고, 어느 쪽이 불변성을 크게 깨는지 판정하라.
+		\item 초기화 눈금을 두 배로 키우면 초기 유효 학습률이 몇 배가 되는지 \refeq{8.5.3-eff}으로 답하라. \refsubsec{8.5.6}은 감쇠를 정칙화 손잡이로 오인하는 문제를 다루는데, 감쇠를 키운 실험에서 학습이 빨라진 관찰을 두 가지 서로 다른 원인으로 설명해 보고 둘을 가를 수 있는 측정을 하나 제안하라.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{가중치 정규화와 노름 성장}\labsec{8.6}
+가중치 정규화는 가중치를 노름과 방향으로 분해해 각각을 따로 학습시킨다. 그 구조에서 기울기가 가중치와 직교한다는 사실이 따라 나오고, 그로부터 노름이 단조 증가한다는 결론이 나온다. 이 절은 그 성장이 정상인 현상임을 밝히고, 그것을 가중치 폭발로 오진했을 때 생기는 잘못된 처방을 다룬다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 두 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 정규화 층 아래에서 가중치 노름은 왜 단조 증가하는가?
+	\item 노름 성장은 확률 보정에 어떤 영향을 주는가?
+\end{enumerate}
+
+\subsection{가중치 정규화의 정의와 배치 정규화와의 관계}\labsubsec{8.6.1}
+\refsubsec{8.5.4}에서 스케일 불변 파라미터의 학습이 구면 위의 최적화라고 했다. 가중치 정규화\mycmt{weight normalization}\sidecite{salimans2016weight}는 그 구조를 \emph{명시적으로} 재매개화한다. 가중치 벡터 $w$를 크기와 방향으로 쪼개
+\begin{equation}
+	w=g \frac{v}{\|v\|}
+	\labeq{8.6.1-wn}
+\end{equation}
+로 두고 $g\in\bbR$와 $v\in\bbR^d$를 학습한다. 순전파는 $w$를 쓸 때와 같지만 최적화가 보는 좌표가 달라진다.
+
+\refeq{8.6.1-wn}에서 $g$가 크기를, $v/\|v\|$가 방향을 맡는다. 배치 정규화와의 관계는 이렇다. 배치 정규화는 \emph{데이터}의 통계를 써서 정규화하고, 가중치 정규화는 \emph{가중치}의 노름만 써서 정규화한다. 그래서 가중치 정규화는 배치에 의존하지 않고 계산이 싸며 순환 구조에 자연스럽게 들어간다. 대신 활성의 분포를 통제하지 못하므로 배치 정규화가 하던 일의 일부만 한다. 실제로 원 논문도 데이터 의존 초기화를 함께 제안했는데, 첫 배치로 $g$와 편향을 맞춰 초기 활성이 평균 0, 분산 1이 되게 하는 것이다. \marginnote[-1.5cm]{데이터 통계를 초기화 한 번에만 쓰고 그 뒤로는 안 쓴다는 점에서 \refsec{8.8}의 무정규화 설계와 같은 발상이다.}
+
+\begin{lstlisting}[caption={가중치 정규화 --- 크기와 방향을 따로 학습한다}, language=Python, style=kaolstplain, captionpos=t]
+import torch, torch.nn as nn, torch.nn.functional as F
+
+class WNLinear(nn.Module):
+    def __init__(self, d_in, d_out):
+        super().__init__()
+        self.v = nn.Parameter(torch.randn(d_out, d_in) / d_in ** 0.5)
+        # one magnitude per unit
+        self.g = nn.Parameter(torch.ones(d_out))       
+        self.b = nn.Parameter(torch.zeros(d_out))
+    def forward(self, x):
+        w = self.g[:, None] * self.v / self.v.norm(dim=1, keepdim=True)
+        return F.linear(x, w, self.b)
+
+    @torch.no_grad()
+    def data_dependent_init(self, x):
+        # match the first batch: unit variance, zero mean per output unit
+        h = F.linear(x, self.v / self.v.norm(dim=1, keepdim=True))
+        self.g.copy_(1.0 / (h.std(0) + 1e-8))
+        self.b.copy_(-h.mean(0) / (h.std(0) + 1e-8))
+\end{lstlisting}
+
+코드에서 눈여겨볼 것은 $v$의 노름이 순전파에 전혀 나타나지 않는다는 점이다. 즉 $v$ 역시 스케일 불변 파라미터이고, \refsec{8.5}의 모든 결론이 그대로 적용된다. \marginnote{재매개화가 잉여 차원을 없앤 것이 아니라 \emph{이름을 붙였을} 뿐이다.}
+
+\subsection{기울기의 직교성에서 얻는 노름 단조 증가}\labsubsec{8.6.2}
+\refprop{8.5.2-grad}은 기울기가 가중치에 수직이라고 했다. 갱신이 수직 방향으로만 일어난다면 노름은 어떻게 되는가.
+\begin{proposition}[노름의 단조 증가]\labprop{8.6.2-grow}
+	$f$가 스케일 불변이고 $w'=w-\eta\nabla f(w)$이면
+	\begin{equation}
+		\|w'\|^2=\|w\|^2+\eta^2\|\nabla f(w)\|^2\ \geq\ \|w\|^2,
+		\labeq{8.6.2-pyth}
+	\end{equation}
+	이며, 등호는 $\nabla f(w)=0$일 때만 성립한다. 가중치 감쇠 $\lambda$를 넣어 $w'=(1-\eta\lambda)w-\eta\nabla f(w)$로 갱신하면
+	\begin{equation}
+		\|w'\|^2=(1-\eta\lambda)^2\|w\|^2+\eta^2\|\nabla f(w)\|^2
+		\labeq{8.6.2-decay}
+	\end{equation}
+	이다.
+\end{proposition}
+\begin{proof}
+	$\|w'\|^2=\|w\|^2-2\eta\langle w,\nabla f(w)\rangle+\eta^2\|\nabla f(w)\|^2$인데 교차항이 \refprop{8.5.2-grad}에 의해 정확히 0이다. 감쇠가 있는 경우도 같다. 감쇠 항은 $w$에 나란하고 기울기 항은 수직이므로 두 성분이 직교하고, 피타고라스 정리가 곧바로 \refeq{8.6.2-decay}을 준다.
+\end{proof}
+
+\begin{marginfigure}[-1cm]
+	\centering
+	\begin{tikzpicture}[scale=1.3]
+		\draw[axis, line width=1.0pt] (0,0) -- ({0},{2.2}) node[pos=0.5, left, slab] {$\|w\|$};
+		\draw[flow, okVerm] ({0},{2.2}) -- ({1.35},{2.2})
+		node[pos=0.5, above, slab, okVerm] {$\eta\|\nabla f\|$};
+		\draw[axis, okGreen, line width=1.0pt] (0,0) -- ({1.35},{2.2});
+		\node[slab, okGreen] at ({1.25},{1.35}) {$\|w'\|$};
+		\draw[black!55] ({0},{2.2}) ++({0.18},{0}) -- ++({0},{-0.18}) -- ++({-0.18},{0});
+		\node[slab] at ({0.7},{-0.5}) {$\|w'\|^2=\|w\|^2+\eta^2\|\nabla f\|^2$};
+	\end{tikzpicture}
+	\caption{노름이 자라는 이유는 피타고라스 정리 하나다. 기울기가 $w$에 수직이므로 갱신은 직각삼각형의 밑변이 되고, 빗변은 언제나 세로변보다 길다.}
+	\labfig{8.6.2-pyth}
+\end{marginfigure}
+
+\reffig{8.6.2-pyth}이 그림 한 장으로 요약한 것이다. 이 명제에서 세 가지가 따라 나온다.
+
+첫째, \textbf{감쇠가 없으면 노름은 결코 줄지 않는다.} 학습이 진행되는 한 매 스텝 조금씩 자라며, 자라는 양은 그 스텝의 기울기 크기 제곱에 비례한다. 그러므로 궤적이 예측 가능하다. $\|w_T\|^2=\|w_0\|^2+\eta^2\sum_{t<T}\|\nabla f(w_t)\|^2$이다. \refsubsec{8.6.3}의 측정에서 이 예측선과 실측이 상대오차 $10^{-5}$ 아래로 겹친다.
+
+둘째, \textbf{감쇠가 있으면 평형이 생긴다.} 식 \refeq{8.6.2-decay}에서 노름이 변하지 않는 조건은 $(1-(1-\eta\lambda)^2)\|w\|^2=\eta^2\|\nabla f(w)\|^2$이고, $\eta\lambda\ll1$에서 좌변이 $2\eta\lambda\|w\|^2$이며 \refprop{8.5.2-grad}에 의해 $\|\nabla f(w)\|=\|\nabla f(\hat w)\|/\|w\|$이므로
+\begin{equation}
+	\|w\|_\ast^4\approx\frac{\eta \|\nabla f(\hat w)\|^2}{2\lambda},\ \therefore\frac{\eta}{\|w\|_\ast^2}\approx\sqrt{\frac{2\lambda\eta}{\|\nabla f(\hat w)\|^2}}\ \propto\ \sqrt{\eta\lambda}
+	\labeq{8.6.2-eq}
+\end{equation}
+가 된다. \refsubsec{8.2.4}이 예고하고 \reffig{8.5.5-fig1}(d)가 확인한 $\sqrt{\eta\lambda}$ 법칙이 여기서 나온다.
+
+셋째, \textbf{이 성장은 발산이 아니다.} 노름이 커져도 함수는 변하지 않고, 커진 만큼 기울기가 작아지므로 성장 속도도 스스로 느려진다. 식 \refeq{8.6.2-pyth}에 $\|\nabla f(w)\|=\|\nabla f(\hat w)\|/\|w\|$를 넣으면 $\|w\|^2$의 증분이 $\eta^2\|\nabla f(\hat w)\|^2/\|w\|^2$이므로, $\|w\|^4$가 대략 선형으로 자란다. 즉 $\|w\|\sim t^{1/4}$이다. 다음 항의 오진 문제가 여기서 나온다.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.48\textwidth]{fig_8_6_3}
+	\caption{(a) 층별 노름의 실측과 피타고라스 예측선, (b) 학습률에 따른 성장 속도, (c) 감쇠가 만드는 평형, (d) 감쇠 계수에 따른 정확도$\cdot$신뢰도$\cdot$보정 오차}
+	\labfig{8.6.3-fig1}
+\end{figure*}
+
+\subsection{층별 노름 성장과 학습률$\cdot$감쇠의 관계}\labsubsec{8.6.3}
+이 항의 실습은 \refprop{8.6.2-grow}의 예측을 층마다 검산하고, 학습률과 감쇠가 성장에 하는 일을 분리한다. 결과 그림은 \reffig{8.6.3-fig1}에 있다.
+
+(a)의 점선은 실험 결과가 아니라 식 \refeq{8.6.2-pyth}를 그대로 누적한 것이다. 네 층 모두 상대오차가 $10^{-5}$ 아래로 겹친다. 층마다 도달점이 다른 것($6.43$, $5.57$, $4.65$, $3.73$)도 예측 안에 들어 있다. 성장률이 그 층의 기울기 노름 제곱에 비례하고, 입력 쪽 층의 기울기가 더 크기 때문이다.
+
+(b)에서 1500스텝 뒤 배율이 $\eta=0.03$에서 $1.86$배, $0.1$에서 $3.12$배, $0.3$에서 $4.17$배다. 성장의 원인이 $\eta^2\|\nabla f\|^2$이므로 당연한 순서다. (c)에서 감쇠는 평형을 만든다. 다만 식 \refeq{8.6.2-eq}의 지수 $1/4$은 부분적으로만 확인된다. $\lambda$를 4배씩 올릴 때 예측되는 감소는 $4^{-1/4}=0.71$배인데 실측은 $0.81$, $0.60$, $0.39$배였다. 약한 감쇠 쪽은 1500스텝 안에 평형에 닿지 못했고 센 감쇠 쪽은 예측보다 많이 줄었다. \emph{방향은 맞고 지수는 검증되지 않았다}고 적는 것이 정직하다.
+
+(d)는 다음 항들의 예고다. 감쇠를 세게 걸수록 평균 로짓 크기가 $2.30$에서 $1.09$로 줄고 평균 신뢰도가 $0.875$에서 $0.596$으로 따라 내려온다. 정확도는 $0.77$과 $0.83$ 사이에서 거의 움직이지 않는다. 기대 보정 오차는 $0.084$, $0.070$, $0.060$, $0.081$, $0.179$로 가운데가 가장 좋다. 과신과 과소신 사이 어딘가에 최적이 있고, 그 자리는 정확도가 알려 주지 않는다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH08/8_6_3_norm_growth.ipynb}에 공개되어 있다.}.
+
+\subsection{노름 성장을 가중치 폭발로 오진하는 문제}\labsubsec{8.6.4}
+학습 중에 가중치 노름을 모니터링하다 보면 그것이 계속 오르는 것을 보게 된다. 자연스러운 반응은 경계다. 발산의 전조가 아닌가, 정칙화를 더 넣어야 하는 것 아닌가. \refprop{8.6.2-grow}가 말하는 것은 정반대다. \textbf{정규화 층 아래에서 노름이 오르는 것은 항등식이 보장하는 정상 거동이고, 오르지 않는 쪽이 이상하다.}
+
+오진을 피하는 기준을 세 가지로 정리한다.
+
+첫째, \emph{어느 파라미터인가}. 정규화 앞 가중치라면 성장은 정상이다. 정규화가 없는 층, 마지막 분류 머리, 임베딩이라면 성장이 의미를 갖는다. 모니터링 대시보드에서 두 클래스를 섞어 놓으면 판단이 불가능해진다.
+
+둘째, \emph{성장의 형태가 무엇인가}. \refsubsec{8.6.2}의 마지막 문단에서 $\|w\|\sim t^{1/4}$을 얻었다. 지수적으로 자라는 것이 아니라 아주 느리게 자란다. 로그-로그로 그려 기울기가 $1/4$ 근처면 항등식이 예측한 그대로이고, 지수적으로 자라면 다른 일이 벌어지고 있는 것이다.
+
+셋째, \emph{함수가 변했는가}. 노름이 두 배가 되었는데 같은 입력에 대한 출력이 그대로라면 잉여 좌표에서만 움직인 것이다. 노름 성장과 함께 출력도 커졌다면 스케일 불변이 깨진 것이고, 그때는 진짜로 걱정해야 한다. $\varepsilon$이 상대적으로 커지는 저정밀도 학습에서 이런 일이 생길 수 있다.
+
+이 셋을 종합하면 실무 규칙 하나가 나온다. \textbf{정규화 앞 가중치의 노름은 그 자체로 진단 신호가 아니며, 진단 신호는 유효 학습률 $\eta/\|w\|^2$다.} \refsubsec{8.5.7}의 코드가 재는 것이 정확히 그 양이다.
+
+\subsection{노름 성장이 로짓 스케일과 보정에 미치는 영향}\labsubsec{8.6.5}
+지금까지의 이야기는 정규화 \emph{앞} 가중치에 관한 것이었고, 거기서는 노름이 함수를 바꾸지 않았다. 그런데 망의 마지막에는 정규화가 없다. 분류 머리 $z=W_{\text{head}}h+b$의 $W_{\text{head}}$는 스케일 불변이 아니고, 그 노름이 자라면 로짓이 통째로 커진다.
+
+로짓이 $c$배가 되면 소프트맥스는 온도 $1/c$로 스케일된 것과 같다. 즉 확률 분포가 뾰족해진다. 예측 라벨(가장 큰 로짓)은 바뀌지 않으므로 \textbf{정확도는 그대로인데 신뢰도만 오른다}. 이것이 과신\mycmt{overconfidence}의 한 기계적 원인이며, \reffig{8.6.3-fig1}(d)에서 감쇠를 통해 관찰한 것이 이 관계다. 감쇠가 세면 로짓이 작고 신뢰도가 낮으며, 감쇠가 약하면 반대다.
+
+여기서 두 가지를 구분하자. 첫째, \emph{보정 오차의 일부는 순수한 스케일 문제}다. 온도 스케일링\mycmt{temperature scaling}으로 로짓을 $z/T$로 나누고 $T$를 검증 집합에서 맞추면 이 성분은 사라진다. 둘째, \emph{나머지는 스케일로 설명되지 않는다}. 모델이 틀린 예측에 특별히 자신 있어 하는 경향은 온도 하나로 고쳐지지 않는다. \reffig{8.6.3-fig1}(d)에서 기대 보정 오차가 감쇠에 대해 단조가 아니라 가운데가 최소인 것이 이 두 성분의 경쟁 때문이다. 감쇠가 약하면 과신이고 세면 과소신이며, 둘 사이 어딘가에서 상쇄된다.
+
+실무적 함의는 이렇다. 확률값을 쓰는 시스템(임계값으로 판정하거나 다른 모듈에 확률을 넘기는 경우)에서 가중치 감쇠를 바꾸면 \emph{정확도는 그대로인데 임계값이 어긋난다}. 정확도만 보고 감쇠를 튜닝한 뒤 임계값을 그대로 두면 시스템 전체 성능이 떨어질 수 있다. 감쇠를 바꿨으면 보정도 다시 해야 한다.
+
+\subsection{스펙트럼 제어 기법으로 넘어가는 다리}\labsubsec{8.6.6}
+이 장의 정규화들은 모두 \emph{활성}이나 \emph{가중치 벡터의 노름}을 통제했다. 통제되지 않은 채 남은 것이 있다. 가중치 행렬의 \textbf{스펙트럼}이다.
+
+왜 스펙트럼이 따로 문제인지는 7장이 답했다. \refsec{7.3}에서 야코비안의 특잇값 분포가 신호 전파를 정하고, 분산 하나로는 그 분포를 통제하지 못한다고 했다. 배치 정규화도 마찬가지다. 활성의 2차 모멘트를 고정할 뿐 야코비안의 조건수를 고정하지 않는다. 가중치 정규화도 각 행의 노름을 고정할 뿐 행렬 전체의 최대 특잇값을 고정하지 않는다.
+
+스펙트럼 노름 $\|W\|_2=\sigma_{\max}(W)$를 직접 제어하는 기법이 스펙트럼 정규화\mycmt{spectral normalization}\sidecite{miyato2018spectral}이고, \refsubsec{7.5.3}에서 거듭제곱법으로 구현하는 법을 이미 보았다. 이 기법은 층의 립시츠 상수를 직접 묶으므로 성격이 다르다. 활성의 통계가 아니라 \emph{사상 자체의 확대율}을 제한한다. 그래서 판별자의 립시츠 제약이 이론에 등장하는 생성적 적대 신경망에서 표준이 되었고, 그 이야기는 5부에서 다룬다.
+
+정리하면 정규화 기법들의 지형은 이렇다. 무엇을 고정하는가로 나누면 \emph{활성의 통계}(배치$\cdot$층$\cdot$그룹$\cdot$인스턴스 정규화), \emph{가중치 벡터의 노름}(가중치 정규화), \emph{가중치 행렬의 스펙트럼}(스펙트럼 정규화)의 셋이다. 셋은 서로 대체재가 아니라 다른 양을 통제하며, 실제로 함께 쓰이는 일도 흔하다. 그리고 셋 모두가 공유하는 성질이 하나 있다. 어느 것이든 그것이 고정하는 양은 최적화에서 잉여 좌표가 되고, 그 잉여 좌표가 보폭에 영향을 준다. \refsec{8.5}에서 배운 논법은 새 정규화를 만날 때마다 다시 쓸 수 있는 도구다.
+
+\subsection{노름 성장 궤적과 평형 노름의 계산}\labsubsec{8.6.7}
+연습문제를 직접 풀어보며 확인하자.
+\begin{exercise}\labexercise{8.6.7}
+	스케일 불변 파라미터에서 $\lVert\nabla f(\hat w)\rVert=G$가 학습 내내 일정하다고 가정하고, $\lVert w_0\rVert=1$, $\eta=0.1$, $G=1$로 두자.
+	\begin{enumerate}
+		\item \refeq{8.6.2-pyth}에 $\lVert\nabla f(w)\rVert=G/\lVert w\rVert$를 넣어 $u_t=\lVert w_t\rVert^2$의 점화식을 세우고, $u_t^2$가 $t$에 대해 근사적으로 선형임을 보이라. 이로부터 $\lVert w_t\rVert\sim t^{1/4}$를 유도하라.
+		\item (1)의 어림으로 $t=100$과 $t=1000$에서 $\lVert w_t\rVert$를 계산하라. 점화식을 그대로 반복해 얻은 값과 비교했을 때 어림이 몇 자리까지 맞는지 확인하라.
+		\item 감쇠 $\lambda=10^{-3}$을 넣고 \refeq{8.6.2-decay}에서 $\lVert w'\rVert=\lVert w\rVert$가 되는 평형 노름을 근사 없이 풀라. \refeq{8.6.2-eq}의 어림값과 비교하고, 두 값의 상대 차이를 $\eta\lambda$의 크기로 설명하라.
+		\item (3)의 평형에서 유효 학습률 $\eta/\lVert w\rVert_\ast^2$을 구하고, 그것이 $\sqrt{2\lambda\eta}/G$와 일치함을 확인하라. $\eta$를 4배로 키우면서 유효 학습률을 유지하려면 $\lambda$를 얼마로 바꾸어야 하는가.
+		\item \refeq{8.6.1-wn}의 재매개화에서 $v$ 역시 스케일 불변 파라미터임을 순전파 식으로 보이고, 따라서 \refprop{8.6.2-grow}이 $v$에도 적용됨을 적으라. \refsubsec{8.6.4}의 세 기준을 써서, 노름이 오르는 것을 폭발로 오진하지 않으려면 대시보드에서 어떤 파라미터들을 분리해야 하는지 나열하라.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{배치 통계에 기대는 것의 대가}\labsec{8.7}
+배치 통계에 기대는 대가는 배치가 작아질 때 드러난다. 추정 분산이 커지고, 분산 학습에서는 동기화 비용이 붙으며, 평가 결과가 배치 구성에 의존하게 된다. 이 절은 그 대가를 항목별로 세고, 배치 내 정보 누출이라는 주장과 그 반증 실험도 함께 다룬다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 작은 배치에서 통계 추정 분산은 어떤 이중성을 갖는가?
+	\item 배치 내 정보 누출은 어떤 논쟁을 낳았는가?
+	\item 평가 시 배치 구성이 결과를 바꾸면 무엇을 의심해야 하는가?
+\end{enumerate}
+
+\subsection{작은 배치의 추정 분산과 잡음의 이중성}\labsubsec{8.7.1}
+배치 통계는 추정치이고, 추정치에는 오차가 있다. 정규 표본 $m$개로 잰 분산의 상대 표준편차는
+\begin{equation}
+	\frac{\mathrm{sd}[\hat\sigma^2]}{\bbE[\hat\sigma^2]}=\sqrt{\frac{2}{m-1}}
+	\labeq{8.7.1-relsd}
+\end{equation}
+이다. $m=32$면 $0.254$, $m=8$이면 $0.535$, $m=2$면 $1.414$다. 마지막 값이 뜻하는 바가 중요하다. \textbf{배치 2에서 분산 추정치의 흔들림이 참값보다 크다(약 $1.4$배).} \reffig{8.3.4-fig1}(c)의 실측이 이 이론선과 정확히 겹친다.
+
+같은 잡음이 두 얼굴을 갖는다는 것이 이 항의 요지다.
+
+\emph{추정 오차로서}, 이 잡음은 학습과 추론의 불일치를 만든다. 학습 중에는 매번 다른(그리고 틀린) 통계로 표준화하고 추론에서는 이동 평균으로 표준화하므로, 두 계산이 체계적으로 어긋난다. \refsubsec{8.3.4}의 측정에서 배치 2일 때 두 모드의 정확도 차이가 $-0.220$까지 벌어졌다.
+
+\emph{정칙화로서}, 같은 잡음은 표본이 매번 조금씩 다른 함수를 통과하게 만든다. 드롭아웃과 성격이 같은 확률적 교란이고, 일반화에 도움이 될 수 있다. 실제로 배치 정규화를 쓰는 망에서 드롭아웃을 줄이는 관행이 여기서 왔다.
+
+두 얼굴은 배치 크기에 대해 반대 방향으로 움직인다. 배치가 작을수록 정칙화가 세지고 동시에 불일치도 커진다. 그러면 최적 배치 크기가 어딘가 중간에 있어야 하는데, 그 자리는 데이터와 과제가 정한다. 다만 실무에서 배치 크기를 정칙화 손잡이로 쓰는 일은 드물다. 계산 효율과 얽혀 있고, 같은 목적이라면 드롭아웃 비율처럼 독립적으로 조절 가능한 손잡이를 쓰는 편이 낫기 때문이다. \refsubsec{8.3.4}의 실험이 준 교훈을 여기서 다시 적는다. 스텝 예산을 고정하면 배치 정규화는 배치 2에서도 층 정규화보다 나았다. \emph{작은 배치의 잡음이 곧 손해라는 통념은 무엇을 고정하고 재느냐에 따라 성립하기도 하고 안 하기도 한다.}
+
+\subsection{분산 학습에서 배치 통계 동기화의 비용}\labsubsec{8.7.2}
+여러 장치로 데이터 병렬 학습을 하면 각 장치가 미니배치의 일부만 본다. 전체 배치가 256이고 장치가 8대면 장치당 32다. 그러면 배치 정규화의 통계를 무엇으로 잴 것인가. 두 선택지가 있다.
+
+\emph{장치별로 따로 재는} 것이 기본값이다. 통신이 필요 없어 빠르지만, 실효 배치 크기가 32가 되어 식 \refeq{8.7.1-relsd}의 잡음이 그만큼 커진다. 그리고 미묘한 문제가 하나 더 있다. 장치마다 다른 통계를 쓰므로 \emph{같은 입력이 어느 장치에 실렸느냐에 따라 다른 출력}이 나온다. 학습에서는 그저 잡음이지만, 재현성을 따질 때는 성가시다.
+
+\emph{모든 장치에 걸쳐 동기화하는} 것이 SyncBN이다. \refalg{8.7-syncbn}이 그 절차이며, 핵심은 통신을 한 번으로 줄이는 데 있다. 평균과 분산을 따로 모으면 두 번 통신해야 하지만, $\sum x$와 $\sum x^2$을 함께 모으면 한 번으로 끝난다.
+
+\begin{algorithm}[h]
+	\caption{SyncBN --- 장치 사이 배치 통계 동기화}\labalg{8.7-syncbn}
+	\KwIn{장치 $d=1,\dots,D$, 장치별 부분 배치 $B_d$($|B_d|=m_d$), 상수 $\varepsilon$}
+	\KwOut{모든 장치에서 동일한 $(\mu,\sigma^2)$로 표준화된 출력}
+	\ForEach{장치 $d$ (병렬)}{
+		$s_d\leftarrow\sum_{x\in B_d}x$, \quad $q_d\leftarrow\sum_{x\in B_d}x^2$ \tcp*[r]{두 합만 만든다}
+	}
+	$(S,Q,M)\leftarrow\textsc{AllReduce}\bigl(\textstyle\sum_d s_d,\ \sum_d q_d,\ \sum_d m_d\bigr)$ \tcp*[r]{통신 한 번}
+	$\mu\leftarrow S/M$ 
+	$\sigma^2\leftarrow Q/M-\mu^2$ \tcp*[r]{수치적으로 위험한 형태}
+	\ForEach{장치 $d$ (병렬)}{
+		$\hat x\leftarrow(x-\mu)/\sqrt{\sigma^2+\varepsilon}$, \quad $y\leftarrow\gamma\hat x+\beta$ 
+	}
+	\Return $\{y\}$ 
+\end{algorithm}
+
+\refalg{8.7-syncbn}의 여섯째 줄에 주석을 달아 둔 이유를 짚자. $\sigma^2=\bbE[x^2]-\mu^2$는 두 큰 수의 차이라 상쇄 오차\mycmt{catastrophic cancellation}에 취약하다. $\mu$가 크고 분산이 작으면 유효 자릿수가 크게 줄고, 반정밀도에서는 음수가 나오는 일까지 있다. 실제 구현은 단정밀도 이상으로 누적하거나 시프트된 형태 $\sum(x-\bar x_0)^2$를 쓴다. 이 한 줄이 저정밀도 학습에서 정규화 층만 단정밀도로 유지하는 관행의 근거다.
+
+비용은 두 종류다. 첫째, \emph{통신}. 정규화 층마다 전역 축약이 한 번씩 들어가므로 층이 많으면 누적된다. 이 지연은 계산과 겹치기\mycmt{overlapping} 어렵다. 다음 연산이 결과를 기다리기 때문이다. 둘째, \emph{동기화}. 모든 장치가 한 지점에서 만나야 하므로 가장 느린 장치가 전체를 잡는다. 그래서 SyncBN은 배치가 작아 통계가 정말 나쁜 경우(객체 검출, 분할처럼 장치당 표본이 두어 개인 과제)에만 쓰고, 그렇지 않으면 배치 독립 정규화로 바꾸는 편이 낫다. \refsubsec{8.3.2}의 (4)가 말한 통신 비용 0이 여기서 값을 갖는다.
+
+\subsection{배치 내 정보 누출 주장과 그 반증 실험}\labsubsec{8.7.3}
+표본들이 서로 묶여 있으면 한 표본의 예측이 다른 표본의 \emph{정답}을 엿볼 수 있는가. 지도 분류에서는 그럴 수 없다. 정규화가 보는 것은 활성뿐이고 라벨은 손실 함수에만 들어가기 때문이다. 그런데 자기지도 학습에서는 사정이 다르다. 대조 학습\mycmt{contrastive learning}에서 같은 이미지의 두 증강본이 한 배치에 함께 들어가면, 배치 통계를 통해 이 배치에 내 짝이 있다는 정보가 흘러 표현이 아니라 통계로 문제를 푸는 지름길이 생긴다. 이것이 배치 통계 섞기\mycmt{shuffling BN}나 장치별 분리 같은 대응이 등장한 배경이다.
+
+논쟁이 생긴 지점은 이 현상을 지도 학습으로 확장한 주장들이다. 배치 정규화가 배치 안에서 라벨 정보를 누출한다, 그래서 검증 성능이 부풀려진다는 식의 이야기다. 이런 주장을 판정하는 실험을 어떻게 설계해야 하는가. 두 가지가 필요하다.
+
+첫째, \textbf{결합과 누출을 구분해야 한다.} 결합은 예측이 배치 구성에 의존한다는 사실이고, 누출은 그 의존성에 정답 정보가 실려 있다는 주장이다. 앞은 정의에서 따라 나오므로 측정할 필요도 없이 참이고, 뒤는 별도의 증거가 필요하다. \refsubsec{8.7.4}의 측정에서 배치 2일 때 표본의 $94.5\%$가 동료에 따라 예측 라벨이 바뀌었다. 이것은 결합의 크기이지 누출의 증거가 아니다.
+
+둘째, \textbf{라벨 무작위화 대조}가 있어야 한다. 누출이 있다면 배치 동료의 라벨을 무작위로 바꾸었을 때 성능이 떨어져야 한다. 그런데 지도 학습의 추론 시점에는 라벨이 아예 입력되지 않으므로 이 대조를 만들 수조차 없다. 남는 것은 학습 시점의 이야기인데, 그때도 라벨은 손실에만 들어가고 정규화는 라벨을 보지 않는다. 그래서 지도 분류에서의 라벨 누출 주장은 대체로 성립하지 않는다.
+
+그러면 검증 성능이 부풀려지는 사례는 왜 보고되는가. 원인은 대개 다른 데 있다. 검증을 학습 모드로 돌렸거나(\refsubsec{8.1.6}), 검증 데이터로 이동 통계를 갱신했거나, 검증 배치를 클래스별로 정렬해 넣었거나. 셋 모두 결합을 통해 점수를 바꾸지만 어느 것도 라벨 누출이 아니고, 셋 다 코드 수정으로 고쳐진다. \textbf{현상을 정확히 이름 붙이는 일이 고치는 일의 절반}이라는 것이 이 항의 교훈이다.
+
+\subsection{작은 배치에서의 학습$\cdot$추론 격차 측정}\labsubsec{8.7.4}
+이 항의 실습은 \refsubsec{8.1.3}의 손계산을 수치로 확인하고, 배치 크기와 배치 구성이 점수에 하는 일을 잰다. 결과 그림은 \reffig{8.7.4-fig1}에 있다.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.48\textwidth]{fig_8_7_4}
+	\caption{(a) 분산 추정의 상대 표준편차와 $m=2$의 특이점, (b) 학습 배치 크기에 따른 두 모드의 정확도, (c) 망 하나를 고정하고 평가 배치 크기와 구성만 바꾼 결과, (d) 같은 표본의 예측이 배치 동료에 따라 바뀌는 비율}
+	\labfig{8.7.4-fig1}
+\end{figure*}
+
+먼저 손계산의 확인이다. 배치 2에서 표준화된 값은 다섯 개 특징이 어떤 눈금을 갖든 정확히 $\{-1,+1\}$ 둘뿐이었다($m=3$이면 15개, $m=8$이면 40개). 입력에 대한 기울기도 $\varepsilon=0$인 이상적 계산에서 $9.5\times10^{-7}$, 즉 부동소수점 0이다($m=3$에서는 $11.8$, $m=8$에서는 $2.8$). $\varepsilon=10^{-5}$이면 $1.1\times10^{-3}$으로 되살아난다. \refsubsec{8.1.3}이 예고한 그대로다.
+
+(b)에서 학습 배치가 작을수록 두 모드가 갈린다. 배치 2에서 추론 모드 $0.840$ 대 학습 모드 $0.718$로 12점 차이가 나고, 배치 32 이상에서는 $0.003$ 안으로 닫힌다. (c)가 실무자에게 가장 쓸모 있다. 배치 64로 학습한 망 \emph{하나}를 고정하고 평가할 때의 배치 크기만 바꾸면 점수가 $0.773$(배치 2)에서 $0.992$(전체)까지 움직인다. 게다가 같은 배치 크기라도 시험 집합을 클래스별로 정렬해 넣으면 배치 2에서 $0.169$, 배치 64에서 $0.701$로 또 다른 점수가 나온다. 추론 모드 기준선은 $0.990$이다. \textbf{망도 데이터도 하나인데 점수가 여럿이다.}
+
+(d)가 그 이유다. 같은 표본을 고정하고 배치 동료만 20번 다시 뽑았을 때 예측 라벨이 바뀐 표본의 비율이 배치 2에서 $0.945$, 배치 4에서 $0.550$, 배치 8에서 $0.230$, 배치 32에서 $0.060$, 배치 128에서 $0.015$였다. 학습 모드의 망은 $f(x)$가 아니라 $f(x;\text{배치})$이고, 배치가 작을수록 둘째 인자의 영향이 크다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH08/8_7_4_small_batch_gap.ipynb}에 공개되어 있다.}.
+
+\subsection{평가 결과가 배치 구성에 의존할 때의 판정}\labsubsec{8.7.5}
+앞 항의 (c)가 보여 준 상황, 즉 같은 모델의 점수가 여러 개인 상황을 만났을 때 무엇을 해야 하는가. 순서가 있다.
+
+\begin{algorithm}[h]
+	\caption{평가 점수가 배치에 의존할 때의 판정 절차}\labalg{8.7-diag}
+	\KwIn{모델 $f$, 검증 집합 $\mathcal V$, 보고된 점수 $a_{\text{보고}}$}
+	\KwOut{원인 진단과 처방}
+	\textbf{1단계.} $f$를 추론 모드로 두고 배치 크기 $b\in\{1,8,64,|\mathcal V|\}$로 각각 평가한다 
+	\uIf{네 점수가 모두 같다}{
+		정규화는 결백하다. 다른 원인(데이터 누수, 시드, 전처리)을 본다 
+	}
+	\Else{
+		\textbf{2단계.} 모드 전환이 빠졌다. 평가 코드를 고치고 다시 잰다 
+	}
+	\textbf{3단계.} 검증 집합의 순서를 무작위로 세 번 섞어 각각 평가한다 
+	\If{점수가 흔들린다}{
+		이동 통계가 검증 중에 갱신되고 있는지 확인한다 
+	}
+	\textbf{4단계.} 검증 집합을 클래스별로 정렬해 평가한다 
+	\If{점수가 크게 떨어진다}{
+		실제 서비스의 배치 구성이 정렬에 가까운지 확인한다 
+	}
+	\textbf{5단계.} 학습 데이터 전체로 이동 통계를 다시 추정하고 평가한다 
+	\If{점수가 오른다}{
+		이동 평균 모멘텀 또는 학습 배치 크기를 조정한다(\refsubsec{8.1.4}) 
+	}
+	\Return 가장 먼저 걸린 단계가 원인 
+\end{algorithm}
+
+\refalg{8.7-diag}이 순서를 갖는 이유는 뒤 단계가 앞 단계의 결과를 전제하기 때문이다. 모드 전환이 빠진 상태에서 이동 평균 모멘텀을 튜닝하는 것은 무의미하다.
+
+그리고 판정에는 원칙이 하나 있다. \textbf{보고할 점수는 배포 조건과 같은 조건에서 잰 것이어야 한다.} 서비스가 표본을 하나씩 처리한다면 배치 1로 평가해야 하고, 배치로 묶어 처리한다면 그 배치 구성으로 평가해야 한다. 논문이 전체 데이터를 한 번에 넣어 잰 점수를 보고하고 실제 배포는 표본 단위라면, 두 숫자가 다른 것은 버그가 아니라 \emph{다른 것을 잰} 것이다. 배치 독립 정규화를 쓰면 이 고민 자체가 사라진다는 점도 다시 기억해 두자.
+
+\subsection{배치 정규화가 문제를 일으키는 전형 상황}\labsubsec{8.7.6}
+지금까지의 이야기를 실무 목록으로 정리한다. 아래 상황에서는 배치 정규화를 쓰기 전에 한 번 더 생각하는 편이 낫다.
+
+\emph{장치당 배치가 아주 작은 과제.} 객체 검출과 의미 분할은 입력 해상도가 커서 장치당 표본이 두어 개인 경우가 흔하다. \refsubsec{8.1.3}의 경계에 바로 닿는다. 그룹 정규화가 이 자리에서 표준이 된 이유다.
+
+\emph{배치가 무작위가 아닌 경우.} 시계열을 시간순으로 잘라 넣거나, 같은 환자$\cdot$같은 문서의 조각이 한 배치에 몰리는 파이프라인이 여기 해당한다. 배치 통계가 모집단 통계의 추정이라는 전제가 깨진다.
+
+\emph{학습과 배포의 분포가 다른 경우.} 이동 통계는 학습 데이터의 통계다. 배포 분포가 다르면 표준화가 어긋나고, 가중치는 멀쩡한데 성능이 떨어진다. \refsubsec{8.1.6}에서 본 미세조정의 딜레마가 이 자리에 있다.
+
+\emph{생성 모델과 대조 학습.} 표본 사이의 결합이 이론적 성질을 깬다. 생성적 적대 신경망의 판별자에서 배치 정규화가 학습을 불안정하게 만드는 보고가 많고, 대조 학습의 지름길 문제는 \refsubsec{8.7.3}에서 보았다.
+
+\emph{순환 구조.} 시점마다 통계를 따로 유지해야 하는데 시퀀스 길이가 가변이면 관리가 어렵다. 층 정규화가 순환망에서 표준이 된 직접적 이유다.
+
+\emph{강화 학습.} 정책이 바뀌면 데이터 분포가 바뀌므로 이동 통계가 언제나 뒤처진 표적을 좇는다. \reffig{8.1.4-fig1}(b)의 이동 국면이 학습 내내 지속되는 셈이다.
+
+목록을 관통하는 질문은 하나다. \textbf{이 배치는 모집단에서 무작위로 뽑힌 것인가, 그리고 배포 시점에도 같은 방식의 배치가 존재하는가.} 둘 중 하나라도 아니라면 배치 독립 정규화를 먼저 고려하는 편이 좋다.
+
+\clearpage
+\section{정규화 없이 학습하기}\labsec{8.8}
+정규화 층을 아예 쓰지 않고 깊은 망을 학습시킬 수 있는가. 답은 ``가능하다''이지만, 그러려면 정규화가 자동으로 해 주던 일을 손으로 설계해야 한다. 이 절은 신호 전파 분석으로 분산 예산을 짜고 적응적 기울기 클리핑을 붙이는 경로를 따라가며, 이 작업의 목적이 성능이 아니라 \emph{무엇이 필요했는지 알아내는 것}임을 분명히 한다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 두 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 정규화를 걷어내려면 무엇을 대신 설계해야 하는가?
+	\item 정규화 제거의 목적은 성능인가, 의존성 제거인가?
+\end{enumerate}
+
+\subsection{신호 전파 분석으로 분산 예산을 수동 설계하기}\labsubsec{8.8.1}
+정규화 층을 빼면 7장이 돌아온다. 층별 분산을 통제하는 장치가 사라졌으므로 초기화와 구조로 직접 맞춰야 한다. 이 작업을 \textbf{분산 예산}\mycmt{variance budget} 설계라 부르자. 절차는 \refalg{8.8-budget}이다.
+
+\begin{algorithm}[h]
+	\caption{정규화 없는 망의 분산 예산 설계}\labalg{8.8-budget}
+	\KwIn{망 구조(층 수 $L$, 각 층의 팬인 $n_\ell$, 활성 $\phi$, 잔차 여부), 목표 분산 $v^\ast$}
+	\KwOut{층별 가중치 초기화와 스케일 인자}
+	\textbf{1단계.} 활성의 이득 $g=\bbE[\phi(z)^2]/\mathrm{Var}[z]$를 계산한다(\refeq{7.1.1-gain}) 
+	\textbf{2단계.} 층별 가중치 분산을 $v_\ell=1/(n_\ell g)$로 잡는다 \tcp*[r]{전방 보존}
+	\textbf{3단계.} 가중치 표준화를 쓸 경우, 순전파마다 $\hat w=(w-\bar w)/(s_w\sqrt{n_\ell g})$로 정규화한다 
+	\ForEach{잔차 블록 $\ell$}{
+		\textbf{4단계.} 분기에 $\alpha_\ell=1/\sqrt L$ 또는 학습 가능한 $\alpha_\ell$(0에서 출발)을 곱한다 \tcp*[r]{7.7절}
+	}
+	\textbf{5단계.} 초기화 직후 층별 활성 분산을 실제로 재어 예산과 대조한다 
+	\If{예산에서 크게 벗어난다}{
+		원인을 찾는다: 영 채움 경계, 풀링, 활성의 비대칭, 입력 스케일 
+	}
+	\textbf{6단계.} 학습을 조금 진행한 뒤 5단계를 반복한다 \tcp*[r]{설계는 유지를 보장하지 않는다}
+	\Return 초기화와 스케일 인자 
+\end{algorithm}
+
+5단계와 6단계가 이 절차의 핵심이고, 동시에 정규화와의 근본적 차이를 드러낸다. \textbf{정규화는 매 스텝 강제하고 설계는 출발선에서 한 번 맞출 뿐이다.} 학습이 진행되면 가중치가 바뀌고 예산은 어긋나기 시작한다. 가중치 표준화가 그 어긋남을 어느 정도 막아 주는데, 순전파마다 필터를 다시 정규화하므로 매 스텝 강제에 가까워지기 때문이다. 다만 그것도 가중치의 통계일 뿐 활성의 통계는 아니다.
+
+\refsubsec{8.8.3}의 측정이 5단계에서 무엇이 나오는지 보여 준다. 정규화를 그냥 뺀 망은 여섯 층을 지나며 활성 분산이 $0.037$에서 $0.000$으로 다섯 자릿수 붕괴했고, 설계한 망은 $0.061$에서 $0.005$로 12배 줄어드는 데 그쳤다. \emph{설계한 망도 완전히 평평하지는 않다.} 영 채움 경계에서 유효 팬인이 줄어드는 것이 주된 원인으로 보이는데, 그래도 학습은 잘 되었다. 예산 설계의 목표가 정확히 1 유지가 아니라 \textbf{지수적 붕괴를 막는 것}임을 보여 주는 대목이다.
+
+\subsection{적응적 기울기 클리핑과 절대 노름 클리핑의 차이}\labsubsec{8.8.2}
+정규화를 빼면 큰 학습률에서 불안정해진다. 대책 가운데 하나가 기울기 클리핑이고, 두 방식이 있다.
+
+\textbf{절대 노름 클리핑}은 전체 기울기의 노름이 임계값 $\tau$를 넘으면 그 비율로 줄인다. 12장에서 순환망의 폭발하는 기울기를 다룰 때 이미 보았다. 문제는 $\tau$가 차원을 갖는 양이라는 데 있다. 파라미터 수, 층 수, 배치 크기, 손실의 눈금이 바뀌면 좋은 $\tau$도 바뀐다.
+
+\textbf{적응적 기울기 클리핑}\mycmt{adaptive gradient clipping}\sidecite{brock2021high}은 파라미터 단위마다 $\|g\|/\|w\|$를 자른다. 이 양은 무차원이고, 이 스텝이 가중치를 상대적으로 얼마나 바꾸는가를 직접 잰다. \refprop{8.5.3-eff}의 유효 학습률과 같은 양이라는 점을 눈여겨보자. 적응적 클리핑은 \emph{유효 학습률에 상한을 두는} 장치이며, 절차는 \refalg{8.8-agc}이다.
+
+\begin{algorithm}[h]
+	\caption{적응적 기울기 클리핑 (AGC)}\labalg{8.8-agc}
+	\KwIn{파라미터 집합 $\{w_k\}$, 기울기 $\{g_k\}$, 임계값 $\tau$, 하한 $\epsilon_0$}
+	\KwOut{잘린 기울기 $\{g_k\}$}
+	\ForEach{파라미터 $w_k$ (예: 층의 가중치 행렬 또는 그 한 행)}{
+		$n_k\leftarrow\max\bigl(\|w_k\|,\ \epsilon_0\bigr)$ \tcp*[r]{0으로 나누기 방지}
+		$r_k\leftarrow\|g_k\|/n_k$ \tcp*[r]{무차원 비}
+		\If{$r_k>\tau$}{
+			$g_k\leftarrow g_k\cdot\dfrac{\tau n_k}{\|g_k\|}$ \tcp*[r]{비를 정확히 $\tau$로 맞춘다}
+		}
+	}
+	\Return $\{g_k\}$ 
+\end{algorithm}
+
+\begin{lstlisting}[caption={두 클리핑의 구현. 자르는 양이 차원을 갖느냐 아니냐가 유일한 차이다}, language=Python, style=kaolstplain, captionpos=t]
+import torch
+
+@torch.no_grad()
+def clip_global_norm(params, tau):
+    # one threshold for the whole model: tau carries units
+    total = torch.sqrt(sum((p.grad ** 2).sum() for p in params if p.grad is not None))
+    if total > tau:
+        for p in params:
+            if p.grad is not None:
+                p.grad.mul_(tau / (total + 1e-12))
+
+@torch.no_grad()
+def clip_adaptive(params, tau, eps0=1e-3):
+    # per-parameter threshold on ||g|| / ||w||, a dimensionless ratio
+    for p in params:
+        if p.grad is None:
+            continue
+        wn = p.norm().clamp_min(eps0)
+        gn = p.grad.norm()
+        if gn > tau * wn:
+            p.grad.mul_(tau * wn / (gn + 1e-12))
+\end{lstlisting}
+
+여기서 \refsubsec{8.8.3}의 측정이 통념 하나를 걸고 넘어진다. 실습한 망에서 두 방식의 안전 구간 폭이 같았다(최고 성능의 $90\%$ 이상을 낸 임계값 칸 수가 각각 $6/8$). 이유는 진단이 알려 준다. 층별 $\|g\|$의 최대÷최소가 200스텝에서 $1.6$배, $\|g\|/\|w\|$의 최대÷최소가 $1.8$배로 \emph{두 양의 산포가 거의 같았다}. 층이 모두 같은 모양이라 $\|w\|$가 균일하고, 그러면 두 규칙은 상수배만 다른 같은 규칙이 된다. \textbf{적응적 클리핑의 이점은 층 규모가 크게 다른 망에서 나타나는 것이지 어디서나 나타나는 것이 아니다.} 원 논문이 다룬 망은 층마다 폭이 크게 다르고 깊이도 훨씬 깊다.
+
+\subsection{정규화 없는 망을 직접 설계하고 학습시키기}\labsubsec{8.8.3}
+이 항의 실습은 세 판을 비교한다. 배치 정규화를 넣은 기준선, 정규화를 그냥 뺀 판, 그리고 \refalg{8.8-budget}으로 예산을 맞춘 판이다. 결과 그림은 \reffig{8.8.3-fig1}에 있다.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.48\textwidth]{fig_8_8_3}
+	\caption{(a) 세 판의 학습 곡선, (b) 초기화 직후 층별 활성 분산, (c) 큰 학습률에서 두 클리핑의 임계값 훑기와 층별 산포(삽입), (d) 학습률 민감도}
+	\labfig{8.8.3-fig1}
+\end{figure*}
+
+(a)에서 정규화를 그냥 빼면 학습이 사실상 되지 않고($0.115$), 예산을 맞추면 배치 정규화와 같은 자리에 온다($0.990$ 대 $0.992$). (b)가 그 이유이며 \refsubsec{8.8.1}에서 이미 읽었다. (c)는 앞 항에서 다룬 클리핑 비교다.
+
+(d)가 이 절의 결론이다. 잘 튜닝된 자리에서는 배치 정규화 $0.997$과 설계한 무정규화 판 $0.985$의 차이가 크지 않다. 다른 것은 \textbf{그 자리를 찾기가 얼마나 쉬운가}이다. 최고 성능의 $90\%$ 이상을 낸 학습률 칸 수가 배치 정규화 $8/8$, 설계 $4/8$, 그냥 뺀 판 $1/8$이었다. 여덟 칸 가운데 여덟 칸에서 잘 되는 것과 네 칸에서만 잘 되는 것은 실험 예산이 제한된 상황에서 완전히 다른 이야기다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH08/8_8_3_normalizer_free.ipynb}에 공개되어 있다.}.
+
+\subsection{정규화 제거의 목적을 성능으로 오인하는 문제}\labsubsec{8.8.4}
+무정규화 연구를 성능 경쟁으로 읽으면 요점을 놓친다. 실제 동기는 \refsec{8.7}이 나열한 \emph{의존성}을 없애는 데 있다.
+
+첫째, \textbf{배치 의존성}. 배치 통계에 기대지 않으면 배치 크기와 배치 구성이 성능을 바꾸지 않고, 학습 모드와 추론 모드가 같은 계산이 되며, 분산 학습에서 동기화가 필요 없다. 이 이득은 성능 수치에 나타나지 않지만 시스템 설계 전체를 단순하게 만든다.
+
+둘째, \textbf{계산 비용}. 정규화 층은 파라미터가 거의 없지만 메모리 대역폭을 많이 쓴다. 텐서를 두 번 읽고 통계를 만들고 다시 써야 하므로, 계산 강도가 낮은 연산이다. 큰 모델에서 정규화 층이 차지하는 시간 비중이 무시할 수 없는 수준인 경우가 있다.
+
+셋째, \textbf{이해 가능성}. 정규화가 있으면 층별 분산이 왜 그런지 물을 필요가 없다. 없으면 물어야 하고, 물으면 7장의 도구를 실제로 쓰게 된다. \refalg{8.8-budget}의 5단계와 6단계는 진단 루틴이지 설계 루틴이 아니다. 망이 무엇을 하고 있는지 계속 확인하게 만든다는 점에서, 무정규화 설계는 \emph{망을 이해한 사람만 쓸 수 있는} 방식이다.
+
+그러므로 무정규화 망이 배치 정규화를 이겼다는 보고를 읽을 때 던져야 할 질문은 얼마나 이겼는가가 아니라 \textbf{이기기 위해 무엇을 얼마나 튜닝했는가}이다. 그리고 이 질문은 무정규화에만 던지는 것이 아니다. 어떤 새 기법이든 같은 질문을 받아야 공평하다.
+
+\subsection{하이퍼파라미터 민감도 상승과 두 주장의 구분}\labsubsec{8.8.5}
+이 장을 닫으며 구분 하나를 남긴다. 어떤 기법 $A$가 기법 $B$와 같은 성능이라는 문장은 두 가지 다른 뜻일 수 있다.
+
+\emph{최고점 주장}: 각각을 충분히 튜닝했을 때 도달하는 최고 성능이 같다.
+
+\emph{폭 주장}: 하이퍼파라미터를 대충 잡아도 비슷한 성능이 나온다.
+
+\reffig{8.8.3-fig1}(d)가 두 주장이 갈리는 모습을 보여 준다. 최고점은 $0.997$과 $0.985$로 거의 같은데, 좋은 학습률의 칸 수는 $8/8$과 $4/8$로 두 배 차이다. 논문은 대개 최고점을 보고하고 실무자는 폭을 원한다. 그 어긋남이 논문에서는 되는데 우리 데이터에서는 안 된다는 흔한 경험의 상당 부분을 설명한다.
+
+폭을 재는 방법도 간단하다. 하이퍼파라미터를 로그 눈금으로 훑고, 최고 성능의 일정 비율(예컨대 $90\%$) 이상을 낸 칸의 수를 세면 된다. 훑기를 어차피 하고 있다면 추가 비용이 없다. 그리고 이 지표는 \emph{튜닝 예산이 제한된 상황에서 기대 성능}과 직결되므로, 최고점보다 실무에 가까운 숫자다.
+
+\begin{center}
+	\decorule
+\end{center}
+
+마지막으로 이 장 전체를 한 줄로 요약해 둔다. \textbf{정규화 층이 하는 일 가운데 정의에서 따라 나오는 것은 확실하고, 왜 좋은지는 아직 확실하지 않다.} 앞에 속하는 것은 학습$\cdot$추론의 비대칭(\refsec{8.1}), 축의 선택이 낳는 배치 독립성(\refsec{8.3}), 스케일 불변성과 유효 학습률(\refsec{8.5}), 노름의 단조 증가(\refsec{8.6})다. 뒤에 속하는 것은 왜 빠른가 하나이며, 그 하나에 대해 우리가 아는 것은 널리 알려진 설명이 틀렸다는 사실과 몇 개의 후보뿐이다. 다음 장은 이 장이 통제한 분산과 7장이 통제한 신호 전파가 모두 갖추어진 뒤에도 남는 문제, 즉 최적화 자체의 어려움으로 넘어간다.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{fig_8_gosset.jpg}
+	\caption{윌리엄 실리 고셋}
+\end{marginfigure}
+
+\begin{kaobox}[title=가명으로 발표된 논문]
+	1908년 한 학술지에 ``평균의 개연 오차''라는 논문이 실렸다. 저자명은 `Student'였다. 이 논문의 작성자는 윌리엄 실리 고셋\mycmt{William Sealy Gosset}(1876-1937)으로, 그는 학자가 아니라 기네스 양조장의 기술자였다. 회사가 직원의 논문 발표를 금지하고 있었기에 가명을 써야 했다.
+	
+	그의 문제는 실무에서 나왔다. 보리 품종을 비교하고 홉의 품질을 판정해야 하는데, 수확은 일 년에 한 번뿐이므로 표본을 많이 모을 수 없었다. 표본이 적으므로 참 표준편차를 모르니 데이터에서 추정한 값으로 나눠야 하는데, 그러면 결과의 분포가 정규가 아니게 된다. 그가 유도한 것이 오늘날의 `Student's $t$-분포'이다.
+	
+	그리고 그는 유도를 믿지 않고 직접 확인했다. 컴퓨터가 없었으므로 데이터를 종이 카드에 옮겨 적고, 섞어서 네 장씩 뽑기를 수없이 반복했다. 그렇게 손으로 만든 분포를 이론 곡선과 겹쳐 보았다. 1908년의 몬테카를로 실험이었다.
+	
+	정규화 층은 활성을 배치에서 추정한 평균으로 빼고 표준편차로 나눈다. 배치가 작으면 추정이 불안정하고, 어떤 표본들이 한 배치에 들어왔는지가 개별 예측을 바꾼다. 그리고 학습 때는 배치 통계를, 추론 때는 이동평균을 쓰므로 둘이 어긋난다. 즉, \emph{적은 표본에서 척도를 추정해 나누는 일은 불안정}하다.
+		
+	고셋은 평생 기네스에 남았다. 1935년 런던의 새 양조장 책임자가 되었고, 본업은 끝까지 양조였다.
+\end{kaobox}

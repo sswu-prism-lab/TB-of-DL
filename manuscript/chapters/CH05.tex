@@ -1,0 +1,952 @@
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{순전파와 역전파}\labch{CH05}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}수}{백만} 개 이상의 파라미터를 가진 함수의 기울기를 어떻게 구할 수 있을까. 신경망처럼 복잡한 함수의 $\nabla L$을 기계적으로 얻어내는 절차가 역전파\mycmt{backpropagation}이며, 이 절차가 없었다면 이 책의 나머지는 존재하지 않는다. 겉보기에 역전파는 연쇄법칙의 반복 적용일 뿐이다. 그 인상은 틀리지 않았지만 위험하게 불완전하다. 어느 방향으로 연쇄법칙을 적용하는가에 따라 비용이 파라미터 수 배만큼 갈리고(\refsec{5.2}), 무엇을 저장하는가에 따라 메모리가 학습 가능성을 결정하며(\refsec{5.6}), 미분이 정의되지 않는 점에서 무엇을 돌려주는가는 수학이 아니라 관례이고(\refsec{5.5}), 기울기를 일부러 끊는 연산은 목적함수 자체를 바꿔 놓는다(\refsec{5.8}). 이 장의 목표는 자동미분\mycmt{automatic differentiation}을 블랙박스에서 꺼내, 독자가 그 내부를 손으로 재구성할 수 있고 그 출력이 정확히 무엇의 미분인지 말할 수 있게 만드는 것이다. 2부 전체의 관점에서 이 장은 무대 장치다. 신호가 앞으로 흐르는 길(순전파)과 학습 신호가 뒤로 흐르는 길(역전파)을 먼저 깔아 두어야, 다음 장들에서 그 길 위의 신호가 어떻게 살고 죽는지를 물을 수 있다.
+
+\section{계산 그래프와 연쇄법칙}\labsec{5.1}
+역전파는 미분의 새로운 규칙이 아니라 연쇄법칙을 계산 그래프 위에서 체계적으로 적용하는 방법이다. 그러므로 먼저 그래프가 무엇인지, 그 위에서 연쇄법칙이 어떤 형태를 갖는지를 정확히 적어야 한다. 이 절은 그 언어를 세우고, 스칼라 자동미분 엔진을 직접 만들어 보는 것으로 그 언어가 곧 구현이라는 것을 확인한다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 여러 경로를 지나는 기여는 어떻게 결합되는가?
+	\item 자동미분 엔진은 최소한 무엇으로 구성되는가?
+	\item 연쇄법칙은 어떤 구조에서만 그대로 적용되는가?
+\end{enumerate}
+
+\subsection{계산 그래프의 정의와 위상 정렬}\labsubsec{5.1.1}
+\begin{definition}[계산 그래프]\labdef{5.1.1-graph}
+	계산 그래프\mycmt{computational graph}는 유향 비순환 그래프\mycmt{DAG} $G=(V,E)$로, 각 노드 $v_i\in V$는 하나의 중간값이고, 간선 $(v_j\to v_i)\in E$는 ``$v_i$의 계산이 $v_j$를 직접 입력으로 쓴다''는 의존이다. 입력 노드(파라미터와 데이터)는 부모가 없고, 나머지 노드는 기본 연산\mycmt{primitive} $v_i=\phi_i(\mathrm{pa}(v_i))$로 계산되며, 출력 노드(딥러닝에서는 보통 스칼라 손실 $L$)에서 끝난다.
+\end{definition}
+
+정의의 세 요소가 각각 알고리즘 하나씩을 준다. 첫째, 비순환성은 위상 정렬\mycmt{topological sort}의 존재를 보장한다. 모든 간선이 앞에서 뒤로만 향하도록 노드를 일렬로 세울 수 있다는 것이고, 순전파\mycmt{forward pass}는 그 순서대로 각 노드를 한 번씩 평가하는 일이다. 둘째, 각 노드가 기본 연산이라는 것은 미분의 단위가 정해져 있다는 뜻이다. 전체 함수가 아무리 복잡해도 우리가 미분할 줄 알아야 하는 것은 $+$, $\times$, $\exp$, 행렬곱 같은 유한한 목록의 국소 연산뿐이며, 자동미분의 전략은 언제나 ``국소 미분을 정확히 준비해 두고 전역 미분은 그래프가 조립하게 한다''는 것이다. 셋째, 출력이 스칼라 손실이라는 사실은 다음 절의 비용 분석에서 결정적인 역할을 한다. 미리 강조해 두면, 프레임워크가 코드를 실행하며 실제로 만드는 것이 정확히 이 그래프다. \texttt{loss.backward()} 같은 호출은 마법이 아니라, 순전파가 기록해 둔 그래프를 역순으로 걷는 절차이고, 이 절의 남은 항들이 그 절차를 완전히 명세한다.
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[scale=1.32]
+		\node[pt, label={below:{\scriptsize $x$}}] (x) at ({0},{0}) {};
+		\node[pt, label={below:{\scriptsize $y$}}] (y) at ({1.5},{0}) {};
+		\node[box, fill=okSky!14, minimum width=0.72cm] (u) at ({0.75},{1.0}) {\scriptsize $u=xy$};
+		\node[box, fill=okSky!14, minimum width=0.72cm] (v) at ({0.1},{2.0}) {\scriptsize $v=u+x$};
+		\node[box, fill=okGreen!14, minimum width=0.72cm] (w) at ({2.1},{2.0}) {\scriptsize $w=\sin y$};
+		\node[box, fill=okOrange!18, minimum width=0.72cm] (z) at ({1.1},{3.0}) {\scriptsize $z=vw$};
+		\draw[flow] (x) -- (u); \draw[flow] (y) -- (u);
+		\draw[flow] (u) -- (v); \draw[flow] (x) to[bend left=38] (v);
+		\draw[flow] (y) to[bend right=24] (w);
+		\draw[flow] (v) -- (z); \draw[flow] (w) -- (z);
+	\end{tikzpicture}
+	\caption{$z=(xy+x)\sin y$의 계산 그래프. $x$는 두 곳($u$와 $v$)으로, $y$도 두 곳($u$와 $w$)으로 흘러 들어간다. 이 갈래가 \refsubsec{5.1.2}의 경로 합과 \refsubsec{5.1.5}의 기울기 누적을 만든다.}
+	\labfig{5.1.1-dag}
+\end{marginfigure}
+
+\subsection{다변수 연쇄법칙과 경로 기여의 합}\labsubsec{5.1.2}
+스칼라 사슬 $z=f(g(x))$의 연쇄법칙 $z'=f'g'$는 익숙하다. 계산 그래프에서 필요한 것은 그 다변수 판, 즉 한 변수가 \emph{여러 갈래}로 흘러 들어갈 때의 규칙이다.
+
+\begin{theorem}[다변수 연쇄법칙]\labthm{5.1.2-chain}
+	$u_1,\dots,u_k$가 $x$의 미분 가능한 함수이고 $z=\phi(u_1,\dots,u_k)$가 미분 가능하면
+	\begin{equation}
+		\frac{\opd z}{\opd x}=\sum_{j=1}^{k}\frac{\partial z}{\partial u_j}\frac{du_j}{dx}.
+		\labeq{5.1.2-chain}
+	\end{equation}
+	따라서 계산 그래프에서 $\partial L/\partial v$는, $v$에서 출력까지 가는 \textbf{모든 유향 경로}에 대해 경로 위 간선들의 국소 미분을 곱하고, 경로들끼리 \textbf{합한} 것과 같다.
+\end{theorem}
+
+\begin{proof}
+	미분 가능성의 정의에 의해 $\Delta x$에 대해 $\Delta u_j=\frac{du_j}{dx}\Delta x+o(\Delta x)$이고, $\phi$의 1차 전개에 의해
+	\begin{equation*}
+		\Delta z=\sum_{j=1}^{k}\frac{\partial z}{\partial u_j}\Delta u_j+o(\lVert\Delta u\rVert)
+		=\left(\sum_{j=1}^{k}\frac{\partial z}{\partial u_j}\frac{\opd u_j}{\opd x}\right)\Delta x+o(\Delta x)
+	\end{equation*}
+	이다. 1차 계수의 유일성이 식 \refeq{5.1.2-chain}을 준다. 경로 합 해석은 귀납으로 따라온다. 출력 노드에서 $\partial L/\partial L=1$로 시작해, 어떤 노드 $v$의 모든 자식 $c$에 대해 주장이 성립한다고 하자. 식 \refeq{5.1.2-chain}을 $L$을 자식들의 함수로 보아 적용하면
+	\begin{equation}
+		\frac{\partial L}{\partial v}=\sum_{c\in\mathrm{ch}(v)}\frac{\partial L}{\partial c}\frac{\partial c}{\partial v}
+		\labeq{5.1.2-recur}
+	\end{equation}
+	이고, 각 $\partial L/\partial c$가 `$c$에서 출력까지의 경로 곱의 합'이므로 $\partial L/\partial v$는 `$v$에서 출발해 $c$를 첫걸음으로 하는 경로 곱의 합'들의 합, 즉 $v$의 모든 경로에 대한 합이 된다.
+\end{proof}
+
+증명에서 실무로 넘어가는 다리가 재귀식 \refeq{5.1.2-recur}이다. 경로를 일일이 세는 것은 경로 수가 깊이에 지수적이라 불가능하지만, 재귀식은 각 노드에서 자식들의 값만 모으면 되므로 간선 수에 선형이다. 역전파란 이 재귀를 위상 정렬의 \emph{역순}으로 실행하는 것, 그 이상도 이하도 아니다. 전체 절차를 의사코드로 못 박아 두자.
+
+\begin{lstlisting}[caption={역전파의 뼈대. 순전파는 위상 순서로 값을, 역전파는 그 역순으로 어드조인트 $\bar v=\partial L/\partial v$를 채운다. \texttt{vjp}는 각 기본 연산이 미리 등록해 둔 국소 규칙이다(\refsec{5.3}).}, language=Python, style=kaolstplain, captionpos=t]
+def backprop(graph, inputs):
+    # forward: evaluate nodes in topological order
+    for v in topo_order(graph):
+        v.value = v.op(*[p.value for p in v.parents])
+    # initialize the adjoint of the output
+    L = graph.output
+    grad = {L: 1.0}
+    # reverse pass: children push contributions to parents
+    for v in reversed(topo_order(graph)):
+        for p, local in zip(v.parents, v.op.vjp(grad.get(v, 0.0), v)):
+            # contributions from different paths ADD UP
+            grad[p] = grad.get(p, 0.0) + local
+    return grad
+\end{lstlisting}
+
+두 가지를 눈에 넣어 두라. 첫째, 안쪽 반복문의 누적 \texttt{+=}가 정리 \ref*{thm:5.1.2-chain}의 합 기호다(\refsubsec{5.1.5}에서 이것이 1번 버그가 되는 이유를 본다). 둘째, 역전파는 순전파가 저장해 둔 \texttt{v.value}들을 읽는다. 국소 미분이 값에 의존하기 때문인데($\partial(uv)/\partial u=v$처럼), 이 저장이 \refsec{5.6}의 메모리 문제를 낳는다.
+
+\subsection{소형 그래프에서 편도함수 완전 전개}\labsubsec{5.1.3}
+\begin{example}
+	$z=(xy+x)\sin y$를 \reffig{5.1.1-dag}의 그래프($u=xy$, $v=u+x$, $w=\sin y$, $z=vw$)로 놓고, $(x,y)=(2,\frac {\pi}{2})$에서 순전파 값과 $\partial z/\partial x$, $\partial z/\partial y$를 재귀식 \refeq{5.1.2-recur}로 완전히 전개하라.
+\end{example}
+
+순전파는 위상 순서대로 $u=2\cdot\frac {\pi}{2}=\pi$, $v=\pi+2$, $w=\sin\frac {\pi}{2}=1$, $z=(\pi+2)\cdot1=\pi+2$이다. 역전파는 출력에서 시작한다. $\bar z=1$. $z=vw$에서 $\bar v=\bar z\cdot w=1$, $\bar w=\bar z\cdot v=\pi+2$. $w=\sin y$에서 $y$로 가는 첫 기여는 $\bar w\cos y=(\pi+2)\cdot0=0$. $v=u+x$에서 $\bar u=\bar v=1$이고 $x$로 가는 첫 기여는 $\bar v\cdot1=1$. $u=xy$에서 $x$로 가는 둘째 기여는 $\bar u\cdot y=\frac {\pi}{2}$, $y$로 가는 둘째 기여는 $\bar u\cdot x=2$. 이제 누적한다.
+\begin{equation*}
+	\frac{\partial z}{\partial x}=\underbrace{1}_{x\to v\to z}+\underbrace{\frac {\pi}{2}}_{x\to u\to v\to z}=1+\frac {\pi}{2},\ 
+	\frac{\partial z}{\partial y}=\underbrace{0}_{y\to w\to z}+\underbrace{2}_{y\to u\to v\to z}=2.
+\end{equation*}
+해석 미분 $\partial z/\partial x=(y+1)\sin y$, $\partial z/\partial y=x\sin y+(xy+x)\cos y$에 값을 넣으면 같은 답이 나온다. 눈여겨볼 것은 $y$의 경우다. $y$는 두 경로로 $z$에 닿고, $\cos\frac {\pi}{2}=0$이라 한 경로의 기여가 통째로 죽었는데도 답은 0이 아니다. 경로 하나만 보고 `기울기가 0'이라 결론 내리는 실수를, 이 두 줄짜리 계산이 미리 막아 준다.
+
+\subsection{스칼라 자동미분 엔진 직접 구현}\labsubsec{5.1.4}
+이 항의 실습은 이 장에서 가장 중요한 실습이다. 스칼라 값 하나와 그 어드조인트를 담는 \texttt{Value} 클래스로 자동미분 엔진 전체를 40줄 안에 구현한다. 핵심 골격은 다음과 같다.
+
+\begin{lstlisting}[caption={스칼라 자동미분 엔진의 핵심. 각 연산이 결과 노드에 부모와 국소 VJP 규칙을 기록해 두면, \texttt{backward}는 위상 역순으로 어드조인트를 누적한다. 전체 코드는 노트북에 있다.}, language=Python, style=kaolstplain, captionpos=t]
+class Value:
+    def __init__(self, data, parents=(), local_grads=()):
+        self.data, self.parents = data, parents
+        self.local_grads = local_grads
+        self.grad = 0.0
+    def __mul__(self, o):
+        # local rule: d(xy)/dx = y, d(xy)/dy = x
+        return Value(self.data * o.data, (self, o), (o.data, self.data))
+    def backward(self):
+        self.grad = 1.0
+        for v in reversed(topo(self)):
+            for p, g in zip(v.parents, v.local_grads):
+                # accumulate, never overwrite
+                p.grad += v.grad * g
+    ...
+\end{lstlisting}
+
+노트북에서는 덧셈, 곱셈, $\tanh$, 거듭제곱까지 갖춘 완전판을 만들고 세 가지를 검증한다. \refsubsec{5.1.3}의 손계산과 엔진 출력의 일치, 유한차분(\refsec{5.7})과의 일치, 그리고 이 엔진만으로 뉴런 하나를 실제로 학습시키는 것이다. 결과 그림은 \reffig{5.1.4-fig1}에 있다.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.48\textwidth]{fig_5_1_4}
+	\caption{(a) 엔진이 기록한 계산 그래프의 구조(예제 식의 노드와 간선), (b) 손계산$\cdot$엔진$\cdot$유한차분 세 값의 일치(오차 로그), (c) 엔진만으로 학습한 뉴런의 손실 곡선, (d) 학습 전후의 결정 경계}
+	\labfig{5.1.4-fig1}
+\end{figure*}
+
+\reffig{5.1.4-fig1}의 (a)는 연산자 오버로딩이 수식 한 줄에서 그래프를 어떻게 길어 올리는지 보여 준다. 코드에 그래프를 명시적으로 만드는 문장은 없다. 값이 연산을 지날 때마다 부모와 국소 미분이 기록될 뿐이다. (b)가 이 항의 요점이다. 손계산과 엔진이 기계 정밀도로 일치하고 중심차분과도 열 자리 남짓에서 일치하며(\refsubsec{5.7.2}의 $\varepsilon^{2/3}$ 바닥이 이 한계를 정한다), 40줄짜리 장난감과 산업용 프레임워크의 차이는 원리가 아니라 기록의 대상(스칼라 대 텐서)과 국소 규칙 목록의 길이뿐이라는 것을 확인한다. (c)(d)는 이 엔진이 실제로 학습을 돌릴 수 있다는 시연이다. 손실이 내려가고 경계가 자리를 잡는다. 이후 장들에서 ``프레임워크가 알아서 한다''고 말할 때마다, 독자는 이 40줄을 떠올리면 된다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH05/5_1_4_scalar_autograd.ipynb}에 공개되어 있다.}.
+
+\begin{figure}
+	\begin{tikzpicture}[scale=1.5]
+		\node[box, fill=okSky!14, minimum width=0.8cm] (w) at ({0.2},{0}) {$W$};
+		\node[box, fill=okGreen!14, minimum width=0.8cm] (a) at ({1.9},{0.75}) {\scriptsize 경로 1};
+		\node[box, fill=okGreen!14, minimum width=0.8cm] (b) at ({1.9},{-0.75}) {\scriptsize 경로 2};
+		\node[box, fill=okOrange!18, minimum width=0.8cm] (l) at ({3.6},{0}) {$L$};
+		\draw[flow] (w) -- (a); \draw[flow] (w) -- (b);
+		\draw[flow] (a) -- (l); \draw[flow] (b) -- (l);
+		\draw[flow, okVerm, dashed] (l) to[bend right=32] node[slab, above]{\scriptsize $\bar g_1$} (a);
+		\draw[flow, okVerm, dashed] (l) to[bend left=32] node[slab, below]{\scriptsize $\bar g_2$} (b);
+		\node[lab] at ({2.2},{-1.5}) {$\bar W=\bar g_1+\bar g_2$ (덮어쓰기가 아니라 합)};
+	\end{tikzpicture}
+	\caption{갈래의 역전파. 두 경로의 어드조인트는 $W$에서 \textbf{더해진다}. 누적을 대입으로 쓰는 것이 직접 구현의 1번 버그이고, 갈래 없는 검사 그래프에서는 증상이 없다.}
+	\labfig{5.1.5-fanout}
+\end{figure}
+
+\subsection{같은 텐서가 여러 번 쓰일 때 기울기의 누적}\labsubsec{5.1.5}
+정리 \ref*{thm:5.1.2-chain}의 합 기호를 실무 문장으로 번역하면 이렇다. \textbf{같은 텐서가 여러 곳에 쓰이면 기울기는 곱해지는 것이 아니라 더해진다.} 갈래\mycmt{fan-out}가 있는 곳이면 어디든 해당된다. 가중치를 공유하는 층(합성곱의 커널, 순환망의 재사용 가중치, 묶인 임베딩), 잔차 연결처럼 한 값이 두 경로로 나뉘는 구조, 한 특징을 여러 손실 항이 쓰는 다중 과제 학습이 전부 이 경우다. 직접 구현할 때 1번 버그가 정확히 여기서 난다. 어드조인트 누적을 \texttt{grad[p] += ...} 대신 \texttt{grad[p] = ...}로 쓰는 것이다. 이 버그의 악질적인 점은 갈래가 없는 그래프에서는 증상이 전혀 없다는 것이다. 단위 검사가 사슬형 그래프만 다루면 통과하고, 잔차 연결을 넣는 순간 마지막에 도착한 경로 하나의 기여만 남아 기울기가 조용히 틀린다. 검사 그래프에 갈래를 반드시 포함하라. 그리고 반대 방향의 각주도 달아 두자. 프레임워크가 이 누적을 대신해 주는 대가로, 반복문 안에서 같은 파라미터로 순전파를 여러 번 하면 기울기가 호출 횟수만큼 쌓인다. 갱신 전에 기울기를 0으로 비우는 관례(\texttt{zero\_grad})는 이 누적 의미론의 이면이다.
+
+\subsection{순환 구조를 시간 축으로 펼치는 이유}\labsubsec{5.1.6}
+정리 \ref*{thm:5.1.2-chain}의 증명이 조용히 쓴 가정이 하나 있다. 귀납이 출력에서 가까운 쪽부터 진행되려면 그래프에 순환이 없어야 한다. 연쇄법칙 자체가 DAG 위에서만 그대로 적용되는 것이다. 그러면 순환 신경망처럼 정의에 되먹임이 있는 구조는 어떻게 미분하는가. 답은 미분 규칙을 바꾸는 것이 아니라 그래프를 바꾸는 것이다. 시간 $t$의 상태가 시간 $t-1$의 상태를 입력으로 받는 구조를, 시간 축을 따라 복사해 펼치면\mycmt{unrolling} 유한한 DAG가 되고, 펼친 그래프 위의 표준 역전파가 곧 시간에 대한 역전파(BPTT)다. 같은 가중치가 시간마다 재사용되므로 \refsubsec{5.1.5}의 누적 규칙에 의해 가중치 기울기는 시간 스텝들의 합이 된다. 이 두 문장이 12장의 뼈대이며, 펼친 사슬의 길이가 만드는 문제들(길이에 비례하는 메모리, 반복 곱이 만드는 소실과 폭발)은 \refsec{12.2}와 \refsec{12.3}에서 정면으로 다룬다.
+
+\subsection{두 경로가 겹치는 그래프에서 어드조인트의 손계산}\labsubsec{5.1.7}
+\begin{exercise}\labexercise{5.1.7}
+	$z=(x+y)e^{xy}$를 $u=xy$, $v=x+y$, $w=e^{u}$, $z=vw$의 네 노드로 놓는다.
+	\begin{enumerate}
+		\item 이 계산을 \refdef{5.1.1-graph}의 계산 그래프로 그리고 위상 정렬을 하나 적으라. $x$와 $y$가 각각 몇 개의 유향 경로로 $z$에 닿는지 세라.
+		\item $(x,y)=(2,0)$에서 순전파 값 $u,v,w,z$를 위상 순서대로 구하라.
+		\item $\bar z=1$에서 출발해 \refeq{5.1.2-recur}을 역순으로 적용하여 $\bar v,\bar w,\bar u$를 차례로 구하고, $\bar x$와 $\bar y$를 \refthm{5.1.2-chain}의 경로별 기여의 합으로 적으라.
+		\item 해석 미분 $\partial z/\partial x=e^{xy}(1+y(x+y))$, $\partial z/\partial y=e^{xy}(1+x(x+y))$와 대조해 (3)을 검산하라. $x$의 두 경로 기여 중 하나가 0인데도 $\partial z/\partial x\neq0$인 까닭을 적고, \refsubsec{5.1.3}의 예제가 경고한 것과 같은 함정인지 판정하라.
+		\item \refsubsec{5.1.5}이 말한 대로, 역스윕의 누적 연산을 실수로 덮어쓰기로 바꾸면 (3)의 답이 어떻게 바뀌는가? $\bar x$와 $\bar y$ 각각에 대해 잘못된 값을 적고, 이 버그가 어느 노드에서만 드러나는지 지목하라.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{역모드 자동미분이 정방향보다 싼 이유}\labsec{5.2}
+기울기 하나를 얻는 데 순전파의 몇 배가 드는가. 답은 입력 차원과 출력 차원 중 어느 쪽이 큰가에 달려 있고, 딥러닝이 역방향 모드를 쓰는 이유가 정확히 그 비대칭에 있다. 이 절은 두 모드의 비용을 세어 비교하고, 시간에서 얻은 것을 메모리에서 지불한다는 것까지 함께 본다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 전방 모드와 역방향 모드는 야코비안을 어떻게 다르게 쌓는가?
+	\item 딥러닝에서 역방향 모드가 유리한 근거는 무엇인가?
+	\item ``싸다''는 말은 무엇에 대해 싸다는 뜻인가?
+\end{enumerate}
+
+\subsection{전방 모드와 역방향 모드의 정의}\labsubsec{5.2.1}
+합성 함수 $f=f_K\circ\cdots\circ f_1:\bbR^n\to\bbR^m$의 야코비안은 연쇄법칙에 의해 행렬 곱
+\begin{equation}
+	J=J_K J_{K-1}\cdots J_1
+	\labeq{5.2.1-jchain}
+\end{equation}
+이다($J_k$는 $f_k$의 야코비안). 자동미분의 두 모드는 이 곱을 계산하는 두 방향이다. 전방 모드\mycmt{forward mode}는 시드 벡터 $s\in\bbR^n$을 오른쪽에 붙여 $J_1 s$, $J_2(J_1 s)$, $\dots$ 순으로, 즉 입력에서 출력 쪽으로 민다. 한 번의 스윕이 야코비안--벡터 곱\mycmt{JVP} $Js$, 곧 $J$의 \textbf{열 방향 선형결합} 하나를 준다. 역방향 모드\mycmt{reverse mode}는 시드 $r\in\bbR^m$을 왼쪽에 붙여 $r^{\top}J_K$, $(r^{\top}J_K)J_{K-1}$, $\dots$ 순으로 출력에서 입력 쪽으로 민다. 한 번의 스윕이 벡터--야코비안 곱\mycmt{VJP} $r^{\top}J$, 곧 $J$의 \textbf{행 방향 선형결합} 하나를 준다.
+
+\begin{marginfigure}
+	\begin{tikzpicture}[scale=0.8]
+		\node[box, fill=okSky!14, minimum width=0.9cm] (j3) at ({0.0},{2.1}) {$J_3$};
+		\node[box, fill=okSky!14, minimum width=0.9cm] (j2) at ({1.2},{2.1}) {$J_2$};
+		\node[box, fill=okSky!14, minimum width=0.9cm] (j1) at ({2.4},{2.1}) {$J_1$};
+		\node[box, fill=okGreen!16, minimum width=0.62cm] (s) at ({3.5},{2.1}) {$s$};
+		\draw[->, okGreen, thick] ({3.5},{1.65}) -- node[slab, below]{\scriptsize JVP: 오른쪽부터} ({0.2},{1.65});
+		\node[box, fill=okOrange!18, minimum width=0.62cm] (r) at ({-1.15},{3.0}) {$r^{\top}$};
+		\node[box, fill=okSky!14, minimum width=0.9cm] (k3) at ({0.0},{3.0}) {$J_3$};
+		\node[box, fill=okSky!14, minimum width=0.9cm] (k2) at ({1.2},{3.0}) {$J_2$};
+		\node[box, fill=okSky!14, minimum width=0.9cm] (k1) at ({2.4},{3.0}) {$J_1$};
+		\draw[->, okOrange, thick] ({-1.1},{3.45}) -- node[slab, above]{\scriptsize VJP: 왼쪽부터} ({2.3},{3.45});
+	\end{tikzpicture}
+	\caption{같은 곱 \refeq{5.2.1-jchain}의 두 괄호 치기. 벡터를 어느 끝에 붙이고 시작하는가가 모드의 전부이며, 매 단계의 중간 결과가 행렬이 아니라 벡터로 유지된다는 것이 두 모드의 공통 이점이다.}
+	\labfig{5.2.1-modes}
+\end{marginfigure}
+
+두 모드의 공통점을 먼저 보라. 어느 쪽이든 $J$ 전체를 만들지 않는다. 벡터에서 시작해 벡터로 끝나므로 매 단계 비용은 `야코비안 하나 곱하기 벡터'이고, 각 $J_k$가 희소한 기본 연산이라 이 곱은 해당 층의 순전파와 같은 규모다(다음 항에서 정확히 센다). 차이는 스윕 한 번이 무엇을 주는가다. 열이 필요한가 행이 필요한가, 그리고 열과 행이 각각 몇 개 필요한가가 모드 선택의 전부다.
+
+\subsection{입출력 차원에 따른 스윕 횟수 비용 분석}\labsubsec{5.2.2}
+\begin{theorem}[두 모드의 비용]\labthm{5.2.2-cost}
+	$f:\bbR^n\to\bbR^m$의 평가 비용을 $C$라 하자. 기본 연산들의 국소 미분 비용이 평가 비용의 상수배이면, 전방 스윕 한 번과 역방 스윕 한 번의 비용은 각각 $O(C)$다. 따라서 야코비안 전체는 전방 모드로 $n$회 스윕($s=e_1,\dots,e_n$), 역방 모드로 $m$회 스윕($r=e_1,\dots,e_m$)에 얻어지고, 비용은 각각 $O(nC)$와 $O(mC)$다. 특히 $m=1$(스칼라 손실)이면 역방 모드는 \textbf{한 번의 스윕}으로 기울기 전체를 주고, 전방 모드 대비 이득은 $n$배다.
+\end{theorem}
+
+\begin{proof}
+	스윕 비용부터. 전방 스윕은 순전파와 함께 각 노드에 접선 $\dot v=\sum_{p\in\mathrm{pa}(v)}\frac{\partial v}{\partial p}\dot p$을 나른다. 노드마다 부모 수만큼의 곱셈과 덧셈이 추가될 뿐이므로, 국소 미분 계수 $\partial v/\partial p$의 계산이 노드 평가의 상수배라는 가정 아래 전체는 $O(C)$다. 역방 스윕은 식 \refeq{5.1.2-recur}의 재귀로 어드조인트 $\bar v$를 나르며, 같은 셈에 의해 간선당 상수 연산, 총 $O(C)$다. 스윕 횟수는 선형대수다. $Js$는 $J$의 열들의 선형결합이므로 $s=e_j$로 $j$번째 열을 얻고, 열 $n$개를 모으면 $J$가 완성된다. 대칭적으로 $r=e_i$의 역방 스윕이 $i$번째 행을 주고 행은 $m$개다. $m=1$이면 $r=1$ 한 번의 역방 스윕이 유일한 행, 곧 $\nabla f^{\top}$를 통째로 준다.
+\end{proof}
+
+딥러닝의 상황을 대입하자. $n$은 파라미터 수로 수백만에서 수천억이고, $m$은 손실의 차원으로 1이다. 전방 모드로 기울기를 얻으려면 파라미터마다 스윕 한 번, 곧 순전파 $10^{6}$번 이상이 필요하지만 역방 모드는 한 번이면 된다. 이 비대칭이 역전파라는 이름의 물질적 내용이며, 거꾸로 $n\ll m$인 문제(입력 몇 개, 출력 많음)라면 전방 모드가 이긴다는 것도 같은 정리에서 나온다. 실무에서 전방 모드가 등장하는 자리는 대개 $n$이 작아서가 아니라 `열 하나면 충분한' 경우다. 방향 도함수 하나가 필요한 \refsubsec{5.4.2}의 R-연산자가 대표다.
+
+\subsection{기울기 계산 비용의 상수배 정리}\labsubsec{5.2.3}
+정리 \ref*{thm:5.2.2-cost}는 `스윕 하나가 평가와 같은 규모'라고 말했지만, 상수가 얼마나 작은지는 말하지 않았다. 놀랍게도 이 상수는 보편적으로 작다.
+
+\begin{proposition}[값싼 기울기 원리]\labprop{5.2.3-cheap}
+	산술 연산 $\{+,-,\times,\div\}$와 표준 초등 함수로 이루어진 계산 그래프에서, 스칼라 출력의 기울기 전체를 계산하는 비용은 함수 평가 비용의 상수배 $cC$를 넘지 않으며, 상수는 $c\leq4$ 수준이다\sidecite{baur1983complexity,griewank2008evaluating}.
+\end{proposition}
+
+증명의 뼈대는 이미 우리 손에 있다. 역방 스윕이 하는 일은 간선마다 `국소 미분 곱하기 어드조인트, 그리고 누적' 하나씩이고, 간선 수는 평가의 연산 수와 같은 규모이므로, 국소 미분이 값싸면(사칙연산과 초등 함수가 그렇다) 전체가 평가의 작은 상수배로 눌린다. Baur--Strassen의 원 결과는 이것을 산술 회로에 대해 엄밀하게, 나눗셈까지 포함해 증명한 것이다. 이 명제의 무게는 아무리 강조해도 지나치지 않다. \textbf{기울기는 공짜에 가깝다.} 파라미터가 $10^{9}$개인 함수의 편미분 $10^{9}$개를, 함수 한 번 평가의 서너 배 비용으로 전부 얻는다는 것은 사전 지식 없이는 믿기 어려운 사실이고, 1차 방법(3장)이 딥러닝의 지배적 최적화가 된 물질적 기반이다. 만약 기울기가 유한차분처럼 $O(nC)$였다면, 이 책의 3장 이후는 전부 다시 쓰여야 했을 것이다.
+
+\subsection{JVP와 VJP의 실행 시간 측정}\labsubsec{5.2.4}
+이 항의 실습은 정리 \ref*{thm:5.2.2-cost}를 시계로 확인한다. 입력 차원 $n$을 훑으며 $f:\bbR^n\to\bbR$(작은 MLP)의 기울기를 세 방법으로 계산한다. 역방 스윕 한 번(VJP), 전방 스윕 $n$번(JVP $n$회), 그리고 유한차분 $n+1$회다. 예상은 명확하다. VJP는 $n$에 대해 평가 한 번과 같은 기울기로 자라고, 나머지 둘은 $n$배 무거워진다. 함께 재는 것이 스윕 하나의 상수, 곧 명제 \ref*{prop:5.2.3-cheap}의 $c$다. 결과 그림은 \reffig{5.2.4-fig1}에 있다.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.48\textwidth]{fig_5_2_4}
+	\caption{(a) 입력 차원에 따른 기울기 계산 시간: 역방 1회 대 전방 $n$회 대 유한차분 $n{+}1$회(로그--로그), (b) 평가 시간 대비 배율로 본 같은 데이터: 값싼 기울기의 상수 $c$, (c) 출력 차원을 늘렸을 때의 역전: 역방 $m$회가 전방을 다시 만난다, (d) 야코비안 전체 계산에서 두 모드의 교차($n$ 대 $m$의 지도)}
+	\labfig{5.2.4-fig1}
+\end{figure*}
+
+\reffig{5.2.4-fig1}의 (a)에서 세 곡선의 기울기가 이론대로 갈라진다. 역방은 $n$과 거의 무관하고, 전방 $n$회와 유한차분은 $n$에 선형으로 자라 큰 $n$에서 수백 배가 벌어진다. (b)가 명제 \ref*{prop:5.2.3-cheap}의 실측이다. 역방 스윕 하나의 비용은 평가의 서너 배 안쪽에 머문다. (c)(d)는 반대 방향의 교훈이다. 출력 차원 $m$을 키우면 역방의 이점이 $m$배로 희석되어, $m>n$이 되는 지점부터는 전방이 이긴다. 역전파가 싸다는 문장은 무조건적 진리가 아니라 $m=1$이라는 딥러닝의 특수 사정에 대한 진술임을, 지도 (d)가 한눈에 보여 준다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH05/5_2_4_jvp_vjp_timing.ipynb}에 공개되어 있다.}.
+
+\subsection{시간의 이득과 메모리의 대가}\labsubsec{5.2.5}
+정리 \ref*{thm:5.2.2-cost}의 ``싸다''는 시간에 대한 진술이지 메모리에 대한 진술이 아니다. 두 모드의 메모리 프로파일은 정반대다. 전방 모드는 접선을 순전파와 \emph{같은 방향}으로 나르므로, 각 노드를 지나는 순간 그 노드의 값과 접선을 함께 계산하고 지나간 값은 버려도 된다. 필요한 메모리가 그래프의 폭 규모다. 역방 모드는 어드조인트를 \emph{반대 방향}으로 나르므로, 역스윕이 시작되는 시점에 순전파의 중간값들이 국소 미분의 재료로 살아 있어야 한다. 깊이 $L$의 망이면 활성 $L$층어치, 배치와 시퀀스 길이까지 곱해진 양이 역스윕 종료까지 붙잡혀 있는 것이다. 학습 중 GPU 메모리의 지배 항이 파라미터가 아니라 이 활성 저장이라는 사실은 1부 마무리의 추정 과제에서 이미 계산해 보았고, 큰 모델에서 배치 크기를 제한하는 실제 병목도 대부분 여기다. 시간의 이득을 메모리로 지불한다는 이 교환은 공학적 선택의 대상이며, 그 선택지(무엇을 버리고 무엇을 다시 계산할 것인가)가 \refsec{5.6}의 주제다.
+
+\subsection{야코비안 전체가 필요한 경우의 예외}\labsubsec{5.2.6}
+역방 모드의 이점은 ``행 하나면 충분하다''에서 나오므로, 야코비안 \emph{전체}가 필요한 문제에서는 이점이 사라진다. 정리 \ref*{thm:5.2.2-cost}가 말하듯 전체 비용은 $\min(n,m)$회 스윕이라, $n\approx m$인 정방 야코비안이 통째로 필요하면 어느 모드든 $O(nC)$를 피할 수 없다. 딥러닝에서 이 예외가 실제로 아픈 자리가 정규화 흐름이다. 가역 변환 $f:\bbR^d\mapsto\bbR^d$의 로그우도에는 $\log\lvert\det J_f\rvert$가 들어가고, 행렬식은 행이나 열 하나로는 결정되지 않는 전체의 함수다. 그래서 그 진영의 설계는 처음부터 `야코비안이 삼각이 되도록 변환을 제약해 행렬식을 대각 곱으로 만들거나, 행렬식의 추정량으로 후퇴하는' 두 갈래로 발전했는데, 상세는 27장에서 다룬다. 여기서 기억할 것은 진단 규칙이다. 어떤 방법의 비용이 이상하게 비싸 보인다면, 그 방법이 야코비안(또는 헤시안)의 \emph{어느 부분}을 요구하는지부터 세어 보라. 벡터 곱 몇 번인지, 행 몇 개인지, 전체인지가 비용의 자릿수를 정한다.
+
+\subsection{혼합 모드와 최적 연산 순서의 난해성}\labsubsec{5.2.7}
+곱 \refeq{5.2.1-jchain}을 꼭 한쪽 끝에서만 시작해야 하는 것은 아니다. 사슬 중간의 이웃한 야코비안 몇 개를 먼저 행렬로 곱해 두고 나머지를 벡터 스윕으로 처리하는 혼합 모드\mycmt{cross-country elimination}도 가능하며, 층별 차원이 들쭉날쭉한 사슬에서는 순수 전방도 순수 역방도 아닌 순서가 최적이 되기도 한다(행렬 사슬 곱셈의 괄호 치기 문제와 같은 구조다). 그렇다면 일반 그래프에서 최적 순서를 찾으면 되지 않는가. 안 되는 이유가 정리로 알려져 있다. 일반 계산 그래프에서 곱셈 횟수를 최소화하는 야코비안 누적 순서를 찾는 문제는 NP-완전이다\sidecite{naumann2008optimal}. 그래서 실제 시스템은 최적화를 포기하고 두 표준 모드(그리고 \refsubsec{5.4.2}처럼 둘의 단순 합성)만 제공하며, 이것은 게으름이 아니라 계산 복잡성이 강제한 합리적 타협이다. 이 항은 별표 항목이다. 상세한 증명과 혼합 모드 알고리즘은 자동미분 전문서\sidecite{griewank2008evaluating}로 이관하고, 이 책의 선에서는 두 모드가 전부가 아니라는 것, 그러나 두 모드면 충분한 이유가 있다는 것만 가져가면 된다.
+
+\subsection{입출력 차원에 따른 모드 선택의 계산}\labsubsec{5.2.8}
+연습문제를 직접 풀어보며 확인하자.
+\begin{exercise}\labexercise{5.2.8}
+	\refthm{5.2.2-cost}의 셈을 여러 $(n,m)$에 적용해 본다. 평가 비용은 $C$로 쓴다.
+	\begin{enumerate}
+		\item $(n,m)$이 $(10^6,1)$, $(3,10^4)$, $(100,100)$일 때 야코비안 전체를 얻는 데 필요한 스윕 횟수를 두 모드에 대해 각각 적고, 어느 모드가 유리한지 판정하라. 두 모드가 만나는 조건을 $n$과 $m$의 식으로 적으라.
+		\item \refprop{5.2.3-cheap}의 상수를 $c=4$로 잡자. $n=10^6$인 스칼라 손실에서 역방 스윕 1회와 유한차분 $n+1$회 평가의 비용비를 계산하라. 이 수가 \refprop{5.2.3-cheap}이 ``기울기는 공짜에 가깝다''고 말할 때 뜻하는 바를 어떻게 정량화하는지 적으라.
+		\item \refsubsec{5.2.6}의 예외를 셈으로 확인하라. $d=64$인 가역 변환의 $\log\lvert\det J_f\rvert$가 필요할 때 \refeq{5.2.1-jchain}의 어느 곱을 통째로 만들어야 하는지 적고, 그 비용을 $C$의 배수로 나타내라. 이 비용을 피하기 위해 그 진영이 야코비안에 어떤 구조를 강제하는지 한 줄로 적으라.
+		\item \refsubsec{5.2.5}의 청구서를 세어 보자. 깊이 $L=48$, 배치 $B=8$, 시퀀스 길이 $T=1024$, 폭 $d=1024$, 원소당 2바이트일 때 층 하나의 활성 저장량과 48층 전체의 저장량을 각각 바이트와 GiB로 계산하라. 같은 망을 전방 모드로 미분한다면 이 항이 어떻게 달라지는가?
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{벡터--야코비안 곱으로 다시 쓰기}\labsec{5.3}
+역전파를 ``기울기를 뒤로 흘린다''로 말하면 구현할 수 없다. 실제로 각 층이 하는 일은 벡터--야코비안 곱 하나를 계산하는 것이며, 야코비안을 만들지 않고 그 곱만 계산한다는 점이 결정적이다. 이 절은 주요 층의 벡터--야코비안 곱을 폐형식으로 정리하고, 사용자 정의 미분 함수를 작성하고 검증하는 절차를 세운다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item VJP와 JVP는 각각 무엇을 계산하는가?
+	\item 합성곱의 VJP는 어떤 연산이 되는가?
+	\item 야코비안을 명시적으로 만들면 무엇이 잘못되는가?
+\end{enumerate}
+
+\subsection{VJP와 JVP의 정의, 그리고 통일된 표기}\labsubsec{5.3.1}
+\begin{definition}[VJP와 JVP]\labdef{5.3.1-vjp}
+	미분 가능한 $f:\bbR^n\to\bbR^m$과 점 $x$에서, 야코비안--벡터 곱과 벡터--야코비안 곱을
+	\begin{gather*}
+		\mathrm{JVP}_f(x)[s]=J_f(x) s\quad(s\in\bbR^n)\\
+		\mathrm{VJP}_f(x)[\delta]=J_f(x)^{\top}\delta\quad(\delta\in\bbR^m)
+	\end{gather*}
+	으로 정의한다. JVP는 입력 섭동 $s$가 만드는 출력의 1차 변화이고, VJP는 출력 쪽 어드조인트 $\delta=\partial L/\partial(\text{출력})$을 입력 쪽 어드조인트 $\partial L/\partial(\text{입력})$으로 되돌리는 사상이다.
+\end{definition}
+
+이 책은 지금부터 모든 층의 역전파를 VJP 하나로 표기한다. 층 $h=f(x;W)$가 있을 때, 역전파가 그 층에서 해야 할 일의 전부는 도착한 $\delta_h=\partial L/\partial h$로부터 두 개의 VJP
+\begin{equation*}
+	\delta_x=\left(\frac{\partial h}{\partial x}\right)^{ \top}\delta_h,\ 
+	\delta_W=\left(\frac{\partial h}{\partial W}\right)^{ \top}\delta_h
+\end{equation*}
+를 계산해 하나는 아래층으로 넘기고 하나는 파라미터 기울기로 쌓는 것이다. \refsubsec{5.1.2}의 의사코드에서 \texttt{vjp}라 불렀던 함수가 바로 이것이고, 프레임워크에 새 연산을 추가한다는 것은 이 사상 하나를 등록한다는 뜻이다(\refsubsec{5.3.4}). 통일 표기의 이득은 앞으로 계속 회수된다. 12장의 BPTT, 13장의 어텐션 역전파, 17장의 라우팅 기울기가 전부 그 층의 VJP가 무엇인가라는 같은 질문의 다른 답이 된다.
+
+\subsection{주요 층의 VJP 폐형식}\labsubsec{5.3.2}
+자주 쓰는 층 넷의 VJP를 폐형식으로 모아 둔다. 표 \ref*{tab:5.3.2-vjp}가 이 절의 참조표이고, 각 행은 한 번씩 손으로 유도해 볼 가치가 있다.
+
+\begin{table*}[!htb]
+	\caption{주요 층의 순전파와 VJP. $\odot$는 원소별 곱, $\mathbf{1}$은 전체 1 벡터, $\star$는 상관(합성곱), $\mathrm{rot}$는 커널의 공간 축 180도 회전이다.}
+	\labtab{5.3.2-vjp}
+	\begin{tabular}{lll}
+		\toprule
+		\bfseries 층 &\bfseries 순전파 &\bfseries VJP($\delta$가 출력 어드조인트) \\
+		\midrule
+		선형 & $h=Wx+b$ & $\delta_x=W^{\top}\delta$, $\delta_W=\delta x^{\top}$, $\delta_b=\delta$ \\
+		원소별 & $h=\phi(x)$ & $\delta_x=\phi'(x)\odot\delta$ \\
+		소프트맥스 & $p=\mathrm{softmax}(z)$ & $\delta_z=p\odot(\delta-(p^{\top}\delta)\mathbf{1})$ \\
+		합성곱 & $h=x\star K$ & $\delta_x=\delta\star\mathrm{rot}(K)$ (전치 합성곱), $\delta_K=x\star\delta$ \\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+두 행만 짚어 둔다. 소프트맥스의 야코비안은 $J=\mathrm{diag}(p)-pp^{\top}$이므로 VJP는
+\begin{equation*}
+	J^{\top}\delta=p\odot\delta-p (p^{\top}\delta)=p\odot\bigl(\delta-(p^{\top}\delta)\mathbf{1}\bigr)
+\end{equation*}
+로, $K\times K$ 행렬을 만들 필요 없이 벡터 연산 두 번이면 된다(만들면 무슨 일이 나는지는 \refsubsec{5.3.5}). 합성곱 행이 이 표의 백미다. 상관 $h=x\star K$의 각 출력이 입력의 국소 창과 커널의 내적이므로, 어드조인트를 입력으로 되돌리는 VJP는 `출력 어드조인트를 커널의 뒤집힌 판으로 다시 상관'하는 연산, 곧 전치 합성곱\mycmt{transposed convolution}이 된다. 업샘플링 층으로 쓰이는 전치 합성곱(\refsec{11.6})은 새 발명품이 아니라 합성곱 역전파의 재사용이며, 스트라이드가 낄 때 전치 판에 나타나는 체커보드 무늬(\refsubsec{11.6.3})의 뿌리도 이 대응에 있다.
+
+\subsection{선형층 VJP의 손계산과 차원 검산}\labsubsec{5.3.3}
+\begin{example}
+	$h=Wx$($W\in\bbR^{m\times n}$, $x\in\bbR^n$)와 어드조인트 $\delta=\partial L/\partial h\in\bbR^m$에서 $\delta_x$와 $\delta_W$를 성분으로 유도하고, 모양 검산으로 마무리하라.
+\end{example}
+
+성분으로 쓰면 $h_i=\sum_j W_{ij}x_j$다. 입력 쪽은
+\begin{equation*}
+	(\delta_x)_j=\frac{\partial L}{\partial x_j}=\sum_i\frac{\partial L}{\partial h_i}\frac{\partial h_i}{\partial x_j}=\sum_i\delta_i W_{ij}=(W^{\top}\delta)_j
+\end{equation*}
+이고, 파라미터 쪽은 $\partial h_i/\partial W_{kj}=\bbone\{i=k\} x_j$이므로
+\begin{equation*}
+	(\delta_W)_{kj}=\sum_i\delta_i \bbone\{i=k\} x_j=\delta_k x_j,\ \text{즉 }\delta_W=\delta x^{\top}
+\end{equation*}
+이다. 이제 검산. $\delta_x=W^{\top}\delta$는 $(n\times m)(m)=n$차원으로 $x$와 같고, $\delta_W=\delta x^{\top}$는 $(m)(1\times n)=m\times n$으로 $W$와 같다. \textbf{기울기의 모양은 언제나 그 변수의 모양과 같다}는 이 검산 규칙은 사소해 보이지만, 배치 차원까지 끼면(\refsubsec{5.3.6}) 축 실수를 잡아 주는 가장 값싼 안전망이다. 외적 $\delta x^{\top}$의 구조도 기억해 두라. 가중치 기울기는 `도착한 어드조인트와 들어온 입력의 외적'이며, 이 형태가 6장에서 활성의 영점 중심성 논의(입력 $x$의 부호가 기울기의 부호를 묶는다)로 곧장 이어진다.
+
+\subsection{사용자 정의 자동미분 함수의 작성과 검증}\labsubsec{5.3.4}
+프레임워크에 없는 연산을 추가할 일은 생각보다 자주 온다. 새 논문의 특수 층, 수치적으로 다시 쓴 안정판, 외부 라이브러리 호출이 그렇다. 그때 작성하는 것이 사용자 정의 자동미분 함수이고, 계약은 언제나 같다. 순전파에서 역전파에 필요한 것을 저장하고, 역전파에서 정의 \ref*{def:5.3.1-vjp}의 VJP를 구현한다.
+
+\begin{lstlisting}[caption={사용자 정의 자동미분 함수의 계약. 어떤 프레임워크든 이 두 메서드의 이름만 다르다. 저장은 최소로, VJP는 표 \ref*{tab:5.3.2-vjp}처럼 곱의 형태로 쓴다.}, language=Python, style=kaolstplain, captionpos=t]
+class SafeLogSigmoid(Function):
+    def forward(ctx, z):
+        # save only what backward needs
+        ctx.save(z)
+        return -softplus(-z)
+    def backward(ctx, delta):
+        z = ctx.saved
+        # VJP: elementwise sigmoid(-z) * delta
+        return sigmoid(-z) * delta
+\end{lstlisting}
+
+작성보다 중요한 것이 검증이다. 손으로 유도한 VJP는 부호 하나, 전치 하나가 틀리기 쉽고, 틀린 기울기는 예외를 던지지 않는다. 표준 검증이 수치 미분과의 대조(\texttt{gradcheck})다. 무작위 입력과 무작위 어드조인트에서 $\delta^{\top}J$를 구현으로 한 번, 중심차분으로 한 번 계산해 상대 오차를 재는 것인데, 스텝 크기와 정밀도를 잘못 고르면 검증 자체가 무의미해지는 함정이 있어 \refsec{5.7}에서 따로 다룬다. 이 항의 실습은 위 계약을 실제로 밟는다. 수치적으로 위험한 연산 하나를 소박한 판과 안정판으로 두 번 구현하고, gradcheck로 안정판의 VJP를 검증하며, 소박한 판이 어디서 틀리는지를 본다. 결과 그림은 \reffig{5.3.4-fig1}에 있다.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.48\textwidth]{fig_5_3_4}
+	\caption{(a) $\log\sigma(z)$의 소박한 구현과 안정 구현의 순전파 값 비교(큰 $\lvert z\rvert$에서의 파탄), (b) 두 구현의 기울기 비교: 소박한 판은 NaN$\cdot$0으로 무너진다, (c) 안정판 VJP의 gradcheck 상대 오차 분포(float64), (d) 어드조인트를 무작위로 바꿔 가며 잰 VJP 선형성 검사}
+	\labfig{5.3.4-fig1}
+\end{figure*}
+
+\reffig{5.3.4-fig1}의 (a)(b)는 왜 사용자 정의 함수가 필요한지의 실물이다. $\log\sigma(z)$를 정의대로 계산하면 $z=-40$에서 $\sigma(z)$가 언더플로해 $\log 0=-\infty$가 되고 기울기는 NaN이 된다. 안정판은 같은 함수를 $-\mathrm{softplus}(-z)$로 다시 써서 전 구간을 살린다. (c)가 계약의 이행 증명이다. 구현 VJP와 중심차분의 상대 오차가 float64에서 $10^{-8}$ 아래로 모인다(중앙값 $10^{-10}$ 수준). (d)는 놓치기 쉬운 성질의 검사다. VJP는 $\delta$에 대해 선형이어야 하므로($J^{\top}$가 행렬이므로), $\delta$의 선형결합에 대한 출력이 출력의 선형결합과 일치하는지 재면 저장 실수(순전파 값을 잘못 저장해 $\delta$에 비선형으로 의존하는 버그)까지 잡힌다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH05/5_3_4_custom_vjp_gradcheck.ipynb}에 공개되어 있다.}.
+
+\subsection{야코비안을 명시적으로 구성할 때의 메모리 폭증}\labsubsec{5.3.5}
+표 \ref*{tab:5.3.2-vjp}의 모든 행이 `곱의 결과'만 계산하고 야코비안 자체는 만들지 않는다는 공통점을 갖는 데는 이유가 있다. 소프트맥스로 숫자를 세어 보자. 어휘 크기 $K=50{,}000$의 소프트맥스 야코비안은 $K\times K$, float32로 $10^{10}$바이트, 즉 10GB다. 배치 256이면 2.5TB로, 존재할 수 없는 텐서가 된다. 반면 VJP $p\odot(\delta-(p^{\top}\delta)\mathbf{1})$는 길이 $K$ 벡터 몇 개, 배치까지 곱해도 수십 MB다. 같은 병이 원소별 층에서도 흔하다. $\phi'(x)$는 길이 $n$ 벡터인데, 이것을 $\mathrm{diag}(\phi'(x))$로 실체화한 뒤 행렬곱을 하는 구현은 메모리와 시간을 동시에 $n$배로 태운다. 규칙은 하나다. \textbf{야코비안은 언제나 곱의 형태로만 존재하게 하라.} 프레임워크의 \texttt{jacobian()} 유틸리티가 버젓이 있지 않느냐는 반문에는, 그 유틸리티의 구현이 정확히 `VJP를 $m$번(또는 JVP를 $n$번) 돌리는 반복문'이라는 사실로 답이 된다. 작은 문제의 검증$\cdot$분석 도구이지 학습 경로에 들어올 물건이 아니며, 진짜로 전체가 필요한 예외적 상황이 \refsubsec{5.2.6}의 그 상황이다.
+
+\subsection{배치 차원에서의 블록 대각 구조}\labsubsec{5.3.6}
+배치가 끼면 층의 입출력은 $X\in\bbR^{B\times n}$, $H\in\bbR^{B\times m}$이 되고, 표본들이 서로 섞이지 않는 층(선형, 원소별, 소프트맥스)에서 전체 야코비안 $\partial H/\partial X$는 표본별 야코비안들이 대각으로 놓인 블록 대각 행렬이다. 이 구조가 주는 실무 규칙이 둘이다. 첫째, VJP가 배치에 대해 그대로 벡터화된다. $\delta_X=\Delta W$ 꼴의 행렬 연산 하나가 $B$개의 표본별 VJP를 동시에 처리하는 것이고, 프레임워크의 배치 역전파가 빠른 이유가 이것이다. 둘째, 파라미터는 모든 표본이 \emph{공유}하므로 파라미터 기울기에는 \refsubsec{5.1.5}의 누적 규칙이 배치 축으로 적용된다. $\delta_W=\sum_b\delta^{(b)}(x^{(b)})^{\top}$, 행렬로는 $\delta_W=\Delta^{\top}X$다. 축 실수가 조용히 통과하는 자리가 정확히 여기다. $\Delta^{\top}X$와 $X^{\top}\Delta$는 둘 다 `말이 되는' 모양($m\times n$ 대 $n\times m$)이라 실행이 되고, 전치된 기울기로도 학습이 어느 정도 굴러가는 경우까지 있다. \refsubsec{5.3.3}의 모양 검산에 더해, 배치 크기 1로 줄여 표본별 외적과 대조하는 검사를 습관에 넣어 두라. 블록 대각이 \emph{깨지는} 층이 무엇인지도 미리 표시해 둔다. 배치 정규화(8장)는 표본들을 통계로 묶어 표본 간 교차 항을 만들며, 그 교차가 낳는 문제들이 그 장의 한 절을 차지한다.
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{헤시안--벡터 곱과 이중 역전파}\labsec{5.4}
+일차 기울기만으로는 부족한 자리들이 있다. 곡률을 쓰는 최적화, 메타 학습의 이중 최적화, 야코비안 벌점이 그렇다. 이 절은 역전파를 두 번 돌려 헤시안--벡터 곱을 얻는 방법을 유도하고, 그 대가가 무엇인지, 그리고 조각별 선형 활성에서는 왜 곡률 항이 사라지는지를 확인한다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 헤시안을 만들지 않고도 헤시안--벡터 곱을 얻는 원리는 무엇인가?
+	\item 조각별 선형 활성에서 헤시안은 어떤 항만 남기는가?
+	\item 이중 역전파에 기대는 방법들이 비싼 이유는 무엇인가?
+\end{enumerate}
+
+\subsection{역전파 두 번으로 얻는 헤시안--벡터 곱}\labsubsec{5.4.1}
+4장에서 헤시안의 고윳값을 이야기할 때, $n\times n$ 행렬을 만들지 않고도 스펙트럼을 잴 수 있다고 약속했다(\refsubsec{4.1.4}). 약속의 이행이 다음 명제다.
+
+\begin{proposition}[이중 역전파에 의한 HVP]\labprop{5.4.1-hvp}
+	이차 미분 가능한 $f:\bbR^n\to\bbR$와 고정 벡터 $v$에 대해 스칼라 함수 $g(\theta)=\nabla f(\theta)^{\top}v$를 정의하면
+	\begin{equation}
+		\nabla g(\theta)=H(\theta) v
+		\labeq{5.4.1-hvp}
+	\end{equation}
+	이다. 즉 헤시안--벡터 곱\mycmt{HVP}은 기울기를 계산하고, 그 기울기와 $v$의 내적이라는 스칼라를 다시 미분하는 역전파 두 번으로 얻어지며, 비용은 $O(C)$, 메모리는 헤시안 저장 없이 $O(n)$이다.
+\end{proposition}
+
+\begin{proof}
+	성분으로 $g(\theta)=\sum_j\partial_j f(\theta) v_j$이므로
+	\begin{equation*}
+		\partial_i g=\sum_j\partial_i\partial_j f v_j=(Hv)_i
+	\end{equation*}
+	이고, 이것이 식 \refeq{5.4.1-hvp}의 전부다(연속 이차 미분에서 $\partial_i\partial_j=\partial_j\partial_i$인 것은 슈워츠 정리). 비용 주장은 명제 \ref*{prop:5.2.3-cheap}의 재사용이다. $g$는 역전파를 포함한 계산 그래프의 스칼라 출력이고, 그 그래프의 평가 비용이 $O(C)$이므로 $g$의 기울기도 $O(C)$다. 유일한 요구는 첫 역전파 자체가 미분 가능한 그래프로 \emph{기록}되어야 한다는 것이다.
+\end{proof}
+
+\begin{lstlisting}[caption={HVP 관용구. 첫 역전파를 그래프로 남기는 옵션(\texttt{create\_graph})이 핵심이며, 이것을 켠 역전파가 ``이중 역전파''다.}, language=Python, style=kaolstplain, captionpos=t]
+def hvp(f, theta, v):
+    # first backward, recorded as a graph
+    g = grad(f(theta), theta, create_graph=True)
+    # scalar g.v, then second backward
+    return grad(g @ v, theta)
+\end{lstlisting}
+
+명제가 열어 주는 문은 넓다. 거듭제곱법이나 란초스(Lanczos) 반복 같은 행렬 없는\mycmt{matrix-free} 선형대수는 행렬을 벡터에 곱하는 능력으로만 접근하므로, HVP 하나로 상위 고윳값$\cdot$고유벡터, 스펙트럼 밀도, 곡률 방향 탐색이 전부 가능해진다. 4장의 스펙트럼 그림들이 실제로 이렇게 계산되었고(\refsubsec{4.1.5}), 이 절의 실습(\refsubsec{5.4.4})에서 같은 기계를 직접 조립한다.
+
+\subsection{R-연산자와 그 비용 비교}\labsubsec{5.4.2}
+같은 HVP를 얻는 둘째 경로가 있다. $Hv$는 기울기 사상 $\nabla f:\bbR^n\mapsto\bbR^n$의 방향 도함수
+\begin{equation*}
+	Hv=\lim_{\alpha\to0}\frac{\nabla f(\theta+\alpha v)-\nabla f(\theta)}{\alpha}=\mathrm{JVP}_{\nabla f}(\theta)[v]
+\end{equation*}
+이므로, `역전파로 정의된 함수 $\nabla f$에 전방 모드를 한 번' 적용해도 된다. 이 전방--위--역방\mycmt{forward-over-reverse} 조합이 Pearlmutter의 R-연산자다\sidecite{pearlmutter1994fast}. 두 경로의 비용을 나란히 놓자.
+
+\begin{table*}[!htb]
+	\caption{HVP의 두 구현. 시간은 둘 다 평가의 상수배지만, 메모리 프로파일과 구현 요구가 다르다.}
+	\labtab{5.4.2-rop}
+	\begin{tabular}{l|ll}
+		\toprule
+		 &\bfseries 역방--위--역방(이중 역전파) &\bfseries 전방--위--역방(R-연산자) \\
+		\midrule
+		구성 & $\nabla(\nabla f^{\top}v)$ & $\mathrm{JVP}_{\nabla f}[v]$ \\
+		시간 & 약 $4C$ & 약 $4C$ \\
+		추가 메모리 & 첫 역전파 그래프 저장 & 접선 변수 $O(\text{폭})$ \\
+		요구 기능 & 미분 가능한 역전파 & 전방 모드 지원 \\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+시간은 어느 쪽이든 순전파의 서너 배 규모로 같다. 차이는 메모리다. 이중 역전파는 첫 역전파의 계산 과정 전체를 그래프로 붙잡아 두어야 하므로 활성 저장이 표준 역전파의 두 배 규모로 늘고, R-연산자는 접선을 나르며 지나가므로 추가 저장이 폭 규모에 그친다. 전방 모드를 지원하는 프레임워크라면 큰 모델의 HVP는 R-연산자 쪽이 이득이라는 것, 그리고 지원하지 않아도 이중 역전파라는 우회로가 항상 있다는 것이 이 표의 요약이다.
+
+\subsection{이차 함수에서의 헤시안--벡터 곱 손계산}\labsubsec{5.4.3}
+\begin{example}
+	$f(\theta)=\frac 12\theta^{\top}A\theta$, $A=\begin{pmatrix}3&1\\1&2\end{pmatrix}$, $v=(1,0)^{\top}$에서 명제 \ref*{prop:5.4.1-hvp}의 절차를 손으로 밟아 $Hv$를 얻어라.
+\end{example}
+
+첫 역전파: $\nabla f(\theta)=A\theta=(3\theta_1+\theta_2,\ \theta_1+2\theta_2)^{\top}$. 내적: $g(\theta)=\nabla f(\theta)^{\top}v=3\theta_1+\theta_2$. 둘째 역전파: $\nabla g=(3,1)^{\top}$. 확인: $H=A$이므로 $Hv=A(1,0)^{\top}=(3,1)^{\top}$로 일치한다. 손계산이 드러내는 요점이 둘 있다. 첫째, $g$는 $\theta$의 \emph{함수}다. $\nabla f(\theta)$를 숫자 벡터로 굳혀 놓고 내적하면 $g$가 상수가 되어 둘째 기울기가 0이 된다. 코드에서 첫 역전파를 그래프 없이(\texttt{create\_graph} 없이) 돌리는 실수가 정확히 이것이고, 증상은 HVP가 전부 0이라 다행히 시끄럽다. 둘째, $v$는 상수로 취급된다. $v$가 $\theta$에 의존하는 벡터(예: 정규화된 기울기 방향)라면 $\nabla(\nabla f^{\top}v)$에는 $v$의 미분 항이 섞여 들어와 더 이상 $Hv$가 아니다. 그때는 $v$에 정지 기울기(\refsec{5.8})를 걸어야 한다.
+
+\subsection{이중 역전파 구현과 상위 고윳값 추정}\labsubsec{5.4.4}
+이 항의 실습은 명제 \ref*{prop:5.4.1-hvp}를 조립해 4장의 스펙트럼 도구를 재구성한다. 작은 MLP의 손실에 대해 HVP를 세 가지로 구현해 서로 검증하고(접선을 기울기 계산 전체에 나르는 이원수 R-연산자, \refsubsec{5.7.7}의 복소 스텝을 기울기에 적용한 판, 기울기의 중심차분), 검증된 HVP를 란초스 반복에 꽂아 상위 고윳값들을 추정하며, 마지막으로 파라미터가 수십 개인 축소판에서 헤시안 전체를 HVP $n$번으로 재구성해 가우스--뉴턴 항과 대조한다(\refsubsec{5.4.5}의 예고). 결과 그림은 \reffig{5.4.4-fig1}에 있다.
+
+\begin{figure*}[htbp!]
+	\centering
+	\includegraphics[width=1.48\textwidth]{fig_5_4_4}
+	\caption{(a) HVP 세 구현의 상호 오차: 이원수 R-연산자와 복소 스텝이 기계 정밀도로 일치하고 기울기의 중심차분은 $10^{-10}$ 근방에서 흔들린다, (b) 란초스 반복 수에 따른 최대 고윳값 추정의 수렴, (c) 추정된 상위 스펙트럼과 전체 헤시안(축소판)의 고윳값 대조, (d) $\lVert H-G\rVert/\lVert H\rVert$의 해부: 전체 비율은 ReLU에서도 $O(1)$이지만 활성 곡률이 사는 $(W_1,b_1)$ 블록은 정확히 0이고, 학습이 잔차를 줄이면 전체가 함께 내려간다}
+	\labfig{5.4.4-fig1}
+\end{figure*}
+
+\reffig{5.4.4-fig1}의 (a)는 검증의 모범 절차다. 서로 독립인 세 구현이 일치하면 셋 다 맞을 확률이 압도적이고, 복소 스텝 판은 뺄셈 소거가 없어 사실상 해석해와 같은 정밀도를 준다. (b)(c)가 행렬 없는 선형대수의 시연이다. $n\times n$ 행렬을 만든 적 없이, HVP 수십 번으로 상위 고윳값들이 자릿수까지 잡힌다. 상위 고윳값들이 벌어져 있을수록 란초스가 기하급수로 수렴하기 때문이며, 4장에서 본 몇 개의 돌출 고윳값과 벌크라는 스펙트럼 모양(\refsubsec{4.1.5})이 바로 이 방법에 유리한 모양이다. (d)는 다음 항의 실측인데, 통설을 그대로 확인해 주는 대신 통설의 정확한 판본이 무엇인지 보여 준다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH05/5_4_4_hvp_lanczos.ipynb}에 공개되어 있다.}.
+
+\subsection{조각별 선형 활성에서 사라지는 곡률 항}\labsubsec{5.4.5}
+손실 $L=\ell(f(\theta))$의 헤시안을 연쇄법칙으로 전개하면 두 항이 나온다.
+\begin{equation}
+	H=\underbrace{J_f^{\top} (\nabla^2\ell) J_f}_{G\ (\text{가우스--뉴턴 항})}+\underbrace{\textstyle\sum_k(\nabla\ell)_k \nabla^2 f_k}_{\text{함수 곡률 항}}.
+	\labeq{5.4.5-gn}
+\end{equation}
+첫째 항은 손실의 곡률이 망의 1차 구조를 통해 보이는 부분이고, 둘째 항은 망 자체의 2차 구조다. 여기서 널리 도는 통설이 `ReLU처럼 조각별 선형인 활성이면 둘째 항이 통째로 사라져 $H=G$'라는 문장인데, \reffig{5.4.4-fig1}(d)의 실측은 이 문장을 그대로는 기각한다. 무작위 초기화에서 $\lVert H-G\rVert/\lVert H\rVert$는 tanh 0.27, ReLU 0.39로 ReLU 쪽도 $O(1)$이다. 이유는 $\nabla^2 f_k$의 블록 구조에 있다. 활성의 이차 도함수 $\phi''$이 만드는 것은 같은 층 안의 대각 블록(우리 2층 망이면 $(W_1,b_1)$ 블록)뿐이고, 층을 \emph{가로지르는} 교차 블록($\partial^2 f/\partial W_1\partial W_2$ 꼴)은 $\phi'$만으로 만들어져 활성이 조각별 선형이어도 남는다. 조각별 선형이 정확히 소거하는 것은 전자다. 실측에서 $(W_1,b_1)$ 블록의 잔차가 tanh는 $O(0.1)$, ReLU는 $10^{-16}$으로 내려앉는 것이 그 증명이다. 그러면 GN 근사가 ReLU 망에서 잘 듣는다는 실무 감각(\refsubsec{4.1.2})은 어디서 오는가. 식 \refeq{5.4.5-gn}의 둘째 항 전체가 $(\nabla\ell)_k$, 곧 \textbf{잔차로 가중}되어 있다는 데서 온다. 학습이 손실을 내리면 둘째 항이 활성과 무관하게 함께 죽고(실측: 수렴 근방에서 두 활성 모두 $10^{-3}$ 규모), 조각별 선형은 거기에 활성 곡률 블록의 정확한 소거를 얹는다. `소거 $+$ 잔차 감쇠'가 통설의 정확한 판본이다. 주의 하나를 덧붙인다. 거의 어디서나 0은 항상 0이 아니다. ReLU의 꺾임점 위에서는 이차 미분이 분포 의미로만 존재하며(디랙 질량), 꺾임 근처를 지나는 미세한 스텝에서는 조각이 바뀌며 1차 구조 자체가 점프한다. 헤시안이 0이라는 말과 지형이 평탄하다는 말을 혼동하지 않는 것, 이것이 \refsec{5.5}로 넘어가는 다리다.
+
+\subsection{이중 역전파의 시간$\cdot$메모리 대가}\labsubsec{5.4.6}
+명제 \ref*{prop:5.4.1-hvp}의 `비용 $O(C)$'는 상수를 숨기고 있다. 이중 역전파 한 번은 대략 순전파 하나, 그래프를 남기는 역전파 하나, 그 그래프 위의 역전파 하나로 \reftab{5.4.2-rop}의 약 $4C$, 곧 표준 학습 스텝($\approx3C$)의 1.3배 안팎 시간이 들고, 메모리는 첫 역전파의 중간값들까지 붙잡아 표준 스텝의 2--3배가 된다. 이 대가를 학습의 \emph{매 스텝} 지불하는 방법들의 목록이 뒤 장들에 줄지어 있다. 평탄 최소를 찾기 위해 섭동 지점의 기울기를 다시 미분하는 SAM(34장), 내부 학습 스텝을 통째로 미분하는 MAML(24장), 판별자 기울기의 노름을 벌점하는 WGAN-GP(28장), 학습 표본의 영향을 재는 영향 함수(39장)가 그렇다. 이 방법들의 논문이 하나같이 `계산 비용' 절을 갖는 이유, 그리고 실무에서 근사판(기울기 정지, 1차 근사, 부분 표본)이 먼저 시도되는 이유가 전부 이 항의 산수다. 규칙으로 줄이면 이렇다. \textbf{어떤 방법의 손실 안에 기울기가 들어 있으면, 그 방법의 비용은 표준 학습의 2--3배에서 시작한다.} 논문을 읽을 때 손실 식에서 $\nabla$ 기호를 세는 것이 비용 어림의 첫걸음이다.
+
+\subsection{고계 미분이 필요해지는 자리 목록}\labsubsec{5.4.7}
+이 절이 없으면 이 책의 뒤에서 다섯 번 막힌다. 미리 지도로 모아 둔다.
+
+\begin{table*}[!htb]
+	\caption{이 책에서 고계 미분(HVP 또는 이중 역전파)이 등장하는 자리. 셋째 열은 매 스텝 지불하는가(학습 비용) 분석에만 쓰는가(진단 비용)의 구분이다.}
+	\labtab{5.4.7-where}
+	\begin{tabular}{lll}
+		\toprule
+		\bfseries 자리 &\bfseries 쓰임 &\bfseries 비용의 성격 \\
+		\midrule
+		헤시안 스펙트럼(\refsubsec{4.1.5}, \refsubsec{5.4.4}) & 곡률 진단, 란초스 & 진단 \\
+		SAM(34장) & 섭동점 기울기의 재미분 & 학습, 매 스텝 \\
+		MAML(24장) & 내부 루프 통과 미분 & 학습, 매 스텝 \\
+		WGAN-GP(28장) & 기울기 노름 벌점 & 학습, 매 스텝 \\
+		영향 함수(39장) & 헤시안 역행렬 벡터 곱 & 진단, 반복 HVP \\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+표의 둘째 열이 공유하는 문법을 눈에 넣어 두라. 다섯 자리 모두 `기울기의 함수'를 목적으로 삼거나 벌점하며, 그래서 기울기 계산 자체가 미분 대상 그래프가 되어야 한다. \refsubsec{5.4.2}의 두 경로 중 무엇이 쓰이는지, 근사가 끼는지(SAM의 1스텝 근사, MAML의 1차 판)는 각 장에서 그때그때 명시한다.
+
+\clearpage
+\section{미분 불가능 지점과 하위기울기}\labsec{5.5}
+ReLU의 원점에서 프레임워크는 어떤 값을 돌려주는가. 답은 `수학이 정한 값'이 아니라 `구현이 택한 관례'이며, 같은 함수를 다르게 쓰면 다른 값이 나온다. 이 절은 하위기울기의 언어로 그 상황을 정리하고, 자동미분이 실제로 주는 것은 \emph{선택된 분지의} 미분이라는 것을 반례로 못 박는다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 하위기울기와 일반화 기울기는 어떻게 정의되는가?
+	\item 수학적으로 같은 표현식이 왜 서로 다른 기울기를 주는가?
+	\item 자동미분이 돌려주는 값은 무엇의 미분인가?
+\end{enumerate}
+
+\subsection{하위기울기와 클라크 일반화 기울기의 정의}\labsubsec{5.5.1}
+ReLU, 절댓값, 최댓값, 힌지. 딥러닝의 손실 지형에는 미분이 정의되지 않는 꺾임이 곳곳에 있고, 4장까지의 수렴 논의는 미분 가능성을 가정했다. 꺾임에서 기울기의 자리를 대신하는 표준 개념이 둘 있다.
+
+\begin{definition}[하위기울기]\labdef{5.5.1-subgrad}
+	볼록 함수 $f:\bbR^n\to\bbR$와 점 $x$에서, 모든 $y$에 대해
+	\begin{equation*}
+		f(y)\geq f(x)+g^{\top}(y-x)
+	\end{equation*}
+	를 만족하는 $g$를 $x$에서의 하위기울기\mycmt{subgradient}라 하고, 그 전체 집합을 준미분\mycmt{subdifferential} $\partial f(x)$라 한다. $f$가 $x$에서 미분 가능하면 $\partial f(x)=\{\nabla f(x)\}$이고, 꺾임에서는 집합이 된다. 예컨대 $f(x)=\lvert x\rvert$는 $\partial f(0)=[-1,1]$이다.
+\end{definition}\index{하위기울기}\index{준미분}
+
+\begin{definition}[클라크 일반화 기울기]\labdef{5.5.1-clarke}
+	국소 립시츠 함수 $f$와 점 $x$에서, 클라크 일반화 기울기\mycmt{Clarke generalized gradient}는
+	\begin{equation*}
+		\partial_C f(x)=\mathrm{conv}\left\{\lim_{k\to\infty}\nabla f(x_k):x_k\to x,\ f\text{는 }x_k\text{에서 미분 가능}\right\}
+	\end{equation*}
+	즉 `미분 가능한 이웃 점들에서의 기울기 극한들의 볼록 껍질'이다. 볼록 함수에서는 준미분과 일치하고, 비볼록에서도 정의된다.
+\end{definition}\index{클라크 일반화 기울기}
+
+두 정의가 실무에 주는 감각은 이렇다. 꺾임에서 `정답 기울기'는 하나의 벡터가 아니라 \emph{집합}이고, ReLU의 원점이라면 $\partial_C\mathrm{ReLU}(0)=[0,1]$의 어느 값이든 이론적으로 동등한 자격을 갖는다. 최적화 이론은 이 집합에서 아무 원소나 골라 걸음을 밟는 하위기울기법의 수렴을 (볼록에서) 보장하며, 스텝 크기 조건이 매끄러운 경우보다 까다로워지는 대가를 치른다. 딥러닝의 실용적 사정은 더 관대하다. 학습 궤적이 꺾임 위에 정확히 앉는 사건은 측도 0이라 `거의 모든 스텝'은 매끄러운 조각 안에 있고, 꺾임의 역할은 개별 점의 값이 아니라 조각들이 만드는 지형의 모양으로 나타난다. 그럼에도 이 절이 필요한 이유는, 자동미분이 꺾임에서 \emph{무엇인가}를 돌려주기는 해야 하고, 그 무엇이 수학이 아니라 구현의 선택이기 때문이다.
+
+\subsection{원점에서 프레임워크가 택하는 값은 관례이다}\labsubsec{5.5.2}
+프레임워크는 $\mathrm{ReLU}'(0)=0$을 돌려준다. 이 값은 $[0,1]$의 원소이니 틀리지 않았지만, 1을 돌려줘도 $\frac 12$을 돌려줘도 똑같이 틀리지 않았을 것이다. 0이 선택된 데는 소박한 공학적 이유들이 있다. $x>0$ 분지의 식을 $x\geq0$이 아니라 $x>0$으로 판정하면 자연히 0이 나오고, 0은 활성이 죽어 있으면 기울기도 없다는 직관과 맞으며, 희소한 기울기가 되기 때문이다. 같은 종류의 관례가 연산마다 하나씩 있다. $\lvert x\rvert$의 원점은 0(준미분 $[-1,1]$의 중앙), $\max(a,b)$의 동률은 구현에 따라 한쪽 몰아주기 또는 반반, $\mathrm{clamp}$의 경계는 대개 구간 안쪽 취급이다. 기억할 문장은 하나다. \textbf{꺾임에서의 반환값은 정리가 아니라 관례이고, 관례는 프레임워크와 버전에 따라 다를 수 있다.} 이 사실이 무해한 이유(측도 0)와 무해하지 않게 되는 자리(다음 두 항)를 구분하는 것이 이 절의 나머지다.
+
+\subsection{동일한 표현식이 다른 기울기를 주는 반례}\labsubsec{5.5.3}
+\begin{example}
+	다음 네 표현식은 실수 함수로서 전부 같은 함수이거나 원점에서 같은 값을 갖는다. 자동미분이 $x=0$에서 돌려주는 값을 각각 구하라.
+	\begin{align*}
+		&\text{(i) }x=\mathrm{ReLU}(x)-\mathrm{ReLU}(-x)\\
+		&\text{(ii) }\lvert x\rvert=\mathrm{abs}(x)\\
+		&\text{(iii) }\lvert x\rvert=\sqrt{x^2}\\
+		&\text{(iv) }\lvert x\rvert=\mathrm{ReLU}(x)+\mathrm{ReLU}(-x)
+	\end{align*}
+\end{example}
+
+(i) 연쇄법칙으로 $\mathrm{ReLU}'(0)-\mathrm{ReLU}'(0)\cdot(-1)=0+0=0$. 함수는 항등이고 참 미분은 1인데 자동미분은 \textbf{0}을 준다. (ii) 관례에 의해 \textbf{0}. 참값의 자격이 있는 답이다($0\in[-1,1]$). (iii) $\frac{d}{dx}\sqrt{x^2}=\frac{2x}{2\sqrt{x^2}}$에서 원점은 $\frac{0}{0}$, 자동미분은 \textbf{NaN}을 준다. (iv) $0+0=\textbf{0}$. 같은 함수 $\lvert x\rvert$가 쓰는 표현식에 따라 0이 되기도 NaN이 되기도 하고, 항등 함수의 기울기가 0으로 계산되기도 한다. 반례가 가르치는 것은 자동미분이 \emph{함수}를 미분하는 것이 아니라 \emph{표현식}, 정확히는 그 표현식이 만든 계산 그래프를 미분한다는 사실이다. (i)이 특히 악질인 이유는 NaN처럼 시끄럽지 않게, 그럴듯한 숫자 0을 조용히 돌려주기 때문이다. 실전에서 이 패턴은 수치 안정을 위해 식을 다시 쓰는 순간에 침입한다. 안정화 재작성은 순전파 값만 같게 만드는 것이 아니라 꺾임에서의 기울기 관례까지 바꿀 수 있으며, \refsubsec{5.3.4}의 gradcheck를 꺾임을 피한 점들에서 돌려야 하는 이유(\refsubsec{5.7.6})와도 이어진다.
+
+\subsection{조각별 정의 연산의 기울기 흐름 표}\labsubsec{5.5.4}
+조각별로 정의되는 연산들에서 기울기가 어디로 어떻게 흐르는지를 한 표로 모아 둔다. 여기서 `선택'은 순전파가 고른 분지$\cdot$원소$\cdot$순서를 뜻한다.
+
+\begin{table*}[!htb]
+	\caption{조각별 연산의 기울기 흐름. 오른쪽 열의 값은 지배적 프레임워크들의 관례이며, 꺾임$\cdot$동률에서의 세부는 구현마다 다를 수 있다.}
+	\labtab{5.5.4-flow}
+	\begin{tabular}{lll}
+		\toprule
+		\bfseries 연산 &\bfseries 기울기의 행선지 &\bfseries 꺾임$\cdot$경계에서의 관례 \\
+		\midrule
+		$\mathrm{abs}$ & 부호를 곱해 통과 & 원점에서 0 \\
+		$\mathrm{clamp}(x;a,b)$ & 구간 안쪽만 통과, 밖은 0 & 경계점은 대개 통과 \\
+		$\mathrm{sign}$ & 어디서도 통과하지 않음 (거의 어디서나 0) & 원점도 0 \\
+		$\max(a,b)$ & 이긴 쪽으로만 통과 & 동률은 한쪽 또는 반반 \\
+		$\mathrm{sort}$ & 원래 자리로 되돌아가는 순열 & 동률 순서는 안정 정렬 관례 \\
+		$\mathrm{topk}$ & 뽑힌 $k$개 자리로만 통과 & 경계 동률은 선택된 쪽만 \\
+		$\mathrm{round}$ & 어디서도 통과하지 않음 & 계단 함수라 거의 어디서나 0 \\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+표를 관통하는 원리는 두 개다. 첫째, \textbf{선택은 미분하지 않는다}. $\max$, $\mathrm{sort}$, $\mathrm{topk}$의 기울기는 누가 뽑혔는가를 고정된 사실로 두고 뽑힌 경로로만 흐르며, 선택 자체가 입력에 따라 바뀌는 효과(경계를 넘는 순간의 점프)는 기울기에 없다. 둘째, \textbf{계단은 기울기를 전멸시킨다}. $\mathrm{sign}$과 $\mathrm{round}$처럼 출력이 이산적인 연산은 거의 어디서나 미분이 0이라, 그 뒤에 붙은 어떤 학습 신호도 앞으로 전달되지 않는다. 첫째 원리는 대체로 무해하고(선택된 조각 안의 올바른 미분), 둘째 원리는 치명적이어서 우회가 필요하다(\refsubsec{5.5.7}).
+
+\subsection{프레임워크 간 원점 근방 기울기 비교}\labsubsec{5.5.5}
+이 항의 실습은 \refsubsec{5.5.3}의 반례들을 실제로 돌려 본다. 같은 함수의 여러 표현식을 산업용 프레임워크의 자동미분으로 원점 근방에서 미분해 대조하고, 표 \ref*{tab:5.5.4-flow}의 관례를 실측으로 채우며, 마지막으로 이 차이가 학습에 실제로 무엇을 하는지를 본다(우리 40줄 엔진으로 같은 반례를 재현하는 것은 실습 문제로 남긴다). 결과 그림은 \reffig{5.5.5-fig1}에 있다.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.48\textwidth]{fig_5_5_5}
+	\caption{(a) $\lvert x\rvert$의 세 표현식: 순전파는 겹치지만 원점의 자동미분 값은 0, 0, NaN으로 갈린다, (b) 항등 함수의 두 표현식: $x$와 $\mathrm{ReLU}(x)-\mathrm{ReLU}(-x)$의 기울기, (c) 조각별 연산들의 원점 근방 기울기 지도(실측), (d) $\mathrm{round}$가 낀 망과 우회 판의 학습 곡선: 계단이 학습을 전멸시키는 것과 그 우회}
+	\labfig{5.5.5-fig1}
+\end{figure*}
+
+\reffig{5.5.5-fig1}의 (a)(b)는 반례의 실측이다. 순전파 곡선은 픽셀 단위로 겹치는데 원점의 기울기는 0, 0, NaN으로, 항등 함수 쪽은 1과 0으로 갈린다. 갈림이 구현 버그가 아니라 표현식의 그래프 구조에서 필연적으로 나온다는 것이 요점이다. (c)는 표 \ref*{tab:5.5.4-flow}의 실측 판이고, (d)가 실무적 결론이다. 중간에 $\mathrm{round}$가 낀 망은 손실이 한 발짝도 내려가지 않고(기울기 전멸), 같은 망에 직통 추정기(\refsubsec{5.8.3})를 끼우면 학습이 살아난다. 미분 불가능이 이론적 결벽의 문제가 아니라 학습의 사활 문제가 되는 지점이 정확히 여기다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH05/5_5_5_subgradient_zoo.ipynb}에 공개되어 있다.}.
+
+\subsection{자동미분이 주는 것은 선택된 분지의 미분이다}\labsubsec{5.5.6}
+이 절의 결론을 한 문장으로 굳힌다. \textbf{자동미분은 함수의 미분이 아니라, 표현식이 고른 분지의 미분을 돌려준다.} 매끄러운 점에서 둘은 일치하므로 이 구분은 거의 언제나 무해하지만, 거의의 바깥이 존재한다. 꺾임 위에서는 관례가 답을 정하고(\refsubsec{5.5.2}), 같은 함수의 다른 표현식이 다른 답을 주며(\refsubsec{5.5.3}), 선택 연산은 선택의 변화를 미분에 반영하지 않는다(\refsubsec{5.5.4}). 학생이 자동미분을 신탁으로 여기는 순간 이 바깥은 보이지 않게 되므로, 검증 습관 쪽으로 문장을 뒤집어 두는 것이 안전하다. 기울기가 이상하면 함수를 의심하기 전에 표현식을 의심하라. 그리고 이 구분은 결함이 아니라 정의라는 점도 균형 있게 적어 둔다. 분지의 미분은 그 분지 안에서 정확하고, 우리가 5.1에서 5.4까지 쌓은 모든 보장은 매끄러운 조각 안에서 온전히 성립한다. 문제가 되는 것은 꺾임을 \emph{건너다니는} 효과를 물을 때뿐이고, 그것을 물어야 하는 대표적 상황(이산 선택을 학습하고 싶은 상황)에 대한 공학적 답이 다음 항과 \refsec{5.8}이다.
+
+\subsection{기울기가 끊기는 연산의 우회와 직통 추정기}\labsubsec{5.5.7}
+표 \ref*{tab:5.5.4-flow}의 아래 두 행($\mathrm{sign}$, $\mathrm{round}$)처럼 기울기가 전멸하는 연산을 학습 경로에 꼭 넣어야 한다면 선택지는 셋이다. 첫째, 연산을 매끄러운 대리로 교체한다($\mathrm{sign}\to\tanh(x/\tau)$, 하드 선택$\to$소프트맥스). 온도 $\tau$가 만드는 편향--분산 교환은 17장의 라우팅에서 정면으로 다룬다(\refsubsec{17.3.1}). 둘째, 기울기 자체를 다시 정의한다. 순전파는 이산 연산을 그대로 쓰되 역전파에서만 항등(또는 다른 매끄러운 함수)의 기울기를 흘려보내는 직통 추정기\mycmt{straight-through estimator}가 그것이며, 정지 기울기 한 줄로 구현되는 이 관용구의 유도와 편향은 \refsubsec{5.8.3}에서 완결한다. 셋째, 기울기를 포기하고 점수 함수 추정량(REINFORCE 계열)으로 옮겨 간다. 이산 구조가 크고 대리가 마땅치 않을 때의 마지막 수단으로, 분산과의 싸움이 되는 그 사정은 강화학습과 이산 잠재변수의 장들에서 다룬다. 셋 중 무엇을 고르든 공통 대가는 우리가 내리는 것이 더 이상 원래 손실의 기울기가 아니다라는 것이고, 그 대가를 정확히 셈하는 언어가 다음 절과 \refsec{5.8}의 주제다.
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{메모리--계산 트레이드오프와 기울기 체크포인팅}\labsec{5.6}
+활성을 전부 저장하면 메모리가 터지고, 전부 버리면 역전파가 불가능하다. 그 사이에 저장과 재계산을 맞바꾸는 연속적인 선택지가 있다. 이 절은 비용 모델을 세워 최적 구간 수를 유도하고, 난수 상태를 함께 저장해야 하는 이유처럼 구현에서만 드러나는 함정도 함께 다룬다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 균등 체크포인팅의 최적 구간 수는 무엇이 결정하는가?
+	\item 재계산이 결정론적이어야 하는 까닭은 무엇인가?
+	\item 체크포인팅은 어떤 종류의 메모리를 줄이는가?
+\end{enumerate}
+
+\subsection{저장과 재계산의 비용 모델, 그리고 최적 구간 수}\labsubsec{5.6.1}
+\refsubsec{5.2.5}의 청구서를 다시 보자. 깊이 $L$의 망에서 표준 역전파는 활성 $L$층어치를 역스윕 끝까지 붙잡는다. 반대 극단으로 아무것도 저장하지 않으면, 층 $l$의 역전파 때마다 입력부터 층 $l$까지 순전파를 다시 해야 하므로 계산이 $O(L^2)$가 된다. 체크포인팅\mycmt{gradient checkpointing}은 두 극단 사이의 계획이다. 망을 $k$개 구간으로 자르고 구간 경계의 활성만 저장한 뒤, 역스윕이 구간에 도착하면 그 구간만 경계에서부터 다시 순전파해 내부 활성을 복원하고 역전파한다.
+
+\begin{proposition}[균등 체크포인팅의 비용]\labprop{5.6.1-ckpt}
+	층별 활성 크기와 계산 비용이 균일하다고 하자. 구간 수 $k$의 균등 체크포인팅에서 동시 상주 활성 메모리는
+	\begin{equation*}
+		M(k)=\underbrace{k}_{\text{경계 저장}}+\underbrace{L/k}_{\text{복원된 구간 내부}}
+	\end{equation*}
+	층어치이고, $k^{*}=\sqrt{L}$에서 최소값 $M(k^{*})=2\sqrt{L}$을 얻는다. 추가 계산은 순전파 한 번 분량이며, 순전파 1, 역전파 2의 표준 비율에서 스텝 비용은 $(1+1+2)/(1+2)=4/3\approx1.33$배가 된다.
+\end{proposition}
+\begin{proof}
+	메모리부터. 순전파 동안 경계 활성 $k$개를 저장한다. 역스윕이 어떤 구간을 처리하는 동안 그 구간 내부 활성 $L/k$개가 복원되어 함께 상주하고, 구간을 마치면 버려지므로 최대 상주량은 $k+L/k$다. 산술--기하 평균 부등식에 의해 $k+L/k\geq2\sqrt{L}$이고 등호는 $k=L/k$, 즉 $k=\sqrt{L}$에서 성립한다. 계산은 각 구간이 정확히 한 번씩 재전방되므로 추가분의 합이 전체 순전파 한 번이고, 배율 주장은 표준 비율의 대입이다.
+\end{proof}
+
+\begin{figure}[h]
+	\begin{tikzpicture}[font=\footnotesize]
+		
+		\def\p{0.90}   % 칸 간격
+		\def\w{0.72}   % 칸 폭
+		\pgfmathsetmacro{\segL}{3*\p}
+		\pgfmathsetmacro{\segR}{5*\p+\w}
+		\pgfmathsetmacro{\ck}{3*\p+\w/2}
+		
+		% ---- 복원 구간 표시 (위 행 뒤에 깔린다) ----
+		\fill[black!7, rounded corners=3pt] ({\segL-0.10},2.38) rectangle ({\segR+0.10},3.22);
+		
+		% ---- 위 행: 순전파 활성 ----
+		\foreach \i in {0,...,8}{
+			\draw[black!35, dashed, line width=0.5pt]
+			({\i*\p},2.50) rectangle ({\i*\p+\w},3.10);}
+		\foreach \i in {0,3,6}{
+			\fill[okOrange!25] ({\i*\p},2.50) rectangle ({\i*\p+\w},3.10);
+			\draw[okOrange, line width=1.3pt] ({\i*\p},2.50) rectangle ({\i*\p+\w},3.10);}
+		
+		\node[slab, anchor=south west] at (0,3.30)
+		{저장: 경계 활성만 (주황) \; --- \; 점선 칸은 버린다};
+		
+		% ---- 재전방 ----
+		\draw[flow, okSky] (\ck,2.38) -- (\ck,1.88);
+		\node[slab, okSky!55!black, anchor=west] at ({\ck+0.24},2.13)
+		{체크포인트에서 이 구간만 다시 전방 계산};
+		
+		% ---- 아래 행: 복원된 구간 ----
+		\foreach \i in {3,4,5}{
+			\fill[okSky!22] ({\i*\p},1.20) rectangle ({\i*\p+\w},1.80);
+			\draw[okSky, line width=1.1pt] ({\i*\p},1.20) rectangle ({\i*\p+\w},1.80);}
+		
+		% ---- 역전파 (복원 구간과 정확히 같은 폭) ----
+		\draw[flow, okVerm] (\segR,0.92) -- (\segL,0.92);
+		\node[slab, okVerm, anchor=west] at ({\segR+0.24},0.92)
+		{복원된 구간 위에서 역전파};
+		
+	\end{tikzpicture}
+	\caption{균등 체크포인팅. 경계(주황)만 저장하고, 역스윕이 구간에 들어올 때 그 구간을 다시 순전파(하늘)한 뒤 역전파(빨강)한다. 전체 추가 계산은 순전파 한 번 분량이다.}
+	\labfig{5.6.1-ckpt}
+\end{figure}
+
+$L=100$이면 메모리 100층어치가 20층어치로 줄고 시간은 3분의 1 늘어난다. 이 교환이 실무에서 거의 항상 남는 장사인 이유는 두 자원의 벽이 다르기 때문이다. 메모리는 초과하는 순간 실행 자체가 불가능한 경성 제약이고, 시간은 33\%를 더 내면 되는 연성 비용이다. 더 큰 배치나 더 긴 시퀀스가 열어 주는 이득이 33\%를 넘는 일이 흔하므로, 대형 모델 학습에서 체크포인팅은 선택이 아니라 기본값에 가깝다.
+
+\begin{lstlisting}[caption={균등 체크포인팅의 의사코드. 표준 역전파와의 차이는 구간 경계만 저장하고 역스윕에서 구간을 재전방하는 두 줄뿐이다.}, language=Python, style=kaolstplain, captionpos=t]
+def checkpointed_backprop(layers, x, k):
+    # forward: keep only k segment boundaries
+    bounds = [x]
+    for seg in split(layers, k):
+        bounds.append(forward(seg, bounds[-1]))
+    delta = d_loss(bounds[-1])
+    for seg, x0 in reversed(list(zip(split(layers, k), bounds))):
+        # recompute this segment's activations
+        acts = forward_with_cache(seg, x0)
+        # ordinary backward inside the segment
+        delta = backward(seg, acts, delta)
+    return delta
+\end{lstlisting}
+
+\subsection{동적 계획법에 의한 최적 체크포인트 배치}\labsubsec{5.6.2}
+명제 \ref*{prop:5.6.1-ckpt}는 층이 균일하고 재계산을 한 번만 한다는 가정 위의 답이다. 두 가정을 풀면 문제가 더 풍부해진다. 층마다 활성 크기와 계산 비용이 다르면(어텐션 층과 MLP 층, 해상도가 줄어드는 합성곱 스택) 경계를 비싼 활성 앞에 몰아 두는 편이 낫고, 메모리가 더 귀하면 복원된 구간을 \emph{다시} 쪼개는 재귀적 재계산으로 메모리를 $O(\log L)$까지 눌러 계산 $O(L\log L)$과 바꿀 수도 있다. 주어진 메모리 예산에서 재계산 총량을 최소화하는 배치는 동적 계획법으로 정확히 풀리며, 저장 슬롯 $s$개와 길이 $L$에서 최적 정책이 이항계수 구조를 갖는다는 고전 결과와 그 구현이 revolve 알고리즘으로 정리되어 있다\sidecite{griewank2000revolve}. 심층망 쪽에서는 임의 그래프로 일반화한 정식화가 제안되어 있고\sidecite{chen2016training}, 프레임워크의 자동 체크포인팅 기능들이 이 계열의 근사를 돌린다. 이 항은 별표 항목이므로 상세는 문헌으로 이관하고, 설계 감각 하나만 가져간다. \textbf{균등 $\sqrt{L}$은 좋은 기본값이고, 층이 불균일할수록 최적 배치와의 격차가 벌어진다.} 실무에서는 정확한 DP보다 비싼 층 몇 개만 골라 재계산하는 선택적 판(\refsubsec{5.6.6})이 먼저 시도된다.
+
+\subsection{체크포인팅 적용 전후의 배치 크기와 스텝 시간}\labsubsec{5.6.3}
+이 항의 실습은 명제 \ref*{prop:5.6.1-ckpt}의 두 곡선을 실측한다. 층별 활성 바이트를 명시적으로 회계하는 소형 망 스택에서 구간 수 $k$를 훑으며 최대 상주 활성과 스텝 시간을 재고, 메모리 상한을 고정했을 때 체크포인팅이 열어 주는 최대 배치 크기를 확인한다. 결과 그림은 \reffig{5.6.3-fig1}에 있다.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.48\textwidth]{fig_5_6_3}
+	\caption{(a) 구간 수 $k$에 따른 최대 상주 활성 메모리: $k+L/k$ 곡선과 실측의 겹침, 최소는 $\sqrt{L}$ 근방, (b) 같은 훑기의 스텝 시간: $k$와 무관한 고른 벌금(이 구현에서 1.1--1.25배, 상한 4/3), (c) 같은 메모리 상한 아래의 최대 배치: 8에서 30으로, (d) 벌금을 내고도 처리량 2.6배: 작은 배치가 하드웨어를 못 채우던 무대라는 조건이 붙는다}
+	\labfig{5.6.3-fig1}
+\end{figure*}
+
+\reffig{5.6.3-fig1}의 (a)에서 실측 메모리가 $k+L/k$ 곡선에 붙고 최소가 $\sqrt{L}=8$ 근방에 온다($L=64$에서 65층어치가 17층어치로, 약 4배. 배율 $2\sqrt{L}/L$은 $L$이 클수록 극적이다). (b)의 시간은 $k$에 거의 무관한 평평한 선이다. 재계산 총량이 구간마다 한 번, 합쳐서 전체 한 번으로 $k$와 무관하기 때문이며, 이 평평함이 $k$ 선택을 메모리 쪽 사정만으로 정해도 되는 이유다. 실측 벌금이 1.1--1.25배로 이론 4/3보다 싼 것도 기록해 둔다. 이 구현의 역전파 비중이 순전파의 2배를 넘어, 재전방 한 번의 상대 가격이 내려간 것이다(4/3은 순전파 1, 역전파 2 비율에서의 상한이다). (c)(d)가 실무의 셈이다. 같은 메모리 상한에서 최대 배치가 8에서 30으로 커지고, 벌금을 내고도 처리량이 2.6배 남는다. 이득의 원천은 정직하게 적어야 한다. 작은 배치가 하드웨어를 채우지 못해 표본당 비용이 비싼 무대였기 때문이고, 배치를 키워도 표본당 비용이 안 내려가는 포화 무대라면 처리량 이득은 사라지고 실행 가능성(더 큰 모델$\cdot$더 긴 시퀀스가 돌아간다는 것)만 남는다. 그리고 이 이득은 배치를 키울 이유가 있을 때의 이야기이므로, 임계 배치(\refsubsec{3.8.4}) 너머라면 메모리를 아껴 얻는 것이 없다는 1부의 결론과 겹쳐 읽어야 한다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH05/5_6_3_checkpointing_tradeoff.ipynb}에 공개되어 있다.}.
+
+\subsection{난수 상태를 함께 저장해야 하는 이유}\labsubsec{5.6.4}
+체크포인팅의 정당성은 복원된 활성이 원래 활성과 같다는 등식 하나에 서 있다. 구간 안에 무작위성이 있으면 이 등식이 깨진다. 드롭아웃이 재전방에서 다른 마스크를 뽑으면, 역전파가 미분하는 함수는 순전파 때 평가된 함수와 다른 함수가 되고, 기울기는 \emph{조용히} 틀린다. 손실은 그럴듯하게 내려가므로 증상으로 잡기도 어렵다. 그래서 체크포인팅 구현의 필수 요소가 난수 상태의 동반 저장이다. 구간 경계마다 그 시점의 RNG 상태를 함께 저장하고, 재전방 직전에 상태를 되감아 같은 마스크가 다시 뽑히게 한다. 같은 요구가 무작위성 없는 층에도 번질 수 있다는 것도 적어 둔다. 배치 정규화의 이동 통계처럼 순전파가 \emph{부수 효과}로 상태를 바꾸는 층은, 재전방에서 통계를 이중으로 갱신하지 않도록 갱신을 끄는 처리가 필요하다. 일반화하면 이렇다. \textbf{재계산되는 구간은 순수 함수처럼 행동해야 하며, 순수하지 않은 모든 것(난수, 이동 통계, 카운터)은 저장하거나 봉인해야 한다.} 이 원리는 9부의 재현성 논의에서 시스템 수준으로 확장된다.
+
+\subsection{활성$\cdot$파라미터$\cdot$옵티마이저 상태 메모리의 구분}\labsubsec{5.6.5}
+메모리가 부족하다는 문장은 세 개의 다른 문장을 뭉뚱그린 것이다. 학습 메모리는 활성(배치$\cdot$시퀀스$\cdot$폭$\cdot$깊이에 비례, 역스윕까지 상주), 파라미터(모델 크기), 옵티마이저 상태(Adam이면 파라미터의 2배 추가)로 나뉘고, 1부 마무리의 추정 과제에서 이미 세 항을 손으로 계산해 보았다. 체크포인팅이 줄이는 것은 \textbf{첫째 항뿐}이다. 파라미터와 옵티마이저 상태는 재계산할 대상이 아니라 학습이 유지해야 할 상태라 체크포인팅과 무관하며, 그쪽을 줄이는 수단은 따로 있다(혼합 정밀도, 상태 분할, 오프로딩. 53장). 진단 순서가 여기서 나온다. 메모리 초과를 만나면 먼저 세 항의 크기를 어림하라. 활성이 지배하면(긴 시퀀스, 큰 배치) 체크포인팅이 정답 후보고, 옵티마이저 상태가 지배하면(거대 모델, 작은 배치) 체크포인팅은 거의 아무것도 해결하지 못한다. 처방 이전에 회계가 먼저라는, 1부부터 반복해 온 습관의 메모리 판이다.
+
+\subsection{선택적 재계산과 오프로딩의 비용 비교}\labsubsec{5.6.6}
+균등 체크포인팅이 유일한 계획은 아니다. 실무의 변형 셋을 비용 성격과 함께 모아 둔다.
+
+\begin{table*}[!htb]
+	\caption{활성 메모리를 줄이는 세 계획. 숨는 조건은 추가 비용이 벽시계에 나타나지 않을 조건이다.}
+	\labtab{5.6.6-variants}
+	\begin{tabular}{llll}
+		\toprule
+		\bfseries 계획 &\bfseries 무엇을 아끼나 &\bfseries 추가 비용 &\bfseries 숨는 조건 \\
+		\midrule
+		균등 체크포인팅 & 전 구간 내부 활성 & 재전방 1회($+33\%$) & 없음(시간으로 지불) \\
+		선택적 재계산 & 크고 싼 활성만 & 해당 층 재전방 & 재계산이 값싼 층일 때 \\
+		오프로딩 & 상주 위치를 CPU로 & 전송 시간 & 전송이 계산과 겹칠 때 \\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+선택적 재계산의 대표가 어텐션이다. 어텐션 행렬은 시퀀스 제곱으로 크지만 다시 만드는 비용은 행렬곱 몇 번이라, 크고 싼 조건에 정확히 맞는다. 13장에서 볼 FlashAttention(\refsubsec{13.7.7})의 역전파가 정확히 이 전략, 곧 어텐션 행렬을 저장하지 않고 역전파에서 타일 단위로 재계산하는 판이다. 오프로딩은 활성을 버리는 대신 느린 메모리로 옮겨 두는 계획으로, 전송 대역폭이 병목이 되는 순간 벽시계에 그대로 청구된다는 것이 함정이다. 전송을 계산과 겹치는 구현이면 숨고, 못 겹치면 체크포인팅보다 느려지는 역전도 흔하다. 셋은 배타적이지 않아서, 대형 학습의 실전 구성은 대개 어텐션은 선택적 재계산, 나머지는 균등 체크포인팅, 남으면 오프로딩의 조합이며, 조합의 예산 설계는 53장의 몫이다.
+
+\subsection{체크포인팅의 구간 수와 메모리 예산의 계산}\labsubsec{5.6.7}
+연습문제를 직접 풀어보며 확인하자.
+\begin{exercise}\labexercise{5.6.7}
+	\refprop{5.6.1-ckpt}의 비용 모델을 숫자에 넣어 본다.
+	\begin{enumerate}
+		\item $L=1024$에서 $M(k)=k+L/k$를 $k=8,16,32,64,128$에 대해 계산하고, 최소를 주는 $k$와 그 값이 $k^{*}=\sqrt L$, $M(k^{*})=2\sqrt L$과 일치하는지 확인하라.
+		\item 메모리 절감 배율 $2\sqrt L/L$을 $L=64$, $100$, $10^4$에서 계산하라. $L$이 커질수록 이득이 커지는 이유를 $M(k^{*})$의 $L$ 의존 차수로 설명하라.
+		\item \refprop{5.6.1-ckpt}의 스텝 비용 $4/3$을 순전파 1, 역전파 2의 비율에서 다시 유도하라. 역전파가 순전파의 3배인 구현에서는 이 배율이 얼마가 되는가? 실측 벌금이 이론값보다 싸게 나오는 까닭을 그 셈으로 설명하라.
+		\item \refsubsec{5.6.5}의 세 항을 회계하라. 파라미터 70억 개 모델을 32비트 부동소수점과 Adam으로 학습할 때 파라미터$\cdot$기울기$\cdot$옵티마이저 상태의 메모리를 각각 GB로 어림하고 합을 구하라. 체크포인팅이 줄이는 항이 어느 것인지, 그리고 이 회계에서 체크포인팅이 유효한 처방이 되려면 활성 항이 얼마나 커야 하는지 적으라.
+		\item \refsubsec{5.6.4}의 요구를 어겨 보자. 드롭아웃이 있는 구간을 난수 상태를 되감지 않고 재전방하면, 역스윕이 실제로 미분하는 함수는 무엇인가? 이 오류가 손실 곡선에서 잘 드러나지 않는 이유를 논하라.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{수치 미분으로 검산하기}\labsec{5.7}
+기울기 구현이 맞는지 확인하는 가장 흔한 방법이 수치 미분과의 비교다. 그런데 이 검산은 스텝 크기를 잘못 고르면 절단 오차와 반올림 오차 사이에서 아무 결론도 주지 못한다. 이 절은 두 오차의 상충에서 최적 스텝을 유도하고, 단정밀도에서는 왜 이 검산 자체가 무의미해지는지를 계산으로 보인다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 중심차분의 최적 스텝 크기는 무엇이 결정하는가?
+	\item 오차 곡선이 V자를 그리는 이유는 무엇인가?
+	\item 검산 실패가 정상인 경우는 언제인가?
+\end{enumerate}
+
+\subsection{전진차분과 중심차분의 절단 오차}\labsubsec{5.7.1}
+자동미분의 검산 도구는 결국 미분의 정의 자체, 유한차분이다. 테일러 전개로 두 공식의 정확도를 재자. $f$가 충분히 매끄러우면
+\begin{equation*}
+	f(x+h)=f(x)+hf'(x)+\frac {h^2}{2}f''(x)+\frac {h^3}{6}f'''(x)+O(h^4)
+\end{equation*}
+이므로, 전진차분\mycmt{forward difference}은
+\begin{equation*}
+	\frac{f(x+h)-f(x)}{h}=f'(x)+\frac {h}{2}f''(x)+O(h^2)
+\end{equation*}
+로 절단 오차\mycmt{truncation error}가 $O(h)$다. 중심차분\mycmt{central difference}은 $f(x+h)$와 $f(x-h)$의 전개를 빼면 짝수 차 항이 상쇄되어
+\begin{equation}
+	\frac{f(x+h)-f(x-h)}{2h}=f'(x)+\frac {h^2}{6}f'''(x)+O(h^4)
+	\labeq{5.7.1-central}
+\end{equation}
+로 $O(h^2)$가 된다. 함수 평가 두 번의 값으로 정확도 한 차수를 사는 셈이라 검산의 표준은 중심차분이다. 절단 오차만 보면 $h$는 작을수록 좋아 보인다. 그 직관이 틀리는 이유가 다음 항이고, 거기서 이 절의 모든 실무 규칙이 나온다.
+
+\subsection{절단 오차와 반올림 오차의 상충, 그리고 최적 스텝}\labsubsec{5.7.2}
+\begin{proposition}[중심차분의 최적 스텝]\labprop{5.7.2-hstar}
+	부동소수점 상대 정밀도를 $\varepsilon$이라 하자. 함수 평가가 상대 오차 $\varepsilon$ 수준으로 계산될 때 중심차분의 전체 오차는
+	\begin{equation}
+		E(h)\approx\underbrace{\frac {h^2}{6}\lvert f'''\rvert}_{\text{절단}}+\underbrace{\frac {\varepsilon\lvert f\rvert}{h}}_{\text{반올림}}
+		\labeq{5.7.2-err}
+	\end{equation}
+	이고, 최적 스텝과 달성 가능한 최소 오차는
+	\begin{equation*}
+		h^{*}=\Bigl(\frac{3\varepsilon\lvert f\rvert}{\lvert f'''\rvert}\Bigr)^{1/3}\sim\varepsilon^{1/3},\ 
+		E(h^{*})\sim\varepsilon^{2/3}
+	\end{equation*}
+	이다. 전진차분은 같은 논법으로 $h^{*}\sim\varepsilon^{1/2}$, $E(h^{*})\sim\varepsilon^{1/2}$다.
+\end{proposition}\index{중심차분}
+
+\begin{proof}
+	절단 항은 식 \refeq{5.7.1-central}의 잔여다. 반올림 항은 분자의 두 평가가 각각 절대 오차 $\varepsilon\lvert f\rvert$ 규모를 갖고 뺄셈이 그것을 상쇄하지 못하므로, 분자 오차 $2\varepsilon\lvert f\rvert$를 $2h$로 나눈 $\varepsilon\lvert f\rvert/h$다. $E(h)$는 $h$의 증가 함수와 감소 함수의 합이므로 미분해 0을 놓으면 $\frac {h}{3}\lvert f'''\rvert=\frac {\varepsilon\lvert f\rvert}{h^{2}}$, 즉 $h^{*3}=3\varepsilon\lvert f\rvert/\lvert f'''\rvert$이고, 대입하면 두 항이 같은 규모가 되어 $E(h^{*})\sim\lvert f\rvert^{2/3}\lvert f'''\rvert^{1/3}\varepsilon^{2/3}$이다. 전진차분은 절단이 $\frac {h}{2}\lvert f''\rvert$라 같은 계산이 $\varepsilon^{1/2}$ 눈금을 준다.
+\end{proof}
+
+식 \refeq{5.7.2-err}의 두 항이 로그--로그 축에서 기울기 $+2$와 $-1$의 두 직선이고, 전체 오차는 두 직선의 최댓값 근방을 따라가는 \textbf{V자}가 된다. $h$를 줄이면 처음에는 절단 오차가 줄어 내려가다가, $h^{*}$를 지나는 순간 뺄셈 소거\mycmt{catastrophic cancellation}가 지배해 도로 올라간다. $h$는 그냥 아주 작게라는 소박한 선택이 V자의 오른쪽 벽을 타고 올라가 검산을 망치는 것이며, 최적점조차 $\varepsilon$이 아니라 $\varepsilon^{2/3}$까지만 내려간다는 것이 이 명제의 두 번째 교훈이다. 유한차분은 아무리 잘 써도 기계 정밀도의 검산이 아니다.
+
+\subsection{정밀도별 최적 스텝과 달성 가능한 최소 오차}\labsubsec{5.7.3}
+\begin{example}
+	$\lvert f\rvert$, $\lvert f'''\rvert$가 1 규모라 하자. float64($\varepsilon\approx2.2\times10^{-16}$)와 float32($\varepsilon\approx1.2\times10^{-7}$)에서 중심차분의 $h^{*}$와 $E(h^{*})$를 어림하라.
+\end{example}
+
+float64: $h^{*}\approx(3\cdot2.2\times10^{-16})^{1/3}=(6.6\times10^{-16})^{1/3}\approx8.7\times10^{-6}$, $E(h^{*})\approx\varepsilon^{2/3}\approx3.7\times10^{-11}$. float32: $h^{*}\approx(3.6\times10^{-7})^{1/3}\approx7.1\times10^{-3}$, $E(h^{*})\approx(1.2\times10^{-7})^{2/3}\approx2.4\times10^{-5}$. 두 숫자 쌍을 나란히 놓으면 \refsubsec{5.7.5}의 결론이 이미 보인다. float64의 검산은 열 자리 남짓을 볼 수 있지만, float32의 검산은 잘해야 네다섯 자리, 그것도 $h$를 $10^{-2}$ 근방으로 크게 잡았을 때의 이야기다. 그리고 상수에 대한 주의 하나. $h^{*}$는 $\lvert f\rvert/\lvert f'''\rvert$에 의존하므로 함수의 눈금에 따라 자릿수가 이동한다. 실전 gradcheck가 입력을 1 규모로 정규화하고 $h$를 $10^{-6}$ 근방(float64)으로 잡는 관례는 정확히 이 어림의 산물이다.
+
+\subsection{스텝 크기에 따른 V자 오차 곡선}\labsubsec{5.7.4}
+이 항의 실습은 명제 \ref*{prop:5.7.2-hstar}의 V자를 직접 그린다. 해석 미분을 아는 시험 함수에서 $h$를 로그 눈금으로 훑어 중심차분$\cdot$전진차분의 오차를 재고, float32와 float64를 겹쳐 그리며, \refsubsec{5.7.7}의 복소 스텝까지 한 축에 올려 대조한다. 결과 그림은 \reffig{5.7.4-fig1}에 있다.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.48\textwidth]{fig_5_7_4}
+	\caption{(a) float64에서 전진$\cdot$중심차분의 오차 대 $h$: 기울기 $+1$/$+2$의 왼쪽 벽과 $-1$의 오른쪽 벽이 만드는 V자, 이론 최적점(점선)과의 겹침, (b) float32의 같은 곡선: V자 바닥이 다섯 자릿수 위로 올라온다, (c) 복소 스텝: $h$를 $10^{-100}$까지 줄여도 오차가 기계 정밀도 바닥에 붙어 있다, (d) 진짜 기울기에 인위적 오류를 섞었을 때 각 방법의 검출 한계}
+	\labfig{5.7.4-fig1}
+\end{figure*}
+
+\reffig{5.7.4-fig1}의 (a)는 이 절의 이론이 한 장에 들어간 그림이다. 왼쪽 벽의 기울기(전진 $+1$, 중심 $+2$), 오른쪽 벽의 공통 기울기 $-1$, 그리고 V자 바닥의 위치와 깊이가 전부 명제의 예측 위에 앉는다. (b)에서 같은 V자가 float32에서는 통째로 위로 밀려 바닥이 $10^{-5}$ 근방에 온다. (c)가 복소 스텝의 시연이다. 뺄셈이 없으므로 오른쪽 벽 자체가 존재하지 않고, $h$를 터무니없이 줄여도 오차가 $\varepsilon$ 바닥에 붙어 있다. (d)는 검산 도구로서의 해석이다. 기울기에 상대 크기 $10^{-3}$의 오류를 심으면 셋 다 잡지만, $10^{-6}$의 오류는 float32 중심차분의 바닥 아래라 통과되고 float64와 복소 스텝만 잡아낸다. 검산의 감도는 도구의 바닥이 정한다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH05/5_7_4_finite_difference_vcurve.ipynb}에 공개되어 있다.}.
+
+\subsection{단정밀도에서 기울기 검산이 무의미한 이유}\labsubsec{5.7.5}
+\refsubsec{5.7.3}의 숫자를 규칙으로 굳힌다. float32 중심차분의 최선은 상대 오차 $10^{-5}$ 규모이므로, 그보다 작은 구현 오류(전치 실수로 생긴 몇 퍼센트짜리가 아니라, 한 항 누락으로 생긴 $10^{-6}$ 규모의 미세 오류, 또는 근사식의 잔차)는 원리적으로 보이지 않는다. 게다가 망이 깊어지면 $\lvert f'''\rvert$가 커져 V자 바닥이 더 올라오고, 검산 통과$\cdot$실패의 문턱을 어디에 두어야 할지조차 애매해진다. 그래서 실무 규칙은 단호하다. \textbf{기울기 검산은 float64로 하라.} 모델을 float64로 잠시 캐스팅하고, 입력을 1 규모로 정규화하고, $h\approx10^{-6}$ 근방에서 상대 오차 $10^{-7}$ 이하를 통과 기준으로 삼는 것이 표준 절차다. float32 그대로 gradcheck를 돌리고 가끔 실패하지만 대충 통과를 받아들이는 것은 검산을 안 한 것과 크게 다르지 않으며, 실무에서 가장 흔하게 낭비되는 디버깅 시간이 정확히 여기서 나온다. 검산은 학습 정밀도와 무관하다는 점도 덧붙인다. 학습은 float32$\cdot$혼합 정밀도로 하더라도, VJP 구현의 \emph{정당성}은 float64에서 한 번 확립하면 되는 성질이다.
+
+\subsection{비평활 지점 근처의 검산 실패는 버그가 아니다}\labsubsec{5.7.6}
+검산 실패가 정상인 경우가 있다. \refsec{5.5}의 꺾임 근처다. 중심차분은 $x$ 양쪽의 함수값을 쓰므로, $[x-h,x+h]$ 구간이 ReLU의 원점이나 clamp의 경계를 \emph{걸치면} 두 다른 조각의 값을 빼게 되어 어떤 분지의 미분과도 다른 값을 준다. 이때 자동미분(선택된 분지의 미분)과 유한차분(두 조각의 혼합)이 불일치하는 것은 둘 다 제 일을 한 결과이지 버그가 아니다. \marginnote{진단 규칙은 이렇다. \texttt{gradcheck} 실패가 \emph{소수의 좌표에서만} 나고, 실패 좌표의 활성이 꺾임 문턱의 $h$ 이웃 안에 있으며, 입력을 살짝 옮기면 실패 좌표가 따라 움직인다면, 그것은 비평활의 정상 신호다. 처방은 검산 지점을 꺾임에서 떼어 놓는 것이다. 무작위 입력을 몇 개 다시 뽑거나, 활성이 문턱에서 $h$의 몇 배 이상 떨어지도록 입력을 고르거나, 검산용으로만 활성을 매끄러운 판(예: softplus)으로 바꿔 VJP 배선 자체를 검증하는 방법이 있다.} 반대로 실패가 넓은 좌표에서 체계적으로 나면 그것은 진짜 버그 쪽 신호다. 실패의 \emph{패턴}이 원인을 가른다.
+
+\subsection{복소 스텝 미분과 뺄셈 소거의 회피}\labsubsec{5.7.7}
+V자의 오른쪽 벽은 뺄셈에서 왔다. 그러면 뺄셈 없는 차분은 없는가. 실해석적 함수라면 있다. $f$를 복소 인수로 확장해 순허수 스텝을 넣으면
+\begin{equation*}
+	f(x+ih)=f(x)+ihf'(x)-\frac {h^2}{2}f''(x)-i\frac {h^3}{6}f'''(x)+O(h^4)
+\end{equation*}
+이고, 허수부만 취하면
+\begin{equation}
+	\frac{\mathrm{Im} f(x+ih)}{h}=f'(x)-\frac {h^2}{6}f'''(x)+O(h^4).
+	\labeq{5.7.7-cstep}
+\end{equation}
+오차는 $O(h^2)$인데 \textbf{어디에도 큰 수끼리의 뺄셈이 없다}. $f(x)$는 실수부로 분리되어 허수부를 오염시키지 않으므로, $h$를 $10^{-100}$처럼 잡아 절단 항을 사실상 0으로 만들어도 반올림 벽이 나타나지 않고, 정확도가 기계 정밀도 $\varepsilon$까지 내려간다\sidecite{squire1998complex}. \reffig{5.7.4-fig1}(c)가 그 실측이었다. 조건은 두 가지다. 함수가 실해석적이어야 하고(꺾임이 있으면 확장이 무의미하다), 구현 경로가 복소 산술을 올바르게 통과해야 한다(절댓값을 $\sqrt{x^2}$ 대신 복소 크기로 구현하면 해석성이 깨지는 식의 함정이 있다). 딥러닝 실무에서 상시 도구는 아니지만 두 자리에서 값을 한다. VJP 검산의 최고 정밀도 기준선, 그리고 \refsubsec{5.4.4}에서 썼듯 기울기의 방향 도함수(HVP)를 소거 없이 재는 검증용 참조 구현이다.
+
+\subsection{정밀도별 최적 스텝과 검산 문턱의 계산}\labsubsec{5.7.8}
+연습문제를 직접 풀어보며 확인하자.
+\begin{exercise}\labexercise{5.7.8}
+	$f(x)=e^{x}$를 $x=1$에서 검산한다. 이 점에서 $\lvert f\rvert=\lvert f'''\rvert=e$이다.
+	\begin{enumerate}
+		\item \refprop{5.7.2-hstar}의 $h^{*}=(3\varepsilon\lvert f\rvert/\lvert f'''\rvert)^{1/3}$과 $E(h^{*})$를 float64($\varepsilon\approx2.2\times10^{-16}$)와 float32($\varepsilon\approx1.2\times10^{-7}$)에서 각각 계산하라.
+		\item \refeq{5.7.2-err}의 절단 항과 반올림 항을 float64에서 $h=10^{-2},10^{-5},10^{-10}$에 대해 각각 계산하고 어느 항이 지배하는지 판정하라. 로그--로그 축에서 두 항이 기울기 $+2$와 $-1$의 직선임을 보이고, V자의 바닥이 (1)의 $h^{*}$와 맞는지 확인하라.
+		\item \refeq{5.7.1-central} 대신 전진차분을 쓰면 절단 항이 $\frac h2\lvert f''\rvert$이다. 같은 논법으로 $h^{*}$와 $E(h^{*})$를 float64에서 구하고 (1)과 비교하라. 함수 평가 한 번을 더 쓰는 대가로 정확도가 몇 자리 좋아지는가?
+		\item 구현 오류의 상대 크기가 $10^{-6}$이라 하자. float32 중심차분, float64 중심차분, 그리고 \refeq{5.7.7-cstep}의 복소 스텝 각각이 그 오류를 검출할 수 있는지 (1)의 바닥값과 비교해 판정하라. \refsubsec{5.7.5}의 실무 규칙이 이 판정에서 어떻게 나오는지 적으라.
+		\item \refeq{5.7.7-cstep}에서 $h=10^{-20}$으로 두어도 오차가 커지지 않는 이유를 뺄셈 소거의 유무로 설명하라. 이 방법을 ReLU 망의 VJP 검산에 쓸 수 없는 이유를 \refsubsec{5.7.6}의 논의와 함께 적으라.
+	\end{enumerate}
+\end{exercise}
+
+%\medspace
+%\begin{center}
+%	\decorule
+%\end{center}
+%\medspace
+\clearpage
+\section{정지 기울기가 등장하는 자리들}\labsec{5.8}
+기울기를 일부러 끊는 연산이 딥러닝 곳곳에 있다. 그런데 그 한 줄은 단순한 구현 기교가 아니라 \textbf{목적함수를 바꾸는 조작}이며, 어디에 놓느냐에 따라 학습되는 것이 달라진다. 이 절은 정지 기울기가 등장하는 자리들을 모아 정리하고, 그것이 만드는 갱신이 어떤 손실의 기울기도 아닐 수 있다는 사실까지 확인한다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 정지 기울기는 목적함수 자체를 어떻게 바꾸는가?
+	\item 직통 추정기의 기울기는 무엇에 대한 추정량인가?
+	\item 정지 기울기가 있으면 어떤 보장이 사라지는가?
+\end{enumerate}
+
+\subsection{정지 기울기의 정의와 목적함수의 변경}\labsubsec{5.8.1}
+\begin{definition}[정지 기울기]\labdef{5.8.1-sg}
+	정지 기울기\mycmt{stop-gradient} 연산 $\mathrm{sg}$는 순전파에서 항등이고 역전파에서 0이다. 즉 값으로는 $\mathrm{sg}(u)=u$이지만, 자동미분은 $\mathrm{sg}$를 상수 취급해 그 안으로 어드조인트를 보내지 않는다.
+\end{definition}\index{정지 기울기}
+
+첫 문장부터 못 박아야 할 것이 있다. $\mathrm{sg}$는 기울기 계산의 지름길이 아니라 \textbf{목적을 바꾸는 연산}이다. 손실 $L(\theta)=\ell(\theta,\mathrm{sg}(u(\theta)))$에 역전파를 돌리면 나오는 것은 $\nabla L$이 아니라, 둘째 인자를 상수로 고정한 부분 기울기
+\begin{equation*}
+	g(\theta)=\partial_1\ell(\theta,u(\theta))
+\end{equation*}
+다. $u$를 통과하는 의존의 기여 $\partial_2\ell\cdot\nabla u$가 통째로 빠져 있으므로, $g$는 원래 $L$의 기울기가 아니다. 그렇다면 무엇의 기울기인가. 일반적으로는 \emph{어떤 함수의 기울기도 아니다}(\refsubsec{5.8.6}). 그래서 $\mathrm{sg}$가 든 학습을 읽는 올바른 자세는 손실 $L$을 내리는 중이 아니라 갱신 규칙 $g$를 따르는 동역학으로 읽는 것이고, 그 동역학이 무엇을 향해 가는지는 경우마다 따로 논증해야 한다. 이 관점 전환이 이 절 전체의 열쇠다.
+
+\subsection{정지 기울기가 등장하는 자리 목록}\labsubsec{5.8.2}
+\begin{table*}[h]
+	\caption{정지 기울기의 등장 자리. 마지막 열은 이 책에서 해당 주제를 다루는 장이다.}
+	\labtab{5.8.2-sites}
+	\begin{tabular}{lll}
+		\toprule
+		\bfseries 자리 &\bfseries \boldmath$\mathrm{sg}$의 역할 &\bfseries 어디서 \\
+		\midrule
+		직통 추정기 & 이산 연산의 기울기 재정의 & \refsubsec{5.8.3}, \refsubsec{17.3.2}, 54장 \\
+		VQ 코드북 & 양자화 통과 $+$ 두 손실의 흐름 분리 & \refsubsec{5.8.4}, 26장 \\
+		목표망(TD 목표) & 회귀 표적의 동결 & 강화학습 장 \\
+		BYOL$\cdot$자기증류 & 한쪽 가지의 표적화(붕괴 방지 장치의 일부) & 21장 \\
+		GAN의 교대 갱신 & 상대 파라미터로의 흐름 차단 & 28장 \\
+		HVP의 방향 벡터 & $v$를 상수로 고정(\refsubsec{5.4.3}) & \refsec{5.4} \\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+$\mathrm{sg}$가 필요해지는 상황은 흩어져 보이지만 동기는 셋으로 묶인다. 미분 불가능을 우회하거나(직통), 최적화의 표적을 고정하거나(목표 동결), 기울기의 흐름 방향을 설계하거나(흐름 차단)다.
+
+표의 여섯 행이 순전파는 쓰되 역전파는 막는다는 같은 한 줄로 구현된다는 것, 그리고 여섯 행 모두에서 갱신이 원래 손실의 기울기이기를 그친다는 것이 공통 구조다. 각 자리의 정당화는 서로 다르다. 직통은 편향을 감수한 근사(\refsubsec{5.8.3}), 목표 동결은 이동 표적의 안정화, GAN은 게임의 정의 자체다. 왜 여기에 sg가 있는가를 물을 수 있게 되는 것이 이 표의 목적이다.
+
+\subsection{직통 추정기의 관용구와 그 편향}\labsubsec{5.8.3}
+이산 연산 $q$(반올림, 양자화, argmax 원핫)를 순전파에 쓰면서 학습을 살리는 직통 추정기\mycmt{straight-through estimator}의 관용구는 다음 한 줄이다\sidecite{bengio2013estimating}.
+\begin{equation}
+	\hat y=x+\mathrm{sg}\bigl(q(x)-x\bigr).
+	\labeq{5.8.3-ste}
+\end{equation}
+값으로는 $\hat y=x+q(x)-x=q(x)$라 순전파는 정확히 양자화된 값을 쓰고, 미분으로는 $\mathrm{sg}$ 항이 상수라 $\partial\hat y/\partial x=1$, 즉 역전파는 $q$가 항등인 \emph{것처럼} 어드조인트를 통과시킨다. 뒤 손실이 $\ell(\hat y)$면 STE 기울기는 $\ell'(q(x))$이고, 참 기울기 $\ell'(q(x)) q'(x)$는 $q'=0$ (거의 어디서나) 탓에 0이다. 그러므로 STE는 \textbf{0이라는 참값을 버리고 유용한 거짓값을 취하는 편향 추정기}다. 이 편향의 방어는 두 갈래로 이루어진다. 실용적으로는, 0 기울기로는 아무것도 배울 수 없으니 편향된 신호라도 하강 방향과 양의 상관만 가지면 학습이 진행된다는 것. 이론적으로는, STE 기울기가 $q$를 잡음으로 뭉갠 평활화 함수의 기울기와 닮았다는 해석이 있다는 것. 어느 쪽이든 보장은 약하고, 실제로 양자화 인식 학습(54장)과 이산 라우팅(\refsubsec{17.3.2})에서 STE는 잘 되지만 가끔 이상하게 실패하는 도구로 취급된다. 식 \refeq{5.8.3-ste}의 변형으로 역전파 쪽을 항등 대신 $\mathrm{clip}$이나 $\tanh$의 미분으로 바꾸는 판들이 있으며, 그것은 어떤 거짓 기울기가 덜 해로운가라는 경험적 질문에 대한 경험적 답들이다.
+
+\subsection{코드북 손실에서 정지 기울기 위치에 따른 흐름}\labsubsec{5.8.4}
+\begin{example}
+	벡터 양자화(VQ) 층은 인코더 출력 $z_e$를 코드북에서 최근접 코드 $e$로 바꿔 $z_q=e$를 디코더에 넘긴다. 표준 손실
+	\begin{equation*}
+		L=\underbrace{\lVert\hat x(z_e+\mathrm{sg}(z_q-z_e))-x\rVert^2}_{\text{복원}}+\underbrace{\lVert\mathrm{sg}(z_e)-e\rVert^2}_{\text{코드북}}+\beta\underbrace{\lVert z_e-\mathrm{sg}(e)\rVert^2}_{\text{커밋}}
+	\end{equation*}
+	의 세 항 각각에 대해, 인코더($z_e$)와 코드($e$)로 흐르는 기울기를 전개하라\sidecite{oord2017neural}.
+\end{example}
+
+복원 항: 식 \refeq{5.8.3-ste}의 STE 꼴이므로 값은 $\hat x(z_q)$를 쓰되 $\partial/\partial z_e$는 양자화를 항등 취급해 디코더 어드조인트가 그대로 인코더에 흐른다. $e$로는 $\mathrm{sg}$ 안에만 있으니 0. 코드북 항: $\mathrm{sg}(z_e)$가 상수라 $z_e$로 0, $e$로는 $2(e-z_e)$가 흘러 코드가 자기에게 배정된 인코더 출력들 쪽으로 끌려온다. 커밋 항: $\mathrm{sg}(e)$가 상수라 $e$로 0, $z_e$로는 $2\beta(z_e-e)$가 흘러 인코더가 코드에서 멀리 떠내려가지 않게 붙잡는다. 요약하면 세 항이 세 갈래 흐름을 하나씩 전담한다(\reffig{5.8.4-vq}). 학생이 손으로 확인할 가치가 있는 것은 같은 $\lVert z_e-e\rVert^2$가 $\mathrm{sg}$의 위치만으로 코드북 항도 커밋 항도 된다는 사실이다. $\mathrm{sg}$가 손실의 \emph{값}이 아니라 \emph{누가 움직일 것인가}를 정하고 있으며, 두 항의 계수비 $\beta$가 인코더와 코드북의 양보 비율을 정한다. 위치를 잘못 놓으면 무슨 일이 나는지가 다음 실습이다.
+
+\begin{figure}[h]
+	\begin{tikzpicture}[font=\footnotesize]
+		
+		\node[box, fill=okSky!14,   minimum width=1.1cm] (ze) at (0,0)    {$z_e$};
+		\node[box, fill=okYellow!28, minimum width=1.1cm] (zq) at (3.4,0)  {$z_q$};
+		\node[box, fill=okGreen!14,  minimum width=1.4cm] (dec) at (6.5,0) {복원 $\hat x$};
+		\node[box, fill=okOrange!18, minimum width=1.1cm] (e)  at (0,-2.0) {$e$};
+		
+		% ---- 순전파 ----
+		\draw[flow] (ze) -- node[slab, above]{최근접} (zq);
+		\draw[flow] (zq) -- (dec);
+		
+		% ---- 코드북이 z_q 를 공급한다 ----
+		\draw[flow, black!45] (e.east) -- (3.40,-2.0) -- (zq.south);
+		\node[slab, black!55, anchor=north] at (2.05,-2.06) {코드북에서 고른다};
+		
+		% ---- 두 손실: 세로 두 줄 ----
+		\draw[flow, okOrange] (-0.30,-0.30) -- (-0.30,-1.70);
+		\node[slab, okOrange!80!black, anchor=east, align=right] at (-0.44,-1.00)
+		{코드북 손실 \\ $\lVert\mathrm{sg}(z_e)-e\rVert^{2}$};
+		
+		\draw[flow, okSky] (0.30,-1.70) -- (0.30,-0.30);
+		\node[slab, okSky!55!black, anchor=west, align=left] at (0.44,-1.00)
+		{약속 손실 \\ $\beta\lVert z_e-\mathrm{sg}(e)\rVert^{2}$};
+		
+		% ---- STE: 양자화를 건너뛰는 기울기 ----
+		\draw[flow, okVerm, dashed] (zq.north) to[out=110, in=70] (ze.north);
+		\node[slab, okVerm, anchor=south] at (1.70,1.10) {STE: 양자화를 건너뛴다};
+		
+	\end{tikzpicture}
+	\caption{VQ의 세 기울기 흐름. 복원 손실은 STE로 양자화를 건너 인코더로(빨강 점선), 코드북 손실은 코드 $e$에만(주황), 커밋 손실은 인코더에만(하늘) 흐른다.}
+	\labfig{5.8.4-vq}
+\end{figure}
+
+\subsection{정지 기울기 위치에 따른 코드북 사용률 비교}\labsubsec{5.8.5}
+이 항의 실습은 \refsubsec{5.8.4}의 세 항을 소형 VQ 오토인코더로 조립하고, $\mathrm{sg}$의 위치를 일부러 바꿔 가며 무슨 일이 나는지를 관찰한다. 비교하는 판은 넷이다. 표준 판, 복원 항의 STE를 뺀 판(양자화에서 기울기 전멸), 코드북 항의 $\mathrm{sg}$를 뺀 판, 커밋 항을 뺀 판($\beta=0$)이다. 결과 그림은 \reffig{5.8.5-fig1}에 있다.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.48\textwidth]{fig_5_8_5}
+	\caption{(a) 네 판의 재구성 오차 학습 곡선, (b) 코드북 사용률(코드 사용 분포의 퍼플렉서티): 표준 판 대 변형들, (c) 복원 경로만의 인코더$\cdot$디코더 기울기: STE 없는 판은 인코더가 정확히 0, (d) 잠재 공간의 코드 배치: 표준 판과 커밋 없는 판의 대조}
+	\labfig{5.8.5-fig1}
+\end{figure*}
+
+\reffig{5.8.5-fig1}의 (a)(c)에서 STE 없는 판의 실패는 요란하다. 복원 경로의 인코더 기울기가 문자 그대로 0이라 인코더가 초기화에 얼어붙고, 코드 사용은 하나로 붕괴하며(퍼플렉서티 1.0), 복원 오차는 상수 예측 수준(데이터 분산 규모)에 멈춘다. 코드북 항의 $\mathrm{sg}$를 뺀 판은 예상을 배반한 쪽이다. 성능이 표준과 사실상 같았는데, 식을 전개하면 이유가 보인다. $\mathrm{sg}$ 없는 $\lVert z_e-e\rVert^2$의 인코더 쪽 기울기는 커밋 항의 기울기와 같은 꼴이라, 이 실수는 커밋 계수를 몰래 $1+\beta$로 올린 것과 동치다. $\mathrm{sg}$ 오류가 언제나 재앙은 아니며, 어떤 오류는 \emph{하이퍼파라미터의 무단 변경}으로 위장한다는 것, 그것이 이 판의 교훈이다. 커밋을 뺀 판의 병은 조용한 쪽이다. 인코더 출력이 코드에서 떠내려가 복원 오차가 두 배로 나빠지고 잠재 공간이 퍼진다. 네 판 모두 예외 없이 \emph{실행되고 손실도 내려간다}는 것이 이 실습의 진짜 교훈이다. $\mathrm{sg}$의 오류는 문법 오류가 아니라 의미 오류이고, 진단 지표(사용률, 층별 기울기 노름)를 따로 보지 않으면 성능이 좀 아쉬운 모델로 위장한 채 살아남는다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH05/5_8_5_vq_stop_gradient.ipynb}에 공개되어 있다.}.
+
+\subsection{비보존 벡터장이 되는 갱신과 수렴 보장의 소멸}\labsubsec{5.8.6}
+\refsubsec{5.8.1}의 어떤 함수의 기울기도 아니다를 두 변수로 증명해 두자. 손실
+\begin{equation*}
+	L(x,y)=x \mathrm{sg}(y)-\mathrm{sg}(x) y
+\end{equation*}
+는 값으로는 항등적으로 $xy-xy=0$인, 아무것도 아닌 함수다. 그러나 자동미분이 주는 기울기는
+\begin{equation*}
+	g(x,y)=\bigl(\partial_x L,\partial_y L\bigr)=(y,\ -x)
+\end{equation*}
+로 0이 아니고, 이 벡터장은 어떤 스칼라 함수의 기울기도 될 수 없다. 기울기장이라면 교차 편미분이 대칭이어야 하는데 $\partial_y g_1=1\ne-1=\partial_x g_2$이기 때문이다. 실제로 $-g$를 따르는 연속 동역학은 원점 둘레를 영원히 도는 회전이고, 유한 스텝의 경사하강 판은 나선을 그리며 \emph{발산}한다. 상수 함수를 최소화하는데 파라미터가 폭주하는 것이다. 극단적 장난감이지만 구조는 일반적이다. $\mathrm{sg}$가 만든 갱신은 보존 벡터장\mycmt{conservative field}이 아닐 수 있고, 그 순간 손실은 감소 수열이다에서 출발하는 3장과 4장의 수렴 논증 전체가 적용 대상을 잃는다. 순환, 진동, 두 손실의 줄다리기 같은 동역학이 원리적으로 가능해지며, 이것은 결함이라기보다 \emph{게임}의 문법이다. GAN의 교대 갱신이 정확히 이런 비보존 동역학이고(28장), 목표망의 동결이 만드는 준정적 근사, BYOL이 붕괴하지 않는 이유 같은 질문들이 전부 이 동역학의 고정점과 안정성을 손실 없이 직접 분석하는 문제가 된다. $\mathrm{sg}$를 쓰는 순간 독자가 갈아 끼워야 하는 질문은 이것이다. 무엇이 내려가는가가 아니라, \textbf{무엇이 고정점이고 그 고정점은 안정한가}.
+
+\subsection{기울기 분리의 누락과 과잉이 만드는 조용한 버그}\labsubsec{5.8.7}
+$\mathrm{sg}$(코드로는 \texttt{detach})의 버그는 두 방향 모두 조용하다. \textbf{누락}: 목표망 없이 TD 목표를 그대로 미분하거나 코드북 항의 $\mathrm{sg}$를 빠뜨리면, 표적이 예측을 마중 나오는 지름길이 생긴다. 손실은 오히려 \emph{더 잘} 내려가므로(표적까지 움직여 주니까) 곡선만 보면 개선처럼 보이고, 성능이나 사용률 같은 별도 지표에서만 병이 드러난다. \textbf{과잉}: 있어야 할 경로에 \texttt{detach}가 끼면(전처리 함수가 텐서를 numpy로 뺐다가 되돌리는 흔한 실수, 로깅용 \texttt{.item()} 값 재사용) 해당 파라미터의 기울기가 0이 되어 그 부분만 초기화에 얼어붙는다. 역시 실행은 멀쩡하다. 진단 절차를 관행으로 만들어 두는 것이 유일한 방어다. 첫째, 학습 시작 직후 \textbf{모든 파라미터의 기울기 노름을 한 번 찍어라}. 0인 파라미터 그룹이 있으면 과잉 분리의 후보다(\reffig{5.8.5-fig1}(c)가 그 그림이다). 둘째, 의도한 $\mathrm{sg}$마다 이 항은 누구를 움직이는 항인가를 주석으로 남기고, 단위 검사에서 해당 항만 켰을 때 움직여야 할 파라미터만 움직이는지 확인하라. 셋째, 손실 감소를 성공의 증거로 읽지 마라. 이 절이 보였듯 $\mathrm{sg}$의 세계에서 손실 곡선은 목적함수의 곡선이 아니라, 우리가 설계한 동역학의 한 관측치일 뿐이다.
+
+\begin{center}
+	\decorule
+\end{center}
+
+여기까지가 5장이다. 기울기가 어떻게, 얼마의 비용으로, 어떤 관례 아래 계산되는지를 알았고, 그 계산을 검산하고 변형하는 도구까지 갖췄다. 이제 신호가 흐르는 길 자체를 들여다볼 차례다. 역전파가 층마다 곱하는 국소 미분 $\phi'$은 우리가 고른 활성 함수의 도함수이고, 그 도함수들의 반복 곱이 학습 신호를 살리기도 죽이기도 한다. 어떤 비선형을 고를 것인가. 그 선택이 표현력과 동역학에 각각 무엇을 하는가. 다음 장의 질문이다.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{fig_5_linnainmaa.jpeg}
+	\caption{세포 린나인마}
+\end{marginfigure}
+
+\begin{kaobox}[title=신경망 이야기가 하나도 없던 논문]
+	1970년 세포 린나인마\mycmt{Seppo Linnainmaa}(1945-)는 헬싱키 대학에 `알고리즘의 누적 반올림 오차를 국소 반올림 오차의 테일러 전개로 표현하기'라는 제목의 석사 논문을 제출했다. 린나인마가 풀려던 문제는 학습이 아니었다. 수치 계산에서 반올림 오차가 어떻게 누적되는가였다. 그런데 그것을 알려면 각 중간 변수가 최종 결과에 얼마나 영향을 주는지 알아야 했다.
+
+	그 민감도를 효율적으로 구하려다 그는 하나의 절차에 도달했다. 계산을 순서대로 한 번 훑어 값을 기록하고, 거꾸로 한 번 훑으며 미분을 누적하는 것이다. 자동 미분의 역방향 모드이고, 우리가 역전파라 부르는 것이다.
+\end{kaobox}

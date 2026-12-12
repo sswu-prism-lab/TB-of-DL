@@ -1,0 +1,771 @@
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{흐름 정합과 정류 흐름}\labch{CH31}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}연}{속} 정규화 흐름은 아름다웠지만 느렸다. 벡터장 $f_\theta(x,t)$를 학습하려면 매 걸음 ODE를 풀고 로그 행렬식을 추정해야 했다(\refsec{27.4}). 29장의 확산은 빨랐지만 우회로였다. 벡터장을 직접 정하지 않고 잡음 스케줄과 점수를 통해 간접적으로 정의했고, 그 대가로 SNR·파라미터화·손실 가중이라는 장치가 따라왔다.
+
+이 장은 두 길의 좋은 점만 취한다. \textbf{벡터장을 직접 학습하되, ODE를 한 번도 풀지 않는다.}
+
+착상은 두 걸음이다. 첫째, 잡음에서 데이터로 가는 확률 경로 $p_t$를 \emph{우리가 고른다.} 둘째, 그 경로를 만드는 벡터장 $u_t$에 회귀한다. 문제는 $u_t$를 계산할 수 없다는 것인데(\refsubsec{31.1.5}), \refsec{31.2}의 정리가 그 난점을 지운다. \textbf{계산할 수 없는 목표에 대한 회귀와 계산할 수 있는 목표에 대한 회귀가 같은 기울기를 준다.} 이 한 문장이 이 장의 심장이다.
+
+그러면 무엇이 남는가. 경로의 선택이 남는다. 경로를 직선으로 고르면 궤적이 곧아지고, 곧은 궤적은 적은 걸음으로 적분된다(\refsec{31.3}). 잡음과 데이터의 짝을 최적 수송으로 맞추면 더 곧아진다(\refsec{31.4}). 그리고 마지막 절에서 확산이 이 틀의 한 사례임을 보인다. \textbf{29\,--\,30장 전체가 특정한 경로 선택이었다}(\refsec{31.5}).
+
+\refsubsec{27.5.6}에서 ``31장이 흐름을 되살렸다''고 예고했고, \refsubsec{28.5.8}에서 ``최적 수송이 거리에서 설계 원리로 바뀐다''고 했다. 이 장이 두 약속을 갚는다.
+
+\section{확률 경로와 벡터장}\labsec{31.1}
+문제를 세운다. 무엇을 정하고 무엇을 배우는지를 분명히 하고, 그 둘을 잇는 방정식을 유도한다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 네 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 확률 경로와 벡터장은 각각 무엇인가?
+	\item 연속 방정식은 둘을 어떻게 잇는가?
+	\item 이 관점이 27장의 무엇을 고치는가?
+	\item 왜 곧바로 학습할 수 없는가?
+\end{enumerate}
+
+\subsection{정하는 것과 배우는 것}\labsubsec{31.1.1}
+\begin{definition}[확률 경로와 생성 벡터장]\labdef{31.1.1-path}
+	$t\in[0,1]$에 대한 밀도의 족 $\{p_t\}$로 $p_0=p_{\text{noise}}$, $p_1=p_{\text{data}}$인 것을 \textbf{확률 경로}라 한다. 벡터장 $u_t:\bbR^d\to\bbR^d$가
+	\begin{equation}
+		\frac{\opd}{\opd t}\psi_t(x)=u_t(\psi_t(x)),\  \psi_0=\mathrm{id}
+		\labeq{31.1.1-ode}
+	\end{equation}
+	의 흐름 $\psi_t$가 $p_0$를 $p_t$로 밀어낼 때, $u_t$가 $p_t$를 \textbf{생성한다}고 한다.
+\end{definition}\index{확률 경로}\index{흐름 정합}
+
+여기서 역할 분담이 뚜렷하다. \textbf{$p_t$는 우리가 설계하고, $u_t$는 신경망이 배운다.} 27장에서는 $f_\theta$를 배우면 $p_t$가 따라 정해졌다. 우리가 통제할 수 없었다. 29장에서는 $p_t$가 잡음 스케줄로 정해졌지만 그 선택지가 가우시안 경로로 제한되었다. 여기서는 둘 다 열려 있다.
+
+목표는 단순하다. 만약 $u_t$를 알고 있다면
+\begin{equation}
+	\mathcal{L}_{\text{FM}}(\theta)=\bbE_{t\sim U[0,1],\ x\sim p_t}\lVert v_\theta(x,t)-u_t(x)\rVert^2
+	\labeq{31.1.1-fm}
+\end{equation}
+을 최소화하면 된다. \textbf{회귀 문제 하나다.} ODE도, 로그 행렬식도, 점수도 없다.
+
+\subsection{연속 방정식}\labsubsec{31.1.2}
+\refdef{31.1.1-path}의 ``생성한다''를 미분방정식으로 옮긴다.
+
+\begin{theorem}[연속 방정식]\labthm{31.1.2-cont}
+	벡터장 $u_t$가 확률 경로 $p_t$를 생성할 필요충분조건은
+	\begin{equation}
+		\partial_tp_t(x)+\nabla\cdot(p_t(x)\,u_t(x))=0
+		\labeq{31.1.2-cont}
+	\end{equation}
+	이다.
+\end{theorem}
+
+\begin{proof}
+	충분성을 보인다(필요성도 같은 계산을 뒤집으면 된다). $\psi_t$를 \refeq{31.1.1-ode}의 흐름이라 하고, $q_t$를 $p_0$를 $\psi_t$로 밀어낸 밀도라 하자. 임의의 매끄러운 시험 함수 $\varphi$에 대해
+	\begin{equation}
+		\int\varphi(x)q_t(x)\opd x=\int\varphi(\psi_t(z))\,p_0(z)\,\opd z
+		\labeq{31.1.2-push}
+	\end{equation}
+	이다. 우변을 $t$로 미분한다. 연쇄 법칙과 \refeq{31.1.1-ode}에 의해
+	\begin{equation}
+		\begin{aligned}
+			\frac{\opd}{\opd t}\int\varphi(\psi_t(z))\,p_0(z)\,\opd z
+			&=\int\nabla\varphi(\psi_t(z))^\top u_t(\psi_t(z))\,p_0(z)\,\opd z\\
+			&=\int\nabla\varphi(x)^\top u_t(x)\,q_t(x)\,\opd x
+		\end{aligned}
+		\labeq{31.1.2-d1}
+	\end{equation}
+	이고, 마지막 등식은 \refeq{31.1.2-push}을 $\varphi$ 대신 $\nabla\varphi^\top u_t$에 적용한 것이다.
+
+	좌변을 미분하면 $\int\varphi\,\partial_tq_t$이므로
+	\begin{equation}
+		\int\varphi\,\partial_tq_t\,\opd x=\int\nabla\varphi^\top u_t\,q_t\,\opd x=-\int\varphi\,\nabla\cdot(q_tu_t)\,\opd x
+		\labeq{31.1.2-ibp}
+	\end{equation}
+	이다. 마지막 등식은 부분적분이고 경계항은 $\varphi$가 콤팩트 지지이므로 0이다.
+
+	\refeq{31.1.2-ibp}이 모든 $\varphi$에 대해 성립하므로 $\partial_tq_t+\nabla\cdot(q_tu_t)=0$이다. $q_0=p_0$이고 두 밀도가 같은 방정식과 같은 초기 조건을 만족하므로 $q_t=p_t$이다.
+\end{proof}\index{연속 방정식}
+
+\refeq{31.1.2-cont}은 유체역학의 질량 보존 법칙과 같은 식이다. 밀도 $p_t$가 흐름 $u_t$를 따라 옮겨질 뿐 생기거나 사라지지 않는다는 뜻이다.
+
+\refeq{30.1.1-cont}과 비교하라. 30장에서 확산항을 표류항으로 다시 쓴 결과가 정확히 연속 방정식이었다. \textbf{확률 흐름 ODE는 이미 흐름 정합의 언어로 쓰인 것이었고, 우리는 그것을 몰랐을 뿐이다.}
+
+\subsection{27장의 무엇을 고치는가}\labsubsec{31.1.3}
+\refeq{31.1.1-fm}과 \refsec{27.4}의 최대우도 학습을 나란히 놓으면 차이가 분명하다.
+
+\begin{table}[htbp]
+	\centering
+	\caption[CNF와 흐름 정합]{같은 대상($v_\theta$)을 배우는 두 방식. 오른쪽 열에는 시뮬레이션이 없다.}
+	\labtab{31.1.3-cmp}
+	\begin{tabular}{lll}
+		\toprule
+		 &\bfseries 연속 정규화 흐름(\refsec{27.4}) &\bfseries 흐름 정합(이 장) \\
+		\midrule
+		학습 목표 & $\max\log p_\theta(x)$ & $\min\lVert v_\theta-u_t\rVert^2$ \\
+		한 걸음의 비용 & ODE 적분 + 발산 추정 & 순전파 한 번 \\
+		$p_t$의 통제 & 불가능 (결과로 정해짐) & \textbf{설계 대상} \\
+		기울기 분산 & 하친슨 추정에서 발생 & 회귀 잡음뿐 \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\mycmt{simulation-free}\textbf{시뮬레이션 없는 학습}이라는 이름이 여기서 온다\sidecite{lipman2023flow}. 학습 중에 ODE를 한 번도 풀지 않는다. 표본화할 때만 푼다.
+
+\subsection{두 가우시안 사이의 경로 계산}\labsubsec{31.1.4}
+연습문제를 직접 풀어보며 확인하자.
+\begin{exercise}
+	$p_0=\mathcal{N}(\mu_0,\sigma_0^2I)$, $p_1=\mathcal{N}(\mu_1,\sigma_1^2I)$이고 경로를
+	$p_t=\mathcal{N}(\mu_t,\sigma_t^2I)$, $\mu_t=(1-t)\mu_0+t\mu_1$, $\sigma_t=(1-t)\sigma_0+t\sigma_1$로 정하자.
+	\begin{enumerate}
+		\item $x\sim p_t$를 $z\sim\mathcal{N}(0,I)$로 재매개화하라.
+		\item 1번의 식을 $t$로 미분해 $u_t(x)$를 $x$의 함수로 쓰라.
+		\item 그것이 \refeq{31.1.2-cont}을 만족함을 확인하라.
+		\item $\sigma_0=1$, $\sigma_1=0$인 극한에서 $u_t$가 어떻게 되는가?
+		\item 4번의 답을 $\mu_0=0$인 경우에 대해 쓰고 \refsubsec{31.2.4}의 결과와 비교하라.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{주변 벡터장은 계산할 수 없다}\labsubsec{31.1.5}
+\begin{dlcaution}
+	\refeq{31.1.1-fm}은 목표 $u_t(x)$를 안다고 가정한다. \textbf{모른다.} $p_1=p_{\text{data}}$가 데이터로만 주어지기 때문이다.
+\end{dlcaution}
+
+문제를 정확히 보자. 데이터 한 점 $x_1$을 조건으로 하면 경로를 설계할 수 있다. 예컨대 $p_t(x| x_1)=\mathcal{N}(tx_1,(1-t)^2I)$처럼 잡으면 된다. 그러면 조건부 벡터장 $u_t(x| x_1)$도 폐형식이다.
+
+문제는 우리가 필요로 하는 것이 \emph{주변} 벡터장이라는 것이다.
+\begin{equation}
+	\begin{aligned}
+		p_t(x)&=\int p_t(x| x_1)\,p_{\text{data}}(x_1)\,\opd x_1,\\
+		u_t(x)&=\int u_t(x| x_1)\,\frac{p_t(x| x_1)\,p_{\text{data}}(x_1)}{p_t(x)}\,\opd x_1
+	\end{aligned}
+	\labeq{31.1.5-marg}
+\end{equation}
+\refeq{31.1.5-marg}의 오른쪽 적분에는 $p_t(x)$가 분모에 있고, 그것은 $p_{\text{data}}$에 대한 적분이다. 데이터 전체를 훑어야 한 점에서의 값이 나온다. \textbf{학습 한 걸음마다 그것을 할 수는 없다.}
+
+이 난점이 \refsec{31.2}의 존재 이유다. 그리고 그 해법은 적분을 계산하는 것이 아니라, \textbf{계산하지 않아도 된다는 것을 증명하는 것}이다.
+
+\clearpage
+
+\section{조건부 흐름 정합}\labsec{31.2}
+이 절이 이 장의 심장이다. 하나의 정리가 \refsubsec{31.1.5}의 난점을 지우고, 그 결과 학습 알고리즘이 열 줄로 줄어든다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 네 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 조건부 손실과 주변 손실의 관계는 무엇인가?
+	\item 조건부 경로로 무엇을 고를 수 있는가?
+	\item 확산은 어떤 조건부 경로인가?
+	\item 기울기가 같다는 것이 무엇을 함의하고 무엇을 함의하지 않는가?
+\end{enumerate}
+
+\subsection{핵심 정리}\labsubsec{31.2.1}
+\begin{theorem}[조건부 흐름 정합]\labthm{31.2.1-cfm}
+	조건부 경로 $p_t(x| x_1)$와 그것을 생성하는 조건부 벡터장 $u_t(x| x_1)$이 주어졌다고 하자. 주변 경로를 \refeq{31.1.5-marg}으로 정의하고
+	\begin{equation}
+		\begin{aligned}
+			\mathcal{L}_{\text{FM}}(\theta)&=\bbE_{t,\ x\sim p_t}\lVert v_\theta(x,t)-u_t(x)\rVert^2,\\
+			\mathcal{L}_{\text{CFM}}(\theta)&=\bbE_{t,\ x_1\sim p_{\text{data}},\ x\sim p_t(\cdot| x_1)}\lVert v_\theta(x,t)-u_t(x| x_1)\rVert^2
+		\end{aligned}
+		\labeq{31.2.1-two}
+	\end{equation}
+	라 하면\sidecite{lipman2023flow}
+	\begin{equation}
+		\nabla_\theta\mathcal{L}_{\text{FM}}(\theta)=\nabla_\theta\mathcal{L}_{\text{CFM}}(\theta)
+		\labeq{31.2.1-grad}
+	\end{equation}
+	이다. 즉 두 손실은 $\theta$에 무관한 상수만큼 차이 난다.
+\end{theorem}
+
+\begin{proof}
+	두 손실을 전개한다. $\lVert a-b\rVert^2=\lVert a\rVert^2-2a^\top b+\lVert b\rVert^2$이므로
+	\begin{equation}
+		\mathcal{L}_{\text{FM}}=\bbE_{t,p_t}\lVert v_\theta\rVert^2-2\,\bbE_{t,p_t}[v_\theta^\top u_t]
+			+\underbrace{\bbE_{t,p_t}\lVert u_t\rVert^2}_{\theta\text{ 무관}}
+		\labeq{31.2.1-e1}
+	\end{equation}
+	\begin{equation}
+		\begin{aligned}
+			\mathcal{L}_{\text{CFM}}=\ &\bbE_{t,x_1,p_t(\cdot|x_1)}\lVert v_\theta\rVert^2-2\,\bbE_{t,x_1,p_t(\cdot|x_1)}[v_\theta^\top u_t(\cdot| x_1)]\\
+			&+\underbrace{\bbE\lVert u_t(\cdot| x_1)\rVert^2}_{\theta\text{ 무관}}
+		\end{aligned}
+		\labeq{31.2.1-e2}
+	\end{equation}
+	이다. 마지막 항은 양쪽 다 $\theta$에 무관하므로 무시한다. 남은 두 항을 각각 비교한다.
+
+	\emph{첫째 항.} $x_1$을 주변화하면
+	\begin{equation}
+		\begin{aligned}
+			&\bbE_{x_1}\bbE_{x\sim p_t(\cdot|x_1)}\lVert v_\theta(x,t)\rVert^2\\
+			&\quad=\int\lVert v_\theta(x,t)\rVert^2\underbrace{\int p_t(x| x_1)\,p_{\text{data}}(x_1)\,\opd x_1}_{=\,p_t(x)}\opd x
+		\end{aligned}
+		\labeq{31.2.1-t1}
+	\end{equation}
+	이므로 두 손실의 첫째 항이 정확히 같다.
+
+	\emph{둘째 항.} 이것이 유일하게 계산이 필요한 부분이다.
+	\begin{equation}
+		\begin{aligned}
+			&\bbE_{x_1}\bbE_{x\sim p_t(\cdot|x_1)}[v_\theta^\top u_t(x| x_1)]\\
+			&\quad=\int\!\!\int v_\theta(x,t)^\top u_t(x| x_1)\,p_t(x| x_1)\,p_{\text{data}}(x_1)\,\opd x_1\opd x\\
+			&\quad=\int v_\theta(x,t)^\top[\int u_t(x| x_1)\,p_t(x| x_1)\,p_{\text{data}}(x_1)\,\opd x_1]\opd x
+		\end{aligned}
+		\labeq{31.2.1-t2}
+	\end{equation}
+	대괄호 안을 보자. \refeq{31.1.5-marg}의 정의에서
+	\begin{equation}
+		u_t(x)\,p_t(x)=\int u_t(x| x_1)\,p_t(x| x_1)\,p_{\text{data}}(x_1)\,\opd x_1
+		\labeq{31.2.1-key}
+	\end{equation}
+	이므로 대괄호 안이 정확히 $u_t(x)p_t(x)$다. 따라서 \refeq{31.2.1-t2}은
+	\begin{equation}
+		\int v_\theta(x,t)^\top u_t(x)\,p_t(x)\,\opd x=\bbE_{x\sim p_t}[v_\theta^\top u_t]
+		\labeq{31.2.1-t3}
+	\end{equation}
+	이며, \refeq{31.2.1-e1}의 둘째 항과 같다.
+
+	두 손실의 $\theta$ 의존 항이 모두 같으므로 기울기가 같다.
+\end{proof}\index{조건부 흐름 정합}
+
+무엇이 일어났는지 정리하자. \refeq{31.2.1-key}이 증명의 전부다. \textbf{주변 벡터장의 정의에 이미 우리가 필요한 적분이 들어 있었고, 손실을 전개하니 그 적분이 그대로 나타나 상쇄되었다.} 계산할 수 없는 양을 계산한 것이 아니라, 계산할 필요가 없음을 보인 것이다.
+
+\begin{remark}[이 구조를 어디서 보았는가]\labremark{31.2.1-echo}
+	같은 논법을 이 책에서 두 번 더 만났다. \refthm{29.4.2-sm}의 점수 정합에서 부분적분이 알 수 없는 데이터 점수를 지웠고, \refprop{29.4.3-dsm}의 잡음 제거 점수 정합에서 이차 손실의 최소해가 조건부 기댓값이라는 사실이 알 수 없는 주변 점수를 지웠다. \textbf{세 경우 모두 ``목표를 알 수 없다''를 ``목표의 조건부 버전으로 회귀해도 된다''로 바꾼 것}이다.
+\end{remark}
+
+\subsection{조건부 경로 고르기}\labsubsec{31.2.2}
+\refthm{31.2.1-cfm}은 조건부 경로가 무엇이든 성립한다. 그러므로 이제 \textbf{경로 설계가 자유로운 선택}이 된다.
+
+일반형을 쓰자. $x_1$을 조건으로 하는 가우시안 경로
+\begin{equation}
+	p_t(x| x_1)=\mathcal{N}(x;\ \alpha_t\,x_1,\ \sigma_t^2I)
+	\labeq{31.2.2-gen}
+\end{equation}
+를 생각하면, $x_t=\alpha_tx_1+\sigma_tx_0$이고 $x_0\sim\mathcal{N}(0,I)$이다. 양변을 $t$로 미분하면 조건부 벡터장이 곧바로 나온다.
+
+\begin{proposition}[가우시안 경로의 조건부 벡터장]\labprop{31.2.2-cvf}
+	\refeq{31.2.2-gen}의 경로를 생성하는 조건부 벡터장은
+	\begin{equation}
+		u_t(x| x_1)=\dot\alpha_t\,x_1+\dot\sigma_t\,x_0=\frac{\dot\sigma_t}{\sigma_t}\,x+(\dot\alpha_t-\frac{\dot\sigma_t\alpha_t}{\sigma_t})x_1
+		\labeq{31.2.2-cvf}
+	\end{equation}
+	이다.
+\end{proposition}
+
+두 선택지가 실무를 지배한다\sidecite{albergo2023stochastic}.
+
+\textbf{선형 보간 경로}: $\alpha_t=t$, $\sigma_t=1-t$. 그러면 $\dot\alpha=1$, $\dot\sigma=-1$이고
+\begin{equation}
+	u_t(x| x_1)=x_1-x_0
+	\labeq{31.2.2-lin}
+\end{equation}
+이다. \textbf{놀랍도록 단순하다}. 시간에도, 위치에도 의존하지 않는다. 그저 출발점에서 도착점을 향한 벡터다.
+
+\textbf{확산 경로}: $\alpha_t=\sqrt{\bar\alpha_{1-t}}$, $\sigma_t=\sqrt{1-\bar\alpha_{1-t}}$. 이것이 \refsubsec{31.2.3}의 내용이다.
+
+\begin{lstlisting}[language=Python, caption={흐름 정합의 학습과 표본화 --- 전부}, label={lst:31-2-fm}]
+def fm_loss(net, x1, gen):
+    # Linear path: the target does not depend on t or x.
+    x0 = torch.randn(x1.shape, generator=gen)
+    t = torch.rand(len(x1), generator=gen)
+    xt = (1 - t)[:, None] * x0 + t[:, None] * x1
+    return ((net(xt, t) - (x1 - x0)) ** 2).mean()
+
+@torch.no_grad()
+def fm_sample(net, n, steps, gen):
+    x = torch.randn(n, 2, generator=gen)
+    for i in range(steps):                # plain Euler
+        t = torch.full((n,), i / steps)
+        x = x + (1.0 / steps) * net(x, t)
+    return x
+\end{lstlisting}
+
+\begin{algorithm}[htbp]
+	\caption{조건부 흐름 정합}
+	\labalg{31.2-cfm}
+	\KwIn{데이터 $\mathcal{D}$, 경로 $(\alpha_t,\sigma_t)$, 신경망 $v_\theta$, 걸음 수 $K$}
+	\KwOut{학습된 $\theta$}
+	\For{$k\leftarrow1$ \KwTo $K$}{
+		$x_1\sim\mathcal{D}$;\quad $x_0\sim\mathcal{N}(0,I)$;\quad $t\sim U[0,1]$\;
+		$x_t\leftarrow\alpha_t\,x_1+\sigma_t\,x_0$\;
+		$u\leftarrow\dot\alpha_t\,x_1+\dot\sigma_t\,x_0$\tcp*{선형 경로면 $u=x_1-x_0$}
+		$\mathcal{L}\leftarrow\lVert v_\theta(x_t,t)-u\rVert^2$\;
+		$\theta\leftarrow\theta-\eta\,\nabla_\theta\mathcal{L}$\;
+	}
+	\tcp{ODE를 한 번도 풀지 않았다 (\refsubsec{31.1.3})}
+	\Return{$\theta$}\;
+\end{algorithm}
+
+\subsection{확산은 특정 경로의 특수 경우다}\labsubsec{31.2.3}
+\begin{proposition}[확산 경로]\labprop{31.2.3-diff}
+	\refeq{31.2.2-gen}에서 $\alpha_t^2+\sigma_t^2=1$인 경로를 고르면, 그것이 29장의 VP 확산이다. 특히 $\alpha_t=\sqrt{\bar\alpha_{1-t}}$로 두면 \refeq{29.2.1-cf}과 정확히 일치한다.
+\end{proposition}
+
+\refprop{31.2.3-diff}이 5부의 구조를 바꾼다\sidecite{albergo2023stochastic}. \textbf{29\,--\,30장 전체가 이 장의 틀에서 ``$\alpha^2+\sigma^2=1$인 경로를 고른 경우''다.}
+
+두 경로를 나란히 그리면 차이가 보인다(\reffig{31.2.3-paths}). 확산 경로는 원호를 따라가고 선형 경로는 직선을 따라간다. 원호가 더 길다. 그래서 적분에 더 많은 걸음이 든다.
+
+\begin{marginfigure}
+	\centering
+	% 좌표 그대로 4.15cm x 3.25cm (\Wmarg=5cm 이내). scale 없음. 반지름 2.0.
+	% 시간: 흐름 정합 관례 (t=0 잡음 -> t=1 데이터, master v4 §31.2.4의 u_t=x_1-x_0).
+	% 방향을 뒤집으려면 두 t 라벨의 문구와 방향 화살표의 두 좌표쌍을 맞바꾸면 된다.
+	\begin{tikzpicture}[
+		ax/.style   = {-{Stealth[length=1.9mm]}, black!65, line width=0.55pt},
+		cv/.style   = {line width=1.0pt},
+		dir/.style  = {-{Stealth[length=1.5mm]}, line width=1.0pt},
+		alab/.style = {font=\scriptsize, inner sep=1.5pt}]
+		
+		\draw[ax] (-0.12,0) -- (2.65,0);
+		\node[alab, anchor=west] at (2.74,0) {$\alpha_t$ (신호)};
+		\draw[ax] (0,-0.12) -- (0,2.65);
+		\node[alab, anchor=south west] at (0.08,2.55) {$\sigma_t$ (잡음)};
+		
+		\draw[okBlue, cv] (2,0) arc (0:90:2);
+		\draw[okVerm, cv] (2,0) -- (0,2);
+		
+		% 시간 진행 방향 (t: 0 -> 1, 잡음 -> 데이터)
+		\draw[dir, okBlue] (1.372,1.456) -- (1.457,1.372);
+		\draw[dir, okVerm] (0.958,1.042) -- (1.042,0.958);
+		
+		\fill[black!75] (2,0) circle (1.5pt);
+		\fill[black!75] (0,2) circle (1.5pt);
+		\node[alab, anchor=north]      at (2.00,-0.12) {$t=1$ 데이터};
+		\node[alab, anchor=south west] at (0.10,2.08)  {$t=0$ 잡음};
+		
+		\node[alab, okBlue] at (1.86,1.86) {VP 확산};
+		\node[alab, okVerm] at (0.60,0.60) {선형 보간};
+	\end{tikzpicture}
+	\caption[두 경로]{$(\alpha_t,\sigma_t)$ 평면에서 본 두 경로. 분산 보존(VP) 확산은 $\alpha_t^2+\sigma_t^2=1$인 원호를, 선형 보간은 $\alpha_t+\sigma_t=1$인 직선을 따라 같은 두 끝점을 잇는다. 시간은 흐름 정합의 관례대로 잡음($t=0$)에서 데이터($t=1$)로 흐른다 --- 29장의 확산 시간과 반대 방향이다. \refsec{31.5}에서 이 그림으로 돌아온다.}
+	\labfig{31.2.3-paths}
+\end{marginfigure}
+
+\subsection{선형 경로의 벡터장}\labsubsec{31.2.4}
+연습문제를 직접 풀어보며 확인하자.
+\begin{exercise}
+	\begin{enumerate}
+		\item $x_t=(1-t)x_0+tx_1$을 $t$로 미분해 \refeq{31.2.2-lin}을 얻으라.
+		\item \refeq{31.2.2-cvf}의 두 번째 형태에 $\alpha_t=t$, $\sigma_t=1-t$를 대입해 같은 결과가 나오는지 확인하라.
+		\item 조건부 벡터장이 $x$에 의존하지 않는데, \emph{주변} 벡터장도 그런가? 아니라면 왜인가?
+		\item $x_1$이 한 점에 집중된 분포라면 주변 벡터장은 무엇인가?
+		\item 3번과 4번의 답을 합쳐, 주변 벡터장이 휘는 정도가 무엇에 달려 있는지 한 문장으로 쓰라.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{간단한 흐름 정합 구현하기}\labsubsec{31.2.5}
+흐름 정합 전체를 열 줄로 구현하고, \refthm{31.2.1-cfm}의 주장을 수치로 확인한다. 데이터가 유한하므로 주변 벡터장을 폐형식으로 쓸 수 있고, 두 손실의 기울기를 직접 비교할 수 있다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH31/31_2_5_flow_matching.ipynb}에 공개되어 있다.}.
+
+\begin{figure*}[htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_31_2_5.pdf}
+	\caption[흐름 정합의 구현과 검증]{(a) 열 줄짜리 구현의 NFE--품질 곡선. (b) 잡음에서 데이터로 가는 궤적. (c) 두 손실의 기울기가 일치하고 값은 다르다. (d) CFM 손실의 대부분이 환원 불가능한 상수다.}
+	\labfig{31.2.5-fm}
+\end{figure*}
+
+\subsection{기울기가 같다는 것과 값이 같다는 것은 다르다}\labsubsec{31.2.6}
+\begin{dlcaution}
+	\refthm{31.2.1-cfm}은 \textbf{기울기}의 등식이다. 손실 \emph{값}은 다르며, 차이는 결코 0으로 줄지 않는 상수다. \textbf{CFM 손실값으로 모델을 비교하거나 조기 종료 기준을 삼으면 안 된다.}
+\end{dlcaution}
+
+차이의 정체는 \refeq{31.2.1-e1}과 \refeq{31.2.1-e2}의 마지막 항이다.
+\begin{equation}
+	\mathcal{L}_{\text{CFM}}-\mathcal{L}_{\text{FM}}=\bbE_{t,x\sim p_t}[\mathrm{Var}(u_t(x| x_1)|x)]\ \geq\ 0
+	\labeq{31.2.6-gap}
+\end{equation}
+즉 \textbf{같은 $x_t$를 만들 수 있는 여러 $(x_0,x_1)$ 쌍의 목표가 서로 다른 데서 오는 분산}이다. 최적 $v_\theta$가 조건부 기댓값이므로 이 분산은 남는다.
+
+실무적 결과가 셋이다. 첫째, CFM 손실은 0으로 수렴하지 않는다. 어떤 양수로 수렴한다. 둘째, 서로 다른 경로로 학습한 두 모델의 CFM 손실값은 비교할 수 없다. 경로가 다르면 \refeq{31.2.6-gap}의 상수가 다르기 때문이다. 셋째, 검증용 지표가 필요하면 표본 품질을 직접 재거나 우도를 계산해야 한다.
+
+\refsubsec{31.2.5}의 실험이 이 상수의 크기를 보여준다. 두 손실의 평균 기울기가 코사인 유사도 $0.9999$로 일치하는 한편, 손실 값은 $1.551$ 대 $0.484$로 크게 다르다. 그 차이 $1.066$이 \refeq{31.2.6-gap}을 직접 계산한 값 $1.065$와 소수 셋째 자리까지 맞는다. \textbf{CFM 손실의 대부분이 그 상수다.}
+
+\clearpage
+
+\section{정류 흐름과 궤적 직선화}\labsec{31.3}
+\refsubsec{31.2.4}의 연습이 답을 예고했다. 조건부 벡터장이 만드는 궤적은 직선이지만 주변 벡터장이 만드는 궤적은 휜다. 서로 다른 짝의 직선들이 교차하기 때문이다. 이 절은 그 교차를 없애는 방법과, 없앨 때 치르는 대가를 다룬다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 네 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 리플로우 절차는 무엇인가?
+	\item 왜 직선 궤적이면 한 걸음으로 충분한가?
+	\item 리플로우가 무엇을 단조 감소시키는가?
+	\item 리플로우의 대가는 무엇인가?
+\end{enumerate}
+
+\subsection{리플로우}\labsubsec{31.3.1}
+\refalg{31.2-cfm}에서 $x_0$와 $x_1$은 독립으로 뽑힌다. 잡음 $z$가 데이터 $y$와 짝지어질 확률은 $y$에 무관하다. 그 결과 서로 다른 짝의 직선 경로가 교차하고, 교차점에서 주변 벡터장은 두 방향의 평균이 되어 휜다.
+
+정류 흐름의 착상은 \textbf{학습된 흐름 자신이 만든 짝을 쓰는 것}이다\sidecite{liu2023flow}.
+
+\begin{algorithm}[htbp]
+	\caption{리플로우 --- 궤적 직선화}
+	\labalg{31.3-reflow}
+	\KwIn{데이터 $\mathcal{D}$, 반복 횟수 $R$, 쌍 개수 $M$}
+	\KwOut{직선화된 흐름 $v^{(R)}$}
+	$v^{(0)}\leftarrow$ \refalg{31.2-cfm}$(\mathcal{D})$\tcp*{독립 결합}
+	\For{$r\leftarrow1$ \KwTo $R$}{
+		$\{z_m\}\sim\mathcal{N}(0,I)$, $m=1,\dots,M$\;
+		$y_m\leftarrow\mathrm{ODESolve}(v^{(r-1)},z_m,0\to1)$\tcp*{이전 흐름이 만든 짝}
+		$v^{(r)}\leftarrow$ \refalg{31.2-cfm}에 쌍 $\{(z_m,y_m)\}$을 그대로 사용\;
+	}
+	\Return{$v^{(R)}$}\;
+\end{algorithm}
+
+$r$번째 라운드의 쌍은 무작위가 아니다. $z_m$과 $y_m$이 \emph{같은 궤적의 양 끝}이므로, 그 짝을 직선으로 이으면 원래 궤적에 가깝다. 교차가 줄어들고, 따라서 주변 벡터장이 덜 휜다.
+
+\subsection{직선이면 한 걸음으로 충분하다}\labsubsec{31.3.2}
+\begin{theorem}[직선 궤적의 1스텝 정확성]\labthm{31.3.2-one}
+	흐름 $\psi_t$의 모든 궤적이 \emph{등속} 직선이면, 즉 모든 $x$와 $t$에 대해
+	\begin{equation}
+		v_t(\psi_t(x))=\psi_1(x)-\psi_0(x)
+		\labeq{31.3.2-str}
+	\end{equation}
+	이면, 한 걸음 오일러 갱신 $x\mapsto x+v_0(x)$가 $\psi_1(x)$를 \textbf{정확히} 준다.
+\end{theorem}
+
+\begin{proof}
+	$\psi_t(x)$를 $t$의 함수로 보면 \refeq{31.3.2-str}에 의해 $\frac{\opd}{\opd t}\psi_t(x)=c(x)$이고 $c(x)=\psi_1(x)-\psi_0(x)$는 $t$에 무관한 상수 벡터다. 상수 속도이므로
+	\begin{equation*}
+		\psi_1(x)=\psi_0(x)+\int_0^1c(x)\opd t=x+c(x)=x+v_0(x)
+	\end{equation*}
+	이며, 이것이 한 걸음 오일러 갱신이다. 오일러 방식의 국소 오차는 $\frac{h^2}{2}\ddot\psi$에 비례하는데 $\ddot\psi=0$이므로 오차가 0이다.
+\end{proof}
+
+\textbf{이것이 소수 스텝 생성의 원리다.} 스텝 수를 줄여도 되는 이유는 신경망이 더 똑똑해져서가 아니라 \textbf{적분해야 할 곡선이 직선이기 때문}이다.
+
+\refdef{30.2.3-cons}의 일관성 모델과 비교하면 관점의 차이가 보인다. 일관성 모델은 곡선 궤적을 그대로 두고 ``어느 점에서든 끝점을 맞히도록'' 신경망을 학습시킨다. 정류 흐름은 궤적 자체를 곧게 만든다. \textbf{같은 목표(1스텝 생성)에 대한 두 전략이다. 어려운 문제를 잘 푸는 것과, 문제를 쉽게 만드는 것이 그것이다.}
+
+\subsection{수송 비용은 늘지 않는다}\labsubsec{31.3.3}
+리플로우에는 좋은 성질이 하나 더 있다.
+
+\begin{proposition}[수송 비용의 단조성]\labprop{31.3.3-mono}
+	볼록한 비용 함수 $c$에 대해, 리플로우가 만든 결합의 기대 비용은 증가하지 않는다\sidecite{liu2023flow}.
+	\begin{equation}
+		\bbE[c(y^{(r)}-z)]\leq\bbE[c(y^{(r-1)}-z)]
+		\labeq{31.3.3-mono}
+	\end{equation}
+\end{proposition}
+
+\begin{proof}[증명 스케치]
+	라운드 $r$의 결합은 라운드 $r-1$의 흐름이 만든 것이므로, 두 결합은 같은 주변 분포를 갖는다. \refalg{31.3-reflow}의 $r$번째 흐름의 속도장은 조건부 기댓값 $v_t(x)=\bbE[y^{(r-1)}-z\ |\ (1-t)z+t\,y^{(r-1)}=x]$이다. 새 결합의 변위 $y^{(r)}-z$는 이 조건부 기댓값을 궤적을 따라 시간에 대해 적분한 것이고, 흐름의 시각별 분포가 선형 보간의 시각별 분포와 같으므로, 볼록한 $c$에 옌센 부등식을 두 번(시간 적분에 한 번, 조건부 기댓값에 한 번) 적용하면 \refeq{31.3.3-mono}이 나온다\cite{liu2023flow}. 흔히 쓰는 ``교차를 제거하면 비용이 준다''는 그림은 직관으로는 옳지만 그 자체가 증명은 아니다. ODE 해의 유일성이 배제하는 것은 \emph{같은 시각}에 두 궤적이 만나는 일뿐이고, 서로 다른 시각에 지나는 두 선분은 여전히 교차할 수 있기 때문이다. 최적 수송의 순환 단조성(cyclical monotonicity)과의 관계는 \refsec{54.4}로 미룬다\sidecite{villani2009optimal}.
+\end{proof}
+
+\refprop{31.3.3-mono}은 리플로우가 \textbf{최적 수송을 향해 내려간다}는 것을 뜻한다. 다만 도달을 보장하지는 않는다. 반복의 극한이 최적 수송 결합이라는 보장은 없고, 실제로는 \refsubsec{31.3.6}의 오차 누적이 먼저 온다.
+
+\subsection{직선성 지표의 계산}\labsubsec{31.3.4}
+연습문제를 직접 풀어보며 확인하자.
+\begin{exercise}
+	궤적 $\{x_t\}$에 대해 직선성 결손을
+	$\mathrm{S}=\bbE_t\lVert\dot x_t-(x_1-x_0)\rVert^2/\lVert x_1-x_0\rVert^2$로 정의하자.
+	\begin{enumerate}
+		\item $\mathrm{S}=0$인 필요충분조건을 말하라.
+		\item 2차원에서 두 궤적이 한 점에서 교차하는 경우를 그리고, 그 교차점에서 주변 벡터장이 무엇인지 논하라.
+		\item 두 짝 $(z_1,y_1)$, $(z_2,y_2)$가 교차한다고 하자. 짝을 바꾸면 ($z_1\!\to\!y_2$, $z_2\!\to\!y_1$) 총 이동 거리가 줄어듦을 삼각 부등식으로 보이라.
+		\item 3번의 결과가 \refprop{31.3.3-mono}과 어떻게 연결되는지 쓰라.
+		\item $\mathrm{S}$가 작으면 표본 품질이 좋은가? 반례를 생각해 보라.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{리플로우의 이득과 대가}\labsubsec{31.3.5}
+리플로우를 반복하며 직선성, 1스텝 품질, 그리고 \textbf{충분 스텝 품질}을 함께 잰다. 마지막 축이 \refsubsec{31.3.6}이 요구하는 정직한 보고다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH31/31_3_5_rectified_flow.ipynb}에 공개되어 있다.}.
+
+\begin{figure*}[htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_31_3_5.pdf}
+	\caption[리플로우의 이득과 대가]{(a) 리플로우 전후의 궤적. (b) 직선성 결손이 실제로 준다. (c) 1스텝 품질은 좋아지고 50스텝 품질은 나빠진다. (d) 한 걸음으로 뽑은 표본.}
+	\labfig{31.3.5-reflow}
+\end{figure*}
+
+\subsection{리플로우는 분포를 바꾼다}\labsubsec{31.3.6}
+\begin{dlcaution}
+	리플로우는 매 라운드 \textbf{이전 모델이 만든 표본}을 데이터로 삼는다. 그 모델의 오차가 다음 라운드의 데이터에 굳어지고, 반복할수록 원 분포에서 멀어진다.
+\end{dlcaution}
+
+\refalg{31.3-reflow}의 세 번째 줄을 보라. $y_m$은 데이터가 아니라 \emph{생성물}이다. $v^{(r-1)}$이 완벽하면 $y_m\sim p_{\text{data}}$이지만, 완벽하지 않으므로 $y_m$의 분포는 조금 어긋나 있다. 그 어긋남으로 학습한 $v^{(r)}$은 더 어긋난다.
+
+\reffig{31.3.5-reflow}(c)가 그 결과다. 리플로우 한 번으로 직선성 결손이 $1.951$에서 $0.0029$로 $663$배 줄고 NFE $=1$의 에너지 거리가 $0.983$에서 $0.0015$로 $642$배 좋아진다. 그런데 같은 구간에서 NFE $=50$의 에너지 거리는 $0.00099$에서 세 번 반복 후 $0.00122$로 꾸준히 나빠진다. \textbf{두 곡선이 반대로 움직인다.} 한편 \refprop{31.3.3-mono}이 예측한 대로 수송 비용은 $0.5429\to0.5382\to0.5331\to0.5288$로 단조 감소한다.
+
+\textbf{그러므로 리플로우 횟수는 하이퍼파라미터가 아니라 교환의 좌표다.} ``몇 걸음으로 표본화할 것인가''를 먼저 정해야 몇 번 리플로우할지 정해진다. 많은 걸음을 쓸 수 있는 상황이라면 리플로우하지 않는 것이 낫다.
+
+\begin{remark}[자기 생성 데이터의 위험]\labremark{31.3.6-selftrain}
+	이 함정은 리플로우만의 것이 아니다. 모델이 만든 데이터로 모델을 학습시키는 모든 절차(자기 증류, 합성 데이터 증강, \refsec{30.2}의 증류)가 같은 구조를 갖는다. 오차가 데이터가 되고, 그 데이터가 다시 오차를 낳는다. \refsubsec{38.3.6}이 이 현상을 일반적으로 다루며, 붕괴가 실제로 일어나는 조건 셋을 거기서 분리한다.
+\end{remark}
+
+\subsection{직선성과 품질이 항상 같이 가지는 않는다}\labsubsec{31.3.7}
+\begin{dlcaution}
+	직선성 결손 $\mathrm{S}$는 \textbf{적분하기 쉬운 정도}를 재지 \textbf{옳은 분포인 정도}를 재지 않는다. 두 지표를 혼동하면 안 된다.
+\end{dlcaution}
+
+극단적인 예를 생각하면 명확하다. 모든 잡음을 데이터의 한 점으로 보내는 흐름은 완벽하게 직선이고 $\mathrm{S}=0$이다. 그리고 완전히 붕괴한 생성 모델이다. \refsubsec{31.3.5}의 실험에서 직선성 결손과 NFE $=1$ 품질의 상관이 $+1.000$이었던 것은 그 실험이 소수 스텝만 보았기 때문이며, 같은 실험의 NFE $=50$ 축에서는 상관의 부호가 뒤집힌다.
+
+실무에서 이 혼동이 나타나는 형태는 이렇다. 리플로우를 많이 돌려 $\mathrm{S}$를 자랑스럽게 보고하면서 NFE가 충분한 조건의 품질은 보고하지 않는 것이다. \textbf{직선성은 수단이지 목적이 아니다.}
+
+\clearpage
+
+\section{최적 수송과 미니배치 OT-CFM}\labsec{31.4}
+\refsubsec{31.3.1}에서 궤적 교차가 문제의 근원임을 보았다. 리플로우는 학습을 반복해 교차를 없앴다. 이 절은 더 직접적인 길을 간다. \textbf{처음부터 짝을 잘 맞추는 것}이다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 네 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 미니배치 OT 결합이란 무엇인가?
+	\item 그것이 왜 궤적을 곧게 만드는가?
+	\item 미니배치 OT와 전역 OT는 얼마나 다른가?
+	\item 실용적 한계는 무엇인가?
+\end{enumerate}
+
+\subsection{배치 안에서 짝 맞추기}\labsubsec{31.4.1}
+\refalg{31.2-cfm}의 두 번째 줄을 한 줄 바꾼다. 배치 $\{x_0^{(i)}\}$와 $\{x_1^{(j)}\}$를 뽑은 뒤, 독립으로 짝짓는 대신 \textbf{최적 배정}을 푼다.
+
+\begin{equation}
+	\pi^\star=\arg\min_{\pi\in S_B}\sum_{i=1}^{B}\lVert x_0^{(i)}-x_1^{(\pi(i))}\rVert^2
+	\labeq{31.4.1-assign}
+\end{equation}
+
+\refeq{31.4.1-assign}은 \refsec{28.5}에서 본 최적 수송 문제의 이산·균등 판본이며, 헝가리안 알고리즘이 $O(B^3)$에 정확히 푼다. 큰 $B$에서는 \refsubsec{28.5.6}의 싱크혼 근사를 쓴다.
+
+\begin{algorithm}[htbp]
+	\caption{OT-CFM --- 한 줄만 바뀐다}
+	\labalg{31.4-otcfm}
+	\KwIn{데이터 $\mathcal{D}$, 배치 크기 $B$, 신경망 $v_\theta$}
+	\KwOut{학습된 $\theta$}
+	\For{각 미니배치}{
+		$\{x_1^{(j)}\}_{j=1}^{B}\sim\mathcal{D}$;\quad $\{x_0^{(i)}\}_{i=1}^{B}\sim\mathcal{N}(0,I)$\;
+		$\pi^\star\leftarrow$ \refeq{31.4.1-assign}의 최적 배정\tcp*{$O(B^3)$ --- \refsubsec{31.4.6}}
+		\ForEach{$i$}{
+			$t\sim U[0,1]$;\quad $x_t\leftarrow(1-t)x_0^{(i)}+t\,x_1^{(\pi^\star(i))}$\;
+			$u\leftarrow x_1^{(\pi^\star(i))}-x_0^{(i)}$\;
+		}
+		$\theta\leftarrow\theta-\eta\,\nabla_\theta\overline{\lVert v_\theta(x_t,t)-u\rVert^2}$\;
+	}
+	\Return{$\theta$}\;
+\end{algorithm}
+
+\textbf{바뀐 것은 결합뿐이다.} 손실도, 신경망도, 표본화기도 그대로다. 다만 \refthm{31.2.1-cfm}을 그대로 가져다 쓸 수는 없다. 그 정리는 $x_1$ \emph{하나}를 조건으로 삼고 $x_0$가 $x_1$과 독립이라고 두었는데, OT 결합에서는 그 독립성이 깨지기 때문이다. 필요한 것은 조건을 짝 $z=(x_0,x_1)$으로 바꾼 판본이며, 증명은 $x_1$을 $z$로, $p_{\text{data}}(x_1)$을 결합 $q(z)$로 바꾸면 한 줄도 달라지지 않고 그대로 통과한다\sidecite{tong2024improving}. 그리고 $\pi^\star$가 배치 안의 치환이므로 결합의 두 주변분포는 $\mathcal{N}(0,I)$와 $p_{\text{data}}$ 그대로다. 바뀌는 것은 중간 시각의 주변 경로 $p_t$뿐이고 양 끝은 보존된다.
+
+\subsection{왜 곧아지는가}\labsubsec{31.4.2}
+기하로 설명된다. 두 짝 $(z_1,y_1)$과 $(z_2,y_2)$의 직선 경로가 교차한다고 하자. 교차점에서 주변 벡터장은 두 방향을 섞은 값이 되므로, 어느 궤적도 자기 직선을 따라가지 못한다.
+
+그런데 교차한다는 것은 짝이 잘못되었다는 신호다. 짝을 바꾸면($z_1\!\to\!y_2$, $z_2\!\to\!y_1$) 두 선분이 교차하지 않게 되고, 삼각 부등식에 의해 총 이동 거리가 줄어든다.
+
+\begin{figure}[htbp]
+	\centering
+	% 좌표 그대로 8.7cm x 2.7cm (\Wtext=10cm 이내). scale 없음.
+	% 교점 (1.3, 0.8)은 두 선분 (0,0)-(2.6,1.6), (0,1.6)-(2.6,0)의 정확한 교점.
+	% 총 거리: (a) 2*sqrt(2.6^2+1.6^2)=6.106, (b) 2*2.6=5.200.
+	\begin{tikzpicture}[
+		pair/.style = {-{Stealth[length=1.5mm]}, line width=1.0pt,
+			shorten <=2.5pt, shorten >=2.5pt},
+		alab/.style = {font=\scriptsize, inner sep=1.5pt},
+		ptit/.style = {font=\scriptsize, inner sep=0pt, anchor=north}]
+		
+		% ========== (a) 독립 결합 ==========
+		\begin{scope}
+			\fill[okSky]    (0,0)     circle (2pt) node[alab, left,  black] {$z_1$};
+			\fill[okSky]    (0,1.6)   circle (2pt) node[alab, left,  black] {$z_2$};
+			\fill[okOrange] (2.6,0)   circle (2pt) node[alab, right, black] {$x_1$};
+			\fill[okOrange] (2.6,1.6) circle (2pt) node[alab, right, black] {$x_2$};
+			\draw[pair, okVerm] (0,0)   -- (2.6,1.6);
+			\draw[pair, okVerm] (0,1.6) -- (2.6,0);
+			\fill[okVerm] (1.3,0.8) circle (2pt);
+			\node[alab, okVerm] at (1.3,1.15) {교차};
+			\node[ptit] at (1.3,-0.42) {(a) 독립 결합};
+		\end{scope}
+		
+		% ========== (b) OT 결합 ==========
+		\begin{scope}[xshift=5.0cm]
+			\fill[okSky]    (0,0)     circle (2pt) node[alab, left,  black] {$z_1$};
+			\fill[okSky]    (0,1.6)   circle (2pt) node[alab, left,  black] {$z_2$};
+			\fill[okOrange] (2.6,0)   circle (2pt) node[alab, right, black] {$x_1$};
+			\fill[okOrange] (2.6,1.6) circle (2pt) node[alab, right, black] {$x_2$};
+			\draw[pair, okGreen] (0,0)   -- (2.6,0);
+			\draw[pair, okGreen] (0,1.6) -- (2.6,1.6);
+			\node[alab, okGreen!60!black] at (1.3,1.85) {교차 없음};
+			\node[ptit] at (1.3,-0.42) {(b) OT 결합};
+		\end{scope}
+	\end{tikzpicture}
+	\caption[교차와 결합]{교차는 수송이 낭비되고 있다는 신호다. 교차하는 두 짝의 끝점을 맞바꾸면 삼각 부등식에 의해 총 이동 거리가 반드시 줄어들므로(이 배치에서는 $6.11$이 $5.20$이 된다), 최적 배정에는 교차가 없다. 교차가 없으면 주변 벡터장이 조건부 벡터장에 가까워져 궤적이 곧아진다.}
+	\labfig{31.4.2-cross}
+\end{figure}
+
+정리하면 이렇다. \refeq{31.2.6-gap}의 상수(같은 $x_t$에서 목표가 갈리는 분산)가 곧 벡터장이 휘는 원인이고, OT 결합이 그 분산을 줄인다\sidecite{pooladian2023multisample,tong2024improving}.
+
+\subsection{미니배치 OT의 편향}\labsubsec{31.4.3}
+\refsubsec{28.5.7}에서 미니배치로 계산한 바서슈타인 거리가 편향되어 있음을 보았다. 같은 편향이 여기서도 나타나며, 이번에는 결합에 나타난다.
+
+$B$개짜리 부분 문제의 최적 배정은 전체 문제의 최적 배정의 제한이 \emph{아니다}. 배치 안에서 가장 가까운 짝이 전체에서 가장 가까운 짝일 이유가 없다. $B$가 커지면 전역 해에 가까워지지만, 수렴 속도가 차원에 따라 느리다\sidecite{fatras2021minibatch}.
+
+\subsection{4점 미니배치 경우의 계산}\labsubsec{31.4.4}
+연습문제를 직접 풀어보며 확인하자.
+\begin{exercise}
+	1차원에서 $z=(0,1)$, $y=(0.4,0.6)$이라 하자.
+	\begin{enumerate}
+		\item 두 가지 배정의 이차 비용을 각각 계산하고 최적 배정을 구하라.
+		\item 무작위 배정의 기대 비용을 계산하라.
+		\item $z=(0,1,2,3)$, $y=(0.5,1.5,2.5,3.5)$로 확장해 같은 계산을 하라.
+		\item 3번에서 최적 배정이 순서를 보존함을 확인하라. (1차원 OT의 일반 성질이다.)
+		\item 2차원에서도 ``순서 보존''에 해당하는 성질이 있는가? 없다면 무엇이 어려워지는가?
+	\end{enumerate}
+\end{exercise}
+
+\subsection{배치 크기의 효과}\labsubsec{31.4.5}
+배치 크기를 훑으며 OT 결합의 이득을 직선성과 NFE별 품질로 잰다. 그리고 미니배치 OT의 수송 비용을 전역 OT와 비교한다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH31/31_4_5_ot_cfm.ipynb}에 공개되어 있다.}.
+
+\begin{figure*}[htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_31_4_5.pdf}
+	\caption[미니배치 OT의 이득과 한계]{(a) OT 결합이 궤적을 곧게 만든다. (b) 이득은 소수 스텝에서 크고 충분 스텝에서는 사라진다. (c) 미니배치 OT는 전역 OT가 아니다. (d) 결합 비용이 $B^3$으로 오른다.}
+	\labfig{31.4.5-ot}
+\end{figure*}
+
+\subsection{비용이 배치 크기의 세제곱이다}\labsubsec{31.4.6}
+\begin{dlcaution}
+	헝가리안 알고리즘의 비용이 $O(B^3)$이다. \refsubsec{31.4.3}은 큰 $B$를 요구하고 이 항은 작은 $B$를 요구한다. \textbf{두 요구가 정면으로 부딪힌다.}
+\end{dlcaution}
+
+완화책이 둘 있다. 싱크혼 근사는 반복당 비용을 $O(B^2)$로 내리는 대신 엔트로피 정칙화가 결합을 흐린다(\refsubsec{28.5.6}). 전체 비용에는 여기에 반복 횟수가 곱해진다. 부분 배치로 나눠 푸는 방법은 비용을 선형으로 만드는 대신 편향을 키운다.
+
+실무의 관행은 $B$를 수백 정도로 두고 싱크혼을 쓰는 것이다\sidecite{tong2024improving}. 그 지점에서 이득의 대부분이 이미 실현되고 비용이 감당 가능하다는 경험적 관찰에 근거한다.
+
+\subsection{미니배치 OT는 전역 OT가 아니다}\labsubsec{31.4.7}
+\begin{dlcaution}
+	``최적 수송을 쓴다''는 서술은 정확하지 않다. \textbf{``$B$개짜리 부분 문제에서 최적 배정을 쓴다''}가 정확하다. 이론적 근거를 과장하지 말 것.
+\end{dlcaution}
+
+\reffig{31.4.5-ot}(c)가 그 간극을 값으로 보여준다. 배치가 커질수록 전역 OT에 가까워지지만 유한한 $B$에서는 언제나 초과한다.
+
+\textbf{그러므로 최적 수송 이론의 결과, 예컨대 브레니에 정리(최적 수송 사상은 볼록 함수의 기울기다)를 미니배치 OT-CFM에 그대로 적용할 수 없다.} 미니배치 OT는 좋은 휴리스틱이고 실험적으로 이득이 있다. 그것이 정확한 서술이며, 그 이상을 주장하려면 별도의 증명이 필요하다.
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{흐름 정합·확산·정규화 흐름의 통일 관점}\labsec{31.5}
+5부의 마지막 세 장이 서로 다른 이름으로 같은 것을 말해 왔다는 것을 이 절에서 정리한다. 그리고 그 통일이 실무적으로 무엇을 뜻하는지(그리고 무엇을 뜻하지 않는지)를 분명히 한다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 네 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 세 계열은 무엇이 같고 무엇이 다른가?
+	\item $\epsilon$ 예측과 속도 예측은 어떻게 변환되는가?
+	\item ``흐름 정합이 낫다''는 비교는 무엇을 비교한 것인가?
+	\item 통일 관점이 실무적 선택을 정해 주는가?
+\end{enumerate}
+
+\subsection{세 계열을 한 표로}\labsubsec{31.5.1}
+\begin{table*}[htbp]
+	\centering
+	\caption[세 계열의 비교]{같은 대상을 세 방식으로 다룬다. 마지막 두 열의 차이가 실무적 선택을 만든다. 정규화 흐름 행은 이산 흐름 기준이며, 연속 정규화 흐름(\refsec{27.4})의 표본화와 우도는 ODE 적분을 요구한다.}
+	\labtab{31.5.1-three}
+	\begin{tabular}{lllll}
+		\toprule
+		 &\bfseries 경로 정의 &\bfseries 학습 목적 &\bfseries 표본화 &\bfseries 우도 \\
+		\midrule
+		\bfseries 정규화 흐름(27장) & 흐름의 결과 & 최대우도 & 역변환 1회 & 정확 \\
+		\bfseries 확산(29--30장) & 잡음 스케줄 & 점수 회귀 & SDE 또는 ODE & ELBO 또는 ODE \\
+		\bfseries 흐름 정합(31장) & \textbf{자유 설계} & 속도 회귀 & ODE & ODE \\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+\reftab{31.5.1-three}에서 눈여겨볼 열은 첫 번째다\sidecite{albergo2023stochastic}. \textbf{셋의 실질적 차이는 ``경로를 누가 정하는가''에 있다.} 정규화 흐름에서는 아무도 정하지 않았고(학습의 결과였고), 확산에서는 잡음 스케줄이 정했으며, 흐름 정합에서는 설계자가 정한다.
+
+\subsection{두 파라미터화의 변환}\labsubsec{31.5.2}
+\begin{theorem}[$\epsilon$ 예측과 속도 예측]\labthm{31.5.2-conv}
+	경로 $x_t=\alpha_tx_1+\sigma_tx_0$에 대해, 최적 $\epsilon$ 예측기 $\hat\epsilon^\star(x,t)=\bbE[x_0| x_t=x]$와 최적 속도 예측기 $v^\star(x,t)=\bbE[\dot x_t| x_t=x]$는
+	\begin{equation}
+		v^\star(x,t)=\frac{\dot\alpha_t}{\alpha_t}\,x+\left(\dot\sigma_t-\frac{\dot\alpha_t\sigma_t}{\alpha_t}\right)\hat\epsilon^\star(x,t)
+		\labeq{31.5.2-conv}
+	\end{equation}
+	로 서로 결정된다.
+\end{theorem}
+
+\begin{proof}
+	$\dot x_t=\dot\alpha_tx_1+\dot\sigma_tx_0$이다. $x_t=\alpha_tx_1+\sigma_tx_0$에서 $x_1=(x_t-\sigma_tx_0)/\alpha_t$이므로 대입하면
+	\begin{equation*}
+		\dot x_t=\frac{\dot\alpha_t}{\alpha_t}(x_t-\sigma_tx_0)+\dot\sigma_tx_0=\frac{\dot\alpha_t}{\alpha_t}x_t+\left(\dot\sigma_t-\frac{\dot\alpha_t\sigma_t}{\alpha_t}\right)x_0
+	\end{equation*}
+	이다. 양변에 $x_t=x$를 조건으로 하는 기댓값을 취한다. 첫 항은 조건이 주어졌으므로 그대로 나오고, 둘째 항의 $x_0$가 $\hat\epsilon^\star$이 된다.
+\end{proof}
+
+\refeq{31.5.2-conv}이 확산과 흐름 정합을 잇는 사전(辭典)이다. \textbf{$\epsilon$ 예측기와 속도 예측기는 서로의 아핀 변환이며, 정보량이 같다.} 따라서 ``어느 것을 예측하는가''는 표현력의 문제가 아니라 \refsubsec{29.3.7}에서 본 수치적 조건수의 문제다.
+
+\refeq{31.5.2-conv}에 선형 경로($\alpha=t$, $\sigma=1-t$)를 넣으면 $v^\star=x_t/t-\hat\epsilon^\star/t$이고, 확산 경로($\alpha^2+\sigma^2=1$)를 넣으면 \refeq{30.1.1-ode}의 확률 흐름 ODE가 나온다. \textbf{30장의 확률 흐름 ODE는 확산 경로에서의 속도장이었다.}
+
+\subsection{실제로 다른 것은 셋뿐이다}\labsubsec{31.5.3}
+\refthm{31.5.2-conv}과 \refprop{31.2.3-diff}을 합치면 결론이 나온다. 확산과 흐름 정합의 차이는 다음 셋으로 환원된다.
+
+\textbf{첫째, 경로.} $\alpha^2+\sigma^2=1$인 원호인가, $\alpha+\sigma=1$인 직선인가(\reffig{31.2.3-paths}).
+
+\textbf{둘째, 파라미터화.} $\epsilon$을 예측하는가, $x_1$을 예측하는가, $v$를 예측하는가.
+
+\textbf{셋째, 손실 가중.} $t$를 어떤 분포에서 뽑고 어떤 가중을 곱하는가(\refsubsec{29.3.6}).
+
+\textbf{세 손잡이 모두 두 방법에서 독립적으로 고를 수 있다.} 확산 경로에 속도 예측을 쓸 수 있고, 선형 경로에 $\epsilon$ 예측을 쓸 수 있다. 그러므로 ``확산 대 흐름 정합''이라는 대립은 이 세 손잡이의 특정 조합 둘을 비교한 것에 지나지 않는다.
+
+\subsection{변환식 유도}\labsubsec{31.5.4}
+연습문제를 직접 풀어보며 확인하자.
+\begin{exercise}
+	\begin{enumerate}
+		\item \refeq{31.5.2-conv}을 $\hat\epsilon^\star$에 대해 풀어 역변환을 쓰라.
+		\item 선형 경로에서 두 변환식을 명시적으로 쓰고, $t\to0$과 $t\to1$에서 계수가 어떻게 발산하는지 확인하라.
+		\item 확산 경로에서 같은 계산을 하고, \refeq{29.3.2-conv}의 $v$ 예측과 비교하라.
+		\item 2번과 3번의 발산 위치가 다른 것이 \refsubsec{29.3.7}과 어떻게 연결되는가?
+		\item 두 경로에서 각각 어느 파라미터화가 수치적으로 안전한지 논하라.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{통제된 비교}\labsubsec{31.5.5}
+같은 데이터·같은 신경망·같은 예산에서 확산과 흐름 정합을 비교하되, \refsubsec{31.5.3}의 세 손잡이를 하나씩 통제한다. 통제할 때마다 격차가 어떻게 변하는지가 이 실험의 답이다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH31/31_5_5_unified_view.ipynb}에 공개되어 있다.}.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_31_5_5.pdf}
+	\caption[통제된 비교]{(a) 흔히 보고되는 형태의 비교. (b) 파라미터화와 경로를 하나씩 통제했을 때. (c) 소수 스텝의 이득이 직선성에서 온다. (d) 통제할수록 격차가 줄어든다.}
+	\labfig{31.5.5-ctrl}
+\end{figure*}
+
+\subsection{대부분의 비교는 레시피의 차이다}\labsubsec{31.5.6}
+\begin{dlcaution}
+	``흐름 정합이 확산보다 낫다''는 보고의 상당 부분은 \textbf{경로·파라미터화·가중의 차이}이지 학습 원리의 차이가 아니다. 통제된 비교가 드물다.
+\end{dlcaution}
+
+\reffig{31.5.5-ctrl}이 그 구조를 보여준다\sidecite{karras2022elucidating}. 관행끼리 비교하면 소수 스텝에서 격차가 보이지만, 파라미터화를 통제하고 경로를 통제하면 그 격차의 상당 부분이 설명된다.
+
+이 실험에는 부수적이지만 중요한 교훈이 하나 더 있다. \textbf{널 기준선 없이는 소수 스텝 비교를 읽을 수 없다.} 데이터를 표준화해 두면 순수 잡음조차 에너지 거리가 작게 나오고, NFE $=1$의 오일러 한 걸음은 출력이 입력 잡음에 가까울 수 있다. 그 경우 에너지 거리는 좋아 보이는데 표본은 데이터 다양체 위에 있지 않다. \refsec{25.4}의 정밀도가 그것을 잡아낸다. \refsubsec{31.5.5}의 실험이 널 기준선 행을 표에 함께 싣는 것은 이 때문이며, 이것이 5부에서 되풀이된 습관(\textbf{한 지표가 무엇에 속는지를 먼저 확인하는 것})의 마지막 사례다.
+
+\textbf{이것은 이 책에서 두 번째로 만나는 같은 교훈이다.} \refsubsec{11.9.5}에서 아키텍처의 이득으로 보고된 것이 상당 부분 학습 레시피의 차이였음을 보았다. 여기서는 학습 원리의 이득으로 보고된 것이 상당 부분 경로와 파라미터화의 차이다.
+
+\begin{dlconvention}
+	이 책에서 두 생성 방법을 비교할 때는 (1) 경로, (2) 파라미터화, (3) 손실 가중, (4) 표본화기와 NFE, (5) 신경망과 학습 예산을 모두 명시한다. 다섯 가지가 명시되지 않은 비교는 방법의 비교가 아니라 레시피의 비교로 읽는다.
+\end{dlconvention}
+
+실측이 그 주장보다 더 강한 결론을 준다. NFE $=2$의 정밀도로 재면 관행끼리는 흐름 정합이 $1.09$배 앞서지만, \textbf{파라미터화만 통제하자 순서가 뒤집혀 확산 경로 쪽이 $2.08$배 앞섰고}, 경로까지 통제하자 $1.07$배로 사실상 같아졌다. 즉 이 설정에서 관측된 격차는 학습 원리가 아니라 \textbf{파라미터화의 차이}가 거의 전부였다.
+
+직선성도 예상과 달랐다. 이 2차원 문제에서 확산 경로의 직선성 결손이 $1.148$로 선형 경로의 $1.857$보다 \emph{작았다}. 선형 보간 경로가 언제나 더 곧은 궤적을 준다는 서술은 조건부다. \textbf{조건부 경로가 직선이라는 것과 주변 벡터장의 궤적이 직선이라는 것은 다르다}(\refsubsec{31.2.4}의 3번 연습이 물은 것이 이것이다). 데이터가 저차원이고 봉우리가 적으면 확산 경로의 궤적도 충분히 곧을 수 있다.
+
+\subsection{통일 관점이 선택을 정해 주지는 않는다}\labsubsec{31.5.7}
+\begin{dlcaution}
+	``셋이 같은 틀이다''는 것과 ``무엇을 써도 된다''는 것은 다른 말이다. 같은 틀 안의 서로 다른 선택이 실무에서 다른 결과를 낸다.
+\end{dlcaution}
+
+\refsubsec{18.8.5}에서 같은 주의를 했다. 트랜스포머와 합성곱과 그래프 신경망을 하나의 틀로 보는 관점이 유용하지만, 그 관점이 ``어느 것을 쓸지''를 정해 주지는 않았다.\marginnote{여기서도 그렇다. 통일 관점이 주는 것은 \textbf{선택지의 목록과 각 선택이 무엇을 바꾸는지에 대한 이해}다. 실제 선택은 데이터·계산 예산·표본화 스텝 수·우도가 필요한지 여부가 정한다.}
+
+실무적 요약을 하나 남긴다\sidecite{esser2024scaling}. 소수 스텝 생성이 목표이면 선형 경로와 속도 예측이 유리하다(\refsubsec{31.3.2}). 다만 \refsubsec{31.5.6}의 실측처럼 저차원 문제에서는 확산 경로가 더 곧을 수 있으므로, 이것은 고차원 이미지 규모에서의 경험칙이지 정리가 아니다. 우도가 필요하면 ODE 경로 어느 쪽이든 되지만 발산 추정 비용을 감당해야 한다(\refsubsec{30.1.2}). 이미 잘 작동하는 확산 파이프라인이 있다면 경로만 바꿔 보는 것이 합리적인 첫 실험이다. \refsubsec{31.5.3}이 그것을 한 줄 수정으로 만들어 준다.
+
+\begin{center}
+	\decorule
+\end{center}
+
+5부는 여기서 한 바퀴를 돈다. \refsec{25.1}에서 생성 모델의 세 요구(표본 품질, 다양성, 표본화 속도)가 서로 부딪힌다고 했다. 이 장의 결론은 그 부딪힘이 \textbf{경로 설계라는 하나의 손잡이}로 상당 부분 조율된다는 것이다. 남은 것은 자기회귀라는 다른 계보이며, 32장이 그것을 다루고 5부를 닫는다.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{fig_31_monge.jpg}
+	\caption{가스파르 몽주}
+\end{marginfigure}
+
+\begin{kaobox}[title=흙을 어디로 옮길 것인가]
+	1781년, 가스파르 몽주\mycmt{Gaspard Monge}(1746-1818)는 ``흙을 깎고 채우는 이론에 관한 논고''라는 제목의 논문을 냈다. 요새를 지으려면 땅을 파서 흙을 옮겨 쌓아야 하는데, 파낼 곳도, 쌓을 곳도 정해져 있다면 어느 흙을 어디로 보내야 총 운반 비용이 가장 적은가를 계산했다. 이것이 오늘날 최적 수송이라 부르는 문제의 시작이다.
+	
+	31장이 푸는 문제가 이 형태이다. 잡음 분포에서 뽑은 점을 자료 분포의 어느 점으로 보낼 것인가. 그리고 정류 흐름은 그 경로를 최대한 곧게 만들려는 시도이다. 경로가 곧으면 적은 걸음으로 도착할 수 있고, 그것이 생성 속도를 정한다.
+	
+	%몽주의 문제는 각 입자를 하나의 목적지로 보냅니다. 나누지 않습니다. 그래서 해가 존재하지 않는 경우가 있었고, 150년 뒤 칸토로비치가 나눠 보내도 되게 완화했습니다(17장). 문제를 낸 사람과 다룰 수 있게 만든 사람이 따로 있었던 셈입니다.
+	
+	몽주는 상인의 아들이었고, 신분 때문에 공병학교에 학생이 아니라 제도 보조원으로 들어갔다. 요새 설계 과제를 받았을 때 당시 표준이던 긴 산술 계산 대신 기하학적 방법으로 즉시 풀었고, 교관은 계산 과정이 없다며 믿지 않았다. 그 방법이 화법기하학이 되었고, 군사 기밀로 분류되어 15년 동안 공개할 수 없었다.
+	
+	그는 나폴레옹의 이집트 원정에 학자단으로 동행했다. 왕정복고 후 나폴레옹과 가까웠다는 이유로 모든 지위를 잃었고, 아카데미에서 제명된 채 1818년 세상을 떠났다.
+\end{kaobox}

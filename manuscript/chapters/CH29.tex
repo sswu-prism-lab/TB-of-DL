@@ -1,0 +1,1194 @@
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{점수 기반 모델과 확산의 원리}\labch{CH29}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}밀}{도를} 직접 다루는 세 가지 방식을 앞에서 보았다. 26장은 잠재변수로 우회했고, 27장은 가역 변환으로 정면 돌파했으며, 28장은 아예 포기했다. 이 장은 네 번째 길을 연다. \textbf{밀도 대신 밀도의 기울기만 다룬다.}
+
+이 한 걸음이 왜 그렇게 큰가. 밀도를 쓰려면 $p(x)=\tilde p(x)/Z$의 정규화 상수 $Z=\int\tilde p$를 알아야 하는데, 고차원에서 이 적분은 계산할 수 없다. 그런데 로그를 취하고 미분하면
+\begin{equation*}
+	\nabla_x\log p(x)=\nabla_x\log\tilde p(x)-\underbrace{\nabla_x\log Z}_{= 0}
+\end{equation*}
+이다. $Z$는 $x$에 의존하지 않으므로 미분에서 사라진다. \textbf{점수(score) $\nabla_x\log p(x)$는 정규화 상수를 보지 못한다} --- 이 장 전체가 이 한 줄의 결과를 따라간다.
+
+그러나 곧바로 두 개의 질문이 따라붙는다. 첫째, 점수를 어떻게 배우는가. 데이터에는 점수의 정답이 없다. 둘째, 점수를 알면 표본을 어떻게 뽑는가. 놀랍게도 두 질문의 답이 같은 곳에서 만난다. 첫 질문의 답은 \textbf{잡음을 제거하는 회귀}이고(\refsec{29.3}), 이것이 확산 모델의 학습이다. 둘째 질문의 답은 \textbf{점수를 따라 올라가되 잡음을 섞는 것}이며(\refsec{29.6}), 이것이 랑주뱅 동역학이다.
+
+이 장은 5부에서 계산이 가장 촘촘한 장이다. 완전 증명을 넷 싣는다. 각각 폐형식 주변화(\refthm{29.2.1-marg}), 트위디 항등식(\refthm{29.3.1-tweedie}), 점수 정합의 부분적분(\refthm{29.4.2-sm}), 랑주뱅의 정상 분포(\refthm{29.6.1-stat})이다. 이 넷을 손으로 따라가면 확산 모델의 코드가 왜 그렇게 짧은지 알게 된다.
+
+구성은 다음과 같다. \refsec{29.1}이 전방 과정과 잡음 스케줄을, \refsec{29.2}가 임의 시각으로 한 번에 뛰는 폐형식을 세운다. \refsec{29.3}이 이 장의 심장(잡음 제거가 곧 점수 추정)을 증명한다. \refsec{29.4}와 \refsec{29.5}는 시야를 넓혀 에너지 기반 모델과 분배함수를 피하는 세 가지 길을 다루고, \refsec{29.6}이 표본화로 돌아온다.
+
+\section{전방 확산 과정과 잡음 스케줄}\labsec{29.1}
+확산 모델은 데이터를 잡음으로 바꾸는 과정을 먼저 정하고, 그것을 되돌리는 법을 배운다. 이 절은 그 `먼저 정하는 과정'을 세우고, 문헌마다 표기가 갈리는 지점을 하나의 축(신호 대 잡음비)으로 통일한다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 네 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 이산 마르코프 연쇄와 SDE 표기는 어떻게 대응하는가?
+	\item 잡음 스케줄을 비교하는 올바른 축은 무엇인가?
+	\item 확산은 계층 VAE와 어떻게 같고 어떻게 다른가?
+	\item 같은 스케줄이 해상도에 따라 다르게 작동하는 이유는?
+\end{enumerate}
+
+\subsection{두 표기, 하나의 과정}\labsubsec{29.1.1}
+전방 과정은 데이터 $x_0\sim p_{\text{data}}$에서 출발해 잡음을 조금씩 섞는 마르코프 연쇄다.
+
+\begin{definition}[이산 전방 확산]\labdef{29.1.1-fwd}
+	$\beta_1,\dots,\beta_T\in(0,1)$가 주어졌을 때\sidecite{sohldickstein2015deep}
+	\begin{equation}
+		q(x_t| x_{t-1})=\mathcal{N}\ (x_t; \sqrt{1-\beta_t} x_{t-1}, \beta_t I\ ),\  t=1,\dots,T
+		\labeq{29.1.1-chain}
+	\end{equation}
+	로 정의되는 연쇄를 전방 확산 과정이라 한다. $\alpha_t=1-\beta_t$, $\bar\alpha_t=\prod_{s\leq t}\alpha_s$로 쓴다.
+\end{definition}\index{전방 확산 과정}\index{확산 모델}
+
+\refeq{29.1.1-chain}에서 계수 $\sqrt{1-\beta_t}$가 왜 저 값인지를 먼저 짚는 것이 좋다. 이 계수가 있어야 분산이 폭발하지 않는다. $\mathrm{Var}[x_{t-1}]=I$이면 $\mathrm{Var}[x_t]=(1-\beta_t)I+\beta_t I=I$로 보존된다. 그래서 이 계열을 \textbf{분산 보존}\mycmt{variance preserving; VP} 과정이라 부른다.
+
+다른 규약도 있다. 신호를 건드리지 않고 잡음만 키우는
+\begin{equation}
+	x_t=x_0+\sigma_t \epsilon,\  \epsilon\sim\mathcal{N}(0,I),  \sigma_1<\dots<\sigma_T
+	\labeq{29.1.1-ve}
+\end{equation}
+는 \textbf{분산 폭발}\mycmt{variance exploding; VE} 과정이다\sidecite{song2019generative}. 두 규약은 좌표 변환으로 연결된다. \refeq{29.1.1-ve}의 양변을 $\sqrt{1+\sigma_t^2}$로 나누면 분산이 1로 유지되는 VP 좌표가 되고, 이때
+\begin{equation}
+	\bar\alpha_t=\frac{1}{1+\sigma_t^2}
+	\labeq{29.1.1-vpve}
+\end{equation}
+이다. \textbf{VP와 VE는 다른 모델이 아니라 다른 좌표계다.}
+
+연속시간 극한도 같은 대상을 다른 언어로 쓴 것이다. \refeq{29.1.1-chain}에서 $\beta_t=\beta(t) \Delta t$로 두고 $\Delta t\to0$을 취하면
+\begin{equation}
+	\opd x=-\frac12\beta(t) x \opd t+\sqrt{\beta(t)} \opd w
+	\labeq{29.1.1-sde}
+\end{equation}
+을 얻는다\sidecite{song2021score}. $w$는 표준 브라운 운동이다. VE 쪽은 표류항이 없고 $\opd x=\sqrt{\opd\sigma^2(t)/\opd t} \opd w$이다.
+
+\reftab{29.1.1-corr}이 네 표기를 한 자리에 모은 것이다. 학생이 논문을 읽다 막히는 곳의 절반이 이 표에 있다.
+
+\begin{table}[htbp]
+	\centering
+	\caption[표기 대응표]{같은 과정의 네 가지 표기. 마지막 열의 $\lambda$가 \refsubsec{29.1.2}에서 정의하는 공통 축이다.}
+	\labtab{29.1.1-corr}
+	\begin{tabular}{llll}
+		\toprule
+		\bfseries 규약 &\bfseries 신호 계수 &\bfseries 잡음 계수 & \boldmath$\lambda_t=\log\mathrm{SNR}$ \\
+		\midrule
+		이산 VP & $\sqrt{\bar\alpha_t}$ & $\sqrt{1-\bar\alpha_t}$ & $\log\frac{\bar\alpha_t}{1-\bar\alpha_t}$ \\
+		연속 VP & $e^{-\frac12\int_0^t\beta}$ & $\sqrt{1-e^{-\int_0^t\beta}}$ & 같음 \\
+		VE & $1$ & $\sigma_t$ & $-2\log\sigma_t$ \\
+		공통 좌표 & $\sqrt{\sigma(\lambda)}$ & $\sqrt{\sigma(-\lambda)}$ & $\lambda$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\subsection{스케줄을 비교하는 유일한 축}\labsubsec{29.1.2}
+잡음 스케줄은 $\beta_t$ 수열을 고르는 일이다. 선형 스케줄은 $\beta_t$를 $10^{-4}$에서 $0.02$까지 등간격으로 늘리고\sidecite{ho2020denoising}, 코사인 스케줄은 $\bar\alpha_t$를 코사인 제곱 곡선으로 준다\sidecite{nichol2021improved}.
+
+문제는 이 둘을 비교할 축이 없다는 것이다. $\beta_t$ 곡선은 $T$에 묶여 있어 $T=1000$짜리와 $T=4000$짜리를 나란히 놓을 수 없다.
+
+\begin{definition}[로그 신호 대 잡음비]\labdef{29.1.2-snr}
+	\begin{equation}
+		\lambda_t=\log\frac{\bar\alpha_t}{1-\bar\alpha_t}
+		\labeq{29.1.2-lam}
+	\end{equation}
+	를 시각 $t$의 로그 SNR이라 한다. $\bar\alpha_t=\mathrm{sigmoid}(\lambda_t)$이므로 $\lambda$와 $\bar\alpha$는 일대일이다.
+\end{definition}\index{신호 대 잡음비}
+
+$\lambda$가 좋은 축인 이유가 셋이다. 첫째, $T$에 묶이지 않는다. 둘째, VP와 VE가 같은 축 위에 놓인다(\reftab{29.1.1-corr}). 셋째, \refsubsec{29.3.3}에서 보듯 \textbf{ELBO가 $\lambda$에 대한 적분으로 깔끔하게 쓰인다}\sidecite{kingma2021variational}.
+
+\begin{dlconvention}
+	이 책에서 두 스케줄을 비교할 때는 항상 $\lambda$ 축 위의 곡선과, $t$를 균등 표본화했을 때 $\lambda$에 유도되는 밀도를 함께 제시한다. $\beta_t$ 곡선만 제시하는 비교는 이 책에서 쓰지 않는다.
+\end{dlconvention}
+
+이 규약이 왜 실질적인지는 \refsubsec{29.1.5}이 보여준다. 선형 스케줄은 $t$의 약 $30$\%를 $\lambda\leq-5$인 구간(이미 신호가 거의 남지 않은 곳)에 쓴다. 코사인 스케줄은 그 낭비를 중간 SNR로 옮긴다. \textbf{스케줄 설계란 결국 $\lambda$ 축 위에서 학습 예산의 히스토그램을 고르는 일이다.}
+
+\subsection{확산은 인코더가 얼어붙은 계층 VAE다}\labsubsec{29.1.3}
+\refsubsec{26.7.6}에서 약속한 대응을 여기서 완성한다.
+
+\reffig{29.1.3-corr}의 왼쪽이 $L$층 계층 VAE다. 추론 분포 $q_\phi(z_\ell| z_{\ell-1})$가 학습되고, 각 층의 차원은 자유롭게 정한다. 오른쪽이 확산이다. 셋만 바꾸면 왼쪽이 오른쪽이 된다.
+
+\begin{figure*}[htbp]
+	\centering
+	% 좌표 그대로 13.85cm x 2.94cm (\Wfull=15cm 이내). scale 없음.
+	% 왼쪽 패널  x: 0 / 1.45 / 2.90 / 4.35            (왼끝 -0.425, 오른끝 4.775)
+	% 구분선     x: 5.78                              (양쪽 여백 1.005 / 0.995)
+	% 오른쪽 패널 x: 7.20 / 8.65 / 10.10 / 11.55 / 13.00 (왼끝 6.775, 오른끝 13.425)
+	\begin{tikzpicture}[
+		box/.style  = {draw, rounded corners=2pt, minimum width=0.85cm,
+			minimum height=0.60cm, inner sep=1pt, font=\small},
+		lat/.style  = {box, fill=okSky!22},
+		dat/.style  = {box, fill=okOrange!25},
+		ell/.style  = {minimum width=0.85cm, minimum height=0.60cm,
+			inner sep=1pt, font=\small},
+		ar/.style   = {-{Stealth[length=2mm]}, thick},
+		fix/.style  = {ar, black!55, densely dashed},
+		elab/.style = {font=\scriptsize, inner sep=1.5pt},
+		ttl/.style  = {font=\bfseries\small, inner sep=0pt, anchor=south west},
+		note/.style = {font=\scriptsize, inner sep=0pt, anchor=north west, align=left}]
+		
+		% ================= 왼쪽: 계층 VAE =================
+		\node[ttl] at (-0.425,2.15) {계층 VAE (\refsec{26.7})};
+		
+		\node[dat] (x)  at (0.00,1.60) {$x$};
+		\node[lat] (z1) at (1.45,1.60) {$z_1$};
+		\node[lat] (z2) at (2.90,1.60) {$z_2$};
+		\node[lat] (z3) at (4.35,1.60) {$z_3$};
+		
+		\draw[ar, okBlue] (x)  -- node[elab, above, text=okBlue] {$q_\phi$} (z1);
+		\draw[ar, okBlue] (z1) -- node[elab, above, text=okBlue] {$q_\phi$} (z2);
+		\draw[ar, okBlue] (z2) -- node[elab, above, text=okBlue] {$q_\phi$} (z3);
+		
+		\draw[ar, okVerm] (z1) to[bend left=45] node[elab, below, text=okVerm] {$p_\theta$} (x);
+		\draw[ar, okVerm] (z2) to[bend left=45] node[elab, below, text=okVerm] {$p_\theta$} (z1);
+		\draw[ar, okVerm] (z3) to[bend left=45] node[elab, below, text=okVerm] {$p_\theta$} (z2);
+		
+		\node[note] at (-0.425,0.55)
+		{추론 $q_\phi$가 학습된다\\
+			잠재 차원이 층마다 다르다\\
+			\textcolor{black!55}{층 수 $L\sim10$}};
+		
+		% ================= 구분선 =================
+		\draw[black!45, densely dashed] (5.78,-0.42) -- (5.78,2.52);
+		
+		% ================= 오른쪽: 확산 =================
+		\node[ttl] at (6.775,2.15) {확산 (이 장)};
+		
+		\node[dat] (y0) at ( 7.20,1.60) {$x_0$};
+		\node[lat] (y1) at ( 8.65,1.60) {$x_1$};
+		\node[lat] (y2) at (10.10,1.60) {$x_2$};
+		\node[ell] (yd) at (11.55,1.60) {$\cdots$};
+		\node[lat] (yT) at (13.00,1.60) {$x_T$};
+		
+		\draw[fix] (y0) -- node[elab, above, text=black!70] {$q$} (y1);
+		\draw[fix] (y1) -- node[elab, above, text=black!70] {$q$} (y2);
+		\draw[fix] (y2) -- (yd);
+		\draw[fix] (yd) -- (yT);
+		
+		\draw[ar, okVerm] (y1) to[bend left=45] node[elab, below, text=okVerm] {$p_\theta$} (y0);
+		\draw[ar, okVerm] (y2) to[bend left=45] node[elab, below, text=okVerm] {$p_\theta$} (y1);
+		\draw[ar, okVerm] (yd) to[bend left=45] (y2);
+		\draw[ar, okVerm] (yT) to[bend left=45] (yd);
+		
+		\node[note] at (6.775,0.55)
+		{추론 $q$가 고정된 잡음 주입이다\\
+			잠재 차원이 데이터 차원과 같다\\
+			\textcolor{black!55}{층 수 $T\sim10^{3}$}};
+	\end{tikzpicture}
+	\caption[계층 VAE와 확산의 대응]{\refsubsec{26.7.6}이 예고한 대응. 두 모델은 같은 마르코프 골격을 공유한다. 학습되는 추론(파란 실선)을 고정된 잡음 주입(회색 점선)으로 바꾸고 잠재 차원을 데이터 차원에 맞추면 계층 VAE가 확산이 된다 --- 이 둘이 구조적 조건이다. 층 수(옅은 회색 줄)는 구조가 아니라 정도의 차이여서 따로 표시했다. 생성 방향(붉은 화살표)이 양쪽 모두 학습된다는 점은 바뀌지 않는다.}
+	\labfig{29.1.3-corr}
+\end{figure*}
+
+세 차이의 결과가 각각 있다.
+
+\textbf{첫째, 추론이 고정되어 사후 붕괴가 원리적으로 불가능하다.} \refsec{26.4}의 병리는 $q_\phi$가 사전분포와 같아져 KL을 0으로 만드는 것이었다. \refeq{29.1.1-chain}의 $q$에는 학습할 파라미터가 없으므로 그 자유가 없다. \textbf{확산이 심층 VAE의 층 죽음 문제를 해결한 방식은 ``더 잘 학습하기''가 아니라 ``학습하지 않기''였다.}
+
+\textbf{둘째, 차원이 같으므로 정보 병목이 없다.} 압축은 목적이 아니다. 표현을 얻으려면 다른 장치가 필요하다(\refsec{30.4}의 잠재 확산이 그 답이다).
+
+\textbf{셋째, 층이 수천이므로 각 층의 과제가 작다.} 인접한 두 잡음 수준 사이의 차이는 극히 작고, 그 작은 차이를 되돌리는 것은 쉬운 회귀 문제다. \textbf{확산의 성공은 하나의 어려운 문제를 수천 개의 쉬운 문제로 쪼갠 데 있다.}
+
+\begin{remark}[대응이 주는 실무적 이득]\labremark{29.1.3-use}
+	이 대응은 비유가 아니라 등식이므로, 계층 VAE의 도구를 그대로 옮겨 쓸 수 있다. 예컨대 \refsubsec{26.2.5}의 IWAE 하한을 확산에 적용하면 ELBO보다 촘촘한 우도 하한이 나오고, $\beta$-VAE의 재가중(\refsubsec{26.5.2})은 \refsubsec{29.3.6}의 손실 가중과 같은 대상이다.
+\end{remark}
+
+\subsection{스케줄의 SNR 곡선 계산}\labsubsec{29.1.4}
+연습문제를 직접 풀어보며 확인하자.
+\begin{exercise}
+	$T=1000$, $\beta_t$가 $10^{-4}$에서 $0.02$까지 선형인 스케줄을 생각하자.
+	\begin{enumerate}
+		\item $\log\bar\alpha_t=\sum_{s\leq t}\log(1-\beta_s)\approx-\sum_{s\leq t}\beta_s$ 근사를 써서 $\bar\alpha_T$를 추정하라.
+		\item $\lambda_1$과 $\lambda_T$를 계산하라.
+		\item 코사인 스케줄 $\bar\alpha_t=\cos^2\!\ (\frac{t/T+s}{1+s}\cdot\frac{\pi}{2}\ )/\cos^2\!\ (\frac{s}{1+s}\cdot\frac{\pi}{2}\ )$에 대해 $\lambda_t$를 $t/T$의 함수로 쓰고, $\lambda=0$이 되는 시각을 구하라.
+		\item 두 스케줄 중 어느 쪽이 $|\lambda|\leq2$ 구간에 더 많은 $t$를 배정하는가?
+	\end{enumerate}
+\end{exercise}
+
+\subsection{스케줄과 해상도}\labsubsec{29.1.5}
+\refsubsec{29.1.2}의 규약과 \refsubsec{29.1.6}의 경고를 한 노트북에서 확인한다. 선형·코사인·VE 세 스케줄을 $\lambda$ 축에 올리고, 같은 스케줄을 $8\times8$과 $32\times32$에 적용했을 때 남는 정보량을 잰다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH29/29_1_5_schedules_snr.ipynb}에 공개되어 있다.}.
+
+\begin{figure*}[htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_29_1_5.pdf}
+	\caption[스케줄과 SNR]{(a)의 $\bar\alpha$ 축에서는 세 스케줄이 그저 ``모양이 다른 곡선''이다. (b)의 $\lambda$ 축에서 비로소 같은 구간을 다른 속도로 지난다는 것이 보인다. (c)는 예산 배분의 히스토그램이고, (d)는 같은 스케줄이 해상도에 따라 다르게 작동함을 보인다.}
+	\labfig{29.1.5-sched}
+\end{figure*}
+
+세 가지가 나온다. 첫째, $\bar\alpha$ 축과 $\lambda$ 축은 같은 정보를 담고 있지만 읽히는 것이 전혀 다르다. 둘째, 선형 스케줄은 $t$의 $29.2$\%를 $\lambda\in[-10,-5]$ 구간에 --- 이미 잡음뿐인 곳에 --- 배정하는 반면 코사인은 $4.8$\%만 쓰고 나머지를 $|\lambda|\leq2$ 구간(선형 $34.8$\% 대 코사인 $55.5$\%)으로 옮긴다. 셋째, $8\times8$을 $32\times32$로 확대하기만 해도 정보가 절반 남는 지점이 $\lambda=-0.86$에서 $-3.57$로 이동하며, 그 차이 $2.71$이 저주파 평균화가 예측하는 $2\log4=2.77$과 거의 같다.
+
+\subsection{같은 스케줄이 해상도마다 다르게 작동한다}\labsubsec{29.1.6}
+\begin{dlcaution}
+	$64\times64$에서 잘 작동하던 스케줄을 $256\times256$에 그대로 쓰면 \textbf{잡음이 너무 약해진다.} 스케줄은 해상도에 의존하는 하이퍼파라미터다.
+\end{dlcaution}
+
+이유는 잡음의 평균화다\sidecite{chen2023importance}. 자연 그림에서 인접 화소는 강하게 상관되어 있으므로, $k\times k$ 블록을 평균하면 신호는 거의 그대로 남는데 독립인 잡음은 $1/k$로 줄어든다. 즉 저주파 성분의 실효 SNR이 $k^2$배 커진다. 해상도를 $r$배 높이면 같은 $\lambda$에서 실효 $\lambda$가 $2\log r$만큼 위로 이동한다.
+
+보정은 단순하다. 기준 해상도 $r_0$에서 설계한 스케줄을 해상도 $r$에 옮길 때
+\begin{equation}
+	\lambda^{(r)}(t)=\lambda^{(r_0)}(t)-2\log\frac{r}{r_0}
+	\labeq{29.1.6-shift}
+\end{equation}
+로 평행이동한다\sidecite{hoogeboom2023simple}. \reffig{29.1.5-sched}(d)가 이 보정이 두 해상도의 곡선을 겹치게 만드는 것을 보인다.
+
+\begin{remark}[이 경고의 일반형]\labremark{29.1.6-gen}
+	데이터의 상관 구조가 바뀌면 스케줄도 바뀌어야 한다. 해상도는 그 상관 구조를 바꾸는 가장 흔한 손잡이일 뿐이다. 오디오, 분자, 잠재 공간(\refsec{30.4}) 어디서든 같은 보정이 필요하다.
+\end{remark}
+
+\subsection{표기를 하나로 고정한다}\labsubsec{29.1.7}
+\begin{dlcaution}
+	확산 문헌의 표기 혼란은 학습의 실질적 장벽이다. $t$가 0에서 1로 가는지 1에서 0으로 가는지, $\sigma$가 VP의 $\sqrt{1-\bar\alpha}$인지 VE의 잡음 크기인지, $\epsilon$이 예측 대상인지 실제 잡음인지가 논문마다 다르다.
+\end{dlcaution}
+
+이 책의 규약은 다음과 같다. $t$는 $0$(데이터)에서 $T$(잡음)로 증가한다. 신호 계수는 $\sqrt{\bar\alpha_t}$, 잡음 계수는 $\sqrt{1-\bar\alpha_t}$이며 이 둘의 제곱합은 1이다. $\epsilon$은 실제로 주입된 잡음, $\hat\epsilon_\theta$는 그 예측이다. 로그 SNR은 $\lambda_t$이며 $t$가 커지면 감소한다. 문헌 대조표는 부록 \refsec{app-nomen-literature}에 둔다.
+
+\clearpage
+
+\section{임의 시각으로 한 번에 뛰기}\labsec{29.2}
+\refeq{29.1.1-chain}을 정의대로 쓰면 시각 $t$의 표본을 얻는 데 $t$번의 곱셈이 필요하다. $T=1000$이면 학습 한 걸음마다 최대 천 번이다. 이 절은 그것이 필요 없음을 보이고, 그 한 가지 사실이 확산 모델을 실용적으로 만들었음을 논증한다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item $q(x_t| x_0)$의 폐형식은 무엇이며 어떻게 유도되는가?
+	\item 이 성질이 왜 학습을 가능하게 하는가?
+	\item 전방 잡음이 가우시안이 아니면 무엇이 깨지는가?
+\end{enumerate}
+
+\subsection{폐형식 주변화}\labsubsec{29.2.1}
+\begin{theorem}[임의 시각의 주변 분포]\labthm{29.2.1-marg}
+	\refdef{29.1.1-fwd}의 연쇄에 대해 $\bar\alpha_t=\prod_{s\leq t}(1-\beta_s)$라 하면
+	\begin{equation}
+		q(x_t| x_0)=\mathcal{N}(x_t; \sqrt{\bar\alpha_t} x_0, (1-\bar\alpha_t)I\ )
+		\labeq{29.2.1-cf}
+	\end{equation}
+	이다. 즉 $x_t=\sqrt{\bar\alpha_t} x_0+\sqrt{1-\bar\alpha_t} \epsilon$, $\epsilon\sim\mathcal{N}(0,I)$이다.
+\end{theorem}
+
+\begin{proof}
+	$t$에 대한 귀납법으로 보인다. $t=1$일 때 $\bar\alpha_1=\alpha_1$이고 \refeq{29.1.1-chain}이 곧 주장이다.
+
+	$t-1$에서 성립한다고 하자. 즉 $x_{t-1}=\sqrt{\bar\alpha_{t-1}} x_0+\sqrt{1-\bar\alpha_{t-1}} \eta$이고 $\eta\sim\mathcal{N}(0,I)$이다. \refeq{29.1.1-chain}에 대입하면
+	\begin{equation*}
+		x_t=\sqrt{\alpha_t}\ (\sqrt{\bar\alpha_{t-1}} x_0+\sqrt{1-\bar\alpha_{t-1}} \eta\ )+\sqrt{1-\alpha_t} \zeta
+	\end{equation*}
+	이며 $\zeta\sim\mathcal{N}(0,I)$는 $\eta$와 독립이다. 신호 항은 $\sqrt{\alpha_t\bar\alpha_{t-1}} x_0=\sqrt{\bar\alpha_t} x_0$이다.
+
+	잡음 항은 독립인 두 가우시안의 합이므로 다시 가우시안이고, 분산은 각각의 분산의 합이다.
+	\begin{equation}
+		\alpha_t(1-\bar\alpha_{t-1})+(1-\alpha_t)=\alpha_t-\alpha_t\bar\alpha_{t-1}+1-\alpha_t=1-\bar\alpha_t
+		\labeq{29.2.1-var}
+	\end{equation}
+	두 항의 계수가 각각 $\sqrt{\alpha_t(1-\bar\alpha_{t-1})}$와 $\sqrt{1-\alpha_t}$인데, 합의 분산이 \refeq{29.2.1-var}이므로 $\sqrt{1-\bar\alpha_t} \epsilon$으로 쓸 수 있다. 이것이 주장한 형태다.
+\end{proof}\index{폐형식 주변화}
+
+증명에서 실제로 쓰인 성질은 단 하나다 --- \textbf{독립인 두 가우시안의 합이 가우시안이고 그 분산이 분산의 합이라는 것.} \refsubsec{29.2.5}이 이 한 줄에 모든 것이 걸려 있음을 보인다.
+
+\begin{proposition}[역방향 사후분포도 폐형식이다]\labprop{29.2.1-post}
+	$s<t$일 때
+	\begin{equation}
+		q(x_s| x_t,x_0)=\mathcal{N}\ (x_s; \tilde\mu(x_t,x_0), \tilde\sigma^2 I\ )
+		\labeq{29.2.1-postform}
+	\end{equation}
+	이고
+	\begin{equation}
+		\begin{aligned}
+			\tilde\mu&=\frac{\sqrt{\bar\alpha_s} (1-\bar\alpha_t/\bar\alpha_s)}{1-\bar\alpha_t} x_0+\frac{\sqrt{\bar\alpha_t/\bar\alpha_s} (1-\bar\alpha_s)}{1-\bar\alpha_t} x_t,\\
+			\tilde\sigma^2&=\frac{(1-\bar\alpha_s)(1-\bar\alpha_t/\bar\alpha_s)}{1-\bar\alpha_t}
+		\end{aligned}
+		\labeq{29.2.1-mu}
+	\end{equation}
+	이다.
+\end{proposition}
+
+\begin{proof}
+	베이즈 정리로 $q(x_s| x_t,x_0)\propto q(x_t| x_s) q(x_s| x_0)$이고 두 인자 모두 $x_s$에 대해 가우시안이다. 지수부를 $x_s$에 대해 이차식으로 정리하면 이차항의 계수가 $\frac{\bar\alpha_t/\bar\alpha_s}{1-\bar\alpha_t/\bar\alpha_s}+\frac{1}{1-\bar\alpha_s}$이고, 그 역수가 $\tilde\sigma^2$이다. 일차항을 맞추면 $\tilde\mu$를 얻는다.
+\end{proof}
+
+\refeq{29.2.1-mu}이 표본화의 뼈대다. $x_0$만 알면 어느 두 시각 사이든 정확히 건너뛸 수 있고, 모델이 하는 일은 $x_0$를 추측하는 것뿐이다. \refsec{30.2}의 DDIM이 $\tilde\sigma^2$를 0으로 놓는 변형이다.
+
+\subsection{이 한 줄이 확산을 실용적으로 만들었다}\labsubsec{29.2.2}
+\refthm{29.2.1-marg}이 없으면 학습은 어떻게 되는가. 시각 $t$의 손실을 계산하려면 $x_t$가 필요하고, $x_t$를 얻으려면 연쇄를 $t$번 돌려야 한다. $T$개 시각을 모두 학습하려면 한 데이터점당 $O(T^2)$의 비용이다.
+
+폐형식이 있으면 다르다. $t$를 균등하게 하나 뽑고, $\epsilon$을 하나 뽑고, \refeq{29.2.1-cf}로 $x_t$를 한 번에 만든다. 비용은 $t$와 무관한 상수다.
+
+\begin{algorithm}[htbp]
+	\caption{확산 모델의 학습 --- 폐형식 주입}
+	\labalg{29.2-train}
+	\KwIn{데이터 $\mathcal{D}$, 스케줄 $\bar\alpha_{1:T}$, 신경망 $\hat\epsilon_\theta$, 걸음 수 $K$}
+	\KwOut{학습된 $\theta$}
+	\For{$k\leftarrow1$ \KwTo $K$}{
+		$x_0\sim\mathcal{D}$\;
+		$t\sim\mathrm{Uniform}\{1,\dots,T\}$\tcp*{병렬 학습의 핵심}
+		$\epsilon\sim\mathcal{N}(0,I)$\;
+		$x_t\leftarrow\sqrt{\bar\alpha_t} x_0+\sqrt{1-\bar\alpha_t} \epsilon$\tcp*{\refeq{29.2.1-cf}, $O(1)$}
+		$\mathcal{L}\leftarrow w(t) \lVert\epsilon-\hat\epsilon_\theta(x_t,t)\rVert^2$\;
+		$\theta\leftarrow\theta-\eta \nabla_\theta\mathcal{L}$\;
+	}
+	\Return{$\theta$}\;
+\end{algorithm}
+
+\refalg{29.2-train}이 확산 모델 학습의 전부다. 여섯 줄이고, 그 중 다섯 줄이 폐형식 덕에 존재한다. \textbf{GAN의 두 망 게임(\refsec{28.1})이나 VAE의 인코더-디코더 균형(\refsec{26.4})과 달리, 여기에는 균형을 맞출 대상이 없다}. 그저 회귀 문제 $T$개를 동시에 푸는 것이다. 확산 모델의 학습이 안정적인 근본 이유가 이것이다.
+
+\begin{lstlisting}[language=Python, caption={폐형식 주입: 학습 루프의 핵심 네 줄}, label={lst:29-2-inject}]
+def q_sample(x0, abar, t, gen=None):
+    # One-shot jump to time t. Cost is independent of t.
+    eps = torch.randn(x0.shape, generator=gen)
+    a = abar[t].sqrt().view(-1, 1, 1, 1)
+    s = (1 - abar[t]).sqrt().view(-1, 1, 1, 1)
+    return a * x0 + s * eps, eps
+
+def loss_step(net, x0, abar, T, gen=None):
+    t = torch.randint(0, T, (len(x0),), generator=gen)
+    xt, eps = q_sample(x0, abar, t, gen)
+    return ((net(xt, t) - eps) ** 2).mean()
+\end{lstlisting}
+
+\subsection{두 단계 합성의 계산}\labsubsec{29.2.3}
+연습문제를 직접 풀어보며 확인하자.
+\begin{exercise}
+	$\beta_1=0.1$, $\beta_2=0.2$라 하자.
+	\begin{enumerate}
+		\item $x_1=\sqrt{0.9} x_0+\sqrt{0.1} \zeta_1$과 $x_2=\sqrt{0.8} x_1+\sqrt{0.2} \zeta_2$를 대입해 $x_2$를 $x_0$와 두 잡음의 선형결합으로 쓰라.
+		\item 잡음 항의 분산을 계산하고 $1-\bar\alpha_2$와 같음을 확인하라.
+		\item $\zeta_1$과 $\zeta_2$가 상관되어 있다면(상관계수 $\rho$) 분산은 어떻게 바뀌는가? \refthm{29.2.1-marg}은 여전히 성립하는가?
+		\item 3번의 답이 \refsubsec{29.2.5}과 어떻게 연결되는지 한 문장으로 쓰라.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{폐형식과 순차 시뮬레이션}\labsubsec{29.2.4}
+\refthm{29.2.1-marg}을 수치로 확인하고, 그 성질이 없을 때의 비용과 있을 때의 비용을 비교한다. 그리고 전방 잡음을 라플라스로 바꾸면 무엇이 깨지는지 잰다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH29/29_2_4_closed_form.ipynb}에 공개되어 있다.}.
+
+\begin{figure*}[htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_29_2_4.pdf}
+	\caption[폐형식의 검증과 한계]{(a) 400단계를 걸어간 표본과 한 번에 뛴 표본이 겹친다. (b) 순차 비용은 $t$에 비례하고 폐형식은 상수다. (c)--(d) 한 단계 잡음을 라플라스로 바꾸면 주변 분포는 라플라스에서 멀어져 가우시안으로 다가간다.}
+	\labfig{29.2.4-cf}
+\end{figure*}
+
+(c)와 (d)가 흥미롭다. 라플라스 잡음을 쓰면 폐형식이 깨지는데, 깨지는 방향이 직관과 반대다. 주변 분포는 라플라스가 되지 않고 중심극한정리에 의해 \textbf{가우시안으로 수렴한다.} `한 단계의 잡음 모양'과 `주변 분포의 모양'을 혼동하는 것이 이 지점에서 가장 흔한 오해다.
+
+\subsection{폐형식은 가우시안의 특권이다}\labsubsec{29.2.5}
+\begin{dlcaution}
+	\refthm{29.2.1-marg}은 \textbf{전방 잡음이 가우시안일 때만} 성립한다. 다른 잡음으로 바꾸면 \refalg{29.2-train}의 다섯 번째 줄이 존재하지 않는다.
+\end{dlcaution}
+
+증명에서 쓴 성질은 가우시안 족이 합성에 대해 닫혀 있다는 것이었다. 이 성질을 가진 분포족은 드물다.
+
+그렇다면 이산 데이터(예: 문자열, 분자 그래프)는 어떻게 하는가. 두 길이 있다. 연속 완화(모든 것을 실수 벡터로 묻고 가우시안 확산을 쓰는 것)와 \textbf{합성에 대해 닫힌 다른 연쇄를 쓰는 것}이다. 후자의 대표가 흡수 상태 마스킹 연쇄로, ``각 토큰이 확률 $\beta_t$로 \texttt{[MASK]}가 된다''는 규칙이 합성에 대해 닫혀 있어 $t$단계 후 마스킹 확률이 $1-\bar\alpha_t$로 폐형식이 된다. \refsec{30.5}에서 다룬다.
+
+\subsection{\boldmath$t$의 표본화와 손실 가중은 분리되지 않는다}\labsubsec{29.2.6}
+\begin{dlcaution}
+	\refalg{29.2-train}에서 ``$t$를 균등하게 뽑는다''와 ``가중 $w(t)$를 곱한다''는 별개의 설계로 보이지만 아니다. 손실의 기댓값에는 $p(t) w(t)$의 곱만 나타난다.
+\end{dlcaution}
+
+$\bbE_{t\sim p}[w(t) \ell_t]=\sum_t p(t)w(t) \ell_t$이므로 두 손잡이는 하나다. 논문이 ``중요도 표본화로 분산을 줄였다''고 말할 때, 그것이 정말 분산 감소인지 아니면 암묵적 재가중인지 구별하려면 $p\cdot w$를 보아야 한다. \refsubsec{29.3.6}이 이 곱이 결정하는 것을 다룬다.
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{잡음 제거가 곧 점수 추정이다}\labsec{29.3}
+여기가 이 장의 심장이다. \refalg{29.2-train}은 그저 잡음을 예측하는 회귀였다. 그런데 그 회귀의 해가 정확히 잡음 섞인 분포의 점수, 즉 로그밀도의 기울기다. 이 사실이 확산 모델과 점수 기반 모델을 하나로 묶는다. \refch{app-closed}는 트위디 항등식을 결과만 인용하고 유도를 이 절에 맡겨 두었으므로, 아래 계산은 한 걸음도 건너뛰지 않는다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 네 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 트위디 항등식이란 무엇이며 왜 성립하는가?
+	\item $\hat\epsilon_\theta$와 점수는 어떤 관계인가?
+	\item 세 파라미터화의 상호 변환은 무엇이며 각각 어디서 불안정한가?
+	\item ELBO와 단순 손실의 차이는 무엇인가?
+\end{enumerate}
+
+\subsection{트위디 항등식}\labsubsec{29.3.1}
+\begin{theorem}[트위디 항등식]\labthm{29.3.1-tweedie}
+	$x_0\sim p_0$이고 $x_t=a x_0+\sigma \epsilon$, $\epsilon\sim\mathcal{N}(0,I)$이라 하자($a,\sigma>0$ 고정). $p_t$를 $x_t$의 주변 밀도라 하면
+	\begin{equation}
+		\bbE[x_0| x_t]=\frac{x_t+\sigma^2 \nabla_{x_t}\log p_t(x_t)}{a}
+		\labeq{29.3.1-tw}
+	\end{equation}
+	이고, 동치로
+	\begin{equation}
+		\bbE[\epsilon| x_t]=-\sigma \nabla_{x_t}\log p_t(x_t)
+		\labeq{29.3.1-eps}
+	\end{equation}
+	이다.
+\end{theorem}
+
+\begin{proof}
+	주변 밀도를 적분으로 쓴다. $\phi_\sigma$를 공분산 $\sigma^2I$인 가우시안 밀도라 하면
+	\begin{equation}
+		p_t(x_t)=\int p_0(x_0) \phi_\sigma(x_t-a x_0) \opd x_0
+		\labeq{29.3.1-conv}
+	\end{equation}
+	이다. 양변을 $x_t$로 미분한다. 적분과 미분의 교환은 $\phi_\sigma$가 매끄럽고 지수적으로 감쇠하므로 정당하다.
+	\begin{equation}
+		\nabla_{x_t}p_t(x_t)=\int p_0(x_0) \nabla_{x_t}\phi_\sigma(x_t-a x_0) \opd x_0
+		\labeq{29.3.1-d1}
+	\end{equation}
+	가우시안 밀도의 기울기는 자기 자신의 상수배다.
+	\begin{equation}
+		\nabla_{u}\phi_\sigma(u)=-\frac{u}{\sigma^2} \phi_\sigma(u)
+		\labeq{29.3.1-gauss}
+	\end{equation}
+	\refeq{29.3.1-gauss}을 $u=x_t-a x_0$에 적용해 \refeq{29.3.1-d1}에 넣으면
+	\begin{equation}
+		\nabla_{x_t}p_t(x_t)=-\frac{1}{\sigma^2}\int p_0(x_0) (x_t-a x_0) \phi_\sigma(x_t-a x_0) \opd x_0
+		\labeq{29.3.1-d2}
+	\end{equation}
+	이다. 이제 양변을 $p_t(x_t)$로 나눈다. 좌변은 $\nabla_{x_t}\log p_t(x_t)$가 된다. 우변의 적분에서
+	\begin{equation}
+		\frac{p_0(x_0) \phi_\sigma(x_t-a x_0)}{p_t(x_t)}=p(x_0| x_t)
+		\labeq{29.3.1-bayes}
+	\end{equation}
+	가 베이즈 정리에 의한 사후분포이므로, 우변은 사후분포에 대한 기댓값이다.
+	\begin{equation}
+		\nabla_{x_t}\log p_t(x_t)=-\frac{1}{\sigma^2} \bbE\ [x_t-a x_0 | x_t\ ]=-\frac{x_t-a \bbE[x_0| x_t]}{\sigma^2}
+		\labeq{29.3.1-almost}
+	\end{equation}
+	여기서 $x_t$는 조건이므로 기댓값 밖으로 나온다. \refeq{29.3.1-almost}을 $\bbE[x_0| x_t]$에 대해 풀면 \refeq{29.3.1-tw}이다.
+
+	두 번째 형태는 $\epsilon=(x_t-a x_0)/\sigma$를 \refeq{29.3.1-almost}에 대입하면 곧바로 나온다. $\nabla\log p_t=-\bbE[\epsilon| x_t]/\sigma$이므로 \refeq{29.3.1-eps}이다.
+\end{proof}\index{트위디 항등식}\index{점수}
+
+\refthm{29.3.1-tweedie}의 무게를 놓치지 말자\sidecite{efron2011tweedie}. \refalg{29.2-train}이 최소화하는 것은 $\bbE\lVert\epsilon-\hat\epsilon_\theta(x_t,t)\rVert^2$이고, 이 이차 손실의 최소해는 조건부 기댓값 $\bbE[\epsilon| x_t]$이다. \refeq{29.3.1-eps}에 의해 그것이 곧 $-\sigma_t\nabla\log p_t$다. 따라서
+\begin{equation}
+	\boxed{ \nabla_{x}\log p_t(x)=-\frac{\hat\epsilon_\theta(x,t)}{\sqrt{1-\bar\alpha_t}} }
+	\labeq{29.3.1-key}
+\end{equation}
+이다. \textbf{잡음을 예측하도록 학습시켰더니 점수를 배웠다.} 이 등식이 \refsec{29.4}의 에너지 기반 모델, \refsec{29.6}의 랑주뱅, 30장의 확률 흐름 ODE를 모두 이 장과 연결한다.
+
+\begin{remark}[왜 이것이 놀라운가]\labremark{29.3.1-why}
+	점수를 배우려면 밀도를 알아야 할 것 같다. 그런데 \refeq{29.3.1-key}는 밀도를 한 번도 언급하지 않는 회귀 문제의 해로 점수를 준다. 데이터에 없던 정보를 만들어낸 것이 아니라, \textbf{가우시안 잡음의 구조가 두 대상을 묶어 준 것}이다\refeq{29.3.1-gauss}. 가우시안의 기울기가 자기 자신의 상수배라는 사실이 증명의 유일한 테크닉이다.
+\end{remark}
+
+\clearpage
+\subsection{세 가지 파라미터화}\labsubsec{29.3.2}
+$x_t=\sqrt{\bar\alpha_t} x_0+\sqrt{1-\bar\alpha_t} \epsilon$에서 $x_t$가 주어지면 $x_0$와 $\epsilon$은 서로를 결정한다. 따라서 신경망이 무엇을 예측하든 나머지를 계산할 수 있다. 실무에서 쓰이는 셋을 정리한다. 아래에서 $a=\sqrt{\bar\alpha_t}$, $s=\sqrt{1-\bar\alpha_t}$로 줄여 쓴다($a^2+s^2=1$).
+
+\begin{definition}[세 파라미터화]\labdef{29.3.2-param}
+	\begin{equation}
+		\hat\epsilon\text{-예측},\  \hat x_0\text{-예측},\  \hat v\text{-예측}  (v=a \epsilon-s x_0)
+		\labeq{29.3.2-three}
+	\end{equation}
+	이며 상호 변환은
+	\begin{equation}
+		\begin{aligned}
+			x_0&=\frac{x_t-s \epsilon}{a}=a x_t-s v,\\
+			\epsilon&=\frac{x_t-a x_0}{s}=s x_t+a v,\\
+			v&=a \epsilon-s x_0
+		\end{aligned}
+		\labeq{29.3.2-conv}
+	\end{equation}
+	이다.
+\end{definition}\index{v 예측}
+
+\refeq{29.3.2-conv}의 두 번째 열이 $v$ 예측의 정체를 보여준다\sidecite{salimans2022progressive}. $(x_t,v)$는 $(x_0,\epsilon)$을 각도 $\theta=\arctan(s/a)$만큼 회전시킨 좌표다. \reffig{29.3.2-rot}이 그것이다.
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[scale=1.5]
+		\draw[->, gray!60] (-0.15,0) -- (1.35,0) node[right, font=\tiny]{$x_0$ 축};
+		\draw[->, gray!60] (0,-0.15) -- (0,1.35) node[above, font=\tiny]{$\epsilon$ 축};
+		\draw[okBlue, thick, ->] (0,0) -- (0.82,0.57) node[right, font=\tiny, black]{$x_t$};
+		\draw[okVerm, thick, ->] (0,0) -- (-0.57,0.82) node[left, font=\tiny, black]{$v$};
+		\draw[gray!50, dashed] (0.82,0.57) -- (0.82,0) node[below, font=\tiny]{$a$};
+		\draw[gray!50, dashed] (0.82,0.57) -- (0,0.57) node[left, font=\tiny]{$s$};
+		\draw[okGreen] (0.32,0) arc (0:34.8:0.32);
+		\node[font=\tiny] at (0.44,0.11) {$\theta$};
+	\end{tikzpicture}
+	\caption[$v$ 좌표]{$(x_t,v)$는 $(x_0,\epsilon)$을 $\theta=\arctan(s/a)$만큼 돌린 정규직교 좌표다. $v$는 $x_t$에 수직이다.}
+	\labfig{29.3.2-rot}
+\end{marginfigure}
+
+이 회전 관점이 두 좌표를 읽는 난이도를 갈라놓는다. $a\to1$($\lambda\to+\infty$)이면 $x_t$ 축이 $x_0$ 축과 겹치므로 $x_t$에서 $x_0$를 읽는 것은 쉽고 $\epsilon$을 읽는 것은 거의 불가능하다. $a\to0$이면 반대다. 여기서 ``읽기''의 난이도는 그 좌표 자체의 절대 오차를 말하고, \refsubsec{29.3.7}이 재는 것은 그 오차를 다른 좌표로 옮길 때의 증폭률이라는 별개의 기준이다. 두 기준은 반대 방향을 가리킨다 --- 읽기 쉬운 좌표를 예측했을 때 그 오차를 옮기며 겪는 증폭이 오히려 가장 크다. 그래도 뿌리는 하나여서, 증폭률로 읽는 \refsubsec{29.3.7}의 불안정성도 같은 회전에서 나온다. $v$ 축은 언제나 $x_t$ 축과 직교하므로 어느 쪽으로도 퇴화하지 않는다.
+
+\begin{lstlisting}[language=Python, caption={파라미터화 사이의 변환}, label={lst:29-3-conv}]
+def convert(kind, out, xt, abar):
+    # Return (x0_hat, eps_hat) from any parameterisation.
+    a = abar.sqrt().view(-1, 1); s = (1 - abar).sqrt().view(-1, 1)
+    if kind == 'eps':
+        return (xt - s * out) / a, out
+    if kind == 'x0':
+        return out, (xt - a * out) / s
+    # v-prediction: an orthogonal rotation, stable at both ends
+    return a * xt - s * out, s * xt + a * out
+\end{lstlisting}
+
+\subsection{ELBO와 단순 손실은 가중만 다르다}\labsubsec{29.3.3}
+\refsubsec{29.1.3}에서 확산이 계층 VAE임을 보았으므로 ELBO가 있다. 그것을 $\lambda$ 좌표로 옮기면 놀랍도록 깔끔해진다.
+
+\begin{proposition}[연속시간 ELBO]\labprop{29.3.3-elbo}
+	연속시간 극한에서, 상수를 제외하면
+	\begin{equation}
+		-\log p_\theta(x_0)\leq\bbE_{\lambda,\epsilon}\ \left[\frac12\lVert\epsilon-\hat\epsilon_\theta(x_\lambda,\lambda)\rVert^2\right]\cdot(\lambda_{\max}-\lambda_{\min})+C
+		\labeq{29.3.3-elbo}
+	\end{equation}
+	이며, 여기서 $\lambda$는 $[\lambda_{\min},\lambda_{\max}]$에서 \textbf{균등하게} 뽑는다\sidecite{kingma2021variational}.
+\end{proposition}
+
+\refeq{29.3.3-elbo}의 함의가 크다. \textbf{$\lambda$를 균등하게 뽑고 가중 없이 학습하는 것이 곧 ELBO 최적화다.} 그런데 실무의 $L_{\text{simple}}$은 $t$를 스케줄 위에서 균등하게 뽑는다. $\lambda$는 $t$의 비선형 함수이므로 $t$에 대한 균등은 $\lambda$에 대한 균등이 아니다. 그 차이가 곧 가중이다.
+
+\begin{equation}
+	w_{\text{simple}}(\lambda) \propto p_{\text{schedule}}(\lambda)=\ \left|\frac{\opd t}{\opd\lambda}\right|\cdot\frac1T
+	\labeq{29.3.3-w}
+\end{equation}
+
+즉 DDPM의 $L_{\text{simple}}$은 \textbf{ELBO를 최적화하지 않는다.} 그것은 실수가 아니라 선택이며, 무엇을 위한 선택인지는 \refsubsec{29.3.6}에서 값으로 확인한다.
+
+\begin{algorithm}[htbp]
+	\caption{$v$ 예측 학습 --- $\lambda$ 균등 표본화}
+	\labalg{29.3-vpred}
+	\KwIn{데이터 $\mathcal{D}$, 범위 $[\lambda_{\min},\lambda_{\max}]$, 가중 $w(\cdot)$, 신경망 $\hat v_\theta$}
+	\KwOut{학습된 $\theta$}
+	\For{$k\leftarrow1$ \KwTo $K$}{
+		$x_0\sim\mathcal{D}$;\quad $\lambda\sim\mathrm{Uniform}[\lambda_{\min},\lambda_{\max}]$;\quad $\epsilon\sim\mathcal{N}(0,I)$\;
+		$a\leftarrow\sqrt{\sigma(\lambda)}$;\quad $s\leftarrow\sqrt{\sigma(-\lambda)}$\;
+		$x_\lambda\leftarrow a x_0+s \epsilon$\;
+		$v\leftarrow a \epsilon-s x_0$\tcp*{회전된 목표, 양 끝에서 안정}
+		$\mathcal{L}\leftarrow w(\lambda) \lVert v-\hat v_\theta(x_\lambda,\lambda)\rVert^2$\;
+		$\theta\leftarrow\theta-\eta \nabla_\theta\mathcal{L}$\;
+	}
+	\tcp{$w\equiv1$이면 ELBO를 최적화한다 (\refprop{29.3.3-elbo})}
+	\Return{$\theta$}\;
+\end{algorithm}
+
+
+\subsection{1차원에서 트위디 확인하기}\labsubsec{29.3.4}
+연습문제를 직접 풀어보며 확인하자.
+\begin{exercise}
+	$p_0=\mathcal{N}(\mu,\tau^2)$이고 $x_t=x_0+\sigma\epsilon$이라 하자.
+	\begin{enumerate}
+		\item $p_t$를 명시적으로 쓰고 $\nabla\log p_t(x_t)$를 계산하라.
+		\item 가우시안 사후분포 공식으로 $\bbE[x_0| x_t]$를 직접 계산하라.
+		\item 두 결과가 \refeq{29.3.1-tw}을 만족함을 확인하라($a=1$).
+		\item $\sigma\to0$과 $\sigma\to\infty$에서 \refeq{29.3.1-eps}의 양변이 각각 무엇으로 가는지 해석하라.
+		\item $p_0$가 두 점 $\{-1,+1\}$에 질량 $1/2$씩 주는 분포일 때 \refeq{29.3.1-tw}을 다시 확인하라. $\bbE[x_0| x_t]=\tanh(x_t/\sigma^2)$가 나오는가?
+	\end{enumerate}
+\end{exercise}
+
+\subsection{파라미터화와 가중}\labsubsec{29.3.5}
+세 파라미터화를 같은 예산으로 학습해 SNR 구간별 오차를 재되, \textbf{도달 가능한 최저 오차(베이즈 바닥)}와 비교한다. 그리고 가중을 바꿔 우도와 표본 품질이 갈라지는지 확인한다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH29/29_3_5_parameterisations.ipynb}에 공개되어 있다.}.
+
+\begin{figure*}[htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_29_3_5.pdf}
+	\caption[파라미터화와 가중]{(a) 변환의 증폭률은 학습 전에 정해진다. (b)--(c) 베이즈 바닥으로 나눈 초과 오차 --- $\epsilon$과 $x_0$는 각각 한쪽 끝에서 바닥을 크게 벗어나고 $v$는 양쪽에서 바닥에 붙어 있다. (d) 64차원에서 우도와 FID의 순위가 어긋난다.}
+	\labfig{29.3.5-param}
+\end{figure*}
+
+\refsubsec{29.3.5}의 실험 설계에서 베이즈 바닥이 결정적인 장치다. 데이터가 유한한 $N$개의 점이므로 최적 잡음 제거기를 폐형식으로 쓸 수 있고, 그것으로 나누면 `문제가 어려워서 생긴 오차'와 `파라미터화 때문에 생긴 오차'가 분리된다. 그 분리 없이는 낮은 SNR에서 $x_0$ 예측이 나쁜 것이 파라미터화 탓인지 문제 탓인지 알 수 없다.
+
+결과는 명확하다. 두 좌표를 통틀어 바닥 대비 최악 배수가 $\epsilon$ 예측은 $10.9$배($\lambda=-9$에서), $x_0$ 예측은 $14.2$배($\lambda=+9$에서)인 반면 $v$ 예측은 $1.39$배다. \textbf{$v$ 예측이 어느 구간에서도 1등이 아니지만, 최악이 압도적으로 낫다.} 그리고 각자가 무너지는 위치가 (a)가 예고한 자리와 정확히 일치한다.
+
+\subsection{가중은 ``어느 잡음 수준이 중요한가''를 정하는 것이다}\labsubsec{29.3.6}
+\begin{dlcaution}
+	손실 가중 $w(\lambda)$는 하이퍼파라미터가 아니라 \textbf{목적함수의 정의}다. $w$를 바꾸면 다른 문제를 푸는 것이다.
+\end{dlcaution}
+
+\refprop{29.3.3-elbo}에 의해 $w\equiv1$은 ELBO다. 그런데 \refsubsec{29.3.5}의 실험은 64차원에서 $w\equiv1$이 비트/차원에서는 가장 좋고($5.45$ 대 실무 가중 $6.02$) FID에서는 가장 나쁘다($29.5$ 대 $9.1$)는 것을 보인다. \marginnote{\textbf{실무 가중은 우도를 $0.57$ 비트/차원 악화시키는 대가로 FID를 $3.2$배 개선한다.}}
+
+\textbf{이것이 \refprop{25.3.3-decouple}이 예고한 분리의 구체적 정체다.} \refsec{25.3}에서 우도와 표본 품질이 원리적으로 분리되어 있음을 보였지만, 왜 하필 확산에서 그 분리가 눈에 띄는지는 답하지 않았다. \marginnote{답은 이렇다. 확산 모델은 손실 안에 \textbf{두 눈금 사이의 교환율을 조절하는 명시적 손잡이}를 가지고 있고, 실무자들은 그 손잡이를 표본 쪽으로 돌린 것이다.}
+
+기제도 명확하다. 높은 SNR 구간은 그림의 마지막 몇 비트(미세한 결)을 결정하고, 우도는 그 마지막 비트에 지배된다. 중간 SNR 구간은 굵은 구조를 결정하고, 지각 품질은 거기서 판가름난다. $w$를 중간 SNR로 옮기면 굵은 구조를 얻고 마지막 비트를 잃는다. 두 눈금이 갈라지는 이유가 이 척도 분리다\sidecite{hang2023efficient}.
+
+\begin{remark}[정직하게 보고하기]\labremark{29.3.6-honest}
+	그러므로 ``우리 확산 모델이 최고의 FID를 얻었다''와 ``우리 확산 모델이 최고의 비트/차원을 얻었다''는 서로 다른 가중으로 학습한 서로 다른 모델일 가능성이 높다. 두 수치를 같은 표에 넣으려면 같은 $w$로 학습한 하나의 모델에서 재야 한다. \refsec{29.5}의 대조 발산 편향(\refsubsec{29.5.7})과 같은 종류의 함정이다.
+\end{remark}
+
+\subsection{양 끝에서 무엇이 불안정한가}\labsubsec{29.3.7}
+\begin{dlcaution}
+	$\epsilon$ 예측은 \textbf{높은 잡음}($\lambda\ll0$)에서, $x_0$ 예측은 \textbf{낮은 잡음}($\lambda\gg0$)에서 불안정하다. 이것은 신경망의 성질이 아니라 좌표 변환의 성질이다.
+\end{dlcaution}
+
+\refeq{29.3.2-conv}에서 $\epsilon$ 오차를 $x_0$ 오차로 옮기는 증폭률은 $s/a=e^{-\lambda/2}$이고 반대는 그 역수다. $\lambda=-8$이면 $\epsilon$의 오차가 $x_0$ 좌표에서 $54$배로 커진다.
+
+실무적 함의가 둘이다. 첫째, $\epsilon$ 예측 모델로 매우 높은 잡음 구간에서 표본화하면 $\hat x_0=(x_t-s\hat\epsilon)/a$의 분모 $a$가 0으로 가 수치적으로 폭발하기 쉬우므로 $\hat x_0$를 데이터 범위로 자르는 보호 장치가 거의 항상 필요하다. 둘째, 증류(\refsec{30.3})처럼 큰 시간 간격을 뛰어야 하는 절차에서는 $v$ 예측이 사실상 필수다. 큰 간격은 양 끝의 SNR을 모두 지나기 때문이다.
+
+\clearpage
+
+\section{에너지 기반 모델과 점수 정합}\labsec{29.4}
+지금까지는 확산이라는 특정 구조 안에서 점수를 다뤘다. 이 절은 시야를 넓힌다. \textbf{정규화되지 않은 밀도를 어떻게 학습할 것인가}라는 더 오래되고 일반적인 문제로 가면, 확산의 학습이 그 문제의 한 해법임이 드러난다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 네 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 분배함수 문제란 정확히 무엇인가?
+	\item 점수 정합은 어떻게 분배함수를 지우는가?
+	\item 잡음 제거 점수 정합이 왜 \refsec{29.3}과 같은 것인가?
+	\item 점수 정합으로 얻지 못하는 것은 무엇인가?
+\end{enumerate}
+
+\subsection{에너지 기반 모델과 분배함수}\labsubsec{29.4.1}
+\begin{definition}[에너지 기반 모델]\labdef{29.4.1-ebm}
+	에너지 함수 $E_\theta:\bbR^d\to\bbR$에 대해\sidecite{lecun2006tutorial}
+	\begin{equation}
+		p_\theta(x)=\frac{\exp\ (-E_\theta(x))}{Z(\theta)},\  Z(\theta)=\int\exp\ (-E_\theta(x))\opd x
+		\labeq{29.4.1-ebm}
+	\end{equation}
+	를 에너지 기반 모델이라 한다.
+\end{definition}\index{에너지 기반 모델}\index{분배함수}
+
+EBM의 매력은 제약이 없다는 것이다. 27장의 흐름은 가역성과 야코비안 계산 가능성을 요구했고(\refsec{27.2}), 26장의 VAE는 인코더와 디코더의 짝을 요구했다. EBM은 스칼라를 뱉는 임의의 신경망이면 된다.
+
+대가는 $Z(\theta)$다. 최대우도를 쓰려면
+\begin{equation}
+	\nabla_\theta\log p_\theta(x)=-\nabla_\theta E_\theta(x)+\bbE_{x'\sim p_\theta}\ [\nabla_\theta E_\theta(x')]
+	\labeq{29.4.1-mle}
+\end{equation}
+가 필요한데, 두 번째 항이 \textbf{모델 자신에서 뽑은 표본}에 대한 기댓값이다. 학습하려면 표본이 필요하고, 표본을 뽑으려면 학습된 모델이 필요하다. \refsec{29.5}가 이 순환을 끊는 세 가지 길을 다룬다.
+
+\subsection{점수 정합 --- 부분적분 한 번}\labsubsec{29.4.2}
+\begin{theorem}[점수 정합의 목적함수]\labthm{29.4.2-sm}
+	$s_\theta(x)=\nabla_x\log p_\theta(x)=-\nabla_x E_\theta(x)$라 하자. 데이터 분포 $p_{\text{data}}$가 매끄럽고 경계에서 충분히 빠르게 감쇠하면
+	\begin{align}
+		\frac12 \bbE_{p_{\text{data}}}&[\lVert s_\theta(x)-\nabla_x\log p_{\text{data}}(x)\ \rVert^2]\nonumber\\
+		&=\bbE_{p_{\text{data}}}\left[\frac12\lVert s_\theta(x)\rVert^2+\mathrm{tr}(\nabla_x s_\theta(x))\right]+C
+		\labeq{29.4.2-sm}
+	\end{align}
+	이고 $C$는 $\theta$에 무관하다\sidecite{hyvarinen2005estimation}.
+\end{theorem}
+
+\begin{proof}
+	좌변을 전개한다. $s_d(x)=\nabla_x\log p_{\text{data}}(x)$로 쓰면
+	\begin{equation}
+		\frac12\bbE[\lVert s_\theta-s_d\rVert^2]=\frac12\bbE[\lVert s_\theta\rVert^2]-\bbE[s_\theta^\top s_d\ ]+\frac12\bbE[\lVert s_d\rVert^2]
+		\labeq{29.4.2-exp}
+	\end{equation}
+	이다. 마지막 항은 $\theta$에 무관하므로 $C$에 넣는다. 문제는 가운데 항이다. $s_d$를 모르기 때문이다.
+
+	가운데 항을 적분으로 쓴다.
+	\begin{equation}
+		\begin{aligned}
+			\bbE\ [s_\theta^\top s_d\ ]&=\int p_{\text{data}}(x) s_\theta(x)^\top\frac{\nabla_x p_{\text{data}}(x)}{p_{\text{data}}(x)} \opd x\\
+			&=\int s_\theta(x)^\top\nabla_x p_{\text{data}}(x) \opd x
+		\end{aligned}
+		\labeq{29.4.2-key}
+	\end{equation}
+	\refeq{29.4.2-key}에서 $p_{\text{data}}$가 분모와 분자에서 상쇄된 것이 첫 번째 요점이다. 이제 성분별로 부분적분한다. $i$번째 성분에 대해
+	\begin{equation}
+		\int s_{\theta,i}(x) \partial_i p_{\text{data}}(x) \opd x=\ [s_{\theta,i} p_{\text{data}}\ ]_{-\infty}^{\infty}-\int \partial_i s_{\theta,i}(x) p_{\text{data}}(x) \opd x
+		\labeq{29.4.2-ibp}
+	\end{equation}
+	이고, 감쇠 가정에 의해 경계항이 0이다. 모든 $i$에 대해 더하면
+	\begin{equation}
+		\bbE\ [s_\theta^\top s_d]=-\int\mathrm{tr}\ (\nabla_x s_\theta(x))p_{\text{data}}(x) \opd x=-\bbE_{p_{\text{data}}}\ [\mathrm{tr}(\nabla_x s_\theta)]
+		\labeq{29.4.2-tr}
+	\end{equation}
+	이다. \refeq{29.4.2-tr}을 \refeq{29.4.2-exp}에 넣으면 주장을 얻는다.
+\end{proof}\index{점수 정합}
+
+무엇이 일어났는지 정리하자. \refeq{29.4.2-sm}의 우변에는 $p_{\text{data}}$의 점수도, $Z(\theta)$도 없다. \textbf{데이터 표본만으로 계산되는 양이다.} 분배함수는 $s_\theta=-\nabla_x E_\theta$를 쓰는 순간 이미 사라졌고(로그의 미분), 알 수 없는 데이터 점수는 부분적분이 지웠다.
+
+대가가 있다. $\mathrm{tr}(\nabla_x s_\theta)$는 $d$개의 이차 도함수이므로 $d$번의 역전파가 필요하다. $d=10^6$인 그림에서는 쓸 수 없다.
+
+\subsection{두 가지 우회 --- 그리고 확산과의 재회}\labsubsec{29.4.3}
+대각합 비용을 피하는 두 방법이 있다.
+
+\textbf{슬라이스 점수 정합}은 임의 방향으로 투영한다\sidecite{song2020sliced}. $v\sim\mathcal{N}(0,I)$에 대해 $\bbE_v[v^\top(\nabla_xs_\theta)v]=\mathrm{tr}(\nabla_xs_\theta)$이므로
+\begin{equation}
+	\mathcal{L}_{\text{SSM}}=\bbE_{x,v}\left[\frac12\lVert s_\theta(x)\rVert^2+v^\top\nabla_x(s_\theta(x)^\top v)\right ]
+	\labeq{29.4.3-ssm}
+\end{equation}
+이고, 우변은 한 번의 역전파로 계산된다.
+
+\textbf{잡음 제거 점수 정합}은 다른 길을 간다\sidecite{vincent2011connection}. 데이터를 $\sigma$만큼 흐린 뒤 그 흐린 분포의 점수를 맞춘다.
+
+\begin{proposition}[잡음 제거 점수 정합]\labprop{29.4.3-dsm}
+	$\tilde x=x+\sigma\epsilon$이고 $p_\sigma$를 $\tilde x$의 주변 밀도라 하면
+	\begin{equation}
+		\bbE_{p_\sigma}[\lVert s_\theta(\tilde x)-\nabla\log p_\sigma(\tilde x)\rVert^2] 
+		=\bbE_{x,\epsilon}\left[\lVert s_\theta(\tilde x)+\frac{\epsilon}{\sigma}\rVert^2\right]+C
+		\labeq{29.4.3-dsm}
+	\end{equation}
+	이다.
+\end{proposition}
+
+\begin{proof}
+	\refthm{29.3.1-tweedie}의 \refeq{29.3.1-eps}에서 $\nabla\log p_\sigma(\tilde x)=-\bbE[\epsilon|\tilde x]/\sigma$이다. 이차 손실의 최소해가 조건부 기댓값이라는 사실에 의해, $s_\theta$를 $-\epsilon/\sigma$에 회귀하는 것과 $-\bbE[\epsilon|\tilde x]/\sigma$에 회귀하는 것은 $\theta$에 무관한 상수만큼 차이 난다.
+\end{proof}
+
+\refeq{29.4.3-dsm}의 우변을 \refalg{29.2-train}의 손실과 비교하라. \textbf{가중을 빼면 같은 식이다.} $s_\theta=-\hat\epsilon_\theta/\sigma$로 두면 우변이 $\sigma^{-2} \bbE\lVert\epsilon-\hat\epsilon_\theta\rVert^2+C$가 되므로, \refalg{29.2-train}에서 $w(t)=1/\sigma^2$로 둘 때 정확히 일치한다.
+
+이것이 두 문헌이 만나는 지점이다. 확산 모델은 ``잡음을 제거하는 법을 배운다''고 말하고, 점수 기반 모델은 ``여러 잡음 수준의 점수를 배운다''고 말한다. \textbf{둘은 같은 알고리즘이다.} 다른 것은 어느 쪽에서 걸어왔는가뿐이다.
+
+\begin{figure}[htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.92, transform shape,
+		nd/.style={draw, rounded corners=3pt, align=center, font=\small, inner sep=4pt},
+		ar/.style={-{Stealth[length=2mm]}, thick}]
+		\node[nd, fill=okOrange!22] (mle) at (0, 3.0) {최대우도\\$\nabla_\theta\log p_\theta$};
+		\node[nd, fill=gray!12] (z) at (0, 1.5) {분배함수 $Z(\theta)$\\계산 불가};
+		\draw[ar, okVerm] (mle) -- (z);
+		\node[font=\tiny, okVerm] at (1.35, 2.25) {막힘};
+
+		\node[nd, fill=okSky!22] (sm) at (-3.3, 0.0) {점수 정합\\(\refthm{29.4.2-sm})};
+		\node[nd, fill=okSky!22] (cd) at (0, 0.0) {대조 발산\\(\refsubsec{29.5.2})};
+		\node[nd, fill=okSky!22] (nce) at (3.3, 0.0) {잡음 대조\\(\refsubsec{29.5.3})};
+		\draw[ar] (z) -- (sm);
+		\draw[ar] (z) -- (cd);
+		\draw[ar] (z) -- (nce);
+
+		\node[nd, fill=okGreen!22] (dsm) at (-3.3, -1.9) {잡음 제거 점수 정합};
+		\node[nd, fill=okYellow!35] (diff) at (-3.3, -3.4) {\textbf{확산 모델}\\(\refalg{29.2-train})};
+		\draw[ar] (sm) -- (dsm);
+		\draw[ar, okGreen!60!black, very thick] (dsm) -- node[right, font=\tiny, black]{같은 식} (diff);
+
+		\node[font=\tiny, align=center] at (0, -1.9) {MCMC 절단\\$\Rightarrow$ 편향};
+		\node[font=\tiny, align=center] at (3.3, -1.9) {잡음 분포 선택\\$\Rightarrow$ 민감};
+		\node[font=\tiny, align=center] at (-1.55, -1.15) {상수를\\포기};
+	\end{tikzpicture}
+	\caption[분배함수를 피하는 지도]{\refsec{29.4}와 \refsec{29.5}의 전체 지도. 세 갈래는 각각 다른 것을 포기하고, 왼쪽 갈래의 끝에서 이 장의 확산 모델과 다시 만난다.}
+	\labfig{29.4.3-map}
+\end{figure}
+
+\subsection{1차원 가우시안의 점수 정합}\labsubsec{29.4.4}
+연습문제를 직접 풀어보며 확인하자.
+\begin{exercise}
+	$p_\theta(x)\propto\exp(-\theta x^2/2)$인 1차원 EBM을 생각하자.
+	\begin{enumerate}
+		\item $s_\theta(x)$와 $\mathrm{tr}(\nabla s_\theta)=s_\theta'(x)$를 계산하라.
+		\item \refeq{29.4.2-sm}의 우변을 $\theta$의 함수로 명시적으로 쓰라(데이터의 이차 적률 $m_2=\bbE[x^2]$를 써서).
+		\item 그것을 $\theta$에 대해 최소화해 $\hat\theta$를 구하고, 최대우도 추정량과 비교하라.
+		\item 데이터가 $\mathcal{N}(0,\tau^2)$일 때 $\hat\theta\to1/\tau^2$임을 확인하라.
+		\item $p_\theta(x)\propto\exp(-\theta x^2/2+c)$처럼 상수 $c$를 넣으면 $\hat\theta$가 바뀌는가? 이 답이 \refsubsec{29.4.7}과 어떻게 연결되는가?
+	\end{enumerate}
+\end{exercise}
+
+\subsection{점수 정합으로 밀도 복원하기}\labsubsec{29.4.5}
+정확한 점수 정합, 슬라이스 점수 정합, 잡음 제거 점수 정합으로 같은 EBM을 학습해 참 밀도와 비교한다. 그리고 데이터를 점점 얇은 띠 위로 밀어 넣어 \refsubsec{29.4.6}의 경고를 정량화한다.\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH29/29_4_5_score_matching.ipynb}에 공개되어 있다.}
+
+\begin{figure*}[htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_29_4_5.pdf}
+	\caption[점수 정합의 성취와 한계]{(a) 분배함수를 한 번도 계산하지 않고 복원한 로그밀도. (b) 상수 하나를 사람이 맞춰 주어야 비교가 성립한다. (c) 세 목적이 같은 곳에 도달한다. (d) 데이터가 다양체에 가까워지면 점수가 $1/w$로 발산한다.}
+	\labfig{29.4.5-sm}
+\end{figure*}
+
+(b)의 가로축과 세로축이 이 실험에서 가장 중요한 칸이다. 세로축은 학습된 $-E_\theta+c$이고, $c$는 \textbf{참 밀도를 알고 있는 우리가 맞춰 준 값}이다. 실전에서는 참 밀도를 모르므로 $c$도 모른다. 세 방법의 $c$가 각각 $-10.5$, $-8.4$, $-8.1$로 서로 다르다는 것 자체가 \refsubsec{29.4.7}의 증거다 --- 같은 데이터에서 같은 밀도를 배웠는데 상수만 제각각이다.
+
+(c)에는 예상 밖의 결과가 하나 있어 그대로 보고한다. 같은 표본화기를 참 점수에 적용했을 때의 바닥이 TV $0.047$인데, 슬라이스 점수 정합과 잡음 제거 점수 정합은 각각 $0.102$와 $0.101$로 그 근처에 도달한 반면 \textbf{정확한 점수 정합은 $0.325$로 크게 벗어났다.} 로그밀도 RMS는 셋 중 중간이었는데도 그렇다. 대각합 항이 학습을 불안정하게 만들어 저밀도 영역의 점수가 나빠졌고, 표본화 사슬이 지나가는 곳이 바로 거기다(\refsubsec{29.6.6}). \textbf{밀도를 잘 맞춘 것과 표본이 잘 나오는 것이 또 한 번 갈렸다.}
+
+\subsection{점수 정합은 다양체 위에서 무너진다}\labsubsec{29.4.6}
+\begin{dlcaution}
+	\refthm{29.4.2-sm}은 $p_{\text{data}}$가 $\bbR^d$ 전체에서 양의 밀도를 가질 때만 유효하다. 데이터가 저차원 다양체 위에 놓이면 $\nabla\log p_{\text{data}}$가 정의되지 않는다.
+\end{dlcaution}
+
+\refsec{23.6}에서 실제 데이터의 내재 차원이 주변 차원보다 훨씬 낮음을 보았다. 그렇다면 점수 정합은 실제 데이터에서 원리적으로 무효인가.
+
+이 질문의 답이 확산 모델의 설계를 정당화한다. \reffig{29.4.5-sm}(d)가 보이듯, 데이터가 놓인 띠의 폭 $w$가 줄면 참 점수의 노름이 $1/w$로 커진다. 정확한 점수 정합으로 학습된 점수의 노름은 $w=0.3$에서 $3.3$, $w=0.03$에서 $30.5$로 그 발산을 충실히 따라가고, 목적함수는 같은 구간에서 $-17$에서 $-3443$으로 발산한다. 그러나 \textbf{잡음 제거 점수 정합은 데이터를 $\sigma$만큼 부풀리므로 이 문제를 겪지 않는다}. $p_\sigma$의 지지집합은 언제나 $\bbR^d$ 전체다.
+
+\textbf{확산 모델이 여러 잡음 수준을 함께 배우는 것은 단지 표본화를 위해서가 아니라 학습 문제를 잘 정의된 것으로 만들기 위해서이기도 하다.} $\sigma$가 큰 구간에서는 문제가 쉽고 잘 정의되어 있으며, $\sigma$가 작아지면서 점점 다양체에 다가간다. 이 사다리가 없으면 가장 어려운 곳에서 곧바로 시작해야 한다.
+
+\subsection{점수를 알아도 정규화 상수는 모른다}\labsubsec{29.4.7}
+\begin{dlcaution}
+	점수 기반 학습은 $\log p$를 \textbf{덧셈 상수를 제외하고} 복원한다. 밀도의 비는 얻지만 절대 우도는 얻지 못한다.
+\end{dlcaution}
+
+이 장의 첫 문단에서 $\nabla\log Z=0$이 축복이라고 했다. 같은 등식이 저주이기도 하다. 미분이 $Z$를 지웠다면, 미분에서 되돌아올 때 $Z$가 복원될 리 없다.
+
+실무적 결과가 셋이다. 첫째, 두 EBM의 우도를 비교할 수 없다 --- 각자의 알 수 없는 상수가 다르기 때문이다. 둘째, 이상치 탐지에 쓰려면 상수가 소거되는 형태(비 또는 순위)로 문제를 다시 써야 한다. 셋째, 확산 모델이 비트/차원을 보고할 수 있는 것은 점수를 배웠다는 사실만으로 설명되지 않는다. 경로가 둘인데, 하나는 \textbf{ELBO라는 별도의 구조}(\refprop{29.3.3-elbo})이고\sidecite{song2021maximumlik} 다른 하나는 점수를 속도장으로 삼는 확률 흐름 ODE의 우도(\refsubsec{25.1.5}, \refsubsec{30.1.2})다. 후자도 점수에서 나오지만 발산의 적분이라는 별도의 계산을 요구하며, 두 값은 서로 같지 않다. 두 경로를 혼동하지 말아야 한다.
+
+\clearpage
+
+\section{분배함수를 피하는 세 가지 길}\labsec{29.5}
+\reffig{29.4.3-map}의 세 갈래를 나란히 놓는다. 셋 다 $Z(\theta)$를 계산하지 않지만, 각자 다른 것을 포기한다. 무엇을 포기하고 무엇을 얻는지가 이 절의 내용이다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 네 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 세 방법은 각각 무엇을 포기하는가?
+	\item 대조 발산의 편향은 어디서 오는가?
+	\item 잡음 대조 추정이 왜 \refsec{28.2}와 같은 수학인가?
+	\item 왜 편향과 민감성을 손실만 보고 진단할 수 없는가?
+\end{enumerate}
+
+\subsection{세 방법의 교환 관계}\labsubsec{29.5.1}
+\begin{table*}[htbp]
+	\centering
+	\caption[세 방법의 비교]{분배함수를 피하는 세 가지 길. ``상수'' 열이 결정적 차이다 --- NCE만 정규화 상수를 준다.}
+	\labtab{29.5.1-three}
+	\begin{tabular}{lllll}
+		\toprule
+		\bfseries 방법 &\bfseries 포기하는 것 &\bfseries 얻는 것 &\bfseries 상수 &\bfseries 주요 위험 \\
+		\midrule
+		대조 발산 & 정확한 기울기 & 임의의 $E_\theta$ & 없음 & 절단 편향 (\refsubsec{29.5.7}) \\
+		점수 정합 & 정규화 상수 & 표본화 불필요 & 없음 & 다양체 (\refsubsec{29.4.6}) \\
+		잡음 대조 & 잡음 분포 설계 & 절대 우도 & \textbf{있음} & 잡음 민감성 (\refsubsec{29.5.6}) \\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+\reftab{29.5.1-three}을 읽는 법. 대조 발산은 최대우도의 기울기를 근사하므로 원리적으로 옳지만 근사 오차가 남는다. 점수 정합은 다른 목적함수를 정확히 최적화하므로 근사 오차가 없지만 답이 상수만큼 덜하다. 잡음 대조는 상수까지 주지만 잡음 분포라는 새 설계 변수를 떠안는다. \textbf{세 방법 모두 무언가를 얻고 무언가를 잃으며, 공짜 점심은 없다.}
+
+\subsection{대조 발산과 그 편향}\labsubsec{29.5.2}
+\refeq{29.4.1-mle}의 둘째 항은 $p_\theta$에서 뽑은 표본이 필요하다. 대조 발산의 착상은 \textbf{데이터에서 출발해 MCMC를 몇 걸음만 걷는 것}이다\sidecite{hinton2002training}.
+
+\begin{algorithm}[htbp]
+	\caption{대조 발산 CD-$k$}
+	\labalg{29.5-cd}
+	\KwIn{데이터 $\mathcal{D}$, 에너지 $E_\theta$, 걸음 수 $k$, 스텝 크기 $\eta_L$}
+	\KwOut{학습된 $\theta$}
+	\For{각 미니배치}{
+		$x^+\sim\mathcal{D}$\;
+		$x^-\leftarrow x^+$\tcp*{데이터에서 출발 --- 여기가 편향의 근원}
+		\For{$j\leftarrow1$ \KwTo $k$}{
+			$x^-\leftarrow x^-+\frac{\eta_L}{2}\ (-\nabla_xE_\theta(x^-)\ )+\sqrt{\eta_L} z,\quad z\sim\mathcal{N}(0,I)$\;
+		}
+		$\mathcal{L}\leftarrow \overline{E_\theta(x^+)}-\overline{E_\theta(\mathrm{sg}[x^-])}$\tcp*{$\mathrm{sg}$는 기울기 차단}
+		$\theta\leftarrow\theta-\eta \nabla_\theta\mathcal{L}$\;
+	}
+	\Return{$\theta$}\;
+\end{algorithm}
+
+$k\to\infty$면 $x^-$가 $p_\theta$의 표본이 되어 \refeq{29.4.1-mle}이 정확해진다. 유한한 $k$에서는 $x^-$가 데이터 쪽으로 치우쳐 있으므로 기울기가 편향된다.
+
+편향의 방향을 직관적으로 보자. $x^-$가 아직 데이터 근처에 있으면 $\overline{E(x^+)}-\overline{E(x^-)}\approx0$이 되어 기울기가 작다. 모델은 ``데이터가 있는 곳의 에너지를 낮추고 그 밖의 에너지를 높이라''는 압력을 덜 받고, 결과적으로 \textbf{데이터 주변에서는 그럴듯하지만 멀리서는 제멋대로인 에너지}가 학습된다\sidecite{nijkamp2020anatomy}.
+
+\subsection{잡음 대조 추정 --- 판별 문제로 밀도를 얻기}\labsubsec{29.5.3}
+NCE는 문제를 바꾼다. 밀도를 직접 추정하는 대신, \textbf{데이터와 알려진 잡음을 구별하는 이진 분류}를 푼다\sidecite{gutmann2010noise}.
+
+\begin{definition}[NCE 목적함수]\labdef{29.5.3-nce}
+	알려진 잡음 밀도 $q$와 비율 $\nu$(잡음 표본이 데이터의 $\nu$배)에 대해, 정규화되지 않은 모델 $\log\tilde p_\theta(x)=-E_\theta(x)+c$를 두고
+	\begin{equation}
+		\mathcal{L}_{\text{NCE}}=-\bbE_{p_{\text{data}}}[\log\sigma(\ell_\theta)]-\nu \bbE_{q}[\log(1-\sigma(\ell_\theta))]
+		\labeq{29.5.3-nce}
+	\end{equation}
+	를 최소화한다. 여기서 $\ell_\theta(x)=\log\tilde p_\theta(x)-\log q(x)-\log\nu$이고 $\sigma$는 로지스틱 함수다.
+\end{definition}\index{잡음 대조 추정}
+
+\begin{proposition}[NCE의 최적해]\labprop{29.5.3-opt}
+	\refeq{29.5.3-nce}의 최적 로짓은
+	\begin{equation}
+		\ell^\star(x)=\log\frac{p_{\text{data}}(x)}{\nu q(x)}
+		\labeq{29.5.3-star}
+	\end{equation}
+	이며, 따라서 $\tilde p_\theta\to p_{\text{data}}$이고 \textbf{$c$까지 결정된다.}
+\end{proposition}
+
+\begin{proof}
+	\refeq{29.5.3-nce}은 데이터를 양성, 잡음을 음성으로 하는 로지스틱 회귀의 손실이다. 로지스틱 손실의 최적 로짓이 양성 대 음성의 밀도비의 로그라는 사실(\refthm{28.1.1-opt}과 같은 계산)에 의해 \refeq{29.5.3-star}이다. $\ell^\star=\log\tilde p_\theta-\log q-\log\nu$와 비교하면 $\tilde p_\theta=p_{\text{data}}$이다. $\tilde p_\theta$는 정규화되지 않은 양이었는데 등식이 정규화된 밀도와 성립하므로 $c$가 결정된다.
+\end{proof}
+
+\refeq{29.5.3-star}을 \refeq{28.2.1-ratio}과 나란히 놓으면 같은 식이다. \textbf{GAN의 판별자와 NCE의 분류기는 같은 것을 배운다} --- 두 밀도의 비. 차이는 음성 표본이 어디서 오는가뿐이다. GAN에서는 학습되는 생성자에서 오고, NCE에서는 우리가 고른 고정된 $q$에서 온다.
+
+이 차이가 \reftab{29.5.1-three}의 마지막 열을 설명한다. GAN은 $q$가 데이터를 따라가므로 과제 난이도가 자동으로 조절되지만 균형이 흔들린다(\refsec{28.1}). NCE는 $q$가 고정이라 안정적이지만 $q$를 잘못 고르면 회복할 길이 없다.
+
+\begin{algorithm}[htbp]
+	\caption{잡음 대조 추정}
+	\labalg{29.5-nce}
+	\KwIn{데이터 $\mathcal{D}$, 잡음 밀도 $q$, 비율 $\nu$, 에너지 $E_\theta$, 학습 가능한 상수 $c$}
+	\KwOut{$(\theta,c)$ --- 정규화 상수까지 포함}
+	\For{각 미니배치}{
+		$x^+\sim\mathcal{D}$;\quad $x^-\sim q$ ($\nu$배 많이)\;
+		$\ell^\pm\leftarrow -E_\theta(x^\pm)+c-\log q(x^\pm)-\log\nu$\;
+		$\mathcal{L}\leftarrow\overline{\mathrm{softplus}(-\ell^+)}+\nu \overline{\mathrm{softplus}(\ell^-)}$\;
+		$(\theta,c)\leftarrow(\theta,c)-\eta \nabla\mathcal{L}$\;
+	}
+	\tcp{$q$가 데이터를 덮지 못하면 무너진다 (\refsubsec{29.5.6})}
+	\Return{$(\theta,c)$}\;
+\end{algorithm}
+
+\subsection{최적 판별자와 밀도비}\labsubsec{29.5.4}
+연습문제를 직접 풀어보며 확인하자.
+\begin{exercise}
+	\begin{enumerate}
+		\item \refeq{29.5.3-nce}을 $\ell$에 대한 범함수로 보고 점별로 최소화하여 \refeq{29.5.3-star}을 직접 유도하라.
+		\item $\nu=1$일 때 \refeq{29.5.3-star}을 \refeq{28.2.1-ratio}과 비교하고, 두 식이 같아지는 조건을 말하라.
+		\item $q=p_{\text{data}}$이면 \refeq{29.5.3-nce}의 최적 로짓은 무엇인가? 이때 $\theta$에 대한 기울기는?
+		\item 3번의 답이 \refsubsec{29.5.6}이 말하는 위험의 \emph{반대쪽} 극단임을 설명하라.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{세 방법을 같은 데이터에서}\labsubsec{29.5.5}
+같은 표적, 같은 신경망, 같은 예산으로 세 방법을 학습한다. CD는 $k$를 스캔하고, NCE는 잡음 폭 $\sigma$를 넓게 스캔한다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH29/29_5_5_three_routes.ipynb}에 공개되어 있다.}.
+
+\begin{figure*}[htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_29_5_5.pdf}
+	\caption[세 방법의 비교]{(a) CD의 편향은 $k$에 따라 줄지만 손실은 침묵한다. (b) NCE는 잡음 분포의 양쪽 끝에서 무너진다. (c) CD-1의 편향이 등고선의 모양으로 나타난다. (d) NCE만이 상수까지 복원한다.}
+	\labfig{29.5.5-three}
+\end{figure*}
+
+\subsection{NCE는 잡음 분포에 민감하다}\labsubsec{29.5.6}
+\begin{dlcaution}
+	NCE의 실패는 \textbf{양쪽 끝}에서 온다. 잡음이 너무 좁으면 데이터가 있는 곳을 덮지 못하고, 너무 넓으면 데이터 근처에 떨어지는 잡음 표본이 사실상 0이 된다.
+\end{dlcaution}
+
+교과서적 서술은 보통 한쪽만 말한다. ``잡음이 데이터와 너무 다르면 과제가 자명해진다.'' 그것은 맞지만 절반이다. \reffig{29.5.5-three}(b)가 두 쪽을 함께 보여준다. 실측된 로그밀도 RMS는 $\sigma$가 $0.6$일 때 $2.12$, $25$일 때 $0.59$, $80$일 때 $1.36$으로 \textbf{U자를 그린다.} 좁은 쪽에서는 학습 신호가 도달하지 않는 영역이 생기고, 넓은 쪽에서는 데이터 근처에 떨어지는 잡음 표본의 비율이 $95$\%에서 $0.08$\%로 줄어 추정 분산이 폭발한다.
+
+기제는 이렇게 정리된다. \refeq{29.5.3-star}을 배우려면 각 $x$ 근처에 데이터 표본과 잡음 표본이 \emph{둘 다} 있어야 한다. 한쪽이 없는 영역에서는 로짓이 아무 값이나 되어도 손실이 줄지 않는다. \textbf{잡음 분포 설계란 그 `둘 다 있는 영역'을 데이터가 있는 곳과 겹치게 만드는 일이다.}
+
+고차원에서 이 조건은 잔인해진다. 데이터 다양체의 부피가 주변 공간에 비해 지수적으로 작으므로, 어떤 단순한 $q$를 써도 데이터 근처에 떨어지는 잡음 표본의 비율이 $0$으로 간다. NCE가 저차원에서 잘 작동하는데 그림에서는 잘 쓰이지 않는 이유가 이것이다.
+
+\subsection{대조 발산의 편향은 진단하기 어렵다}\labsubsec{29.5.7}
+\begin{dlcaution}
+	CD의 손실은 $k$와 거의 무관하게 0 근처로 수렴한다. \textbf{관측 가능한 신호가 편향에 대해 침묵한다.}
+\end{dlcaution}
+
+\reffig{29.5.5-three}(a)의 두 곡선이 이 경고의 전부다. 참 밀도와의 RMS는 $k=1$에서 $0.89$, $k=60$에서 $0.70$으로 분명히 줄어드는데, 그 양은 실전에서 볼 수 없다. 볼 수 있는 것은 CD 손실이고 그 값은 $k=1$에서 $+0.017$, $k=20$에서 $+0.092$, $k=60$에서 $-0.017$ --- \textbf{$k$와 아무 관계가 없다.}
+
+이유는 CD 손실이 무엇인지 생각하면 명확하다. $\overline{E(x^+)}-\overline{E(x^-)}$는 ``데이터의 에너지''와 ``$k$걸음 걸어간 점의 에너지''의 차이다. 학습이 진행되면 이 차이는 어떤 $k$에서든 0으로 간다. $k$가 작으면 $x^-$가 $x^+$에 가까워서 0이고, $k$가 크면 $p_\theta$가 데이터를 잘 맞춰서 0이다. \textbf{같은 값이 두 가지 전혀 다른 이유로 나온다.}
+
+진단하려면 손실 밖의 것을 보아야 한다. 긴 MCMC로 뽑은 표본을 육안 또는 별도의 척도로 평가하기, 서로 다른 $k$로 학습한 모델들의 예측이 일치하는지 보기, 또는 알려진 저차원 표적에서 먼저 검증하기. \textbf{``손실이 잘 내려갔다''는 이 방법에서 아무것도 보증하지 않는다.}
+
+\begin{remark}[반복되는 교훈]\labremark{29.5.7-pattern}
+	이 함정의 구조는 이 책에서 여러 번 나왔다. \refsubsec{28.7.4}의 최고 체크포인트 편향, \refsubsec{25.3.3}의 우도와 품질의 분리, \refsubsec{29.3.6}의 손실 가중이 모두 같은 형태다. \textbf{최적화하는 양과 관심 있는 양이 다르고, 전자만 관측된다.} 5부 마무리에서 이 사례들을 한 표로 모은다.
+\end{remark}
+
+\clearpage
+
+\section{랑주뱅 동역학과 표본화}\labsec{29.6}
+점수를 배웠다. 이제 그것으로 표본을 뽑아야 한다. 이 절은 점수만으로 표본화하는 고전적 방법을 세우고, 왜 그것이 순진하게는 작동하지 않으며 확산 모델의 다중 잡음 수준이 그 실패의 해법인지를 보인다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 네 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 랑주뱅 동역학의 정상 분포가 왜 $p$인가?
+	\item 이산화는 무엇을 망가뜨리며 어떻게 고치는가?
+	\item 담금질이 왜 필요한가?
+	\item 저밀도 영역의 점수 오차가 왜 근본적인 문제인가?
+\end{enumerate}
+
+\subsection{랑주뱅 SDE와 정상 분포}\labsubsec{29.6.1}
+\begin{definition}[랑주뱅 동역학]\labdef{29.6.1-lang}
+	목표 밀도 $p$에 대해
+	\begin{equation}
+		\opd x=\frac12\nabla_x\log p(x) \opd t+\opd w
+		\labeq{29.6.1-sde}
+	\end{equation}
+	를 랑주뱅 확산이라 한다.
+\end{definition}\index{랑주뱅 동역학}
+
+\begin{theorem}[정상 분포]\labthm{29.6.1-stat}
+	\refeq{29.6.1-sde}의 정상 분포는 $p$다. 즉 $p_t=p$이면 모든 $t'>t$에서 $p_{t'}=p$이다.
+\end{theorem}
+
+\begin{proof}
+	SDE $\opd x=b(x)\opd t+\sqrt{2D} \opd w$의 밀도는 포커--플랑크 방정식
+	\begin{equation}
+		\partial_t p_t=-\nabla\cdot(b p_t)+D \Delta p_t
+		\labeq{29.6.1-fp}
+	\end{equation}
+	을 따른다. \refeq{29.6.1-sde}에서 $b=\frac12\nabla\log p$이고 $D=\frac12$이다.
+
+	$p_t=p$를 대입해 우변이 0임을 보이면 된다. 첫 항은
+	\begin{equation}
+		-\nabla\cdot\left(\frac12 p \nabla\log p\right)=-\frac12 \nabla\cdot\left(p\cdot\frac{\nabla p}{p}\right)=-\frac12 \nabla\cdot(\nabla p)=-\frac12\Delta p
+		\labeq{29.6.1-t1}
+	\end{equation}
+	이다. 여기서 $p\cdot\nabla\log p=\nabla p$라는 항등식이 핵심이다. 둘째 항은 $D\Delta p=\frac12\Delta p$이다. 두 항을 더하면
+	\begin{equation}
+		-\frac12\Delta p+\frac12\Delta p=0
+		\labeq{29.6.1-zero}
+	\end{equation}
+	이므로 $\partial_tp_t=0$이다. 따라서 $p$는 정상 분포다.
+\end{proof}
+
+\refeq{29.6.1-t1}이 왜 계수 $\frac12$가 필요한지를 설명한다. 표류항이 확산을 정확히 상쇄해야 하고, 브라운 운동의 확산 계수가 $\frac12\Delta$이므로 표류항도 $\frac12$이어야 한다. \textbf{잡음의 크기와 점수의 계수는 독립적으로 고를 수 없다.} 이 균형이 깨지면 정상 분포가 $p$가 아니라 $p^\beta$ 꼴이 된다. 온도가 바뀌는 것이다.
+
+\refeq{29.6.1-sde}의 아름다움은 $\nabla\log p$만 필요하다는 데 있다. \refeq{29.3.1-key}에 의해 확산 모델이 정확히 그것을 준다. \textbf{점수를 배우면 표본화기가 공짜로 따라온다.}
+
+\subsection{이산화 오차와 메트로폴리스 보정}\labsubsec{29.6.2}
+컴퓨터에서는 \refeq{29.6.1-sde}을 이산화해야 한다.
+\begin{equation}
+	x_{k+1}=x_k+\frac{\eta}{2} \nabla\log p(x_k)+\sqrt{\eta} z_k,\  z_k\sim\mathcal{N}(0,I)
+	\labeq{29.6.2-ula}
+\end{equation}
+이것이 보정 없는 랑주뱅 알고리즘\mycmt{unadjusted Langevin algorithm; ULA}이다.
+
+\begin{proposition}[이산화 편향]\labprop{29.6.2-bias}
+	$p=\mathcal{N}(0,1)$일 때 \refeq{29.6.2-ula}의 정상 분포는 $\mathcal{N}\ (0, (1-\eta/4)^{-1})$이다.
+\end{proposition}
+
+\begin{proof}
+	$\nabla\log p(x)=-x$이므로 \refeq{29.6.2-ula}은 $x_{k+1}=(1-\eta/2)x_k+\sqrt\eta z_k$인 AR(1) 과정이다. 정상 분산 $v$는 $v=(1-\eta/2)^2v+\eta$를 만족하므로
+	\begin{equation*}
+		v=\frac{\eta}{1-(1-\eta/2)^2}=\frac{\eta}{\eta-\eta^2/4}=\frac{1}{1-\eta/4}
+	\end{equation*}
+	이다.
+\end{proof}
+
+$\eta=1$이면 분산이 $4/3$이다 --- $33$\% 부풀었다. 표본은 그럴듯해 보이지만 틀린 분포에서 나온다.
+
+고치는 법은 메트로폴리스--헤이스팅스 보정이다\sidecite{roberts1996exponential}. \refeq{29.6.2-ula}을 제안 분포로 쓰고, 채택 확률
+\begin{equation}
+	\alpha=\min\left(1, \frac{p(x') q(x_k| x')}{p(x_k) q(x'| x_k)}\right)
+	\labeq{29.6.2-mala}
+\end{equation}
+로 채택/기각한다. 이것이 MALA이며 정상 분포가 정확히 $p$다.
+
+그러나 대가가 있다. \refeq{29.6.2-mala}은 $p(x')/p(x_k)$를 요구하는데, 이것은 밀도의 \emph{비}이므로 EBM에서는 계산된다($e^{E(x_k)-E(x')}$). \textbf{그런데 확산 모델은 점수만 주고 에너지를 주지 않는다.} 학습된 점수 벡터장이 보존장이 아니면(신경망이 그것을 보장하지 않는다) 퍼텐셜 자체가 존재하지 않는다. \textbf{확산 표본화에서 MALA를 쓸 수 없는 것이 이 때문이며, 이것이 30장이 다른 길(확률 흐름 ODE)로 가는 이유 중 하나다.}
+
+\begin{algorithm}[htbp]
+	\caption{담금질 랑주뱅 표본화}
+	\labalg{29.6-annealed}
+	\KwIn{점수 $s_\theta(\cdot,\sigma)$, 잡음 사다리 $\sigma_1>\dots>\sigma_L$, 걸음 수 $M$, 기준 스텝 $\eta_0$}
+	\KwOut{표본 $x$}
+	$x\sim\mathcal{N}(0,\sigma_1^2I)$\;
+	\For{$\ell\leftarrow1$ \KwTo $L$}{
+		$\eta_\ell\leftarrow\eta_0 (\sigma_\ell/\sigma_L)^2$\tcp*{스텝을 잡음에 맞춰 조절}
+		\For{$m\leftarrow1$ \KwTo $M$}{
+			$z\sim\mathcal{N}(0,I)$\;
+			$x\leftarrow x+\frac{\eta_\ell}{2} s_\theta(x,\sigma_\ell)+\sqrt{\eta_\ell} z$\;
+		}
+	}
+	\Return{$x$}\;
+\end{algorithm}
+
+\subsection{담금질 --- 장벽을 낮추는 것}\labsubsec{29.6.3}
+다봉 분포에서 랑주뱅은 봉우리 사이를 잘 옮겨 다니지 못한다. 이유를 정량화한다.
+
+\begin{proposition}[크래머스 시간]\labprop{29.6.3-kramers}
+	1차원 이중 우물 $E(x)=h(x^2-1)^2$에서, 한 우물에서 다른 우물로 넘어가는 평균 시간은 $h$가 클 때 $\exp(h)$에 비례한다\sidecite{kramers1940brownian}.
+\end{proposition}
+
+지수라는 것이 핵심이다. 장벽이 $h=4$에서 $h=8$로 두 배가 되면 시간은 $e^4\approx55$배가 된다. \textbf{``충분히 오래 돌린다''는 해법이 되지 못한다.} \reffig{29.6.5-lang}(b)의 실측에서 $h$가 $1$에서 $6$으로 갈 때 평균 넘김 시간이 $4.9$에서 $155$로 늘며, 인접한 $h$ 사이의 비가 $1.7$에서 $2.4$로 커져 점근값 $e\approx2.72$에 접근한다. 크래머스 결과가 큰 $h$의 점근이므로 이 접근 방식이 맞다.
+
+담금질의 착상은 장벽 자체를 낮추는 것이다\sidecite{song2019generative}. $p$를 $\sigma$만큼 흐리면 봉우리 사이의 골이 메워지고 장벽이 낮아진다. 큰 $\sigma$에서 시작해 사슬이 전 영역을 자유롭게 돌아다니게 한 뒤, $\sigma$를 줄여 가며 점점 원래 분포로 좁혀 간다.
+
+\begin{figure}[htbp]
+	\centering
+	% 좌표 그대로 9.45cm x 3.46cm (\Wtext=10cm 이내). scale 없음.
+	% (a) p_s = 1/2 N(1.3,s^2) + 1/2 N(3.5,s^2),  s^2 = tau^2 + sigma^2, tau=0.30
+	%     s=0.45 (sigma=0.335) / s=0.75 (sigma=0.687). 장벽 2.2945 대 0.3967 (5.78배).
+	%     tikz_x = data_x - 0.45,  tikz_y = -log p_s - 0.81357 + 0.10
+	%     (두 곡선에서 뺀 상수 0.81357 이 같으므로 세로 차이는 모두 보존된다)
+	% (b) sigma_l = 1.45*(2/3)^(l-1), l=1..7,  tikz_y = sigma_l * 1.60
+	\begin{tikzpicture}[
+		ax/.style   = {-{Stealth[length=1.9mm]}, black!65, line width=0.55pt},
+		cv/.style   = {line width=1.0pt},
+		alab/.style = {font=\scriptsize, inner sep=1.5pt},
+		ptit/.style = {font=\scriptsize, inner sep=0pt, anchor=north}]
+		
+		% ========== (a) 에너지 지형 ==========
+		\begin{scope}
+			\draw[ax] (-0.15,0) -- (4.05,0) node[alab, anchor=west] {$x$};
+			\draw[ax] (0,-0.15) -- (0,2.85);
+			\node[alab, anchor=south west] at (0.10,2.60) {$-\log p_\sigma$};
+			
+			% sigma 작음 (s=0.45)
+			\draw[okVerm, cv] plot coordinates {
+				(0.10,1.489) (0.20,1.143) (0.30,0.847) (0.40,0.600) (0.50,0.402)
+				(0.60,0.254) (0.70,0.156) (0.80,0.106) (0.85,0.100) (0.90,0.106)
+				(1.00,0.156) (1.10,0.254) (1.20,0.402) (1.30,0.599) (1.40,0.844)
+				(1.50,1.136) (1.60,1.467) (1.70,1.820) (1.80,2.149) (1.90,2.364)
+				(1.95,2.395) (2.00,2.364) (2.10,2.149) (2.20,1.820) (2.30,1.467)
+				(2.40,1.136) (2.50,0.844) (2.60,0.599) (2.70,0.402) (2.80,0.254)
+				(2.90,0.156) (3.00,0.106) (3.05,0.100) (3.10,0.106) (3.20,0.156)
+				(3.30,0.254) (3.40,0.402) (3.50,0.600) (3.60,0.847) (3.70,1.143)
+				(3.80,1.489)};
+			
+			% sigma 큼 (s=0.75)
+			\draw[okBlue, cv] plot coordinates {
+				(0.10,1.110) (0.20,0.985) (0.30,0.878) (0.40,0.789) (0.50,0.716)
+				(0.60,0.661) (0.70,0.623) (0.80,0.602) (0.90,0.597) (1.00,0.607)
+				(1.10,0.631) (1.20,0.668) (1.30,0.715) (1.40,0.770) (1.50,0.828)
+				(1.60,0.884) (1.70,0.934) (1.80,0.971) (1.90,0.991) (1.95,0.993)
+				(2.00,0.991) (2.10,0.971) (2.20,0.934) (2.30,0.884) (2.40,0.828)
+				(2.50,0.770) (2.60,0.715) (2.70,0.668) (2.80,0.631) (2.90,0.607)
+				(3.00,0.597) (3.10,0.602) (3.20,0.623) (3.30,0.661) (3.40,0.716)
+				(3.50,0.789) (3.60,0.878) (3.70,0.985) (3.80,1.110)};
+			
+			% 장벽: 붉은 곡선의 실제 최솟값 0.100 -> 실제 꼭짓점 2.395
+			\draw[{Stealth[length=1.6mm]}-{Stealth[length=1.6mm]}, black!55, line width=0.5pt]
+			(1.95,0.100) -- (1.95,2.395);
+			\node[alab, rotate=90] at (2.18,0.55) {장벽};
+			
+			\node[alab, okVerm, anchor=south] at (1.95,2.46) {$\sigma$ 작음};
+			\node[alab, okBlue, anchor=south] at (3.00,0.90) {$\sigma$ 큼};
+			
+			\node[ptit] at (2.05,-0.30) {(a) 흐리면 장벽이 낮아진다};
+		\end{scope}
+		
+		% ========== (b) 잡음 사다리 ==========
+		\begin{scope}[xshift=5.05cm]
+			\draw[ax] (-0.15,0) -- (4.05,0) node[alab, anchor=west] {$\ell$};
+			\draw[ax] (0,-0.15) -- (0,2.85);
+			\node[alab, anchor=south west] at (0.10,2.60) {$\sigma_\ell$};
+			
+			\draw[okGreen, cv] (0.025,2.320) -- (0.575,2.320) -- (0.575,1.547)
+			-- (1.125,1.547) -- (1.125,1.031) -- (1.675,1.031) -- (1.675,0.687)
+			-- (2.225,0.687) -- (2.225,0.458) -- (2.775,0.458) -- (2.775,0.306)
+			-- (3.325,0.306) -- (3.325,0.204) -- (3.875,0.204);
+			\foreach \p in {(0.30,2.320),(0.85,1.547),(1.40,1.031),(1.95,0.687),
+				(2.50,0.458),(3.05,0.306),(3.60,0.204)}
+			\fill[okGreen] \p circle (1.5pt);
+			
+			\draw[{Stealth[length=1.6mm]}-{Stealth[length=1.6mm]}, black!55, line width=0.5pt]
+			(0.025,2.55) -- (0.575,2.55);
+			\node[alab, anchor=west] at (0.64,2.55) {$M$걸음};
+			
+			\node[ptit] at (2.05,-0.30) {(b) 기하 잡음 사다리};
+		\end{scope}
+	\end{tikzpicture}
+	\caption[담금질 랑주뱅]{담금질이 하는 일은 오래 걷는 것이 아니라 \textbf{걸어야 할 지형을 바꾸는 것}이다. (a) 두 모드를 가진 분포의 에너지 지형. 평활 폭이 커지면 두 골 사이의 장벽이 낮아진다 --- 그림의 두 곡선에서 장벽은 각각 $2.29$와 $0.40$으로 $5.8$배 차이가 난다(두 곡선에서 같은 상수를 빼서 한 축에 겹쳐 그렸으므로 세로 차이는 그대로다). (b) $\sigma_{\ell+1}=\tfrac{2}{3}\sigma_\ell$인 기하 사다리. 각 단계의 평평한 구간이 그 $\sigma$에서 걷는 $M$걸음이다. 큰 $\sigma$에서 모드 사이를 오간 뒤 $\sigma$를 줄이며 해상도를 회복한다.}
+	\labfig{29.6.3-anneal}
+\end{figure}
+
+\refalg{29.6-annealed}의 스텝 크기 규칙 $\eta_\ell\propto\sigma_\ell^2$에 주목하라. 잡음이 큰 단계에서는 지형이 완만하므로 큰 걸음이 가능하고, 잡음이 작아지면 걸음도 줄여야 \refprop{29.6.2-bias}의 편향이 커지지 않는다.
+
+\subsection{이중 우물의 혼합 시간}\labsubsec{29.6.4}
+연습문제를 직접 풀어보며 확인하자.
+\begin{exercise}
+	$E(x)=h(x^2-1)^2$이고 $p\propto e^{-E}$라 하자.
+	\begin{enumerate}
+		\item 두 극소점과 극대점의 위치를 구하고 장벽 높이를 $h$로 나타내라.
+		\item $\nabla\log p(x)$를 계산하라.
+		\item $h=1,2,4$에 대해 \refprop{29.6.3-kramers}이 예측하는 상대적 혼합 시간을 구하라.
+		\item $p$를 $\sigma$만큼 흐렸을 때 장벽이 대략 어떻게 줄어드는지 논하라. (힌트: $\sigma$가 두 우물 사이 거리와 비슷해지면?)
+		\item 이 계산이 \refsec{45.3}의 장벽 탈출 시간 계산과 같은 구조임을 확인하라.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{담금질의 유무}\labsubsec{29.6.5}
+참 점수를 아는 다봉 표적에서 단일 잡음 랑주뱅과 담금질 랑주뱅을 같은 예산으로 비교한다. 그리고 점수를 데이터에서 학습했을 때 오차가 밀도의 함수로 어떻게 분포하는지 잰다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH29/29_6_5_annealed_langevin.ipynb}에 공개되어 있다.}.
+
+\begin{figure*}[htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_29_6_5.pdf}
+	\caption[랑주뱅의 네 가지 실패와 대응]{(a) 실패의 성격은 ``봉우리를 못 찾는 것''이 아니라 ``가중을 틀리는 것''이다. (b) 혼합 시간은 장벽에 지수적이다. (c) 데이터가 없는 곳에서 점수를 배울 수 없다. (d) 큰 스텝의 정상 분포는 $p$가 아니다.}
+	\labfig{29.6.5-lang}
+\end{figure*}
+
+(a)에서 눈여겨볼 것은 실패의 \emph{모양}이다. 사전분포에서 넓게 출발하면 단일 잡음 랑주뱅은 봉우리를 하나도 못 찾는 것이 아니다. 셋 다 찾되 \textbf{비율을 틀린다} --- 참 가중 $0.50/0.30/0.20$에 대해 세 가지 스텝 크기 모두 $0.39/0.37/0.24$ 부근을 준다(TV $0.11$). 이 값은 참 가중이 아니라 \textbf{끌림 영역의 부피}를 반영한 것이다. 즉 사슬이 출발점 근처에 갇혀 초기 분포를 거의 그대로 옮긴 것이다. 같은 예산의 담금질은 TV $0.014$로 내려간다.
+
+한 봉우리에서 출발시키면 실패가 노골적으로 드러난다. 단일 잡음 랑주뱅은 1.000, 0.000, 0.000으로 완전히 갇힌다. 담금질은 0.503, 0.294, 0.203으로 \textbf{출발점을 잊는다.} \refsubsec{29.6.3}의 ``장벽을 낮춘다''가 하는 일이 이것이다.
+
+\subsection{저밀도 영역에서 점수가 부정확하다}\labsubsec{29.6.6}
+\begin{dlcaution}
+	점수는 데이터가 있는 곳에서만 배울 수 있다. 그런데 표본화 사슬이 지나가야 하는 곳은 \textbf{데이터가 없는 곳}이다.
+\end{dlcaution}
+
+이것이 이 장에서 가장 중요한 경고이며, 확산 모델의 구조를 설명하는 열쇠다.
+
+논증은 두 줄이다. 잡음 제거 점수 정합의 손실은 $\bbE_{p_\sigma}\lVert\cdot\rVert^2$의 형태이므로, 학습 압력이 $p_\sigma$의 질량에 비례해 배분된다. $p_\sigma$의 질량이 거의 없는 곳에서는 신경망이 무엇을 출력하든 손실이 거의 변하지 않는다. \reffig{29.6.5-lang}(c)가 그 결과다. $\sigma=0.05$로 학습한 점수의 상대 오차가 최고밀도 구간에서 $0.11$인데 최저밀도 구간에서 $0.41$로 $3.7$배다. $\sigma=0.80$에서는 그 격차가 크게 줄 뿐 아니라 \textbf{절대 오차 자체가 모든 구간에서 한 자릿수 배 낮다}($0.016$ -- $0.049$).
+
+그런데 봉우리 A에서 봉우리 B로 가려면 그 사이의 저밀도 골짜기를 지나야 한다. \textbf{정확히 점수를 모르는 곳에서 점수를 따라가야 하는 것이다.}
+
+$\sigma$를 키우면 두 문제가 동시에 완화된다. 첫째, $p_\sigma$가 넓게 퍼지므로 골짜기에도 질량이 생겨 학습 신호가 도달한다. 둘째, \refsubsec{29.6.3}에서 보았듯 장벽 자체가 낮아진다.
+
+\textbf{따라서 다중 잡음 수준은 확산 모델의 부수적 설계가 아니라 필연이다.} 하나의 잡음 수준만 쓰면 학습(다양체 문제, \refsubsec{29.4.6})과 표본화(혼합 문제, 이 항)가 모두 실패한다. 여러 수준을 함께 쓰면 큰 $\sigma$가 두 문제를 풀어 주고 작은 $\sigma$가 해상도를 회복해 준다. \refsec{29.1}에서 스케줄이 왜 그렇게 중요한 설계 대상이었는지가 여기서 완결된다.
+
+\subsection{스텝 크기가 크면 정상 분포가 $p$가 아니다}\labsubsec{29.6.7}
+\begin{dlcaution}
+	표본이 ``그럴듯해 보인다''는 것과 ``옳은 분포에서 왔다''는 것은 다른 말이다. \refprop{29.6.2-bias}의 편향은 눈으로 보이지 않는다.
+\end{dlcaution}
+
+\reffig{29.6.5-lang}(d)가 \refprop{29.6.2-bias}을 수치로 확인한다. $\eta=1$에서 실측 정상 분산이 $1.337$로 이론값 $4/3=1.333$과 소수 셋째 자리까지 맞고, MALA를 붙이면 $0.994$로 돌아온다.
+
+실무에서 이 편향이 특히 위험한 이유가 있다. 스텝을 키우면 사슬이 빨리 섞이므로 \emph{겉보기} 품질이 좋아진다. 봉우리를 잘 오가고 표본이 다양해 보인다. 그런데 각 봉우리의 모양은 부풀어 있다. \textbf{혼합과 정확도가 스텝 크기에 대해 반대 방향으로 움직이며, 관측하기 쉬운 쪽은 혼합이다}. \refsubsec{29.5.7}과 같은 구조의 함정이다.
+
+\begin{center}
+	\decorule
+\end{center}
+
+이 장이 다룬 표본화는 여기까지다. 랑주뱅은 원리적으로 옳지만 느리고, 이산화 편향이 있고, MALA로 고치려면 확산 모델이 주지 않는 것을 요구한다. 30장은 이 세 문제를 한꺼번에 우회하는 길(확률적 미분방정식을 결정론적 상미분방정식으로 바꾸는 것)에서 시작한다.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{fig_29_langevin.jpg}
+	\caption{폴 랑주뱅}
+\end{marginfigure}
+
+\begin{kaobox}[title=분포 대신 입자 하나를 따라가기]
+	1905년 아인슈타인이 브라운 운동을 설명한 후, 입자 위치의 확률분포가 시간에 따라 어떻게 퍼지는지를 계산할 수 있게 되었다. 3년 뒤, 폴 랑주뱅\mycmt{Paul Langevin}(1872-1946)이 다른 방법으로 같은 결론에 도달했다. 분포를 다루는 대신, 입자 하나에 뉴턴 방정식을 쓰되 힘에 무작위 항을 더했다.
+	
+	이 장이 하는 전환이 같다. 데이터 밀도를 직접 다루려면 정규화 상수를 알아야 하는데 그것이 계산되지 않으므로 로그 밀도의 기울기, 즉 점수만 다루고 표본은 궤적을 따라 얻는다. 점수가 끌어당기는 힘이 되고, 잡음이 무작위 충격이 된다. 이 방식이 랑주뱅 표본화라 불리는 이유이다.
+	
+	랑주뱅은 물리학자였지만 실용적인 일도 했다. 1차 대전 중 잠수함 탐지 장치를 만들었는데, 초음파를 쏘고 반향을 듣는 그 원리가 오늘날의 소나이다. 정치적으로도 활동했다. 인권 연맹 회장을 지냈고 공개적으로 파시즘에 반대했다. 1940년 프랑스가 점령되자 체포되어 투옥되었고, 이후 가택 연금 상태로 지냈다. 사위는 레지스탕스 활동으로 총살당했고, 딸은 아우슈비츠로 보내졌다 살아 돌아왔다.
+	
+	랑주뱅은 1944년 스위스로 탈출했다가 해방 후 파리로 돌아왔고, 1946년 세상을 떠났다.
+\end{kaobox}

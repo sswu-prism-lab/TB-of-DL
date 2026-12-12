@@ -1,0 +1,1340 @@
+\providecommand{\rqctrl}{\textcolor{okBlue}{\textbf{[대조군]}}}
+\providecommand{\rqspec}{\textcolor{okGreen!65!black}{\textbf{[명세]}}}
+\providecommand{\rqint}{\textcolor{okVerm}{\textbf{[개입]}}}
+
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{적대적 강건성}\labch{CH48}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}앞}{}의 두 장은 모델이 무엇을 보고 무엇을 계산하는지를 물었다. 이 장은 방향을 바꾼다. \emph{모델이 언제 무너지는가.}
+
+무너뜨리는 방법은 놀랍도록 싸다. 화소마다 표준편차의 3분의 1도 안 되는 값을 더하는 것으로 충분하다. 그런데 같은 크기를 무작위로 흩뿌리면 아무 일도 일어나지 않는다. 이 장은 그 간격에서 시작한다. \textbf{취약성은 ``잡음에 약함''이 아니라 특정한 방향의 문제다.}
+
+이 장에는 다른 장에 없는 위험이 하나 있다. \textbf{강건성은 측정이 곧 주장인 분야다.} 정확도는 시험 집합을 고정하면 누구나 같은 수를 얻지만, 강건 정확도는 \emph{누가 얼마나 세게 공격했는가}에 딸린 값이다. 약한 공격으로 재면 어떤 모델이든 강해 보이고, 실제로 그렇게 발표된 방어들이 뒤에 무너졌다. 그래서 이 장은 방법을 나열하는 데서 멈추지 않고 \textbf{강건성 주장이 갖춰야 할 형식}을 절마다 함께 세운다.
+
+순서는 이렇다. 현상을 확인하고 위협 모델이라는 어휘를 세우고(\refsec{48.1}), 왜 이런 일이 벌어지는지에 대한 두 가설을 놓고(\refsec{48.2}), 공격을 정의하고(\refsec{48.3}), 가장 잘 듣는 방어와 그 비용을 보고(\refsec{48.4}), 증명이 붙는 방어로 넘어가고(\refsec{48.5}), 평가가 어떻게 실패하는지를 직접 만들어 보고(\refsec{48.6}), 이론적 한계를 확인하고(\refsec{48.7}), 마지막으로 이 모든 것이 자연 분포에서의 강건성과 어떻게 다른지를 본다(\refsec{48.8}).
+
+\begin{kaobox}[title=이 장을 관통하는 문장]
+	\textbf{강건성은 단일 지표가 아니라 위협 모델에 상대적인 값이며, 위협 모델과 공격의 세기를 명시하지 않은 강건성 숫자는 해석할 수 없다.}
+\end{kaobox}
+
+\begin{figure*}[htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_48_1_5.pdf}
+	\caption[섭동 예산에 따른 정확도]{(a) 같은 크기의 섭동이라도 방향이 정해지면 결과가 갈린다 --- 무작위 부호, FGSM, PGD. (b) 가중치를 모르는 전이 공격의 성공률. (c) 선형 모델에서는 폐형식 예측이 FGSM$\cdot$PGD 와 자리끝까지 일치한다. (d) $\varepsilon=0.2$의 적대적 예제 --- 눈으로는 원본과 구별되지 않는다.}
+	\labfig{48.1.5-fig}
+\end{figure*}
+
+\section{적대적 예제의 존재}\labsec{48.1}
+이 절은 현상을 확인하고 어휘를 세운다. 확인해야 할 것은 두 가지다. 그런 예제가 \emph{있다}는 것과, 그것이 \emph{무작위 잡음과 다르다}는 것이다. 어휘 쪽에서 세울 것은 하나다. 무엇을 강건하다고 부를지 정하지 않으면 이후의 모든 숫자가 비교 불가능해진다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 위협 모델을 먼저 정의해야 하는 이유는 무엇인가?
+	\item 전이 가능성은 무엇을 함의하는가?
+	\item ``버그인가 특징인가''라는 물음은 무엇을 묻는 것인가?
+\end{enumerate}
+
+\subsection{정의와 위협 모델 없이는 무의미하다는 선언}\labsubsec{48.1.1}
+적대적 예제라는 말은 두 부분으로 이루어진다. 하나는 모델이 틀린다는 것이고, 다른 하나는 그 입력이 원래 입력과 \emph{충분히 가깝다}는 것이다. 뒤쪽을 정하지 않으면 앞쪽은 아무 내용도 없다. 어떤 입력에 대해서든 모델을 틀리게 만드는 다른 입력은 언제나 존재하기 때문이다. 다른 클래스의 영상을 가져다 놓으면 된다.
+
+\begin{definition}[적대적 예제]\labdef{48.1.1-advex}
+	분류기 $f$, 입력 $x$, 정답 $y$, 그리고 \emph{허용 섭동 집합} $\mathcal S(x)$가 주어졌을 때, $x'\in\mathcal S(x)$이면서 $f(x')\ne y$인 $x'$을 \emph{적대적 예제}\mycmt{adversarial example}라 한다\sidecite{szegedy2014intriguing}.
+\end{definition}\index{적대적 예제}
+
+\begin{definition}[위협 모델]\labdef{48.1.1-threat}
+	\emph{위협 모델}\mycmt{threat model}이란 공격자에게 무엇이 허용되는지를 남김없이 적은 명세다. 최소한 다음 다섯이 포함되어야 한다. 허용 섭동 집합 $\mathcal S$, 공격자의 지식, 공격자의 계산 예산, 공격의 목표, 접근 시점이다.
+\end{definition}\index{위협 모델}
+
+가장 널리 쓰이는 $\mathcal S$는 노름 공 $\mathcal S(x)=\{x'~:~\|x'-x\|_p\leq\varepsilon\}$이다. 이것이 유일한 선택도, 최선의 선택도 아니다(\refsubsec{48.3.6}). 다만 최적화하기 쉽고 비교하기 쉽다는 이유로 표준이 되었다.
+
+\refsubsec{46.6.6}이 이 자리로 미뤄 둔 구분이 여기 있다. 반사실 설명(\refdef{46.6.1-cf})과 적대적 예제는 목적함수가 같고 \emph{제약만} 다르다. 반사실은 데이터 다양체 위에 남기를 요구하고, \refdef{48.1.1-advex}의 $\mathcal S$는 노름 공만 건다. \refsubsec{46.6.5}의 6차원 문제에서는 두 요구가 사실상 같은 점을 주어 구분이 보이지 않았지만, 이 장이 다루는 차원에서는 노름 공 안의 거의 모든 점이 다양체 밖이므로(\refsubsec{48.7.3}) 둘이 실제로 갈라진다.
+
+\begin{kaobox}[title=이 절이 세우는 규범 1]
+	\textbf{강건 정확도를 보고할 때는 $\mathcal S$, 공격 알고리즘, 공격의 반복 수와 재시작 수를 함께 적는다.} 이 넷이 없는 강건성 숫자는 다른 숫자와 비교할 수 없다. \rqspec
+\end{kaobox}
+
+\begin{figure*}[htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.92,
+		bx/.style={draw, rounded corners=3pt, minimum width=21mm, minimum height=13mm,
+			align=center, font=\scriptsize},
+		nt/.style={font=\scriptsize, align=center, text width=24mm}]
+		\node[bx, fill=okSky!12, draw=okSky!70] (s) at (0,0) {\textbf{허용 섭동}\\[-1pt]$\mathcal S(x)$};
+		\node[bx, fill=okGreen!12, draw=okGreen!70] (k) at (2.9,0) {\textbf{지식}\\[-1pt]흰상자/검은상자};
+		\node[bx, fill=okYellow!25, draw=okYellow!80!black] (c) at (5.8,0) {\textbf{계산 예산}\\[-1pt]반복$\cdot$재시작};
+		\node[bx, fill=okVerm!12, draw=okVerm!70] (g) at (8.7,0) {\textbf{목표}\\[-1pt]무표적/표적};
+		\node[bx, fill=okPurple!12, draw=okPurple!70] (t) at (11.6,0) {\textbf{접근 시점}\\[-1pt]시험/학습};
+		\node[nt, anchor=north] at (0,-0.85) {노름과 $\varepsilon$};
+		\node[nt, anchor=north] at (2.9,-0.85) {가중치를 아는가};
+		\node[nt, anchor=north] at (5.8,-0.85) {약하면 부풀려진다};
+		\node[nt, anchor=north] at (8.7,-0.85) {어느 클래스로};
+		\node[nt, anchor=north] at (11.6,-0.85) {데이터 오염 여부};
+		\node[draw, rounded corners=2pt, fill=gray!8, font=\scriptsize\bfseries,
+			align=center, text width=112mm] (x) at (5.8,-2.35)
+			{다섯 가운데 하나라도 비면 ``이 모델은 강건하다''는 문장은 참도 거짓도 아니다};
+		\foreach \n in {s,k,c,g,t} {\draw[-{Latex[length=1.6mm]}, gray!60] (\n.south) ++(0,-0.95) -- (\n |- x.north);}
+	\end{tikzpicture}
+	\caption[위협 모델의 다섯 구성요소]{위협 모델의 다섯 구성요소. \refsubsec{48.3.1}이 각각을 자세히 다룬다.}
+	\labfig{48.1.1-threat}
+\end{figure*}
+
+\subsection{여러 모델과 모달리티에 걸친 존재의 보편성}\labsubsec{48.1.2}
+적대적 예제는 특정 구조의 결함이 아니다. 선형 모델에도, 결정 트리 앙상블에도, 합성곱망에도, 트랜스포머에도 있다. 영상뿐 아니라 음성$\cdot$텍스트$\cdot$그래프에서도 보고되었다. 물리 세계를 거쳐도 살아남는 경우가 있다. 인쇄한 뒤 카메라로 다시 찍어도 오분류가 유지되는 사례가 그것이다\sidecite{kurakin2017adversarial}.
+
+보편성은 두 가지를 함의한다. 첫째, 이것은 고치면 사라지는 종류의 버그가 아니다. 둘째, 원인을 특정 구조에서 찾는 설명은 처음부터 좁다. \refsec{48.2}가 다루는 두 가설이 모두 구조가 아니라 \emph{차원}과 \emph{데이터}에서 원인을 찾는 이유다.
+
+\subsection{전이 가능성과 블랙박스 공격의 가능성}\labsubsec{48.1.3}
+한 모델에서 만든 적대적 예제가 다른 모델도 틀리게 만드는 일이 흔하다. 이것을 \emph{전이 가능성}\mycmt{transferability}이라 한다\sidecite{papernot2016transferability,liu2017delving}.
+
+\refsubsec{48.1.5}의 실험에서 씨앗과 학습 데이터만 다른 두 번째 모델으로 만든 예제를 원래 모델에 던졌더니, $\varepsilon=0.2$에서 성공률이 $0.1216$이었다. 같은 예산의 직접 공격은 $0.6577$이다. 전이는 직접 공격의 5분의 1 수준이지만 $0$이 아니고, 예산을 키우면 비가 올라간다. $\varepsilon=0.4$에서는 $0.4474$ 대 $0.9964$로 45\%에 이른다.
+
+\begin{kaobox}[title=이 절이 세우는 규범 2]
+	\textbf{가중치를 감추는 것은 방어가 아니다.} 전이 공격은 흰상자 접근 없이도 작동한다. 검은상자 위협 모델에서만 평가한 방어는 그 사실을 근거로 삼을 수 없다. \rqctrl
+\end{kaobox}
+
+\subsection{선형 모델에서 최적 섭동의 폐형식}\labsubsec{48.1.4}
+이항 선형 분류기의 여유를 $m(x)=\Delta w^\top x+\Delta b$라 하자($\Delta w$는 정답 클래스와 오답 클래스의 가중치 차). $\|\delta\|_p\leq\varepsilon$ 아래 최악의 여유는 홀더 부등식에서 곧바로 나온다.
+
+\begin{proposition}[노름 공 안의 최적 섭동]\labprop{48.1.4-holder}
+	$1/p+1/q=1$일 때
+	\begin{equation}
+		\min_{\|\delta\|_p\leq\varepsilon} \Delta w^\top(x+\delta)+\Delta b
+		= m(x)-\varepsilon\|\Delta w\|_q ,
+		\labeq{48.1.4-holder}
+	\end{equation}
+	이고 최소를 달성하는 섭동은 $p=\infty$일 때 $\delta^\star=-\varepsilon\,\mathrm{sign}(\Delta w)$, $p=2$일 때 $\delta^\star=-\varepsilon\,\Delta w/\|\Delta w\|_2$이다.
+\end{proposition}
+
+\begin{proof}
+	홀더 부등식에서 $|\Delta w^\top\delta|\leq\|\Delta w\|_q\|\delta\|_p\leq\varepsilon\|\Delta w\|_q$이므로 우변이 하한이다. 위에 적은 $\delta^\star$가 $\|\delta^\star\|_p=\varepsilon$을 만족하면서 등호를 달성한다.
+\end{proof}
+
+두 가지가 따라온다. 첫째, 선형 모델에서는 \textbf{한 걸음이 최적}이다. 반복할 이유가 없다. 둘째, 최적 섭동의 \emph{모양}이 노름에 따라 다르다. $p=\infty$에서는 모든 좌표가 $\pm\varepsilon$인 꼭짓점이고, $p=2$에서는 기울기 방향으로 몰린다. \refsubsec{48.3.4}이 이 차이를 측정한다.
+
+\refsubsec{48.1.5}의 로지스틱 회귀에서 \refeq{48.1.4-holder}가 예측한 오류율과 FGSM$\cdot$PGD로 측정한 오류율의 최대 차이는 둘 다 $0.0000$이었다. 선형 모델에서는 한 걸음이 곧 최적이다. 같은 데이터의 합성곱망에서는 FGSM이 PGD보다 최대 $0.1460$만큼 약했다. \textbf{그 간격이 곧 손실 표면의 비선형성이다.}
+
+\begin{figure}[htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.80, font=\scriptsize]
+		\begin{scope}
+			\draw[fill=okSky!8, draw=okSky!70] (-1,-1) rectangle (1,1);
+			\draw[-{Latex[length=1.6mm]}, gray] (-1.6,0) -- (1.7,0);
+			\draw[-{Latex[length=1.6mm]}, gray] (0,-1.6) -- (0,1.7);
+			\draw[okVerm, very thick] (-0.15,1.72) -- (1.65,-1.55);
+			\node[okVerm, font=\scriptsize, anchor=west] at (0.10,1.62) {$m=0$};
+			\fill[okVerm] (1,1) circle (1.6pt);
+			\draw[-{Latex[length=1.8mm]}, okVerm, very thick] (0,0) -- (0.95,0.95);
+			\node[anchor=north, font=\scriptsize] at (0,-1.75) {$L_\infty$ --- 꼭짓점};
+			\node[font=\scriptsize, anchor=west] at (1.05,0.75) {$\delta^\star$};
+		\end{scope}
+		\begin{scope}[xshift=4.4cm]
+			\draw[fill=okGreen!8, draw=okGreen!70] (0,0) circle (1);
+			\draw[-{Latex[length=1.6mm]}, gray] (-1.6,0) -- (1.7,0);
+			\draw[-{Latex[length=1.6mm]}, gray] (0,-1.6) -- (0,1.7);
+			\draw[okVerm, very thick] (-0.15,1.72) -- (1.65,-1.55);
+			\fill[okVerm] (0.877,0.482) circle (1.6pt);
+			\draw[-{Latex[length=1.8mm]}, okVerm, very thick] (0,0) -- (0.83,0.457);
+			\node[anchor=north, font=\scriptsize] at (0,-1.75) {$L_2$ --- 기울기 방향};
+		\end{scope}
+		\begin{scope}[xshift=8.8cm]
+			\draw[fill=okYellow!18, draw=okYellow!80!black] (1,0) -- (0,1) -- (-1,0) -- (0,-1) -- cycle;
+			\draw[-{Latex[length=1.6mm]}, gray] (-1.6,0) -- (1.7,0);
+			\draw[-{Latex[length=1.6mm]}, gray] (0,-1.6) -- (0,1.7);
+			\draw[okVerm, very thick] (-0.15,1.72) -- (1.65,-1.55);
+			\fill[okVerm] (1,0) circle (1.6pt);
+			\draw[-{Latex[length=1.8mm]}, okVerm, very thick] (0,0) -- (0.93,0);
+			\node[anchor=north, font=\scriptsize] at (0,-1.75) {$L_1$ --- 좌표 하나};
+		\end{scope}
+	\end{tikzpicture}
+	\caption[노름별 최적 섭동의 위치]{\refprop{48.1.4-holder}가 말하는 최적 섭동의 위치. 같은 ``크기''라도 노름에 따라 전혀 다른 점이 선택된다.}
+	\labfig{48.1.4-ball}
+\end{figure}
+
+\subsection{섭동 크기에 따른 정확도 곡선}\labsubsec{48.1.5}
+\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH48/48_1_5_perturbation_budget.ipynb}에 공개되어 있다.} 과제는 46장에서 쓴 네 사분면 얼룩 영상이다. $16\times16$ 영상의 네 사분면에 $3\times3$ 얼룩이 하나씩 있고 라벨은 왼쪽 위 얼룩의 부호로만 정해진다. 이 과제를 고른 이유는 하나다. \textbf{정답이 어디에 있는지 우리가 알기 때문에} 섭동이 어디에 놓이는지 채점할 수 있다(\refsubsec{48.2.5}).
+
+깨끗한 정확도는 $0.9700$이고 화소값의 표준편차는 $0.623$이다. $\varepsilon$은 언제나 이 눈금과 함께 읽어야 한다.
+
+\begin{table}[htbp]
+	\centering
+	\caption[예산에 따른 세 공격]{같은 예산, 세 가지 방향. 무작위는 화소마다 $\pm\varepsilon$을 무작위 부호로 붙인 것이다.}
+	\labtab{48.1.5-eps}
+	\begin{tabular}{@{}lccc@{}}
+		\toprule
+		$\varepsilon$ & 무작위 부호 & FGSM & PGD (40걸음) \\
+		\midrule
+		$0$    & $0.9700$ & $0.9700$ & $0.9700$ \\
+		$0.05$ & $0.9625$ & $0.9175$ & $0.9145$ \\
+		$0.10$ & $0.9465$ & $0.8035$ & $0.7755$ \\
+		$0.20$ & $0.9120$ & $0.4655$ & $0.3320$ \\
+		$0.30$ & $0.8440$ & $0.2055$ & $0.0595$ \\
+		$0.40$ & $0.7620$ & $0.0740$ & $0.0035$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\reftab{48.1.5-eps}의 $\varepsilon=0.2$ 줄이 이 절의 요점이다. 화소마다 정확히 같은 크기를 더하는데, 무작위 부호면 정확도가 $0.9120$으로 거의 그대로이고 기울기를 쓰면 $0.3320$이 된다. \textbf{취약성은 크기의 문제가 아니라 방향의 문제다.} 이 사실은 ``신경망은 잡음에 약하다''는 흔한 요약이 왜 틀렸는지를 보인다. 잡음에는 오히려 꽤 강하다.
+
+\subsection{버그로 볼 것인가 특징으로 볼 것인가}\labsubsec{48.1.6}
+두 해석이 있다. 하나는 이것을 \emph{결함}으로 본다. 모델이 사람과 다르게 일반화하는 실패다. 다른 하나는 이것을 \emph{데이터의 성질}로 본다. 사람이 쓰지 않는 예측적 신호가 데이터 안에 실제로 있고, 모델이 그것을 학습한 결과다\sidecite{ilyas2019adversarial}.
+
+두 해석은 사실 주장이 다르므로 실험으로 가를 수 있다. \refsubsec{48.2.5}이 그 실험을 한다. 여기서 미리 말해 둘 것은 이것이 \emph{규범적} 물음과 \emph{기술적} 물음의 경계에 있다는 점이다.
+
+기술적으로 참인 것: 적대적 방향에는 깨끗한 시험 집합으로 옮겨가는 예측적 신호가 실려 있다. 이것은 측정된다.
+
+규범적 판단: 그러므로 이것을 ``버그가 아니다''라고 부를지는 별개의 문제다. 배치된 시스템이 사람이 쓰지 않는 신호에 의존한다는 사실 자체가 위험이라면, 신호가 실재한다는 것과 그것에 의존해도 좋다는 것은 다른 이야기다.
+
+\subsection{인간 지각도 조작 가능하다는 기준선의 위치}\labsubsec{48.1.7}
+``사람은 속지 않는데 기계는 속는다''는 대비는 기준선을 너무 관대하게 잡은 것이다. 시간이 제한된 조건에서는 사람의 판단도 적대적 섭동으로 바뀐다는 보고가 있다\sidecite{elsayed2018adversarial}. 착시는 그 자체로 인간 시각의 적대적 예제다.
+
+이것이 문제를 해소하지는 않는다. 사람을 속이려면 훨씬 큰 섭동과 훨씬 좁은 조건이 필요하고, 무엇보다 사람의 취약성은 \emph{체계적으로 탐색 가능하지} 않다. \refsubsec{48.3.3}의 질의 기반 공격이 보이듯 기울기가 없어도 탐색 자체는 가능하지만, 사람에게는 그런 탐색이 요구하는 대량의 질의를 던질 수 없기 때문이다. 차이는 취약성의 유무가 아니라 \textbf{취약점을 자동으로 찾아낼 수 있는가}에 있다.
+
+\begin{exercise}\labexercise{48.1}
+	\reftab{48.1.5-eps}의 무작위 부호 열이 $\varepsilon$과 함께 천천히 내려간다. 화소가 $d$개이고 여유가 $m(x)=\Delta w^\top x+\Delta b$인 선형 모델에서, $\delta$의 각 좌표가 $\pm\varepsilon$을 같은 확률로 취할 때 $\Delta w^\top\delta$의 평균과 분산을 구하라. 이 값을 \refeq{48.1.4-holder}의 $\varepsilon\|\Delta w\|_1$과 비교하여, 무작위 섭동이 최적 섭동보다 $\sqrt d$배 약한 이유를 설명하라.
+\end{exercise}
+
+\clearpage
+
+\section{고차원 선형성 가설}\labsec{48.2}
+왜 이런 일이 벌어지는가. 이 절은 두 답을 놓는다. 하나는 \emph{기하}에서, 다른 하나는 \emph{데이터}에서 원인을 찾는다. 흔한 서술은 둘을 경쟁 가설로 놓고 하나를 고르라고 하지만, 이 절의 결론은 그렇지 않다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 차원이 크면 왜 작은 섭동으로 충분한가?
+	\item 비강건 특징 가설은 무엇을 주장하는가?
+	\item 두 가설은 서로 배타적인가?
+\end{enumerate}
+
+\subsection{로짓 변화량 계산과 차원이 클 때의 취약성}\labsubsec{48.2.1}
+\refprop{48.1.4-holder}에서 $L_\infty$ 예산이 여유를 깎는 양은 $\varepsilon\|\Delta w\|_1$이다. 여기에 한 줄을 더하면 차원의 역할이 드러난다.
+
+\begin{proposition}[예산 요구량의 차원 의존]\labprop{48.2.1-dim}
+	가중치가 좌표에 고르게 퍼져 있어 $\|\Delta w\|_1=\sqrt d\,\|\Delta w\|_2$인 경우, 여유 $m$을 지우는 데 필요한 $L_\infty$ 예산은
+	\begin{equation}
+		\varepsilon^\star=\frac{m}{\|\Delta w\|_1}=\frac{m}{\sqrt d\,\|\Delta w\|_2}
+		\ \propto\ d^{-1/2}
+		\labeq{48.2.1-eps}
+	\end{equation}
+	이다. 여유 $m$과 $\|\Delta w\|_2$가 차원과 무관하게 유지되는 데이터 모델에서, 필요한 예산은 차원의 제곱근에 반비례해 줄어든다.
+\end{proposition}
+
+\begin{proof}
+	$\|\Delta w\|_1=\sum_i|\Delta w_i|$이고 모든 $|\Delta w_i|$가 같은 값 $a$라면 $\|\Delta w\|_1=da$, $\|\Delta w\|_2=\sqrt d\,a$이므로 $\|\Delta w\|_1=\sqrt d\|\Delta w\|_2$이다. \refeq{48.1.4-holder}에서 $m-\varepsilon\|\Delta w\|_1=0$을 풀면 된다.
+\end{proof}
+
+이것이 \emph{고차원 선형성 가설}이다\sidecite{goodfellow2015explaining}. 요지는 신경망이 국소적으로 충분히 선형이어서 이 계산이 근사적으로 적용된다는 것이다. 문제는 어려워지지 않는데 예산 요구량만 줄어든다. \textbf{취약성은 과제의 난이도와 무관하게 차원에서 온다.}\index{고차원 선형성 가설}
+
+\refsubsec{48.2.5}에서 $\theta=2.0$의 가우시안 모델으로 $d$를 $25$에서 $1600$까지 훑었을 때 $\varepsilon^\star\sqrt d$가 $1.314$에서 $1.341$ 사이에 머물렀고, 표준 오차는 $0.0222$–$0.0234$로 차원과 무관했다. 여기서 $\varepsilon^\star$는 오류가 $25\%$가 되는 예산이라는 조작적 정의라, 상수의 값은 여유 $\theta=2.0$이 아니라 $\theta-\Phi^{-1}(0.75)\approx1.33$이 맞다. 명제가 시험받는 대목은 값 자체가 아니라 $\varepsilon^\star\sqrt d$의 \emph{차원 무관성}이다. 합성곱망에서도 영상 크기만 $16\to32$로 키우자(얼룩의 위치와 세기는 그대로) 화소 수가 4배 늘고 $\varepsilon^\star$가 $2.27$배 줄었다. 제곱근 예측은 $2.00$배다.
+
+\begin{figure}[htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95, font=\scriptsize]
+		\draw[-{Latex[length=1.6mm]}, gray] (0,0) -- (6.6,0) node[anchor=north west] {$d$};
+		\draw[-{Latex[length=1.6mm]}, gray] (0,0) -- (0,3.3);
+		\draw[okGreen!70!black, very thick] (0.3,1.9) -- (6.3,1.9);
+		\node[okGreen!70!black, anchor=south east, font=\scriptsize] at (6.3,1.9)
+			{여유 $m$ --- 변하지 않는다};
+		\draw[okVerm, very thick, domain=0.35:6.3, samples=60, smooth]
+			plot (\x, {2.6/sqrt(\x*2.3)});
+		\node[okVerm, anchor=west, font=\scriptsize] at (3.5,0.62)
+			{$\varepsilon^\star\propto d^{-1/2}$};
+		\draw[okSky!80!black, very thick, domain=0.35:6.3, samples=60, smooth]
+			plot (\x, {0.42*sqrt(\x*2.3)});
+		\node[okSky!80!black, anchor=south east, font=\scriptsize] at (5.0,2.95)
+			{$\varepsilon\|\Delta w\|_1\propto\sqrt d$};
+		\node[draw, rounded corners=2pt, fill=gray!8, font=\scriptsize, align=center,
+			text width=52mm, anchor=north] at (3.3,-0.45)
+			{같은 문제, 같은 난이도. 늘어난 것은 공격자가 쓸 수 있는 좌표의 수뿐이다.};
+	\end{tikzpicture}
+	\caption[차원과 예산 요구량]{\refprop{48.2.1-dim}의 그림. 신호는 그대로인데 공격이 모을 수 있는 양이 $\sqrt d$로 자란다.}
+	\labfig{48.2.1-dim}
+\end{figure}
+
+\subsection{이 가설이 설명하는 것과 설명하지 못하는 것}\labsubsec{48.2.2}
+설명하는 것: 왜 예산이 그토록 작아도 되는가, 왜 무작위 섭동은 훨씬 약한가(\refexercise{48.1}), 왜 한 걸음 공격이 이미 상당히 강한가, 왜 현상이 구조와 무관하게 보편적인가.
+
+설명하지 못하는 것 세 가지가 있다. 첫째, \textbf{전이 가능성}이다. 선형성만으로는 서로 다른 모델의 기울기 방향이 왜 정렬되는지 나오지 않는다. 둘째, \textbf{적대적 학습이 왜 듣는가}이다. 차원이 그대로인데 취약성이 줄어든다면 원인이 차원만은 아니다. 셋째, \textbf{적대적 방향에 예측적 내용이 실려 있다는 사실}이다. 순수한 기하학적 아티팩트라면 그 방향으로 만든 데이터가 일반화될 이유가 없다.
+
+셋 모두 데이터 쪽을 가리킨다. 다음 항의 가설이 그 자리를 채운다.
+
+\subsection{적대적 방향이 유용한 신호라는 경쟁 가설과 그 실험 설계}\labsubsec{48.2.3}
+\begin{kaobox}[title=비강건 특징 가설]
+	\textbf{데이터에는 사람이 쓰지 않지만 실제로 예측적인 특징이 있으며, 그것들은 작은 섭동으로 뒤집힌다. 적대적 취약성은 모델이 그런 특징을 학습한 결과다.}
+\end{kaobox}
+
+이 문장은 그대로 두면 검사할 수 없다. ``예측적''을 조작적으로 만들어야 한다. 설계는 이렇다\sidecite{ilyas2019adversarial}.\index{비강건 특징}
+
+\begin{enumerate}
+	\item 정상 학습된 모델 $f$를 준비한다.
+	\item 각 표본에 \emph{무작위 목표 라벨} $t$를 붙이고, 작은 $\varepsilon$ 안에서 $f$가 $t$라고 말하도록 밀어 넣는다. \rqint
+	\item 그 영상에 \emph{$t$를 라벨로 달아} 새 데이터를 만든다. 사람이 보면 라벨이 틀렸다.
+	\item 이 데이터만으로 \emph{새 모델}을 처음부터 학습시키고 \emph{원래의 깨끗한 시험 집합}에서 잰다. \rqspec
+\end{enumerate}
+
+섭동이 의미 없는 잡음이라면 새 모델은 우연 수준이어야 한다. 대조군이 둘 필요하다. 라벨만 무작위로 섞은 데이터, 그리고 같은 크기의 \emph{무작위} 섭동에 같은 라벨을 붙인 데이터다. \rqctrl 앞의 것은 라벨 자체에서 오는 정보를 차단하고, 뒤의 것은 섭동의 크기에서 오는 효과를 차단한다.
+
+\subsection{차원에 대한 섭동 크기의 스케일링 계산}\labsubsec{48.2.4}
+\refprop{48.2.1-dim}을 데이터 모델에 붙여 확인해 보자. $y\in\{\pm1\}$, $x\sim\mathcal N(y\mu,I_d)$, $\mu=(\theta/\sqrt d)\mathbf 1$을 쓴다. 최대우도 방향은 $w=\mathbf 1/\sqrt d$이고
+
+\begin{equation}
+	w^\top\mu\,y=\theta,\quad \|w\|_1=\sqrt d,\quad
+	\varepsilon^\star=\frac{\theta}{\sqrt d}.
+	\labeq{48.2.4-gauss}
+\end{equation}
+
+여유가 $\theta$로 고정되어 있으므로 \emph{표준} 오차는 $\Phi(-\theta)$로 차원과 무관하다. 그런데 예산 요구량만 $d^{-1/2}$로 준다. 이 모델은 뒤에서 두 번 더 쓰인다. \refsubsec{48.4.4}의 트레이드오프와 \refsec{48.7}의 표본 복잡도에서다.
+
+\subsection{비강건 특징 실험의 축소 재현}\labsubsec{48.2.5}
+\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH48/48_2_5_nonrobust_features.ipynb}에 공개되어 있다.} $\varepsilon=0.2$로 만든 재라벨 데이터에서 라벨이 사람 눈과 일치하는 비율은 $0.4928$로 우연 수준이다. 그 데이터만으로 학습한 새 모델의 깨끗한 시험 정확도는 다음과 같다.
+
+\begin{table}[htbp]
+	\centering
+	\caption[비강건 특징 실험]{개입군과 두 대조군. 모두 같은 구조, 같은 걸음 수로 학습했다.}
+	\labtab{48.2.5-nr}
+	\begin{tabular}{@{}p{16mm}p{52mm}p{26mm}@{}}
+		\toprule
+		& 학습 데이터 & 깨끗한 시험 정확도 \\
+		\midrule
+		\rqint  & 적대적으로 밀고 목표 라벨을 붙임 & $0.5945$ \\
+		\rqctrl & 라벨만 무작위로 섞음             & $0.4985$ \\
+		\rqctrl & 같은 크기의 무작위 섭동 + 같은 라벨 & $0.4900$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+개입군이 두 대조군보다 $+0.0960$ 높다. 사람이 보기에 라벨이 전부 틀린 데이터로만 배운 모델이 깨끗한 시험 집합에서 우연을 넘는다. \textbf{적대적 섭동에는 원래 분포로 옮겨가는 예측적 신호가 실려 있다.}
+
+그런데 같은 노트북이 함께 잰 다른 수는 이 이야기를 곧바로 복잡하게 만든다. 46장의 채점을 그대로 적용해 섭동의 크기가 \emph{어디에} 놓이는지를 보면, 라벨을 정하는 아홉 화소에 실린 몫이 $\varepsilon=0.2$에서 $0.0399$다. 균일 기준선은 $9/256=0.0352$이므로 $1.13$배에 지나지 않는다.
+
+\begin{kaobox}[title=두 사실을 함께 읽기]
+	섭동에는 예측적 신호가 실려 있다. \emph{그리고} 그 신호는 ``중요한 화소''에 놓이지 않는다. 두 사실은 모순이 아니라 층위가 다르다. \textbf{유용한 신호가 분산되어 있다는 뜻이다.} 46장의 귀속 지도가 짚는 곳과 공격이 놓이는 곳은 같지 않다.
+\end{kaobox}
+
+\begin{figure*}[htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_48_2_5.pdf}
+	\caption[비강건 특징과 섭동의 위치]{(a) 신호는 그대로인데 필요한 예산이 $d^{-1/2}$로 준다 --- 점선은 $\theta/\sqrt d$. (b) 사람 눈에 라벨이 전부 틀린 데이터로 배운 모델이 깨끗한 시험에서 우연을 넘는다. (c) 섭동이 정답 영역에 실리는 몫 --- 파선은 균일 기준선이고 거의 붙어 있다. (d) 섭동 크기 지도. 초록 테두리가 라벨을 정하는 아홉 화소다.}
+	\labfig{48.2.5-fig}
+\end{figure*}
+
+\subsection{취약성이 데이터의 성질이라는 강한 주장과 그 증거}\labsubsec{48.2.6}
+가장 강한 형태의 주장은 이렇다. 취약성은 학습된 모델의 성질이 아니라 \emph{데이터 분포와 위협 모델의 쌍}이 갖는 성질이다. \refsubsec{48.4.2}의 장난감 구성과 \refsec{48.7}의 하한이 이 방향을 지지한다. 두 경우 모두 \emph{어떤} 분류기로도 피할 수 없는 한계를 데이터만으로 유도한다.
+
+다만 주장의 범위에 주의해야 한다. 증거는 특정 데이터 모델에 대한 것이고, 실제 영상 분포가 그 모델을 따른다는 보장은 없다. \refsubsec{48.7.6}이 이 점을 다시 다룬다.
+
+\subsection{두 가설을 양자택일로 서술하지 않기}\labsubsec{48.2.7}
+두 가설은 서로 다른 질문에 답한다.
+
+\begin{table}[htbp]
+	\centering
+	\caption[두 가설이 답하는 것]{경쟁 관계로 서술되곤 하지만 설명 대상이 다르다.}
+	\labtab{48.2.7-two}
+	\begin{tabular}{@{}p{27mm}p{34mm}p{34mm}@{}}
+		\toprule
+		& 고차원 선형성 & 비강건 특징 \\
+		\midrule
+		답하는 질문 & 왜 이토록 작은 예산으로 충분한가 & 왜 그 방향이 일반화되는가 \\
+		핵심 계산   & $\varepsilon\|\Delta w\|_1\propto\sqrt d$ & 재라벨 데이터의 전이 정확도 \\
+		측정값      & $\varepsilon^\star\sqrt d\approx1.33$ (일정) & $0.5945$ 대 $0.4985$ \\
+		설명 못 하는 것 & 전이, 적대적 학습의 효과 & 예산 요구량의 차원 의존 \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+한쪽이 참이면 다른 쪽이 거짓이 되는 관계가 아니다. 기하는 \emph{얼마나 싼가}를, 데이터는 \emph{왜 그 방향인가}를 설명한다. 둘 중 하나를 고르라는 서술은 두 측정을 모두 설명하지 못한다.
+
+\begin{exercise}\labexercise{48.2}
+	\refsubsec{48.2.5}의 개입군 정확도 $0.5945$는 우연보다 높지만 원본 모델의 $0.9700$보다 한참 낮다. 이 간격이 (가) 섭동에 실린 신호가 부분적이기 때문인지, (나) 재라벨 데이터에 원래 라벨과 상충하는 신호가 함께 있기 때문인지를 가를 실험을 설계하라. 힌트: $\varepsilon$을 바꿔 가며 개입군의 정확도를 재고, 원본 모델이 목표 라벨을 읽는 비율($0.8310$)과 함께 그려 보라.
+\end{exercise}
+
+\clearpage
+
+\section{FGSM$\cdot$PGD와 위협 모델의 정의}\labsec{48.3}
+앞의 두 절이 현상과 원인을 다뤘다면 이 절은 도구를 정의한다. 도구를 정의하는 일이 곧 \emph{평가의 눈금을 정하는 일}이므로, 이 절의 실질적 내용은 알고리즘이 아니라 그 알고리즘의 손잡이를 어떻게 보고하느냐에 있다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 위협 모델은 무엇으로 구성되는가?
+	\item PGD가 강한 공격의 기준선인 이유는 무엇인가?
+	\item 노름 공은 지각적 유사성을 잘 대리하는가?
+\end{enumerate}
+
+\subsection{위협 모델의 다섯 구성요소}\labsubsec{48.3.1}
+\refdef{48.1.1-threat}의 다섯을 하나씩 채운다.
+
+\begin{table}[htbp]
+	\centering
+	\caption[위협 모델의 다섯 자리]{빈칸으로 두면 그 자리가 암묵적으로 가장 관대하게 채워진다.}
+	\labtab{48.3.1-threat}
+	\begin{tabular}{@{}p{21mm}p{36mm}p{37mm}@{}}
+		\toprule
+		자리 & 흔한 선택 & 밝히지 않으면 \\
+		\midrule
+		허용 섭동 $\mathcal S$ & $L_\infty$ 공, $L_2$ 공, 회전$\cdot$이동, 색 변환 & $\varepsilon$ 숫자를 비교할 수 없다 \\
+		지식 & 흰상자(가중치 전부), 검은상자(질의만) & 흰상자로 가정하는 것이 안전하다 \\
+		계산 예산 & 반복 수, 재시작 수, 질의 수 & 강건성이 부풀려진다 \\
+		목표 & 무표적(아무 오답), 표적(지정 오답) & 무표적이 더 쉽다 \\
+		접근 시점 & 시험 시점만, 학습 데이터 오염 포함 & 오염 공격은 다른 문제다 \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+세 번째 줄이 이 장에서 가장 자주 어겨지는 자리다. \refsubsec{48.3.5}이 그 대가를 측정한다.
+
+\subsection{두 공격의 정의와 기준선으로서의 위치}\labsubsec{48.3.2}
+\begin{definition}[FGSM]\labdef{48.3.2-fgsm}
+	\emph{빠른 기울기 부호법}\mycmt{fast gradient sign method}은 $x'=x+\varepsilon\,\mathrm{sign}\big(\nabla_x\ell(f(x),y)\big)$로 한 걸음에 적대적 예제를 만든다\sidecite{goodfellow2015explaining}.
+\end{definition}\index{빠른 기울기 부호법}
+
+\begin{definition}[PGD]\labdef{48.3.2-pgd}
+	\emph{투영 경사법}\mycmt{projected gradient descent}은 허용 집합 $\mathcal S(x)$ 안에서 손실을 최대화하는 반복법으로, 각 걸음 뒤 $\mathcal S(x)$로 투영한다\sidecite{madry2018towards}.
+\end{definition}\index{투영 경사법}
+
+\begin{algorithm}
+	\caption{$L_\infty$ PGD (재시작 포함)}\labalg{48.3.2-pgd}
+	\KwIn{모델 $f$, 표본 $(x,y)$, 예산 $\varepsilon$, 반복 $T$, 걸음 $\alpha$, 재시작 $R$}
+	\KwOut{적대적 예제 $x^\star$}
+	$x^\star\leftarrow x$;\quad $\ell^\star\leftarrow-\infty$\;
+	\For{$r=1,\dots,R$}{
+		$\delta\leftarrow 0$ (첫 재시작) 또는 $\delta\sim\mathrm{Unif}[-\varepsilon,\varepsilon]^d$\;
+		\For{$t=1,\dots,T$}{
+			$g\leftarrow\nabla_x\ell\big(f(x+\delta),y\big)$\;
+			$\delta\leftarrow\delta+\alpha\,\mathrm{sign}(g)$\;
+			$\delta\leftarrow\mathrm{clip}(\delta,-\varepsilon,\varepsilon)$\quad(정의역 제약이 있으면 함께 투영)\;
+		}
+		\lIf{$\ell(f(x+\delta),y)>\ell^\star$}{$x^\star\leftarrow x+\delta$;\ \ $\ell^\star\leftarrow\ell(f(x+\delta),y)$}
+	}
+	\KwHyper{$T$, $R$, $\alpha$ (\textbf{셋을 밝히지 않은 강건 정확도는 상한이 아니다})}
+	\Return{$x^\star$}
+\end{algorithm}
+
+PGD가 기준선인 이유는 그것이 최강이어서가 아니다. \emph{내부 최대화의 일차 근사 가운데 가장 단순하면서 잘 작동하는 것}이기 때문이다. 더 강한 공격은 존재한다. 자동화된 공격 모음이 손잡이 선택의 실수를 줄여 준다\sidecite{croce2020reliable}.
+
+\refprop{48.1.4-holder}에서 보았듯 선형 모델에서는 $T=1$이 최적이므로 FGSM과 PGD가 일치한다. 둘의 간격이 있다는 것 자체가 비선형성의 증거다.
+
+\subsection{그 밖의 위협 모델들}\labsubsec{48.3.3}
+노름 공만 있는 것이 아니다. \emph{공간 변환}(회전$\cdot$평행이동)은 노름 거리로는 크지만 지각적으로는 무해하고, 실제로 모델을 자주 무너뜨린다\sidecite{engstrom2019exploring}. \emph{패치} 공격은 작은 영역을 임의로 바꾸는 대신 그 영역 밖은 전혀 건드리지 않는다. \emph{물리적} 공격은 인쇄$\cdot$촬영$\cdot$조명 변화를 견뎌야 한다\sidecite{kurakin2017adversarial}. \emph{질의 기반} 공격은 기울기 없이 출력만 보고 진행한다\sidecite{andriushchenko2020square}.
+
+각각이 다른 $\mathcal S$를 정의하므로 강건성 숫자도 각각 따로 존재한다. 한 위협 모델에서의 강건성이 다른 위협 모델로 옮겨간다는 보장은 없다. \refsubsec{48.4.7}이 이것을 측정한다.
+
+\subsection{노름에 따른 최적 섭동 형태의 차이 유도}\labsubsec{48.3.4}
+\refprop{48.1.4-holder}가 이미 형태를 말해 준다. $L_\infty$ 최적해는 모든 좌표가 극값인 꼭짓점이고 $L_2$ 최적해는 기울기 방향의 한 점이다. 비선형 모델에서는 폐형식이 없지만 경향은 남는다.
+
+\refsubsec{48.3.5}에서 $\varepsilon_\infty=0.2$의 PGD 섭동과 $\varepsilon_2=\varepsilon_\infty\sqrt d=3.2$의 PGD 섭동을 견주었다. \emph{집중도}(크기 상위 10\% 화소가 차지하는 몫)가 각각 $0.1110$과 $0.4735$였다. 균일하면 $0.1$이므로 $L_\infty$ 공격은 거의 완전히 균일하고 $L_2$ 공격은 소수의 화소에 몰린다.
+
+\begin{kaobox}[title=주의 --- 같은 $\varepsilon_2$가 같은 세기를 뜻하지 않는다]
+	$\varepsilon_2=\varepsilon_\infty\sqrt d$는 $L_\infty$ 공의 \emph{꼭짓점}이 갖는 $L_2$ 노름이다. 그 반지름의 $L_2$ 공은 $L_\infty$ 공 전체를 포함하고 그보다 훨씬 넓다. 실제로 같은 모델의 정확도가 $L_\infty$ 공격에서 $0.3320$, $L_2$ 공격에서 $0.0010$이었다. \textbf{``노름을 맞췄다''는 말이 ``공정하게 비교했다''는 뜻은 아니다.}
+\end{kaobox}
+
+\subsection{스텝 수와 재시작 횟수에 따른 공격 성공률}\labsubsec{48.3.5}
+\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH48/48_3_5_attack_budget.ipynb}에 공개되어 있다.} 모델과 데이터를 고정하고 공격의 손잡이만 움직인다.
+
+\begin{table}[htbp]
+	\centering
+	\caption[공격 예산과 강건 정확도]{같은 모델, 같은 $\varepsilon=0.2$. 바뀐 것은 공격의 계산 예산뿐이다.}
+	\labtab{48.3.5-steps}
+	\begin{tabular}{@{}cccc@{}}
+		\toprule
+		반복 $T$ & 강건 정확도 & 재시작 $R$ ($T=20$) & 강건 정확도 \\
+		\midrule
+		$1$   & $0.4655$ & $1$  & $0.3365$ \\
+		$2$   & $0.4355$ & $2$  & $0.3355$ \\
+		$5$   & $0.3545$ & $5$  & $0.3335$ \\
+		$10$  & $0.3425$ & $10$ & $0.3315$ \\
+		$20$  & $0.3365$ & $20$ & $0.3275$ \\
+		$50$  & $0.3320$ &      &          \\
+		$100$ & $0.3325$ &      &          \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+한 걸음으로 재면 $0.4655$, 백 걸음으로 재면 $0.3325$다. \textbf{약한 공격은 강건성을 $0.1330$만큼 부풀린다.} 반복은 스무 걸음 근처에서 포화하지만, 그 뒤에도 재시작이 $0.0090$을 더 깎는다. 내부 최대화가 비볼록이라는 사실의 직접적인 흔적이다. 두 손잡이는 서로 다른 축이므로 둘 다 보고해야 한다.
+
+\begin{kaobox}[title=이 절이 세우는 규범 3]
+	\textbf{강건 정확도를 보고할 때는 반복 수를 늘려도 값이 더 내려가지 않는다는 것(포화)을 함께 보인다.} 포화를 보이지 않은 값은 상한이지 추정값이 아니다. \rqspec
+\end{kaobox}
+
+\begin{figure*}[htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_48_3_5.pdf}
+	\caption[공격 예산과 노름의 효과]{(a) 반복 수를 늘리면 강건 정확도가 내려가다 포화한다. (b) 재시작은 반복과 다른 축이다. (c) 같은 $L_2$ 크기라도 $L_\infty$ 공격은 퍼지고 $L_2$ 공격은 몰린다. (d) 세 섭동 --- 오른쪽 한 화소 이동만 사람이 같다고 본다.}
+	\labfig{48.3.5-fig}
+\end{figure*}
+
+\subsection{노름 공이 지각적 유사성의 조악한 대리라는 점}\labsubsec{48.3.6}
+같은 노트북에서 영상을 한 화소만 평행 이동해 보았다. $L_\infty$ 거리가 $2.609$로 PGD 섭동의 $13$배인데 정확도는 $0.9420$으로 거의 그대로였다. 반대 방향의 예는 이미 보았다. 거리가 $0.2$인데 정확도를 $0.3320$으로 끌어내리는 섭동이 있다.
+
+노름 공은 사람이 같다고 보는 집합의 \emph{안쪽}도 \emph{바깥쪽}도 아니다. 부분집합도 상위집합도 아닌 서로 어긋난 두 집합이다.
+
+\begin{figure}[htbp]
+	\centering
+	\begin{tikzpicture}[scale=1.0, font=\scriptsize]
+		\begin{scope}
+			\fill[okSky!20, draw=okSky!80, rounded corners=1pt] (-1.15,-1.15) rectangle (1.15,1.15);
+			\fill[okGreen!22, draw=okGreen!75, rotate=25] (0,0) ellipse (2.1 and 0.75);
+			\node[okSky!70!black, anchor=south west, font=\scriptsize] at (0.35,-1.08) {$L_\infty$ 공};
+			\node[okGreen!55!black, anchor=west, font=\scriptsize] at (1.35,-0.45) {사람이 같다고 보는 집합};
+			\fill[okVerm] (-0.78,0.82) circle (1.9pt);
+			\node[okVerm, anchor=south, font=\scriptsize, align=center] at (-0.55,1.28)
+				{공 안인데\\사람은 다르다고 본다};
+			\fill[okPurple] (-1.30,-0.60) circle (1.9pt);
+			\draw[okPurple!60] (-1.34,-0.66) -- (-1.72,-1.24);
+			\node[okPurple, anchor=north, font=\scriptsize, align=center] at (-2.0,-1.30)
+				{1화소 이동 ---\\공 밖인데 같은 영상};
+			\node[anchor=north, font=\scriptsize, align=center] at (0,-2.15)
+				{두 집합은 어긋나 있다. 노름 공은 최적화하기 쉬운 \emph{대리}일 뿐이다.};
+		\end{scope}
+	\end{tikzpicture}
+	\caption[노름 공과 지각적 동일성]{$L_\infty$ 공은 사람이 같다고 보는 집합의 부분집합도 상위집합도 아니다.}
+	\labfig{48.3.6-ball}
+\end{figure}
+
+\subsection{위협 모델을 명시하지 않은 강건성 주장의 무의미함}\labsubsec{48.3.7}
+지금까지의 측정을 모으면 다음이 나온다. 같은 모델이 $L_\infty~0.2$에서 $0.3320$, $L_2~3.2$에서 $0.0010$, 한 화소 이동에서 $0.9420$, 무작위 부호 $0.2$에서 $0.9120$이다. \textbf{네 숫자 모두 이 모델의 ``강건 정확도''다.}
+
+그러므로 위협 모델을 밝히지 않은 강건성 주장은 틀린 것이 아니라 \emph{내용이 없다}. 어떤 값을 인용해도 참이 되기 때문이다.
+
+\begin{exercise}\labexercise{48.3}
+	\reftab{48.3.5-steps}에서 $T=100$의 값($0.3325$)이 $T=50$의 값($0.3320$)보다 아주 조금 크다. 이것이 (가) 공격이 이미 포화해 남은 차이가 표본 잡음인지, (나) 걸음 크기 $\alpha=2.5\varepsilon/T$가 $T$와 함께 작아져 큰 $T$에서 오히려 탐색이 좁아진 것인지를 가르는 실험을 설계하라. $\alpha$를 $T$와 무관하게 고정하고 다시 재는 것이 그 출발점이다.
+\end{exercise}
+
+\clearpage
+
+\section{적대적 학습과 강건성--정확도 트레이드오프}\labsec{48.4}
+가장 잘 듣는 방어는 단순하다. 공격받은 입력으로 학습하는 것이다. 이 절은 그것이 얼마나 듣는지, 무엇을 대가로 치르는지, 그리고 그 대가가 \emph{필연}인지를 나눠 본다. 마지막 물음이 이 절의 핵심이다. 문헌에서 트레이드오프는 종종 법칙처럼 서술되지만, 측정해 보면 과제에 따라 있기도 하고 없기도 하다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 최소최대 정식화의 내부 최대화는 어떻게 근사되는가?
+	\item 트레이드오프는 필연인가?
+	\item 비용이 큰 방법은 무엇과 비교해야 하는가?
+\end{enumerate}
+
+\subsection{최소최대 정식화와 내부 최대화의 근사}\labsubsec{48.4.1}
+\begin{definition}[적대적 학습]\labdef{48.4.1-minmax}
+	\emph{적대적 학습}\mycmt{adversarial training}은 다음 안장점 문제를 푸는 것이다\sidecite{madry2018towards}.
+	\begin{equation}
+		\min_\theta\ \bbE_{(x,y)\sim\mathcal D}
+		\Big[\max_{\delta\in\mathcal S}\ \ell\big(f_\theta(x+\delta),y\big)\Big].
+		\labeq{48.4.1-minmax}
+	\end{equation}
+\end{definition}\index{적대적 학습}
+
+안쪽 최대화는 비볼록이므로 정확히 풀 수 없다. 매 걸음 $K$회의 PGD로 근사한다. 이것이 곧 비용이다. \textbf{한 학습 걸음이 대략 $K+1$배 비싸진다.}
+
+\begin{algorithm}
+	\caption{적대적 학습 (예산 경사 포함)}\labalg{48.4.1-advtrain}
+	\KwIn{데이터 $\mathcal D$, 목표 예산 $\varepsilon$, 안쪽 반복 $K$, 전체 걸음 $S$}
+	\KwOut{매개변수 $\theta$}
+	\For{$s=1,\dots,S$}{
+		미니배치 $(x,y)$를 뽑는다\;
+		$\varepsilon_s\leftarrow\varepsilon\cdot\min(1,\ 2s/S)$\tcp*{예산 경사 --- 아래 주의}
+		\lIf{$\varepsilon_s>0$}{$x\leftarrow$ \refalg{48.3.2-pgd}$(f_\theta,x,y,\varepsilon_s,K,R{=}1)$}
+		$\theta\leftarrow\theta-\eta\,\nabla_\theta\,\ell\big(f_\theta(x),y\big)$\;
+	}
+	\KwHyper{$K$, $\varepsilon$, 경사 일정 (\textbf{경사를 빼면 큰 $\varepsilon$에서 붕괴한다})}
+	\Return{$\theta$}
+\end{algorithm}
+
+\begin{kaobox}[title=측정이 뒤집은 것 --- 경사 없는 적대적 학습은 붕괴한다]
+	\refsubsec{48.4.5}에서 경사 없이 $\varepsilon_{\text{train}}=0.2$로 곧바로 학습하자 깨끗한 정확도가 $0.4890$이 되었고, 예측을 뜯어보니 \textbf{모든 입력에 대해 한 클래스만 출력}했다(비율 $1.0000$). 같은 목적함수, 같은 예산인데 경사를 넣으면 $0.9690$이다. 학습 초기에 모델이 아직 아무것도 배우지 못한 상태로 전면 공격을 받으면 손실을 줄이는 가장 쉬운 길이 상수 예측기이기 때문이다. \textbf{적대적 학습의 실패는 대개 방법의 실패가 아니라 최적화의 실패다.} 비슷한 실패 양상이 빠른 적대적 학습에서 보고된 바 있다\sidecite{wong2020fast}.
+\end{kaobox}
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.86, font=\scriptsize,
+		bx/.style={draw, rounded corners=3pt, minimum width=25mm, minimum height=10mm,
+			align=center, font=\scriptsize}]
+		\node[bx, fill=okVerm!12, draw=okVerm!70] (in) at (0,0)
+			{\textbf{안쪽 최대화}\\[-1pt]$\max_\delta\ \ell(f_\theta(x+\delta),y)$};
+		\node[bx, fill=okSky!12, draw=okSky!70] (out) at (0,-2.1)
+			{\textbf{바깥쪽 최소화}\\[-1pt]$\min_\theta\ \bbE[\cdot]$};
+		\draw[-{Latex[length=1.8mm]}, okVerm!80] (in.east) -- ++(1.1,0) |- (out.east)
+			node[midway, anchor=west, xshift=2pt, align=left, font=\scriptsize]
+			{$K$회 PGD로\\근사한 $\delta^\star$};
+		\draw[-{Latex[length=1.8mm]}, okSky!80] (out.west) -- ++(-1.1,0) |- (in.west)
+			node[midway, anchor=east, xshift=-2pt, align=right, font=\scriptsize]
+			{갱신된 $\theta$};
+		\node[draw, rounded corners=2pt, fill=okYellow!18, font=\scriptsize, align=center,
+			text width=72mm, anchor=north] at (0,-3.45)
+			{한 걸음의 비용 $\approx(K{+}1)\times$ 표준 학습. 그래서 비교 기준선은\\
+			 \textbf{같은 걸음 수}가 아니라 \textbf{같은 계산량}이어야 한다(\refsubsec{48.4.6}).};
+	\end{tikzpicture}
+	\caption[최소최대의 두 겹]{\refeq{48.4.1-minmax}의 두 겹과 그 비용.}
+	\labfig{48.4.1-minmax}
+\end{figure}
+
+\subsection{트레이드오프가 필연인 경우를 보이는 장난감 구성}\labsubsec{48.4.2}
+\begin{proposition}[강제된 트레이드오프]\labprop{48.4.2-forced}
+	$y\in\{\pm1\}$이고 특징이 둘로 나뉜다고 하자. \emph{강건하지만 약한} 특징 $x_0\sim\mathcal N(y\theta,1)$ 하나와, \emph{약하지만 다수인} 특징 $x_i\sim\mathcal N(y\theta/\sqrt d,1)$, $i=1,\dots,d$ 이다. 그러면 다수 특징의 평균을 쓰는 분류기는 $x_0$만 쓰는 분류기와 표준 오차가 $\Phi(-\theta)$로 같은데도, $L_\infty$ 예산 $\varepsilon$ 아래에서 강건 오차가 $d\to\infty$일 때 $1$로 간다. 반면 $x_0$만 쓰는 분류기는 강건 오차를 $\Phi(-(\theta-\varepsilon))$로 유지한다. 두 특징을 함께 쓰는 \emph{정확도 최적} 분류기는 표준 오차를 $\Phi(-\sqrt2\theta)$까지 낮추지만, 다수 성분이 그대로 남아 있어 강건 오차는 역시 $1$로 간다. \textbf{트레이드오프가 강제되는 것은 바로 이 지점이다.}
+\end{proposition}
+
+\begin{proof}[증명 개요]
+	통계량 $S=d^{-1/2}\sum_{i}x_i$는 $\mathcal N(y\theta,1)$을 따르므로 여유가 $\theta$로 $x_0$와 같다. 그런데 $L_\infty$ 예산은 각 $x_i$를 $\varepsilon$씩 밀 수 있으므로 $S$를 $\varepsilon\sqrt d$만큼 깎는다. \emph{차원과 함께 자란다}. 따라서 $d>(\theta/\varepsilon)^2$이면 여유가 음수가 되고 강건 오차가 $1$로 간다. $x_0$을 쓰는 분류기의 여유는 $\theta$이고 예산이 깎는 양은 $\varepsilon$이므로 차원과 무관하다. 두 특징을 함께 쓰면 신호 대 잡음비가 $\sqrt2\theta$로 올라 표준 오차는 낮아지지만, $S$ 성분이 남아 있어 강건 여유는 여전히 $\varepsilon\sqrt d$에 깎인다.
+\end{proof}
+
+\refsubsec{48.4.5}이 이 구성을 $\varepsilon=0.10$, $\theta=1.0$에서 수치로 확인한다. $d=1000$에서 다수 특징만 쓰는 분류기의 표준 오차는 $0.1604$인데 강건 오차는 $0.9839$이고, $x_0$만 쓰는 강건 분류기의 강건 오차는 $0.1818$인데 표준 오차는 $0.1570$이다. \textbf{다수 특징에 기대는 것은 표준 오차에서 아무 이득도 없이 강건성만 잃는 선택이다.} 이득이 생기는 것은 두 특징을 함께 쓸 때인데(표준 오차 $\Phi(-\sqrt2\theta)\approx0.079$), 그 분류기의 강건 오차 역시 $1$로 간다. 어느 쪽도 둘을 함께 갖지 못한다.
+
+핵심은 이 트레이드오프가 \textbf{학습법이 아니라 데이터의 성질}이라는 점이다. 더 좋은 알고리즘으로 없앨 수 있는 것이 아니다.
+
+\subsection{데이터가 충분하면 완화된다는 반론}\labsubsec{48.4.3}
+\refprop{48.4.2-forced}는 특정 데이터 모델에 대한 것이다. 실제 데이터에서 트레이드오프가 관측되더라도 그것이 필연이라는 결론은 따라 나오지 않는다. 표본이 부족해서일 수도 있다. 실제로 라벨 없는 데이터를 더하면 강건 정확도가 깨끗한 정확도를 거의 희생하지 않고 오른다는 결과가 있다\sidecite{carmon2019unlabeled}.
+
+\refsubsec{48.4.5}의 측정이 이 반론 쪽에 선다. 그 과제에서 $\varepsilon_{\text{train}}$을 $0$에서 $0.3$까지 올렸을 때 깨끗한 정확도는 $0.9700\to0.9705$로 사실상 변하지 않았고 $\varepsilon=0.2$ 강건 정확도는 $0.3320\to0.8530$으로 올랐다. \textbf{이 과제에서는 트레이드오프가 없다.}
+
+\begin{kaobox}[title=서술의 규율]
+	기술적 사실: 어떤 데이터 모델에서는 트레이드오프가 증명되고, 어떤 과제에서는 측정되지 않는다.\\[3pt]
+	규범적 서술: 그러므로 ``강건성은 정확도를 희생한다''를 \emph{법칙}으로 적으면 안 된다. 그 문장은 데이터 분포에 대한 주장이지 학습법에 대한 주장이 아니다.
+\end{kaobox}
+
+\subsection{두 가우시안 예제에서 강건 분류기와 정확 분류기의 차이}\labsubsec{48.4.4}
+\refeq{48.2.4-gauss}의 모델으로 돌아가자. 최적 방향 $w=\mathbf 1/\sqrt d$의 표준 오차는 $\Phi(-\theta)$이고 $L_\infty$ 강건 오차는 $\Phi(-(\theta-\varepsilon\sqrt d))$이다. 여기서 두 가지가 보인다.
+
+첫째, $\varepsilon\sqrt d<\theta$인 한 강건 오차는 유한하게 유지된다. 둘째, $\varepsilon$이 $\theta/\sqrt d$를 넘는 순간 강건 오차가 $1/2$를 넘어 무의미해진다. \emph{이 모델에서 강건 분류기와 정확 분류기는 방향이 같다}. 다른 것은 그 방향이 감당할 수 있는 예산의 크기뿐이다. \refprop{48.4.2-forced}처럼 \emph{방향이 갈리려면} 강건성이 서로 다른 두 종류의 특징이 함께 있어야 한다.
+
+\subsection{적대적 학습으로 강건성--정확도 곡선 그리기}\labsubsec{48.4.5}
+\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH48/48_4_5_adversarial_training.ipynb}에 공개되어 있다.} 안쪽 반복 $K=7$, 예산 경사 포함으로 돌린다.
+
+\begin{table}[htbp]
+	\centering
+	\caption[학습 예산을 훑는다]{같은 구조, 같은 걸음 수. 바뀐 것은 학습 중 공격의 예산뿐이다.}
+	\labtab{48.4.5-sweep}
+	\begin{tabular}{@{}ccccc@{}}
+		\toprule
+		$\varepsilon_{\mathrm{tr}}$ & 깨끗함 & $\varepsilon{=}0.1$ & $\varepsilon{=}0.2$ & $\varepsilon{=}0.3$ \\
+		\midrule
+		$0.00$ & $0.9700$ & $0.7755$ & $0.3320$ & $0.0595$ \\
+		$0.05$ & $0.9745$ & $0.9195$ & $0.7815$ & $0.5535$ \\
+		$0.10$ & $0.9750$ & $0.9275$ & $0.8315$ & $0.6670$ \\
+		$0.20$ & $0.9690$ & $0.9290$ & $0.8510$ & $0.7260$ \\
+		$0.30$ & $0.9705$ & $0.9275$ & $0.8530$ & $0.7320$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+깨끗한 정확도는 $0.9690$–$0.9750$ 사이에서 움직이지 않고 강건 정확도만 $0.3320$에서 $0.8530$으로 오른다. 이 과제에서 트레이드오프의 크기는 측정 잡음보다 작다.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_48_4_5.pdf}
+	\caption[적대적 학습의 두 축]{(a) 학습 예산을 훑으며 네 지점에서 잰 정확도. (b) 깨끗한 정확도와 강건 정확도의 곡선 --- 이 과제에서는 거의 수직이다. (c) 트레이드오프가 필연인 장난감 구성. (d) 학습한 위협 모델 안과 밖.}
+	\labfig{48.4.5-fig}
+\end{figure*}
+
+\subsection{같은 예산의 기준선과 비교해야 하는 이유}\labsubsec{48.4.6}
+적대적 학습은 한 걸음이 $8$배 비쌌다. 그러므로 ``적대적 학습이 표준 학습보다 강건하다''를 주장하려면 표준 학습에도 $8$배의 걸음을 주고 비교해야 한다. \rqctrl
+
+\begin{table}[htbp]
+	\centering
+	\caption[계산량을 맞춘 비교]{강건성 이득이 계산량에서 오는 것이 아님을 보이려면 이 줄이 필요하다.}
+	\labtab{48.4.6-budget}
+	\begin{tabular}{@{}p{56mm}cc@{}}
+		\toprule
+		학습 & 깨끗함 & $\varepsilon=0.2$ \\
+		\midrule
+		표준, $800$걸음 & $0.9700$ & $0.3320$ \\
+		표준, $6400$걸음 (같은 계산량) \rqctrl & $0.9670$ & $0.1020$ \\
+		적대적, $800$걸음 $\times\,8$ \rqint & $0.9690$ & $0.8510$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+두 번째 줄이 이 표의 요점이다. 계산을 $8$배 더 준 표준 학습은 깨끗한 정확도를 올리지 못했을 뿐 아니라 강건성을 $0.3320$에서 $0.1020$으로 \emph{떨어뜨렸다}. 더 오래 학습할수록 결정 경계가 데이터에 더 바짝 붙기 때문이다. 이 대조군이 없으면 강건성 이득의 출처가 목적함수라는 것을 말할 수 없다.
+
+\subsection{특정 위협 모델에 대한 과적합}\labsubsec{48.4.7}
+과적합은 두 방향으로 일어난다. 하나는 \emph{위협 모델}에 대한 것이고, 다른 하나는 \emph{학습 데이터의 적대적 손실}에 대한 것이다. 뒤쪽부터 짧게 적어 두면 이렇다. 적대적 학습은 학습 데이터의 적대적 손실에 과적합하는 경향이 강해 시험 강건 정확도가 학습 도중 정점을 찍고 내려간다\sidecite{rice2020overfitting}. 조기 종료가 사실상 필수 손잡이다.
+
+앞쪽을 재기 위해 $L_\infty~0.2$로 학습한 모델을 학습한 위협 모델 밖에서 다시 잰다.
+
+\begin{table}[htbp]
+	\centering
+	\caption[학습한 위협 모델 안과 밖]{같은 두 모델, 다섯 가지 평가.}
+	\labtab{48.4.7-outside}
+	\begin{tabular}{@{}p{26mm}ccccc@{}}
+		\toprule
+		학습 & 깨끗함 & $L_\infty 0.2$ & $L_2 3.2$ & 잡음 & 밝기 \\
+		\midrule
+		표준            & $0.9700$ & $0.3320$ & $0.0010$ & $0.9470$ & $0.5470$ \\
+		적대적 ($L_\infty\,0.2$) & $0.9690$ & $0.8510$ & $0.0005$ & $0.9435$ & $0.5630$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+학습한 노름 안에서는 $+0.5190$이다. 그 밖에서는 사실상 $0$이다. $L_2\,3.2$에서 $-0.0005$, 가우시안 잡음에서 $-0.0035$, 밝기에서 $+0.0160$이다. \textbf{적대적 학습은 강건성을 일반적으로 올리는 것이 아니라 지정한 공 안에서만 올린다.} 그러므로 ``강건해졌다''는 보고는 어느 공 안에서인지를 함께 적어야 하고, 그 공 밖의 값도 함께 적어야 한다.
+
+\begin{exercise}\labexercise{48.4}
+	\reftab{48.4.6-budget}의 두 번째 줄에서 $6400$걸음 표준 학습의 강건 정확도가 $800$걸음보다 낮았다. 이것이 (가) 과적합으로 결정 경계가 데이터에 가까워진 것인지, (나) 단순히 가중치 노름이 커져 기울기가 커진 것인지를 가르려 한다. 두 모델의 마지막 층 가중치 노름과 입력 기울기 노름을 함께 재고, 가중치 감쇠를 넣은 세 번째 모델을 대조군으로 두는 실험을 설계하라. \rqctrl
+\end{exercise}
+
+%  아래 두 개의 빈 \marginpar 는 여백 대기열을 배출하기 위한 것이다.
+%  kaobook 에서 \clearpage 는 아직 배치되지 않은 여백 항목을 버리므로,
+%  빈 항목 둘을 먼저 흘려보내야 바로 앞의 여백 인용이 살아남는다. 지우지 말 것.
+\marginpar{}\marginpar{}%
+\clearpage
+
+\section{인증된 방어와 무작위 평활}\labsec{48.5}
+지금까지의 모든 강건성 숫자에는 같은 결함이 있다. 우리가 시도한 공격이 최선이었다는 보장이 없다. 이 절은 그 결함이 없는 방어를 다룬다. 대가는 두 가지다. 보장이 느슨하고, 추론이 비싸다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 인증은 경험적 방어와 무엇이 다른가?
+	\item 인증 반경은 어떻게 유도되는가?
+	\item 인증 반경은 실제 강건 반경과 얼마나 차이 나는가?
+\end{enumerate}
+
+\subsection{인증의 정의와 경험적 방어와의 근본 차이}\labsubsec{48.5.1}
+\begin{definition}[인증된 강건성]\labdef{48.5.1-cert}
+	분류기 $g$가 입력 $x$에서 반경 $R$로 \emph{인증되었다}\mycmt{certified}는 것은, $\|\delta\|\leq R$인 \emph{모든} $\delta$에 대해 $g(x+\delta)=g(x)$임이 \emph{증명}되었다는 뜻이다.
+\end{definition}\index{인증된 강건성}
+
+차이는 논리의 방향이다. 경험적 강건성은 ``우리가 시도한 공격이 실패했다''이고 존재 주장이다. 인증은 ``어떤 공격도 성공할 수 없다''이고 전칭 주장이다. 앞의 것은 더 센 공격이 나오면 무너지고, 뒤의 것은 증명이 맞다면 무너지지 않는다.
+
+\begin{kaobox}[title=인증이 약속하지 않는 것]
+	인증은 \emph{지정한 노름 공 안에서만} 참이다. \reftab{48.4.7-outside}가 보인 것과 같은 위협 모델 밖의 실패는 인증으로도 막지 못한다. 인증은 ``안전하다''가 아니라 \textbf{``이 집합 안에서는 안전하다''}이다.
+\end{kaobox}
+
+\subsection{무작위 평활의 인증 반경 유도}\labsubsec{48.5.2}
+\begin{definition}[평활 분류기]\labdef{48.5.2-smooth}
+	기저 분류기 $f$에 대해 \emph{평활 분류기}\mycmt{smoothed classifier}는
+	$g(x)=\arg\max_c\ \Pr_{\eta\sim\mathcal N(0,\sigma^2I)}\!\big[f(x+\eta)=c\big]$
+	이다\sidecite{cohen2019certified}.
+\end{definition}
+
+\begin{theorem}[무작위 평활의 인증 반경]\labthm{48.5.2-cohen}
+	$c_A=g(x)$이고 $p_A=\Pr_\eta[f(x+\eta)=c_A]$, $p_B$가 그다음으로 큰 클래스 확률이라 하자. 그러면 $\|\delta\|_2<R$인 모든 $\delta$에 대해 $g(x+\delta)=c_A$이며,
+	\begin{equation}
+		R=\frac{\sigma}{2}\Big(\Phi^{-1}(p_A)-\Phi^{-1}(p_B)\Big)
+		\ \ \geq\ \ \sigma\,\Phi^{-1}(p_A)\quad(p_B\leq1-p_A\text{이며, 이항이면 등호}).
+		\labeq{48.5.2-radius}
+	\end{equation}
+\end{theorem}\index{무작위 평활}
+
+\begin{proof}[증명 개요]
+	$\delta$만큼 이동하면 잡음 분포가 $\mathcal N(\delta,\sigma^2 I)$로 바뀐다. 두 가우시안의 우도비 검정(네이만--피어슨)에서, 원래 측도로 $p_A$였던 집합이 이동한 측도에서 가질 수 있는 최소 측도는 반평면에서 달성되고 그 값이 $\Phi\big(\Phi^{-1}(p_A)-\|\delta\|_2/\sigma\big)$이다. 이 값이 $1/2$를 넘으면 다수가 유지된다. 부등식을 풀면 $\|\delta\|_2<\sigma\Phi^{-1}(p_A)$, 즉 \refeq{48.5.2-radius}의 오른쪽 형태가 나온다. $\sigma/2$가 붙은 왼쪽의 완전한 형태를 얻으려면 이동한 측도에서 $p_B$가 얼마나 커질 수 있는지를 같은 방식으로 위에서 누르는 논증이 더 필요하다.
+\end{proof}
+
+실제로는 $p_A$를 모르므로 표본 $n$개에서 클로퍼--피어슨 하한 $\underline{p_A}$를 얻어 $R=\sigma\Phi^{-1}(\underline{p_A})$를 쓴다. 이 대체가 뒤에서 결정적인 제약을 만든다.
+
+\begin{algorithm}
+	\caption{\textsc{Certify} --- 코헨 방식}\labalg{48.5.2-certify}
+	\KwIn{기저 분류기 $f$, 입력 $x$, 분산 $\sigma$, 예비 표본 $n_0$, 본 표본 $n$, 유의수준 $\alpha$}
+	\KwOut{예측과 인증 반경, 또는 기권}
+	$\hat c\leftarrow$ 잡음 $n_0$개에 대한 최빈 예측\tcp*{어느 클래스인지만 정한다}
+	$k\leftarrow$ 새로 뽑은 잡음 $n$개 가운데 $f(x+\eta)=\hat c$인 개수\;
+	$\underline{p_A}\leftarrow$ \textsc{ClopperPearsonLower}$(k,n,\alpha)$\;
+	\eIf{$\underline{p_A}>1/2$}{
+		\Return{$\hat c$,\ \ $R=\sigma\,\Phi^{-1}(\underline{p_A})$}
+	}{
+		\Return{기권}
+	}
+	\KwHyper{$\sigma$, $n$, $\alpha$ (\textbf{$n$이 반경의 상한을 정한다}, \refprop{48.5.7-ceiling})}
+\end{algorithm}
+
+\begin{figure}[htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95, font=\scriptsize]
+		\draw[okVerm, very thick] (2.2,-1.7) -- (2.2,1.7);
+		\node[okVerm, anchor=south, font=\scriptsize] at (2.2,1.7) {$f$의 결정 경계};
+		\fill[okSky!12] (-1.6,-1.7) rectangle (2.2,1.7);
+		\fill[okVerm!10] (2.2,-1.7) rectangle (4.4,1.7);
+		\foreach \a in {0,30,...,330} {
+			\fill[okSky!70, opacity=0.5] ({0.9*cos(\a)},{0.9*sin(\a)}) circle (1.2pt);}
+		\foreach \a in {15,75,...,345} {
+			\fill[okSky!70, opacity=0.5] ({1.5*cos(\a)},{1.5*sin(\a)}) circle (1.2pt);}
+		\draw[okSky!80!black, dashed] (0,0) circle (1.5);
+		\fill[black] (0,0) circle (1.8pt);
+		\node[anchor=east, font=\scriptsize] at (-0.1,0) {$x$};
+		\node[okSky!70!black, anchor=south east, font=\scriptsize] at (-1.05,1.15) {$\mathcal N(x,\sigma^2 I)$};
+		\draw[-{Latex[length=1.8mm]}, okGreen!70!black, very thick] (0,0) -- (1.05,-0.55);
+		\node[okGreen!55!black, anchor=north west, font=\scriptsize] at (0.95,-0.5)
+			{$R=\sigma\Phi^{-1}(\underline{p_A})$};
+		\draw[okGreen!70!black, dotted, thick] (0,0) circle (1.18);
+		\node[anchor=north, font=\scriptsize, align=center, text width=76mm] at (1.4,-2.0)
+			{잡음 표본의 다수가 왼쪽에 있으면, 중심을 $R$ 이내로 옮겨도 다수가 유지된다.\\
+			 재는 것은 $f$가 아니라 \textbf{잡음 아래 $f$의 다수결}인 $g$다.};
+	\end{tikzpicture}
+	\caption[무작위 평활의 기하]{\refthm{48.5.2-cohen}의 그림. 반경은 다수의 여유가 얼마나 큰지에서 나온다.}
+	\labfig{48.5.2-smooth}
+\end{figure}
+
+\subsection{구간 경계 전파와 그 느슨함}\labsubsec{48.5.3}
+다른 계열의 인증도 있다. \emph{구간 경계 전파}\mycmt{interval bound propagation}는 입력 구간 $[x-\varepsilon,x+\varepsilon]$을 층마다 전파해 출력의 구간을 얻고, 정답 로짓의 하한이 오답 로짓의 상한보다 크면 인증한다\sidecite{gowal2019scalable}. 볼록 완화를 쓰는 방법들도 같은 계열이다\sidecite{wong2018provable,raghunathan2018certified}.
+
+장점은 결정론적이고 추론이 싸다는 것이다. 단점은 층이 깊어질수록 구간이 급격히 부풀어 경계가 쓸모없어진다는 것이다. 그래서 이 계열은 대개 \emph{인증을 염두에 둔 학습}과 함께 써야 한다. 인증하기 쉬운 모델을 만드는 쪽으로 목적함수를 바꾸는 것이다. 무작위 평활은 반대로 어떤 모델에도 붙지만 확률적이고 비싸다.
+
+\subsection{평활 분산과 인증 반경의 관계 계산}\labsubsec{48.5.4}
+\refeq{48.5.2-radius}에서 $R$은 $\sigma$에 정비례한다. 그러나 $\sigma$를 키우면 $\underline{p_A}$가 함께 내려간다. 잡음이 커질수록 기저 분류기가 흔들리기 때문이다. 두 효과가 반대로 작용하므로 $R$의 최적 $\sigma$가 표본마다 다르다.
+
+한 가지 실무적 귀결이 있다. 기저 분류기를 \emph{그 $\sigma$의 잡음으로 증강해} 학습해야 한다. 그러지 않으면 $p_A$가 낮아 인증이 곧바로 무너진다. 이것이 무작위 평활의 숨은 비용이다. 방어를 붙이기 전에 모델을 다시 학습해야 한다.
+
+\subsection{평활 분산에 따른 인증 반경과 정확도의 교환}\labsubsec{48.5.5}
+\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH48/48_5_5_randomized_smoothing.ipynb}에 공개되어 있다.} $n=500$, $\alpha=0.001$, 시험 표본 $150$개로 잰다.
+
+\begin{table}[htbp]
+	\centering
+	\caption[평활 분산의 교환]{각 $\sigma$마다 그 $\sigma$의 잡음으로 증강 학습한 기저 분류기를 썼다.}
+	\labtab{48.5.5-sigma}
+	\begin{tabular}{@{}ccccc@{}}
+		\toprule
+		$\sigma$ & 기저 정확도 & 인증 정확도 ($r=0$) & 반경 상한 & 실제 최대 반경 \\
+		\midrule
+		$0.12$ & $0.9705$ & $0.9733$ & $0.2646$ & $0.2646$ \\
+		$0.25$ & $0.9725$ & $0.9733$ & $0.5513$ & $0.5513$ \\
+		$0.50$ & $0.9740$ & $0.9867$ & $1.1026$ & $1.1026$ \\
+		$1.00$ & $0.9730$ & $0.9800$ & $2.2052$ & $2.2052$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+마지막 두 열이 정확히 같다. 이것은 우연이 아니다.
+
+\begin{figure*}[htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_48_5_5.pdf}
+	\caption[인증 반경과 정확도의 교환]{(a) 평활 분산별 인증 정확도 곡선 --- 점선은 표본 수가 정한 반경 상한이다. (b) 교환의 두 축. (c) 비용은 $n$에 선형인데 반경은 $\sqrt{\ln n}$이다. (d) 인증 반경과 경험적 붕괴 반경 --- 무엇을 공격했는지가 결론을 바꾼다.}
+	\labfig{48.5.5-fig}
+\end{figure*}
+
+\subsection{보장의 보수성을 정량화하기}\labsubsec{48.5.6}
+인증 반경은 하한이므로 실제 붕괴 반경은 그보다 크다. 얼마나 큰지를 재려면 \emph{인증한 대상을 공격해야 한다.} 여기에 함정이 있다.
+
+\begin{kaobox}[title=측정이 뒤집은 것 --- 무엇을 공격했는가]
+	처음에 기저 분류기 $f$를 $L_2$ PGD로 공격해 붕괴 반경을 재고 인증 반경과 나누었더니 비의 최솟값이 $0.92$가 나왔다($38$개 가운데 $1$개가 $1$ 아래). $1$보다 작으므로 인증이 틀렸다는 뜻처럼 보인다. 틀린 것은 인증이 아니라 측정이었다. \textbf{인증한 것은 평활 분류기 $g$인데 공격한 것은 기저 분류기 $f$였다.} 공격도 $g$를 상대로 해야 한다. 매 걸음의 기울기를 잡음 표본에 대해 평균하고(EOT) 성공 여부를 다수결로 판정하도록 고치자 비의 최솟값이 $1.04$로 올라왔다. \refsubsec{48.6.3}의 적응적 공격 원칙과 정확히 같은 이야기다.
+\end{kaobox}
+
+올바른 비교에서 실제 붕괴 반경은 인증 반경의 중앙값 기준 $1.35$배였고 최솟값도 $1.04$로 $1$ 위에 있었다. 보장은 그만큼 보수적이다. \textbf{인증 정확도가 낮다는 것은 모델이 약하다는 뜻이 아니라 그것을 증명하지 못했다는 뜻이다.}
+
+\subsection{표본 수에 비례하는 추론 비용이라는 실용적 한계}\labsubsec{48.5.7}
+\reftab{48.5.5-sigma}의 마지막 두 열이 같았던 이유가 여기 있다.
+
+\begin{proposition}[인증 반경의 상한]\labprop{48.5.7-ceiling}
+	표본 $n$개가 \emph{모두} 같은 클래스로 나와도 클로퍼--피어슨 하한은 $\underline{p_A}=\alpha^{1/n}$을 넘지 못한다. 따라서
+	\begin{equation}
+		R_{\max}=\sigma\,\Phi^{-1}\!\big(\alpha^{1/n}\big)\ \approx\ \sigma\sqrt{2\ln n}
+		\quad(n\to\infty).
+		\labeq{48.5.7-ceiling}
+	\end{equation}
+\end{proposition}
+
+\begin{proof}
+	$k=n$일 때 베타 분포의 분위수는 $\mathrm{Beta}(n,1)$의 것이고 그 분포함수는 $F(t)=t^n$이므로 $\alpha$-분위수는 $\alpha^{1/n}$이다. 큰 $n$에서 $\alpha^{1/n}=1-(-\ln\alpha)/n+O(n^{-2})$이고 $\Phi^{-1}(1-u)\approx\sqrt{2\ln(1/u)}$를 쓰면 된다.
+\end{proof}
+
+\begin{table}[htbp]
+	\centering
+	\caption[표본 수와 반경 상한]{$\sigma=0.5$, $\alpha=0.001$. 순전파 횟수가 곧 $n$이다.}
+	\labtab{48.5.7-cost}
+	\begin{tabular}{@{}rccc@{}}
+		\toprule
+		$n$ & $R_{\max}$ & 추론 비용 & 반경/비용 $(\times10^{-3})$ \\
+		\midrule
+		$50$      & $0.5655$ & $50\times$      & $11.310$ \\
+		$500$     & $1.1026$ & $500\times$     & $2.205$ \\
+		$1\,000$  & $1.2316$ & $1000\times$    & $1.232$ \\
+		$10^4$    & $1.5993$ & $10^4\times$    & $0.160$ \\
+		$10^6$    & $2.1734$ & $10^6\times$    & $0.002$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+$n$을 $1000$배 늘리면 비용은 $1000$배인데 반경은 $1.76$배다. \textbf{비용은 $n$에 선형이고 반경은 $\sqrt{\ln n}$이다.} 실험에서 측정된 최대 반경이 이 상한과 정확히 같았다는 사실은, 그 표본들이 모델의 한계가 아니라 \emph{표본 수의 한계}에 부딪혔다는 뜻이다. 인증 결과를 읽을 때는 $n$을 먼저 확인해야 한다. 낮은 인증 정확도가 모델의 약함이 아니라 예산의 부족일 수 있다.
+
+\begin{exercise}\labexercise{48.5}
+	\refprop{48.5.7-ceiling}은 $k=n$인 극단만 다룬다. 일반의 $k<n$에서 $\underline{p_A}$는 $\mathrm{Beta}(k,n-k+1)$의 $\alpha$-분위수다. $p_A=0.99$인 표본에 대해 $n$을 $10^2,10^3,10^4$로 두었을 때 기대되는 인증 반경을 계산하고, $R_{\max}$와 얼마나 떨어져 있는지 구하라. 이 차이가 $n$과 함께 어떻게 변하는가?
+\end{exercise}
+
+\clearpage
+
+\section{기울기 가림이라는 착시 --- 방어 평가의 함정}\labsec{48.6}
+이 절은 이 장에서 가장 실용적인 절이다. 다루는 것은 방어가 아니라 \emph{방어를 평가하는 방법}이고, 이 절의 내용을 모르면 앞선 모든 절의 숫자를 잘못 읽게 된다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 기울기 가림은 왜 방어처럼 보이는가?
+	\item 진단 신호에는 무엇이 있는가?
+	\item 적응적 공격의 원칙은 무엇인가?
+\end{enumerate}
+
+\subsection{기울기 가림의 정의와 방어처럼 보이는 이유}\labsubsec{48.6.1}
+\begin{definition}[기울기 가림]\labdef{48.6.1-masking}
+	방어가 모델의 \emph{결정 경계}를 바꾸지 않으면서 \emph{입력에 대한 기울기}만 쓸모없게 만들 때, 그 방어는 \emph{기울기를 가린다}\mycmt{gradient masking}고 한다\sidecite{papernot2017practical,athalye2018obfuscated}.
+\end{definition}\index{기울기 가림}
+
+기울기가 쓸모없어지는 경로는 셋이다. \textbf{소실.} 도함수가 거의 어디서나 $0$인 연산(반올림, 양자화, 임계화)을 끼워 넣는다. \textbf{확률화.} 무작위 성분이 있어 한 번 잰 기울기가 다음 걸음에서 무의미하다. \textbf{폭발/무한.} 미분 불가능하거나 수치적으로 발산한다.
+
+세 경우 모두 PGD는 실패한다. 그러나 결정 경계는 그대로이므로 \emph{적대적 예제는 여전히 존재한다.} 방어가 한 일은 그것을 찾는 특정 방법을 막은 것뿐이다.
+
+\subsection{세 가지 진단 신호를 체크리스트로}\labsubsec{48.6.2}
+\begin{algorithm}
+	\caption{방어 평가 절차 --- 세 진단 신호}\labalg{48.6.2-checklist}
+	\KwIn{방어된 파이프라인 $h$, 시험 집합, 예산 $\varepsilon$}
+	\KwOut{판정과 근거}
+	\textbf{신호 1} 입력 기울기 $\|\nabla_x\ell\|$의 평균을 잰다\;
+	\lIf{$0$에 가깝다}{반복 공격은 원리적으로 진행할 수 없다(기울기 가림 의심)}
+	\textbf{신호 2} 기울기를 쓰지 않는 무작위/질의 기반 공격을 돌린다\;
+	\lIf{반복 공격보다 강하다}{반복 공격이 실패한 것이지 모델이 강한 것이 아니다}
+	\textbf{신호 3} $\varepsilon$을 데이터 눈금보다 크게 키운다\;
+	\lIf{정확도가 $0$으로 가지 않는다}{공격이 실패한 것이다(어떤 방어든 큰 $\varepsilon$에서는 무너져야 한다)}
+	\textbf{적응} 세 신호 가운데 하나라도 켜지면 \refalg{48.6.3-bpda}로 다시 평가한다\;
+	\KwHyper{셋 모두 보고한다(\textbf{하나라도 빠지면 평가가 아니라 인상이다})}
+	\Return{판정}
+\end{algorithm}
+
+\begin{figure}[htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.93, font=\scriptsize,
+		bx/.style={draw, rounded corners=3pt, minimum width=34mm, minimum height=9mm,
+			align=center, font=\scriptsize},
+		dc/.style={draw, diamond, aspect=2.4, inner sep=1pt, align=center,
+			font=\scriptsize, fill=okYellow!20, draw=okYellow!80!black}]
+		\node[bx, fill=gray!8] (a) at (0,0) {방어된 모델의 강건 정확도};
+		\node[dc] (d1) at (0,-1.35) {$\|\nabla_x\ell\|\approx0$?};
+		\node[dc] (d2) at (0,-2.85) {무작위 $>$ 반복?};
+		\node[dc] (d3) at (0,-4.35) {큰 $\varepsilon$에서 살아남는가?};
+		\node[bx, fill=okGreen!14, draw=okGreen!70] (ok) at (0,-5.8)
+			{세 신호 모두 음성\\[-1pt]--- 그래도 적응적 공격은 필요하다};
+		\node[bx, fill=okVerm!14, draw=okVerm!75] (bad) at (6.4,-2.85)
+			{\textbf{기울기 가림}\\[-1pt]\refalg{48.6.3-bpda}로 다시 평가};
+		\draw[-{Latex[length=1.6mm]}] (a) -- (d1);
+		\draw[-{Latex[length=1.6mm]}] (d1) -- node[anchor=east, font=\scriptsize] {아니오} (d2);
+		\draw[-{Latex[length=1.6mm]}] (d2) -- node[anchor=east, font=\scriptsize] {아니오} (d3);
+		\draw[-{Latex[length=1.6mm]}] (d3) -- node[anchor=east, font=\scriptsize] {아니오} (ok);
+		\draw[-{Latex[length=1.6mm]}, okVerm] (d1.east) -| node[near start, anchor=south, font=\scriptsize] {예} (bad.north);
+		\draw[-{Latex[length=1.6mm]}, okVerm] (d2.east) -- node[anchor=south, font=\scriptsize] {예} (bad.west);
+		\draw[-{Latex[length=1.6mm]}, okVerm] (d3.east) -| node[near start, anchor=north, font=\scriptsize] {예} (bad.south);
+	\end{tikzpicture}
+	\caption[세 진단 신호]{\refalg{48.6.2-checklist}의 흐름. 세 신호는 독립이 아니지만 서로를 대체하지도 않는다.}
+	\labfig{48.6.2-signals}
+\end{figure}
+
+\subsection{방어를 알고 설계한 공격만이 유효한 평가라는 원칙}\labsubsec{48.6.3}
+\emph{적응적 공격}\mycmt{adaptive attack}이란 방어의 구조를 알고 그것에 맞춰 설계한 공격이다\sidecite{tramer2020adaptive,carlini2019evaluating}. 원칙은 하나다. \textbf{공격자에게 방어를 숨기지 않는다.}\index{적응적 공격}
+
+기울기가 끊긴 경우의 표준 처방은 \emph{역전파 가능한 근사}다.
+
+\begin{algorithm}
+	\caption{BPDA --- 미분 불가 전처리를 위한 적응적 공격}\labalg{48.6.3-bpda}
+	\KwIn{방어 $q$(미분 불가), 모델 $f$, 표본 $(x,y)$, 예산 $\varepsilon$, 반복 $T$}
+	\KwOut{적대적 예제}
+	$\delta\leftarrow0$\;
+	\For{$t=1,\dots,T$}{
+		$\tilde q(z)\leftarrow z+\mathrm{stopgrad}\big(q(z)-z\big)$\tcp*{순전파 값은 $q(z)$와 동일}
+		$g\leftarrow\nabla_z\,\ell\big(f(\tilde q(z)),y\big)\big|_{z=x+\delta}$\;
+		$\delta\leftarrow\mathrm{clip}\big(\delta+\alpha\,\mathrm{sign}(g),\,-\varepsilon,\,\varepsilon\big)$\;
+	}
+	\KwHyper{확률적 방어라면 기울기를 잡음 표본에 대해 평균한다(EOT)}
+	\Return{$x+\delta$}
+\end{algorithm}
+
+핵심은 $\tilde q$의 \emph{순전파 값이 $q$와 완전히 같다}는 점이다. 그러므로 BPDA는 방어를 우회한 것이 아니다. 방어는 그대로 작동하고 있고, 바뀐 것은 기울기를 어떻게 읽느냐뿐이다. \textbf{이것은 부정행위가 아니라 제대로 된 평가다.}
+
+\subsection{기울기를 난독화한 방어가 왜 가짜인지 논증하기}\labsubsec{48.6.4}
+논증은 두 줄이다.
+
+첫째, 기울기 가림은 결정 경계를 바꾸지 않는다(\refdef{48.6.1-masking}). 그러므로 적대적 예제의 \emph{존재}는 영향을 받지 않는다. 방어 전에 존재하던 오분류 입력은 방어 후에도 그대로 존재한다.
+
+둘째, 강건성 주장은 존재에 대한 주장이다. ``허용 집합 안에 오분류를 일으키는 점이 없다''. 존재가 변하지 않았으므로 주장은 참이 될 수 없다. 변한 것은 우리가 그 점을 \emph{찾는 능력}이다.
+
+\begin{kaobox}[title=한 문장으로]
+	\textbf{기울기 가림은 모델을 강하게 만들지 않는다. 우리의 공격을 약하게 만들 뿐이다.} 강건성은 모델의 성질이고, 공격의 실패는 우리의 성질이다.
+\end{kaobox}
+
+\subsection{기울기 마스킹 방어를 만들고 무력화하기}\labsubsec{48.6.5}
+\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH48/48_6_5_gradient_masking.ipynb}에 공개되어 있다.} 방어는 열 줄이다. 모델 앞에 $L$단계 입력 양자화를 붙인다. 방어 없는 모델의 깨끗한 정확도는 $0.9760$, PGD($0.2$) 아래 $0.3227$이다.
+
+\begin{table}[htbp]
+	\centering
+	\caption[같은 모델, 네 가지 평가]{$\varepsilon=0.2$. 마지막 열은 방어를 통과한 입력 기울기의 평균 크기다.}
+	\labtab{48.6.5-defense}
+	\begin{tabular}{@{}cccccc@{}}
+		\toprule
+		$L$ & 깨끗함 & PGD & 무작위 & BPDA & $|\nabla_x\ell|$ \\
+		\midrule
+		$4$  & $0.9480$ & $0.9480$ & $0.7347$ & $0.5200$ & $0.00\mathrm{e}{+}00$ \\
+		$8$  & $0.9707$ & $0.9707$ & $0.8160$ & $0.4253$ & $0.00\mathrm{e}{+}00$ \\
+		$16$ & $0.9773$ & $0.9773$ & $0.8920$ & $0.3620$ & $0.00\mathrm{e}{+}00$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+$L=8$ 줄만 읽어 보자. PGD로 재면 $0.9707$이고 이것은 \emph{깨끗한 정확도와 정확히 같다}. 방어 없는 모델의 $0.3227$과 비교하면 압도적이다. 이 숫자만 발표하면 최첨단 방어가 된다.
+
+세 신호를 확인한다. \textbf{신호 1.} 방어를 통과한 입력 기울기의 평균 크기가 $0.00\mathrm{e}{+}00$이다. 부동소수점 표현에서 정확히 $0$이므로 PGD는 첫 걸음에서 한 발짝도 움직이지 못한다. \textbf{신호 2.} 기울기를 전혀 쓰지 않는 무작위 부호 공격이 $0.8160$으로 PGD보다 $0.1547$ 더 강하다. \textbf{신호 3.} $\varepsilon$을 $0.2$에서 $3.2$로 $16$배 키워도 PGD 아래 정확도가 $0.9707$로 변하지 않는다. 화소 표준편차의 다섯 배가 넘는 예산인데도 그렇다.
+
+셋 다 켜졌으므로 \refalg{48.6.3-bpda}로 다시 평가한다. 역전파에서만 양자화를 항등으로 근사하자 $\varepsilon=0.2$에서 $0.4253$, $\varepsilon=0.4$에서 $0.0193$, $\varepsilon=0.8$에서 $0.0000$이 되었다. \textbf{한 줄로 방어가 사라진다.} 그리고 $0.4253$은 방어 없는 모델의 $0.3227$보다 높지만, 그 차이는 양자화가 작은 섭동을 반올림으로 지우는 효과이지 결정 경계가 바뀐 결과가 아니다.
+
+\begin{figure*}[htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_48_6_5.pdf}
+	\caption[기울기 가림을 만들고 무력화하기]{(a) 같은 모델에 대한 네 가지 평가. PGD만 보면 방어가 완벽해 보인다. (b) 방어를 통과한 입력 기울기 --- 정확히 $0$이다. (c) 예산을 키워도 PGD 아래 정확도가 움직이지 않는다(진단 신호 3). (d) PGD 섭동은 원점에 머물러 있다.}
+	\labfig{48.6.5-fig}
+\end{figure*}
+
+\subsection{다수의 발표된 방어가 적응적 공격 앞에 무너진 사건}\labsubsec{48.6.6}
+이것은 가상의 이야기가 아니다. 주요 학회에 발표된 방어 아홉 편 가운데 일곱 편이 기울기 가림에 기대고 있었고, 그 가운데 여섯 편이 같은 학회 주기 안에 적응적 공격으로 완전히 무너졌다\sidecite{athalye2018obfuscated}. 이후에도 열세 편의 방어를 다시 평가해 전부 원래 보고보다 낮은 강건성을 보인 연구가 있다\sidecite{tramer2020adaptive}.
+
+이것이 이 교재의 \textbf{열한 번째 재현성 사례}다(\refch{app-repro}).
+
+패턴이 반복된다는 사실 자체가 중요하다. 개별 연구자의 부주의가 아니라 \textbf{평가 절차의 구조적 결함}이기 때문이다. 방어를 만든 사람이 그 방어를 깨는 공격을 설계하는 데 가장 유리한 위치에 있는데, 동기는 정반대로 걸려 있다.
+
+\subsection{스스로 적응적 공격을 설계해 보고하는 규범의 정착}\labsubsec{48.6.7}
+그래서 규범이 만들어졌다. 방어를 제안하는 쪽이 \emph{자기 방어를 아는 가장 강한 공격}을 스스로 설계해 함께 보고한다\sidecite{carlini2019evaluating}. 표준화된 공격 모음과 공개 순위표가 그 규범을 지탱한다\sidecite{croce2020reliable,croce2021robustbench}.
+
+\begin{kaobox}[title=이 절이 세우는 규범 4]
+	\textbf{방어를 보고할 때는 (1) 세 진단 신호의 값, (2) 자신이 설계한 적응적 공격과 그 결과, (3) 그 공격이 왜 최선이라고 믿는지를 함께 적는다.} \rqspec\ 셋이 없으면 보고된 강건 정확도는 방어의 성질이 아니라 저자가 시도한 공격 목록의 성질이다.
+\end{kaobox}
+
+이 규범은 46장과 47장이 세운 것과 같은 형태다. \refsec{46.8}이 귀속 주장에, \refsec{47.6}이 해석 주장에 요구한 것을 여기서는 방어 주장에 요구한다. \emph{자기 주장을 반증하려는 시도를 스스로 수행하고 그 결과를 함께 보고할 것.}
+
+\begin{exercise}\labexercise{48.6}
+	\reftab{48.6.5-defense}에서 BPDA 아래 정확도가 $L=4$일 때 $0.5200$, $L=16$일 때 $0.3620$으로 단계가 거칠수록 높다. 이것이 (가) 거친 양자화가 실제로 작은 섭동을 지우는 진짜 효과인지, (나) BPDA의 항등 근사가 거친 양자화에서 더 나빠져 공격이 약해진 것인지를 가르라. 힌트: 양자화 격자 간격과 $\varepsilon$의 비를 바꿔 가며 재고, 격자 간격보다 큰 $\varepsilon$에서 두 설명이 어떻게 갈리는지 보라.
+\end{exercise}
+
+\clearpage
+
+\section{강건성의 표본 복잡도와 이론적 한계}\labsec{48.7}
+지금까지 본 것은 모두 알고리즘의 이야기였다. 이 절은 알고리즘을 아무리 잘 만들어도 넘을 수 없는 선이 있는지를 묻는다. 답은 ``있다''이지만, 그 ``있다''를 어떻게 읽어야 하는지가 이 절의 후반부다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 강건 학습은 왜 더 많은 표본을 요구하는가?
+	\item 고차원에서의 필연성은 어떤 도구로 논증되는가?
+	\item 이 결과를 ``불가능''으로 읽어도 되는가?
+\end{enumerate}
+
+\subsection{강건 학습이 더 많은 표본을 요구한다는 결과}\labsubsec{48.7.1}
+\begin{definition}[강건 표본 복잡도]\labdef{48.7.1-robsc}
+	분포족 $\mathcal P$와 위협 모델 $\mathcal S$에 대해, 어떤 학습 알고리즘이 확률 $1-\eta$로 강건 오차 $\leq\tau$인 분류기를 내놓는 데 필요한 최소 표본 수를 \emph{강건 표본 복잡도}라 한다.
+\end{definition}\index{강건 표본 복잡도}
+
+가우시안 모델에서 표준 분류에는 표본 하나면 충분한 체제인데도 강건 분류에는 $\Omega(\sqrt d)$개가 필요하다는 결과가 있다\sidecite{schmidt2018adversarially}. 중요한 것은 이것이 \emph{특정 알고리즘의 한계가 아니라 어떤 알고리즘으로도 피할 수 없는 하한}이라는 점이다.
+
+\subsection{계산 복잡도 관점의 어려움}\labsubsec{48.7.2}
+표본이 아니라 \emph{계산}이 병목인 경우도 있다. 통계적으로는 강건한 분류기가 존재하는데 그것을 다항 시간에 찾는 것이 어려운 데이터 분포를 구성할 수 있다\sidecite{bubeck2019adversarial}. 이 관점에서 적대적 예제는 정보의 부족이 아니라 \emph{계산 자원의 부족}에서 나온다.
+
+세 갈래의 설명이 이제 모두 나왔다. 기하(\refsec{48.2}), 통계(\refsubsec{48.7.1}), 계산(여기). 셋은 서로 배타적이지 않고, 각각 다른 종류의 데이터 분포에서 병목이 된다.
+
+\subsection{등척 부등식으로 본 고차원에서의 필연성}\labsubsec{48.7.3}
+가장 깔끔한 논증은 측도의 집중에서 나온다.
+
+\begin{theorem}[등척 하한]\labthm{48.7.3-iso}
+	표준 가우시안 측도 $\gamma$ 아래에서 임의의 가측 집합 $A$와 $\varepsilon>0$에 대해
+	\begin{equation}
+		\gamma(A_\varepsilon)\ \geq\ \Phi\big(\Phi^{-1}(\gamma(A))+\varepsilon\big),
+		\quad A_\varepsilon=\{x:\mathrm{dist}_2(x,A)\leq\varepsilon\}
+		\labeq{48.7.3-iso}
+	\end{equation}
+	이고 반평면에서 등호가 성립한다. $A$를 분류기의 오차 집합으로 두면
+	\begin{equation}
+		\text{강건 오차}\ \geq\ \Phi\big(\Phi^{-1}(\text{표준 오차})+\varepsilon\big).
+		\labeq{48.7.3-bound}
+	\end{equation}
+\end{theorem}
+
+읽는 법은 이렇다. \textbf{표준 오차가 정확히 $0$이 아닌 한 강건 오차는 그보다 반드시 크고, 그 크기는 표준 오차와 $\varepsilon$만으로 정해진다.} 모델의 구조도 학습법도 들어가지 않는다.
+
+\refsubsec{48.7.5}에서 이 식이 선형 분류기에 대해 \emph{등식으로} 맞는지 확인한다. 선형 분류기의 오차 집합이 반평면이고 반평면이 가우시안 등척 문제의 극단 집합이기 때문에 등호가 성립해야 한다. 측정된 최대 차이는 $0.00308$이었다.
+
+\begin{figure}[htbp]
+	\centering
+	\begin{tikzpicture}[scale=1.0, font=\scriptsize]
+		\fill[gray!12] (-2.6,-1.7) rectangle (3.4,1.7);
+		\fill[okVerm!22] (-2.6,-1.7) rectangle (-0.9,1.7);
+		\fill[okVerm!10] (-0.9,-1.7) rectangle (0.35,1.7);
+		\draw[okVerm, very thick] (-0.9,-1.7) -- (-0.9,1.7);
+		\draw[okVerm!60, thick, dashed] (0.35,-1.7) -- (0.35,1.7);
+		\draw[<->, okGreen!70!black, very thick] (-0.9,-1.38) -- (0.35,-1.38);
+		\node[okGreen!55!black, anchor=north, font=\scriptsize] at (-0.28,-1.43) {$\varepsilon$};
+		\node[okVerm, anchor=south east, font=\scriptsize, align=right] at (-0.95,1.0)
+			{오차 집합 $A$\\$\gamma(A)=\delta$};
+		\node[okVerm!70, anchor=south west, font=\scriptsize, align=left] at (0.42,1.0)
+			{$\varepsilon$-팽창 $A_\varepsilon$\\$\gamma(A_\varepsilon)=\Phi(\Phi^{-1}(\delta)+\varepsilon)$};
+		\draw[domain=-2.6:3.4, samples=90, smooth, okSky!80!black, very thick]
+			plot (\x, {1.35*exp(-(\x-0.4)*(\x-0.4)/1.6)-1.7});
+		\node[okSky!70!black, anchor=west, font=\scriptsize] at (1.85,-0.72) {$\gamma$};
+		\node[anchor=north, font=\scriptsize, align=center, text width=84mm] at (0.4,-2.1)
+			{반평면이 극단 집합이다 --- 같은 측도를 가진 어떤 집합도 이보다 덜 팽창할 수 없다.\\
+			 그래서 \refeq{48.7.3-bound}는 \textbf{모든} 분류기에 대한 하한이 된다.};
+	\end{tikzpicture}
+	\caption[등척 팽창]{\refthm{48.7.3-iso}의 그림. 오차 집합을 $\varepsilon$만큼 부풀린 것이 강건 오차 집합을 포함한다.}
+	\labfig{48.7.3-iso}
+\end{figure}
+
+\subsection{가우시안 모델에서 두 표본 복잡도의 비 계산}\labsubsec{48.7.4}
+\refeq{48.2.4-gauss}의 모델에서 최적 방향은 $w=\mathbf 1/\sqrt d$이고 표준 오차는 $\Phi(-\theta)$, $L_\infty$ 강건 오차는 $\Phi(-(\theta-\varepsilon\sqrt d))$이다. 유한 표본에서는 $\hat w$가 참 방향에서 각도 $\approx\sqrt{d/n}/\theta$만큼 벌어지므로 여유가 $\theta\cos$로 줄어든다. 두 조건을 나란히 적으면
+
+\begin{align}
+	\text{표준 목표:}&\quad \theta\cos\angle(\hat w,w)\ \geq\ z_\tau, \notag\\
+	\text{강건 목표:}&\quad \theta\cos\angle(\hat w,w)-\varepsilon\|\hat w\|_1\ \geq\ z_\tau .
+	\labeq{48.7.4-two}
+\end{align}
+
+두 번째 줄의 추가 항 $\varepsilon\|\hat w\|_1\approx\varepsilon\sqrt d$가 차원과 함께 자라므로, 같은 $\tau$에 닿으려면 $\cos$을 더 $1$에 가깝게 만들어야 하고 그만큼 $n$이 커진다.
+
+\begin{kaobox}[title=비교의 눈금을 맞추지 않으면 비율이 뒤집힌다]
+	\refsubsec{48.7.5}에서 처음에 목표를 ``각자의 극한값의 $1.5$배''로 잡았더니 강건 쪽이 표본을 \emph{덜} 요구하는 것으로 나왔다. 강건 오차의 극한($\approx0.19$)이 표준 오차의 극한($\approx0.02$)보다 크므로 같은 배율이 훨씬 헐거운 절대 기준이 되기 때문이다. \textbf{두 목표의 절대 난이도를 맞추지 않은 표본 수 비율은 아무 내용이 없다.} 같은 목표 오차로 맞추어야 간격이 드러난다.
+\end{kaobox}
+
+\subsection{표본 수에 따른 강건 정확도와 표준 정확도의 수렴 속도}\labsubsec{48.7.5}
+\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH48/48_7_5_sample_complexity.ipynb}에 공개되어 있다.} $d=500$, $\theta=2.0$, $\varepsilon=0.05$($L_\infty$)에서 같은 추정량으로 두 오차를 잰다.
+
+\begin{table}[htbp]
+	\centering
+	\caption[표본 수와 두 오차]{학습법도 추정량도 같다. 바뀐 것은 표본 수뿐이다($12$회 평균).}
+	\labtab{48.7.5-n}
+	\begin{tabular}{@{}rccc@{}}
+		\toprule
+		$n$ & 표준 오차 & 강건 오차 & 차이 \\
+		\midrule
+		$25$      & $0.2055$ & $0.5260$ & $0.3205$ \\
+		$100$     & $0.0888$ & $0.3325$ & $0.2437$ \\
+		$1\,000$  & $0.0289$ & $0.1995$ & $0.1706$ \\
+		$10\,000$ & $0.0224$ & $0.1862$ & $0.1638$ \\
+		극한       & $0.0223$ & $0.1894$ & --- \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+같은 목표 오차 $0.05$에 닿는 데 필요한 표본 수를 재면 간격이 드러난다. $\theta=d^{1/4}$, $\varepsilon\sqrt d=0.25\,\theta$인 체제에서 표준 쪽은 표본 서너 개($3$–$4$)면 충분한데 강건 쪽은 열 개에서 열여섯 개가 들고, 그 비가 $d=100$의 $3.2$에서 $d=6400$의 $5.3$으로 차원과 함께 자란다.
+
+합성곱망에서도 같은 모양이 보인다. 표준 정확도는 $n=1000$에서 이미 $0.9690$으로 사실상 포화하는데($n=6000$에서 $0.9700$), 적대적 학습의 강건 정확도는 $n=1000$의 $0.8385$에서 $n=6000$의 $0.8515$까지 계속 움직인다. 얼룩 아홉 화소만이 신호인 장난감 과제여서 양쪽 모두 빨리 포화하지만, 늦게 포화하는 쪽이 어느 쪽인지는 분명하다.
+
+\begin{figure*}[htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_48_7_5.pdf}
+	\caption[강건 학습의 표본 복잡도]{(a) 같은 추정량인데 두 오차의 수렴 속도가 다르다. (b) 같은 목표 오차에 닿는 데 필요한 표본 수. (c) 가우시안 등척 하한 --- 표준 오차가 $0$이 아니면 반드시 벌어진다. (d) 합성곱망에서도 강건 쪽 곡선이 늦게 포화한다.}
+	\labfig{48.7.5-fig}
+\end{figure*}
+
+\subsection{특정 데이터 모델에 대한 하한이라는 점}\labsubsec{48.7.6}
+\refthm{48.7.3-iso}는 가우시안 측도에 대한 것이다. \refsubsec{48.7.1}의 하한도 특정 분포족에 대한 것이다. 실제 영상 분포가 그 가정을 만족한다는 보장은 없다.
+
+실제로 반대 방향의 증거가 있다. 자연 영상은 저차원 다양체 근처에 몰려 있고, 그런 구조에서는 등척 논증이 그대로 적용되지 않는다. 라벨 없는 데이터를 더해 강건 정확도를 크게 올린 결과\sidecite{carmon2019unlabeled}는 실제 분포에서 병목이 정보의 원리적 부족이 아니라 \emph{라벨된} 표본의 부족이었음을 시사한다.
+
+\begin{kaobox}[title=서술의 규율]
+	기술적 사실: 어떤 데이터 모델에서는 강건 표본 복잡도의 하한이 증명된다.\\[3pt]
+	규범적 서술: 그러므로 ``강건성은 원리적으로 불가능하다''는 문장은 이 결과에서 따라 나오지 않는다. 하한은 \emph{그 모델에서} 참이고, 실제 분포가 그 모델이라는 것은 별도로 증명해야 한다.
+\end{kaobox}
+
+\subsection{원리적 불가능이 아니라 비용의 문제라는 점}\labsubsec{48.7.7}
+이 절의 결과를 옳게 읽는 방법은 이렇다. 강건성은 \emph{공짜가 아니다}. 표본이 더 들고, 계산이 더 들고, 어떤 분포에서는 정확도까지 든다. 이것은 \emph{불가능}과 다르다.
+
+\reftab{48.4.5-sweep}이 그 차이를 보여 준다. 표본과 계산을 충분히 쓰면 이 과제에서 강건 정확도가 $0.3320$에서 $0.8530$으로 올랐고 깨끗한 정확도는 그대로였다. 이론적 하한은 그 위 어딘가에 있지만, 실무에서 우리가 부딪히는 것은 대개 하한이 아니라 예산이다.
+
+\begin{exercise}\labexercise{48.7}
+	\refeq{48.7.3-bound}는 $L_2$ 거리에 대한 것이다. $L_\infty$ 예산 $\varepsilon_\infty$를 $L_2$ 반경 $\varepsilon_\infty\sqrt d$로 환산해 대입하면 어떤 일이 벌어지는지 확인하라. \refsubsec{48.7.5}에서 유한 표본의 $\hat w$는 $\|\hat w\|_1<\sqrt d$이므로 이 환산이 강건 오차를 과대평가한다. 어느 방향의 오차인지, 그리고 그것이 하한 논증을 무효화하는지 아닌지를 논하라.
+\end{exercise}
+
+\clearpage
+
+\section{자연 분포에서의 강건성}\labsec{48.8}
+지금까지 다룬 것은 최악의 경우였다. 배치된 시스템이 실제로 만나는 것은 대개 최악이 아니라 \emph{다른} 분포다. 다른 카메라, 다른 조명, 다른 계절이다. 이 절은 두 강건성이 같은 것인지 묻는다. 답은 아니다이고, 그 사실이 이 장 전체의 결론을 요약한다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 자연 손상 강건성과 적대적 강건성의 상관은 어느 정도인가?
+	\item 질감 편향은 어떤 실험으로 드러나는가?
+	\item 손상 벤치마크에 과적합하면 무슨 일이 생기는가?
+\end{enumerate}
+
+\subsection{자연 손상 강건성과 적대적 강건성의 낮은 상관}\labsubsec{48.8.1}
+\emph{자연 손상}\mycmt{common corruption}이란 잡음$\cdot$흐림$\cdot$날씨$\cdot$압축처럼 실제로 흔히 일어나는 열화를 말한다. 이것을 체계적으로 모은 벤치마크가 표준으로 쓰인다\sidecite{hendrycks2019benchmarking}. 자연 분포 이동 전반에 걸친 대규모 조사는 한 축의 개선이 다른 축으로 잘 옮겨가지 않는다고 보고한다\sidecite{taori2020measuring}.\index{자연 손상}
+
+\refsubsec{48.8.5}에서 여섯 학습법의 두 값을 함께 재었다. 깨끗한 정확도를 $0.9650$–$0.9735$로 맞춰 비교 가능하게 만든 뒤 잰 결과, 평균 손상 정확도와 $L_\infty$ 강건 정확도의 상관은 $-0.503$이었다(적대적 학습을 빼면 $-0.559$). \textbf{낮은 것을 넘어 음의 상관이다.}
+
+\subsection{질감 편향의 정식화와 충돌 자극 실험 설계}\labsubsec{48.8.2}
+모델이 어떤 단서를 쓰는지는 분포 안의 정확도로 알 수 없다. 데이터에서 두 단서가 함께 움직이면 어느 쪽을 배워도 정확도가 같기 때문이다. 드러내려면 둘을 갈라놓아야 한다.
+
+\begin{definition}[충돌 자극과 형태 추종]\labdef{48.8.2-cue}
+	두 단서 $A$, $B$가 학습 분포에서 상관 $\rho$로 함께 움직이고 라벨이 $A$로 정해질 때, 시험에서 $B$의 값을 $A$와 어긋나게 놓은 것을 \emph{충돌 자극}\mycmt{cue-conflict stimulus}이라 한다. 그 자극에서 모델이 $A$를 따른 비율을 \emph{$A$ 추종}이라 한다\sidecite{geirhos2019imagenet}.
+\end{definition}\index{충돌 자극}\index{형태 추종}
+
+실제 영상에서는 한 영상의 형태와 다른 영상의 질감을 합성해 만든다. 우리 장난감에서는 \emph{형태}를 가운데 $5\times5$ 덩어리 하나로, \emph{질감}을 화면 전체를 덮는 반복 무늬로 놓는다.
+
+\begin{kaobox}[title=측정이 뒤집은 것 --- 읽을 수 없는 단서는 단서가 아니다]
+	질감 판형으로 주기 $2$의 체크무늬를 썼더니 형태 추종이 $1.0000$으로 나왔다. 질감 편향이 전혀 없다는 뜻처럼 보이지만 그렇지 않다. \textbf{$2\times2$ 최대 풀링 창은 체크무늬의 양쪽 부호를 언제나 함께 보므로 부호가 소거된다}. 모델은 그 단서를 무시한 것이 아니라 \emph{읽을 수 없었다}. 폭 $4$의 가로 줄무늬(주기 $8$)로 바꾸자 풀링 창이 한 줄 안에 들어가 부호가 살아남았고, 같은 진폭에서 형태 추종이 $0.0000$이 되었다. \emph{충돌 자극 실험은 두 단서가 모두 모델이 읽을 수 있는 것일 때에만 성립한다.} \rqspec
+\end{kaobox}
+
+\begin{figure}[htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.84, font=\scriptsize,
+		bx/.style={draw, rounded corners=3pt, minimum width=28mm, minimum height=15mm,
+			align=center, font=\scriptsize}]
+		\node[bx, fill=okSky!12, draw=okSky!70] (tr) at (0,0)
+			{\textbf{학습}\\[1pt]형태 부호 $=$ 질감 부호\\[1pt]어느 쪽을 배워도\\정확도가 같다};
+		\node[bx, fill=okVerm!12, draw=okVerm!70] (te) at (4.9,0)
+			{\textbf{시험 (충돌)}\\[1pt]형태 부호 $=-$ 질감 부호\\[1pt]무엇을 배웠는지\\드러난다};
+		\draw[-{Latex[length=2mm]}, gray!70] (tr) -- (te);
+		\node[draw, rounded corners=2pt, fill=okGreen!12, draw=okGreen!70,
+			font=\scriptsize, align=center, text width=48mm] (g) at (4.9,-1.75)
+			{형태를 따르면 $\Rightarrow$ 형태 추종 $\to1$};
+		\node[draw, rounded corners=2pt, fill=okYellow!22, draw=okYellow!80!black,
+			font=\scriptsize, align=center, text width=48mm] at (4.9,-2.55)
+			{질감을 따르면 $\Rightarrow$ 형태 추종 $\to0$};
+		\draw[-{Latex[length=1.8mm]}, gray!70] (te.south) -- (g.north);
+		\node[anchor=north, font=\scriptsize, align=center, text width=96mm] at (2.45,-3.45)
+			{i.i.d. 정확도는 두 경우 모두 $1.0000$이다. \textbf{분포 안에서 재는 한 어느 단서를 배웠는지 알 수 없다.}};
+	\end{tikzpicture}
+	\caption[충돌 자극 실험의 설계]{\refdef{48.8.2-cue}의 설계. 학습에서 갈라지지 않는 것을 시험에서 갈라놓는다.}
+	\labfig{48.8.2-cue}
+\end{figure}
+
+측정 결과가 하나 더 있다. 형태 단서의 진폭을 $0.45$로 고정하고 질감 진폭을 훑었더니, 형태 추종이 $0.05$에서 $0.9965$, $0.10$에서 $0.8675$, $0.15$에서 $0.1855$, $0.20$에서 $0.0245$로 급격히 뒤집혔다. 형태 추종이 $0.5$를 지나는 전환점은 진폭 $0.10$과 $0.15$ 사이, 대략 $0.13$이다.
+
+이 값이 어디서 오는지 계산해 볼 수 있다. 형태는 $25$화소를 진폭 $0.45$로 덮고 질감은 $256$화소를 진폭 $a$로 덮으므로, 두 단서의 에너지가 같아지는 지점은 $0.45\sqrt{25/256}=0.141$이다. 전환점이 정확히 그 근처다. \textbf{모델은 화소당 세기가 아니라 모아 놓은 증거의 양을 따라간다.} 형태가 화소당 세 배 진해도 넓게 퍼진 질감에 진다. 이것이 질감 편향의 기계적 정체다. 취향이 아니라 적분이다.
+
+\subsection{증강 기반 완화와 그 한계}\labsubsec{48.8.3}
+자연스러운 처방은 손상을 증강으로 넣는 것이다. 잘 듣는다. 다만 \emph{넣은 것에만} 듣는다. 증강과 손상의 상호작용을 체계적으로 조사한 연구는, 증강이 자신과 주파수 특성이 겹치는 손상에서만 이득을 준다고 보고한다\sidecite{yin2019fourier,mintun2021interaction}. 서로 다른 증강을 무작위로 합성해 겹침을 넓히려는 시도가 그 대응이다\sidecite{hendrycks2020augmix}.
+
+\subsection{어떤 증강이 어떤 손상에 듣는지 예측하고 검증하기}\labsubsec{48.8.4}
+사후에 표를 보고 이야기를 붙이면 어떤 결과든 설명된다. 그래서 \textbf{예측을 먼저 적는다.}
+
+\begin{algorithm}
+	\caption{증강--손상 감사 절차}\labalg{48.8.4-augaudit}
+	\KwIn{증강 집합 $\mathcal A$, 손상 집합 $\mathcal C$, 기준 모델}
+	\KwOut{예측표와 측정표, 그리고 그 차이}
+	\ForEach{$a\in\mathcal A$}{
+		\textbf{측정 전에} $a$가 만드는 불변성과 겹치는 $c\in\mathcal C$를 적는다\tcp*{예측 \rqspec}
+	}
+	\ForEach{$a\in\mathcal A$}{
+		$a$로만 증강해 학습하고 \textbf{깨끗한 정확도를 먼저 확인한다}\;
+		\lIf{깨끗한 정확도가 기준 모델보다 크게 낮다}{그 행은 비교 불가(증강 세기를 낮춘다)}
+		모든 $c\in\mathcal C$에서 정확도를 재고 기준 모델과의 차를 적는다\;
+	}
+	예측한 칸과 예측하지 않은 칸의 평균 변화를 따로 보고한다\;
+	\textbf{빗나간 예측도 그대로 적는다}\tcp*{먼저 적어 두는 이유가 이것이다}
+	\KwHyper{증강 확률과 세기(배치 전체를 바꾸면 깨끗한 정확도가 무너진다)}
+	\Return{두 표와 차이}
+\end{algorithm}
+
+\begin{kaobox}[title=측정이 뒤집은 것 --- 증강이 배치 전체를 덮으면 비교가 무너진다]
+	처음에는 증강을 배치 전체에 고정 세기로 걸었다. 그러자 밝기 증강 모델의 \emph{깨끗한} 정확도가 $0.5645$, 이동 증강 모델이 $0.7860$이 되었다. 모델이 깨끗한 입력을 한 번도 보지 못했기 때문이다. 이런 모델들의 손상 프로파일을 나란히 놓고 상관을 계산하면 그 상관은 강건성이 아니라 \emph{학습 실패의 정도}를 잰 것이 된다. 증강을 배치의 절반에만, 세기를 $[0,s]$에서 무작위로 걸도록 고치자 여섯 모델의 깨끗한 정확도가 모두 $0.9650$–$0.9735$에 들어왔다. \textbf{프로파일을 비교하려면 먼저 비교 가능하게 만들어야 한다.} \rqctrl
+\end{kaobox}
+
+\subsection{손상 유형별 정확도 저하와 적대적 강건성의 상관}\labsubsec{48.8.5}
+\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH48/48_8_5_corruption_correlation.ipynb}에 공개되어 있다.} 여섯 학습법, 다섯 손상(세기 $0.5$), 그리고 $L_\infty~0.2$ 강건 정확도를 잰다.
+
+\begin{table}[htbp]
+	\centering
+	\caption[손상 프로파일과 적대적 강건성]{모든 모델의 깨끗한 정확도가 $0.9650$–$0.9735$로 맞춰져 있다.}
+	\labtab{48.8.5-corrupt}
+	\small\setlength{\tabcolsep}{3.4pt}
+	\begin{tabular}{@{}p{19mm}ccccccc@{}}
+		\toprule
+		학습 & 잡음 & 흐림 & 대비 & 밝기 & 이동 & 평균 & 적대 $0.2$ \\
+		\midrule
+		표준            & $0.948$ & $0.967$ & $0.971$ & $0.528$ & $0.757$ & $0.8342$ & $0.3015$ \\
+		잡음 증강        & $0.952$ & $0.967$ & $0.975$ & $0.538$ & $0.761$ & $0.8384$ & $0.4075$ \\
+		흐림 증강        & $0.949$ & $0.966$ & $0.971$ & $0.542$ & $0.751$ & $0.8360$ & $0.3385$ \\
+		밝기 증강        & $0.946$ & $0.956$ & $0.971$ & $0.969$ & $0.750$ & $0.9182$ & $0.2845$ \\
+		이동 증강        & $0.942$ & $0.947$ & $0.965$ & $0.512$ & $0.921$ & $0.8573$ & $0.3335$ \\
+		적대적 학습      & $0.945$ & $0.971$ & $0.973$ & $0.558$ & $0.661$ & $0.8216$ & $0.8535$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+세 가지가 읽힌다.
+
+\textbf{첫째, 두 축이 어긋난다.} 평균 손상 정확도가 가장 높은 것은 밝기 증강($0.9182$)인데 그 모델의 적대적 강건성은 여섯 가운데 가장 낮다($0.2845$). 적대적 강건성이 압도적으로 높은 적대적 학습($0.8535$)은 평균 손상에서 꼴찌다($0.8216$). 상관은 $-0.503$이다.
+
+\textbf{둘째, 증강은 자기가 만든 불변성만 준다.} 예측한 칸의 평균 변화가 $+0.1519$인데 나머지 칸은 $-0.0026$이다. 예측이 맞은 것은 넷 중 셋이다. 흐림 증강은 흐림에서 $-0.0010$으로 빗나갔다. 표준 모델이 이미 $0.967$로 천장에 가까웠기 때문이다. \textbf{빗나간 예측을 지우지 않는 것이 예측을 먼저 적어 두는 이유다.}
+
+\textbf{셋째, 적대적 학습은 이동 손상에서 오히려 나빠졌다}($0.757\to0.661$). \reftab{48.4.7-outside}가 보인 것과 같은 이야기다.
+
+\begin{figure*}[htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_48_8_5.pdf}
+	\caption[자연 손상과 적대적 강건성]{(a) 여섯 학습법의 두 강건성 --- 상관이 음이다. (b) 증강별 손상 정확도 변화. 검은 테두리가 측정 전에 적어 둔 예측이다. (c) 질감 진폭을 훑으면 i.i.d. 정확도는 그대로인데 쓰는 단서가 뒤바뀐다. (d) 학습 자극과 충돌 자극.}
+	\labfig{48.8.5-fig}
+\end{figure*}
+
+\subsection{두 목표를 하나로 취급하지 않기}\labsubsec{48.8.6}
+``강건성''이라는 한 단어가 최소한 세 가지 다른 것을 가리킨다. 최악의 경우 노름 공 안의 강건성, 자연 손상에서의 강건성, 그리고 분포 이동 전반에서의 강건성이다. 셋은 서로 다른 축이고, \reftab{48.8.5-corrupt}에서 보듯 한 축을 올린 방법이 다른 축을 내리기도 한다.
+
+이 사실이 8부 전체의 주제와 만난다. \textbf{신뢰성은 단일 지표가 아니라 목표들의 집합이며, 그 사이의 교환을 명시하는 것이 최소 요건이다.} 46장에서 충실성과 이해가능성이, 47장에서 완전성과 단순성이 그랬듯 여기서도 그렇다.
+
+\subsection{벤치마크의 손상 유형을 증강에 넣을 때의 평가 무효화}\labsubsec{48.8.7}
+마지막 함정이 남았다. 손상 벤치마크의 손상 유형을 그대로 증강에 넣으면 그 벤치마크의 숫자는 오른다. 그런데 그 숫자가 재려던 것(\emph{보지 못한} 열화에 대한 견고함)은 더 이상 재어지지 않는다.
+
+\reftab{48.8.5-corrupt}를 넣은 손상과 넣지 않은 손상으로 갈라 보면 그 차이가 자릿수로 드러난다. 넣은 손상에서의 평균 이득은 $+0.1519$, 넣지 않은 손상에서는 $-0.0026$이다. 밝기 증강 모델의 ``평균 손상 정확도 $0.9182$''는 다섯 손상 가운데 하나를 학습에서 본 결과이지 일반적인 견고함이 아니다.
+
+\begin{kaobox}[title=이 절이 세우는 규범 5]
+	\textbf{손상 강건성을 보고할 때는 학습에서 본 손상 유형과 보지 못한 손상 유형을 나누어 적는다.} \rqspec\ 그리고 자연 손상 강건성과 적대적 강건성을 하나의 ``강건성'' 숫자로 합치지 않는다. 둘은 이 실험에서 음의 상관을 보였다.
+\end{kaobox}
+
+\begin{exercise}\labexercise{48.8}
+	\refsubsec{48.8.2}에서 전환점이 두 단서의 \emph{에너지}가 같아지는 진폭 $0.141$ 근처였다. 이 예측을 다른 방식으로 검사하라. 형태 덩어리의 크기를 $5\times5$에서 $3\times3$과 $7\times7$로 바꾸면 예측되는 전환점은 각각 $0.45\sqrt{9/256}=0.084$와 $0.45\sqrt{49/256}=0.197$이다. 두 경우를 측정해 예측과 비교하고, 어긋난다면 그 방향이 무엇을 시사하는지 논하라. 특히 최대 풀링이 넓은 무늬와 좁은 덩어리를 다르게 다룬다는 점을 고려하라.
+\end{exercise}
+
+\clearpage
+
+\section*{이 장의 요약}
+\addcontentsline{toc}{section}{이 장의 요약}
+
+이 장은 하나의 사실에서 출발했다. 화소마다 표준편차의 3분의 1도 안 되는 값을 \emph{올바른 방향으로} 더하면 정확도가 $0.9700$에서 $0.3320$으로 떨어지는데, 같은 크기를 무작위로 흩뿌리면 $0.9120$으로 거의 그대로다.
+
+그 사실을 설명하는 두 가지가 있었고 둘 다 참이었다. 기하 쪽에서는 예산 요구량이 $d^{-1/2}$로 줄어든다($\varepsilon^\star\sqrt d$가 $1.31$–$1.34$로 일정했다). 데이터 쪽에서는 적대적 방향에 실제로 예측적 신호가 실려 있다(사람 눈에 라벨이 전부 틀린 데이터로 배운 모델이 깨끗한 시험에서 $0.5945$, 대조군 $0.4985$). 그러면서도 그 신호는 ``중요한 화소''에 놓이지 않는다(정답 영역의 몫이 균일 기준선의 $1.13$배).
+
+방어 쪽에서는 적대적 학습이 실제로 듣는다는 것을 보았고($0.3320\to0.8530$, 깨끗한 정확도는 그대로), 그 이득이 계산량이 아니라 목적함수에서 온다는 것을 같은 비용의 대조군으로 확인했다. 그리고 그 이득이 학습한 공 안에서만 유효하다는 것도 함께 보았다.
+
+그러나 이 장에서 가장 오래 남을 것은 방법이 아니라 \textbf{평가에 관한 것}이다. 열 줄짜리 입력 양자화가 PGD 아래 정확도를 깨끗한 값과 정확히 같게 만들었고($0.9707$), 예산을 $16$배로 키워도 그대로였다. 그런데 방어를 통과한 입력 기울기는 정확히 $0$이었다. 공격이 시작조차 하지 못한 것이다. 역전파 한 줄을 바꾸자 $0.4253$이 되었다.
+
+\begin{table}[htbp]
+	\centering
+	\caption[강건성 주장의 보고 규약]{주장의 종류마다 함께 와야 하는 것. 빠지면 그 숫자는 검증할 수 없다.}
+	\labtab{48.9-report}
+	\begin{tabular}{@{}p{35mm}p{63mm}@{}}
+		\toprule
+		주장 & 함께 보고해야 하는 것 \\
+		\midrule
+		``강건 정확도는 $x$이다''
+		& 노름과 $\varepsilon$, 데이터의 눈금(화소 표준편차), 공격 알고리즘, 반복 수, 재시작 수 \rqspec \\
+		``이 공격은 충분히 강하다''
+		& 반복 수를 늘려도 값이 내려가지 않는다는 포화 근거 \\
+		``이 방어가 듣는다''
+		& 세 진단 신호의 값, 자신이 설계한 적응적 공격과 그 결과 \rqint \\
+		``적대적 학습이 낫다''
+		& 같은 \emph{계산량}의 표준 학습 기준선 \rqctrl \\
+		``트레이드오프가 있다/없다''
+		& 어느 데이터 분포에서인지, 그리고 깨끗한 정확도와 강건 정확도를 함께 \\
+		``반경 $R$로 인증되었다''
+		& $\sigma$, 표본 수 $n$, 유의수준 $\alpha$, 그리고 $R_{\max}=\sigma\Phi^{-1}(\alpha^{1/n})$ \\
+		``인증이 보수적이다/틀렸다''
+		& 인증한 분류기와 공격한 분류기가 같은지 --- 평활 분류기를 인증했다면 EOT로 공격했는지 \\
+		``손상에 강건하다''
+		& 학습에서 본 손상과 보지 못한 손상을 나눈 표, 그리고 모든 모델의 깨끗한 정확도 \rqctrl \\
+		``질감보다 형태를 쓴다''
+		& 두 단서가 모두 모델에 읽히는지의 확인, 그리고 i.i.d. 정확도 \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\reftab{48.9-report}의 아홉 줄 가운데 네 줄은 이 장의 실험 도중 우리 자신이 어겼다가 측정에 걸린 것들이다. 적대적 학습을 예산 경사 없이 돌려 상수 예측기를 얻었고, 평활 분류기를 인증해 놓고 기저 분류기를 공격해 인증이 틀린 것처럼 보이게 만들었고, 증강을 배치 전체에 걸어 깨끗한 정확도가 무너진 모델들의 손상 프로파일을 비교했고, 읽히지 않는 체크무늬를 질감 단서로 써서 ``질감 편향 없음''이라는 결론을 얻을 뻔했다. \textbf{규약은 남의 실수를 막기 위한 것이 아니라 자기 실수를 잡기 위한 것이다.}
+
+이 장의 결론을 한 문장으로 적으면 이렇게 된다.
+
+\begin{kaobox}[title=48장의 결론]
+	\textbf{강건성은 모델의 속성이 아니라 모델과 위협 모델의 쌍에 붙는 속성이며, 보고된 강건성 숫자는 그것을 잰 공격의 세기에 딸린 값이다.} 그러므로 강건성 주장의 최소 형식은 ``이 모델은 강건하다''가 아니라 ``이 위협 모델 아래, 이 공격에 대해, 이만큼이다''이다.
+\end{kaobox}
+
+다음 장은 이 문제를 다른 각도에서 이어받는다. 여기서는 입력이 적대적으로 바뀌었지만, 배치된 시스템이 더 자주 만나는 것은 \emph{분포 자체가 서서히 달라지는} 상황이다. \refsec{48.8}이 그 문턱까지 왔고, 49장이 그것을 정면으로 다룬다.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{fig_48_kerckhoffs.jpg}
+	\caption{오귀스트 케르크호프스}
+\end{marginfigure}
+
+\begin{kaobox}[title=적의 손에 들어가도]
+	1883년 1월과 2월, 프랑스의 군사과학지에 ``군사 암호론''이라는 논문이 두 부분으로 나뉘어 실렸다. 저자는 파리에서 독일어를 가르치던 네덜란드 출신의 어학 교수 오귀스트 케르크호프스\mycmt{Auguste Kerckhoffs}(1835-1903)였다. 전신이 전장의 통신을 바꾸던 시대에, 그는 군용 암호 체계가 갖춰야 할 여섯 가지 요구 조건을 적었다.
+
+	둘째 조건이 그의 이름으로 남았다. \emph{체계는 비밀을 요구해서는 안 되며, 적의 손에 들어가도 곤란해지지 않아야 한다.} 적이 언젠가 장비와 규칙을 손에 넣는 것은 가정이 아니라 시간문제이므로, 보안이 기댈 곳은 바꿀 수 있는 것, 곧 열쇠뿐이라는 것이다. 뒷날 섀넌은 같은 요구를 ``적은 시스템을 알고 있다''로 다시 적었다.
+
+	이 장의 어휘로 옮기면 이것은 위협 모델을 정직하게 적으라는 요구다. 공격자가 무엇을 아는지 명시하지 않은 강건성 주장은 검사할 수 없고, 숨김에 기댄 방어는 숨김이 걷히는 순간 무너진다. 기울기 가림이 방어가 아니라는 이 장의 판정과, 공격자에게 방어를 숨기지 않는다는 적응적 공격의 원칙은 140년 전의 이 문장을 다시 쓴 것이다.
+
+	말년의 그는 전혀 다른 꿈에 힘을 쏟았다. 1885년부터 인공어 볼라퓌크 운동에 뛰어들어 교본을 쓰고 프랑스와 스페인, 스칸디나비아를 돌며 강연했으며, 1887년 뮌헨 대회에서 아카데미의 초대 총무가 되었다. 1889년 파리 세계 대회를 조직했을 때는 회의 전체가 볼라퓌크로 진행되었다고 전해진다. 그러나 언어를 다듬으려는 그와 언어를 자신의 것으로 여긴 창안자 슐라이어\mycmt{Johann Martin Schleyer}가 갈라서며 운동은 몇 해 만에 무너졌다.
+
+	암호에서는 비밀에 기대지 않는 보안을, 언어에서는 모두가 아는 말을 꿈꾼 사람이었다. 1903년 파리에서 세상을 떠났고, 원리에는 그의 이름이 남았다.
+\end{kaobox}

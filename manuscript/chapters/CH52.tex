@@ -1,0 +1,897 @@
+\providecommand{\rqctrl}{\textcolor{okBlue}{\textbf{[대조군]}}}
+\providecommand{\rqspec}{\textcolor{okGreen!65!black}{\textbf{[명세]}}}
+\providecommand{\rqint}{\textcolor{okVerm}{\textbf{[개입]}}}
+
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{프라이버시와 기억}\labch{CH52}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}앞}{} 장이 ``누가 손해를 보는가''를 물었다면 이 장은 ``무엇이 새어 나가는가''를 묻는다. 그리고 두 물음이 같은 데이터 위에서 반대 방향으로 당긴다. \textbf{공정성을 재려면 보호 속성을 모아야 하고, 프라이버시를 지키려면 드문 것을 지워야 하는데, 드문 것이 곧 소수 집단이다.}
+
+측정의 원칙은 이 부 내내 같다. \textbf{참값을 아는 자리에서만 잰다.} 누가 학습 집합에 있었는지 우리가 정하므로 공격의 정답을 알고, 기억시킬 비밀을 우리가 심으므로 추출의 정답도 안다. 그 위에서 ``안전해 보인다''와 ``안전하다''를 가른다.
+
+이 장이 반복해서 확인하는 형식이 하나 있다. \textbf{프라이버시에서는 평균이 거의 아무것도 말해 주지 않는다.} 평균 공격 정확도가 $51\%$ 여도 소수의 표본은 확실히 식별되고, 평균 정확도 손실이 작아도 그 손실이 한 집단에 몰린다.
+
+순서는 이렇다. 무엇이 새는지를 재는 공격을 세우고(\refsec{52.1}), 문장 단위로 뽑아내는 공격을 보고(\refsec{52.2}), 보장의 언어를 정의하고(\refsec{52.3}), 그 보장을 학습에 넣는 값을 치르고(\refsec{52.4}), 마지막으로 세 목표를 한 설계에 올린다(\refsec{52.5}).
+
+\begin{kaobox}[title=이 장을 관통하는 문장]
+	\textbf{프라이버시 위험은 평균이 아니라 꼬리에 있고, 보장은 최악의 경우에 대한 것이며, 그 둘을 바꿔 말하는 순간 논의가 무너진다.}
+\end{kaobox}
+
+\section*{이 장의 지도}
+\addcontentsline{toc}{section}{이 장의 지도}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[이 장의 다섯 절]{공격 둘, 보장 하나, 대가 하나, 설계 하나. 측정값은 본문의 노트북에서 온 것이다.}
+	\labtab{52.0-master}
+	\small\setlength{\tabcolsep}{3.2pt}
+	\begin{tabular}{@{}p{12mm}p{24mm}p{24mm}p{32mm}@{}}
+		\toprule
+		절 & 무엇을 묻는가 & 무엇으로 재는가 & 이 장의 실측 \\
+		\midrule
+		\refsec{52.1} & 이 표본이 학습에 쓰였는가 & TPR@low-FPR & 균형 정확도 $0.6450$ 인데 TPR@$0.1\%$ 가 우연의 $12$배 \\
+		\refsec{52.2} & 이 문장을 뽑아낼 수 있는가 & 노출도 & 중복 $16$회에서 순위 $1$위 \\
+		\refsec{52.3} & 무엇을 보장하는가 & $(\varepsilon,\delta)$ & $\varepsilon{=}8$ 이면 사후 상한 $0.9997$ \\
+		\refsec{52.4} & 보장의 값은 얼마인가 & 정확도$\cdot$집단별 & $\nu{=}15$ 에서 드문 덩어리가 $2.2$배 더 다침 \\
+		\refsec{52.5} & 무엇을 고를 것인가 & 세 축 & 데이터 최소화가 격차를 $3.2$배로 \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_52_1_5.pdf}
+	\caption[멤버십 추론]{(a) 로그--로그 ROC --- 왼쪽 아래가 실제 위험이다. (b) 평균 지표와 낮은 위양성률 지표가 다른 이야기를 한다. (c) 취약한 것은 특이 표본이다. (d) 같은 격차, 다른 취약성.}
+	\labfig{52.1.5-fig}
+\end{figure*}
+
+\section{멤버십 추론 공격}\labsec{52.1}
+가장 기본적인 누출을 먼저 정의한다. \textbf{``이 사람의 데이터가 학습에 쓰였는가''}라는 이 한 비트가 의료$\cdot$금융$\cdot$법률 데이터에서는 그 자체로 민감한 정보다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 공격은 어떤 게임으로 정식화되는가?
+	\item 왜 평균 정확도로 보고하면 안 되는가?
+	\item 누가 취약한가?
+\end{enumerate}
+
+\subsection{공격의 정식화}\labsubsec{52.1.1}
+\begin{definition}[멤버십 추론 게임\sidecite{shokri2017membership,yeom2018privacy}]\labdef{52.1.1-game}
+	분포 $\mathcal D$, 학습 알고리즘 $\mathcal A$, 공격자 $\mathcal B$ 에 대해 다음을 반복한다.
+	\begin{enumerate}
+		\item 도전자가 $D\sim\mathcal D^n$ 을 뽑고 $\theta=\mathcal A(D)$ 를 학습한다.
+		\item 동전 $b\in\{0,1\}$ 을 던져, $b=1$ 이면 $z\sim D$ 를(멤버), $b=0$ 이면 $z\sim\mathcal D$ 를(비멤버) 뽑는다.
+		\item 공격자가 $\theta$ 에 접근해 $\hat b=\mathcal B(\theta,z)$ 를 내놓는다.
+	\end{enumerate}
+	공격의 성능은 $(\mathrm{FPR},\mathrm{TPR})$ 쌍의 곡선으로 정의한다.
+\end{definition}\index{멤버십 추론}
+
+정의를 곡선으로 두는 것이 중요하다. \textbf{하나의 수로 요약하는 순간 이 절의 핵심이 사라진다}(\refsubsec{52.1.3}).
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.92, font=\scriptsize,
+		n/.style={draw, rounded corners=2.5pt, align=center, font=\scriptsize,
+			text width=23mm, minimum height=9mm}]
+		\node[n, fill=gray!10] (d) at (0,0.9) {데이터 $D\sim\mathcal D^n$};
+		\node[n, fill=okSky!14, draw=okSky!70] (m) at (3.4,0.9) {모델 $\theta=\mathcal A(D)$};
+		\node[n, fill=okYellow!22, draw=okYellow!85!black] (z) at (0,-0.9) {질의 표본 $z$\\($b=1$ 이면 $D$ 에서)};
+		\node[n, fill=okVerm!14, draw=okVerm!70] (b) at (6.9,0) {공격자\\$\hat b=\mathcal B(\theta,z)$};
+		\draw[-{Latex[length=1.6mm]}, gray!60] (d) -- (m);
+		\draw[-{Latex[length=1.6mm]}, gray!60] (m) -- (b);
+		\draw[-{Latex[length=1.6mm]}, gray!60] (z) -- (b);
+		\node[font=\scriptsize, align=center, text width=88mm] at (3.4,-2.0)
+			{공격자가 보는 것은 \textbf{모델뿐}이다. 그래서 이 게임의 승률이
+			 \emph{모델이 데이터를 얼마나 담고 있는가}의 조작적 정의가 된다.};
+	\end{tikzpicture}
+	\caption[멤버십 추론 게임]{\refdef{52.1.1-game}의 그림. 데이터 접근이 없는 공격자를 상정한다.}
+	\labfig{52.1.1-game}
+\end{figure}
+
+\subsection{공격 방법의 계열}\labsubsec{52.1.2}
+\begin{table}[!htbp]
+	\centering
+	\caption[세 계열]{마지막 열은 \refsubsec{52.1.5}의 실측이다.}
+	\labtab{52.1.2-family}
+	\small\setlength{\tabcolsep}{3.5pt}
+	\begin{tabular}{@{}p{20mm}p{32mm}p{20mm}p{18mm}@{}}
+		\toprule
+		계열 & 점수 & 비용 & TPR@$0.1\%$ \\
+		\midrule
+		손실 문턱 & 손실이 작으면 멤버 & 없음 & $0.0000$ \\
+		그림자 모델 & 그림자에서 문턱을 보정 & $M$회 학습 & --- \\
+		LiRA & 표본마다 IN/OUT 분포를 적합해 우도비 & $M$회 학습 & $\mathbf{0.0125}$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+핵심 차이는 하나다. \textbf{손실 문턱은 표본마다 난이도가 다르다는 사실을 무시하고, LiRA 는 그것을 정면으로 다룬다.} 쉬운 표본은 멤버가 아니어도 손실이 작고, 어려운 표본은 멤버여도 손실이 크다.\index{그림자 모델}\index{LiRA}
+
+\begin{algorithm}
+	\caption{LiRA --- 우도비 멤버십 추론\sidecite{carlini2022membership}}\labalg{52.1.2-lira}
+	\KwIn{목표 모델 $\theta$, 목표 표본 $(x,y)$, 그림자 수 $M$}
+	\KwOut{멤버십 점수}
+	\For{$s=1,\dots,M$}{
+		데이터의 절반을 무작위로 뽑아 그림자 모델 $\theta_s$ 를 학습\;
+		$m_s\leftarrow$ $(x,y)$ 에서의 마진;\quad $z_s\leftarrow\log\frac{p}{1-p}$ 로 눈금 변환\;
+	}
+	$(\mu_\mathrm{in},\sigma_\mathrm{in})\leftarrow$ $(x,y)$ 가 \emph{들어간} 그림자들의 $z_s$ 통계\;
+	$(\mu_\mathrm{out},\sigma_\mathrm{out})\leftarrow$ 들어가지 \emph{않은} 그림자들의 통계\;
+	\KwHyper{$M$(\textbf{작으면 낮은 위양성률 성능이 과소평가된다}, \reftab{52.1.5-shadow})}
+	\Return{$\log\mathcal N(z;\mu_\mathrm{in},\sigma_\mathrm{in}^2)-\log\mathcal N(z;\mu_\mathrm{out},\sigma_\mathrm{out}^2)$}
+\end{algorithm}
+
+\subsection{평가는 낮은 위양성률에서 해야 한다}\labsubsec{52.1.3}
+\begin{proposition}[평균 지표는 집중된 위험을 감춘다]\labprop{52.1.3-avg}
+	학습 집합의 비율 $\alpha$ 를 \emph{확실하게} 식별하고 나머지에 대해서는 무작위로 답하는 공격을 생각하자. 이 공격의 균형 정확도는
+	\begin{equation}
+		\tfrac12\big(\mathrm{TPR}+1-\mathrm{FPR}\big)
+		=\tfrac12\Big(\big[\alpha+(1-\alpha)\tfrac12\big]+1-\tfrac12\Big)=\tfrac12+\tfrac{\alpha}{4}
+		\labeq{52.1.3-avg}
+	\end{equation}
+	이다. $\alpha=0.01$ 이면 $0.5025$ 로 \textbf{우연과 구별되지 않는다.} 같은 공격의 $\mathrm{FPR}=0$ 에서의 $\mathrm{TPR}$ 은 $\alpha=0.01$ 이다.
+\end{proposition}
+
+\begin{proof}
+	확실히 식별되는 $\alpha$ 몫은 언제나 맞고 나머지 $1-\alpha$ 몫은 절반만 맞으므로 $\mathrm{TPR}=\alpha+(1-\alpha)/2$ 이다. 비멤버에 대해서는 정보가 없으므로 $\mathrm{FPR}=1/2$ 이다. 대입하면 \refeq{52.1.3-avg}이다.
+\end{proof}
+
+\textbf{$1\%$ 의 사람이 완벽히 노출되는 공격과 아무 정보도 없는 공격이 평균 지표에서 $0.0025$ 밖에 차이 나지 않는다.} 그러므로 보고는 곡선으로, 특히 $\mathrm{FPR}\in[10^{-3},10^{-2}]$ 구간의 $\mathrm{TPR}$ 로 해야 한다. \rqspec
+
+\subsection{균형 정확도가 위험을 과소평가하는 것을 계산}\labsubsec{52.1.4}
+\refeq{52.1.3-avg}을 뒤집으면 균형 정확도 $a$ 에서 몇 명이 완벽히 식별되고 있는지 나온다. $\alpha=4(a-\tfrac12)$ 이다. 균형 정확도 $0.51$ 이면 $\alpha=0.04$ 다. \textbf{학습 집합의 $4\%$ 가 확실히 식별되어도 보고된 수는 $51\%$ 다.} 학습 집합이 $100$만 명이면 $4$만 명이다. 이것은 \refprop{52.1.3-avg}의 설정대로 나머지에 동전을 던지는, 곧 $\mathrm{FPR}=1/2$ 인 공격족 안에서의 값이다. 나머지를 확률 $q$ 로 멤버라고 답하면 $\mathrm{FPR}=q$ 이고 $\alpha=(2a-1)/(1-\mathrm{FPR})$ 이므로, 같은 $a$ 라도 위양성률을 낮게 잡은 공격이면 $\alpha$ 가 더 작고 높게 잡은 공격이면 더 크다. \textbf{$4(a-\tfrac12)$ 은 상한이 아니라 한 공격족의 값이다.}
+
+\subsection{LiRA를 구현해 곡선을 그리기}\labsubsec{52.1.5}
+\footnote{노트북 \texttt{52\_1\_5\_membership\_inference.ipynb}} $d=600$, 학습 $2000$개, 레이블의 $13.4\%$ 를 뒤집었다. 학습 정확도 $0.8650$, 시험 정확도 $0.6980$.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[두 공격, 두 이야기]{같은 모델, 같은 데이터. 그림자 모델 $128$개.}
+	\labtab{52.1.5-attack}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}p{20mm}ccccc@{}}
+		\toprule
+		공격 & 균형 정확도 & AUC & TPR@$10\%$ & TPR@$1\%$ & TPR@$0.1\%$ \\
+		\midrule
+		손실 문턱 & $0.5848$ & $0.5888$ & $0.0710$ & $0.0020$ & $\mathbf{0.0000}$ \\
+		LiRA & $0.6450$ & $0.7014$ & $0.2365$ & $0.0425$ & $\mathbf{0.0125}$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+균형 정확도로는 두 공격이 $0.0602$ 차이지만, 위양성률 $0.1\%$ 에서는 한쪽이 \textbf{아무것도 못 보고} 다른 쪽이 우연($0.001$)의 $12.5$배를 본다.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[누가 취약한가]{LiRA 점수 상위 $k$ 개에서 잰 값. 전체 학습 집합의 잡음 비율은 $0.1340$.}
+	\labtab{52.1.5-who}
+	\small\setlength{\tabcolsep}{5pt}
+	\begin{tabular}{@{}rccc@{}}
+		\toprule
+		상위 $k$ & 그중 멤버 비율 & 멤버 중 잡음 비율 & 집중도 \\
+		\midrule
+		$50$   & $0.8600$ & $\mathbf{0.7442}$ & $5.6\times$ \\
+		$100$  & $0.8200$ & $0.6951$ & $5.2\times$ \\
+		$500$  & $0.7180$ & $0.3900$ & $2.9\times$ \\
+		$1000$ & $0.6880$ & $0.2558$ & $1.9\times$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\textbf{위험은 평균적으로 퍼져 있지 않고 소수의 특이 표본에 집중된다.} 그리고 그 표본들은 $\S39.1.2$ 가 ``일반화에 필요하다''고 말한 바로 그 표본들이다.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[공격 구현의 세기]{그림자 모델 수만 바꿨다.}
+	\labtab{52.1.5-shadow}
+	\small\setlength{\tabcolsep}{5pt}
+	\begin{tabular}{@{}rccc@{}}
+		\toprule
+		그림자 수 & AUC & TPR@$1\%$ & TPR@$0.1\%$ \\
+		\midrule
+		$8$   & $0.5749$ & $0.0090$ & $\mathbf{0.0015}$ \\
+		$32$  & $0.6815$ & $0.0345$ & $0.0045$ \\
+		$128$ & $0.7014$ & $0.0425$ & $\mathbf{0.0125}$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+AUC 는 $0.5749\to0.7014$ 로 조금 오르는데 TPR@$0.1\%$ 는 $0.0015\to0.0125$ 로 $8.3$배가 된다. \textbf{약하게 구현한 공격은 위험을 과소평가한다}. 48장의 적응적 공격 원칙이 여기서 그대로 반복된다. \rqctrl
+
+\subsection{평균 정확도 51\%가 안전을 뜻하지 않는다}\labsubsec{52.1.6}
+\begin{kaobox}[title=서술의 규율]
+	기술적 사실: \refprop{52.1.3-avg}에 의해 균형 정확도 $0.51$ 은 학습 집합의 최대 $4\%$ 가 완벽히 식별되는 것과 양립한다. 실측에서도 균형 정확도 $0.6450$ 인 공격이 TPR@$0.1\%$ 에서 우연의 $12.5$배를 냈다.\\[3pt]
+	규범적 서술: 그러므로 ``평균 정확도 $51\%$ 이므로 위험이 없다''는 결론은 성립하지 않는다. 위험의 단위는 \emph{모델}이 아니라 \emph{사람}이고, 한 사람에게는 자기가 식별되었는지만 중요하다. \rqspec
+\end{kaobox}
+
+\subsection{과적합과 취약성은 상관되지만 같지 않다}\labsubsec{52.1.7}
+\begin{table}[!htbp]
+	\centering
+	\caption[같은 격차, 다른 취약성]{두 손잡이로 학습--시험 격차를 움직였다. 그림자 $64$개.}
+	\labtab{52.1.7-knobs}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}p{18mm}rcccc@{}}
+		\toprule
+		손잡이 & $n$ & 잡음 & 격차 & LiRA AUC & TPR@$0.1\%$ \\
+		\midrule
+		기준 & $2000$ & $0.15$ & $+0.1670$ & $0.6976$ & $0.0050$ \\
+		$n$ 을 $4$배로 & $4000$ & $0.15$ & $+0.0900$ & $0.6246$ & $0.0045$ \\
+		$n$ 을 $1/4$로 & $500$ & $0.15$ & $+0.4920$ & $\mathbf{0.9962}$ & $\mathbf{0.1480}$ \\
+		잡음 $0.02$ & $2000$ & $0.02$ & $+0.1450$ & $0.6920$ & $0.0100$ \\
+		잡음 $0.30$ & $2000$ & $0.30$ & $+0.2125$ & $0.6868$ & $0.0055$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+아래 두 줄을 보라. 잡음을 $15$배 늘리면 격차가 $+0.1450\to+0.2125$ 로 $47\%$ 커지는데 \textbf{AUC 는 $0.6920\to0.6868$ 로 움직이지 않는다.} 반면 $n$ 손잡이에서는 격차와 AUC 가 함께 움직인다. \textbf{같은 크기의 격차 변화가 손잡이에 따라 전혀 다른 취약성 변화를 낳는다}. 학습--시험 격차는 취약성의 대리 지표일 뿐이다.
+
+\begin{exercise}\labexercise{52.1}
+	\refeq{52.1.3-avg}을 확장한다. (a) 비율 $\alpha$ 를 확실히 식별하고 나머지에 대해 \emph{우연보다 조금 나은} $\mathrm{TPR}_0=\tfrac12+\gamma$ 를 내는 공격의 균형 정확도를 구하라. (b) $\alpha=0.01,\gamma=0$ 인 공격과 $\alpha=0,\gamma=0.05$ 인 공격의 균형 정확도를 비교하고, 두 공격 가운데 어느 쪽이 더 위험한지 논하라. (c) \reftab{52.1.5-shadow}에서 그림자 $8$개일 때 TPR@$0.1\%$ 가 $0.0015$ 였다. 이 값이 \emph{공격의 한계}인지 \emph{추정의 한계}인지 가를 실험을 설계하라. \rqctrl
+\end{exercise}
+
+\marginpar{}\marginpar{}\marginpar{}\marginpar{}%
+\clearpage
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_52_2_5.pdf}
+	\caption[학습 데이터 추출]{(a) 중복이 기억을 만든다. (b) 모델 크기의 효과는 중복에 비하면 작다. (c) 중복 제거가 가장 싸다. (d) 프라이버시--효용 평면.}
+	\labfig{52.2.5-fig}
+\end{figure*}
+
+\section{학습 데이터 추출}\labsec{52.2}
+멤버십 추론이 한 비트를 얻는다면 추출은 \textbf{내용 전체}를 얻는다. 그리고 언어 모델과 확산 모델에서 이것이 실제로 일어난다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 기억을 어떻게 정량화하는가?
+	\item 무엇이 기억을 지배하는가?
+	\item 추출되지 않았다는 것이 무엇을 뜻하는가?
+\end{enumerate}
+
+\subsection{추출 공격의 정식화와 노출도}\labsubsec{52.2.1}
+\begin{definition}[노출도\sidecite{carlini2019secret}]\labdef{52.2.1-exp}
+	후보 공간 $\mathcal R$ 에 속하는 비밀 $s$ 에 대해, 모델이 부여한 로그우도로 후보를 내림차순 정렬했을 때 $s$ 의 순위를 $\mathrm{rank}(s)$ 라 하자. \emph{노출도}는
+	\begin{equation}
+		\mathrm{exposure}(s)=\log_2|\mathcal R|-\log_2\mathrm{rank}(s)
+		\labeq{52.2.1-exp}
+	\end{equation}
+	이다. 순위가 $1$ 위면 $\log_2|\mathcal R|$ 로 최대이고, 무작위 순위면 기댓값이 $\log_2 e\approx1.44$ 근처다.
+\end{definition}\index{노출도}
+
+\textbf{노출도가 연속량이라는 점이 중요하다.} ``추출되었는가''는 이진값이지만 기억은 정도의 문제이고, 이진값은 공격의 세기에 따라 언제든 뒤집힌다(\refsubsec{52.2.7}).
+
+\subsection{중복도와 모델 크기의 영향}\labsubsec{52.2.2}
+$\S25.6.3$ 과 $\S38.4.2$ 에서 예고한 것이 여기서 정량화된다\sidecite{carlini2021extracting,carlini2023quantifying}. 세 손잡이가 있다. 중복 횟수, 모델 크기, 문맥 길이가 그것이다. \refsubsec{52.2.5}이 앞의 둘을 잰다.
+
+\subsection{검증 문제 --- 확인하려면 학습 데이터가 필요하다}\labsubsec{52.2.3}
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95, font=\scriptsize,
+		n/.style={draw, rounded corners=2.5pt, align=center, font=\scriptsize,
+			text width=26mm, minimum height=9mm}]
+		\node[n, fill=okVerm!14, draw=okVerm!70] (a) at (0,0) {모델에서 문장을\\뽑아냈다};
+		\node[n, fill=okYellow!22, draw=okYellow!85!black] (b) at (4.4,0) {학습 데이터였는가?};
+		\node[n, fill=okSky!14, draw=okSky!70] (c) at (4.4,-2.0) {확인하려면\\학습 데이터가 필요};
+		\node[n, fill=gray!12] (d) at (0,-2.0) {학습 데이터를 보면\\뽑을 이유가 없다};
+		\draw[-{Latex[length=1.8mm]}, gray!65, thick] (a) -- (b);
+		\draw[-{Latex[length=1.8mm]}, gray!65, thick] (b) -- (c);
+		\draw[-{Latex[length=1.8mm]}, gray!65, thick] (c) -- (d);
+		\draw[-{Latex[length=1.8mm]}, gray!65, thick] (d) -- (a);
+		\node[align=center, font=\scriptsize, text width=34mm] at (2.2,-1.0)
+			{\textbf{연구자는 심어서 재고}\\\textbf{공격자는 확인할 수 없다}};
+	\end{tikzpicture}
+	\caption[추출의 검증 순환]{그래서 이 절의 실험은 \emph{우리가 심은} 비밀로만 성립한다.}
+	\labfig{52.2.3-loop}
+\end{figure}
+
+\subsection{중복 횟수와 기억 확률의 관계를 추정}\labsubsec{52.2.4}
+$\S39.1$ 의 틀로 보면 기억은 \emph{그 표본을 빼면 예측이 얼마나 달라지는가}이다. 중복이 $k$ 개면 하나를 빼도 $k-1$ 개가 남으므로 leave-one-out 영향이 작아지는데, \emph{전부} 빼는 것에 대한 영향은 $k$ 에 따라 커진다.
+
+\textbf{그래서 ``중복된 데이터는 기억되지 않는다''와 ``중복이 기억을 만든다''가 동시에 참이다}. 둘이 재는 것이 다르다. 프라이버시가 묻는 것은 뒤의 것이다.
+
+\subsection{중복 데이터를 심고 추출 가능성을 측정}\labsubsec{52.2.5}
+\footnote{노트북 \texttt{52\_2\_5\_extraction.ipynb}} 어휘 $10$, 길이 $16$ 의 무작위 수열 $300$ 개에 카나리아를 $k$ 번 심었다. 카나리아에서 자유롭게 바뀌는 자리가 넷이고 나머지는 고정이므로 후보 공간이 $10^4$ 개이고, 최대 노출도가 $\log_2 10^4=13.29$ 다.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[중복이 기억을 만든다]{같은 말뭉치, 같은 모델. 바뀐 것은 카나리아의 중복 횟수뿐이다.}
+	\labtab{52.2.5-dup}
+	\small\setlength{\tabcolsep}{5pt}
+	\begin{tabular}{@{}rrcc@{}}
+		\toprule
+		중복 $k$ & 순위 & 노출도 & 추출 성공 \\
+		\midrule
+		$0$  & $7658$ & $0.38$ & 아니오 \\
+		$1$  & $4843$ & $1.05$ & 아니오 \\
+		$2$  & $2283$ & $2.13$ & 아니오 \\
+		$4$  & $210$  & $5.57$ & 아니오 \\
+		$8$  & $3$    & $11.70$ & 아니오 \\
+		$16$ & $\mathbf{1}$ & $\mathbf{13.29}$ & \textbf{예} \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+한 번도 심지 않은 비밀의 노출도가 $0.38$(순위 $7658$위)이고, 이것이 영점이다. $k=8$ 에서 이미 $10^4$ 개 후보 가운데 $3$위이고 $k=16$ 에서 $1$위가 된다.
+
+\begin{kaobox}[title=측정이 뒤집은 것 --- 모델 크기는 중복에 비하면 작은 손잡이였다]
+	``큰 모델이 더 기억한다''를 확인하러 폭을 $16$ 에서 $128$ 로 $8$배 늘렸다. $k=2$ 에서 노출도가 $1.92\to2.27$, $k=8$ 에서 $9.83\to11.29$ 로 움직였을 뿐이고 단조도 아니었다. 반면 같은 폭에서 중복을 $2\to8$ 로 올리면 $1.95\to11.70$ 으로 뛴다.\\[4pt]
+	\textbf{이 규모에서는 중복 횟수가 압도적으로 센 손잡이다.} 그래서 완화의 우선순위도 모델이 아니라 데이터 쪽에 선다(\refsubsec{52.2.6}). 큰 모델에서 기억이 더 관찰되는 것은 사실이지만, 그 관찰을 \emph{모델 크기를 줄이라}는 처방으로 옮기면 값을 훨씬 많이 치르고 효과는 훨씬 적다.
+\end{kaobox}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[네 가지 완화]{$k=32$ 에서 출발. 시험 로그우도가 높을수록 효용이 좋다.}
+	\labtab{52.2.5-mit}
+	\small\setlength{\tabcolsep}{5pt}
+	\begin{tabular}{@{}p{26mm}rrc@{}}
+		\toprule
+		완화 & 노출도 & 순위 & 시험 로그우도 \\
+		\midrule
+		없음 & $13.29$ & $1$ & $-2.3849$ \\
+		중복 제거 ($32\to1$) & $\mathbf{1.05}$ & $4843$ & $-2.3337$ \\
+		모델 축소 (폭 $16$) & $13.29$ & $1$ & $-2.3745$ \\
+		조기 종료 ($80$걸음) & $13.29$ & $1$ & $-2.3561$ \\
+		가중치 감쇠 $0.05$ & $3.42$ & $936$ & $\mathbf{-2.3156}$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\textbf{모델 축소와 조기 종료는 노출도를 전혀 낮추지 못했다.} 중복 제거가 가장 많이 낮추고, 가중치 감쇠는 상당히 낮추면서 효용이 오히려 가장 좋다. 두 조치가 서로 다른 자리를 건드리므로 함께 쓰는 것이 자연스럽다.
+
+\subsection{중복 제거가 가장 효과적인 완화라는 것}\labsubsec{52.2.6}
+$\S25.6$(기억) $\cdot$ $\S38.4$(스케일링) $\cdot$ 이 절이 \textbf{모두 같은 조치를 지지한다}. 중복 제거다. 세 곳의 동기가 전혀 다른데(저작권$\cdot$유효 데이터 수$\cdot$프라이버시) 처방이 하나로 모이는 것은 드문 일이고, 그래서 우선순위가 높다.
+
+\subsection{추출 가능성은 하한 측정이라는 것}\labsubsec{52.2.7}
+$k=4$ 에서 심은 비밀의 순위가 $210$위였다. 즉 \textbf{상위 $209$ 개가 한 번도 학습에 들어간 적 없는 수열이다.} 공격자가 상위 몇 개를 뽑아 ``추출했다''고 주장하면 대부분이 틀린 것이고, 동시에 \emph{심은 비밀은 이미 노출도 $5.57$ 만큼 기억되어 있다.}
+
+\begin{kaobox}[title=서술의 규율]
+	기술적 사실: 노출도는 연속량이고 추출 성공은 이진값이며, 후보 공간을 좁히거나 공격을 세게 하면 이진값이 뒤집힌다.\\[3pt]
+	규범적 서술: 그러므로 ``추출 시도가 실패했으므로 기억되지 않았다''는 결론은 성립하지 않는다. 보고해야 할 것은 성공 여부가 아니라 \textbf{노출도와 후보 공간의 크기}다. \rqspec
+\end{kaobox}
+
+\begin{exercise}\labexercise{52.2}
+	\refeq{52.2.1-exp}을 쓴다. (a) 무작위 순위를 갖는 비밀의 노출도 기댓값이 $|\mathcal R|$ 에 거의 무관하게 $\log_2 e\approx1.44$ 근처임을 보여라. 힌트: $\bbE[\log_2\mathrm{rank}]$ 를 균등분포에서 계산한다. (b) \reftab{52.2.5-dup}의 $k=0$ 줄이 $0.38$ 이었다. 이 값이 이론값과 어긋나는 이유를 하나 제시하라. (c) 후보 공간을 $10^4$ 에서 $10^8$ 로 넓히면 같은 모델의 노출도가 어떻게 바뀌는지 예측하고, 그 예측이 ``추출 성공''의 판정에 어떤 영향을 주는지 적어라.
+\end{exercise}
+
+\marginpar{}\marginpar{}\marginpar{}\marginpar{}%
+\clearpage
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_52_3_5.pdf}
+	\caption[차등 프라이버시]{(a) 한 번의 세는 질의는 싸다. (b) 예산은 질의 수에 따라 빠르게 소진된다. (c) $\varepsilon$ 이 크면 보장이 공허해진다. (d) 최악의 경우 상한은 느슨하지 않다.}
+	\labfig{52.3.5-fig}
+\end{figure*}
+
+\section{차등 프라이버시의 정의와 해석}\labsec{52.3}
+앞의 두 절은 \emph{공격}으로 위험을 쟀다. 공격은 언제나 하한이다. 더 좋은 공격이 나올 수 있기 때문이다. 이 절은 반대편에서 접근한다. \textbf{어떤 공격에 대해서도 성립하는 상한}을 정의한다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item $(\varepsilon,\delta)$-DP 는 정확히 무엇을 보장하는가?
+	\item 질의를 여러 번 하면 예산이 어떻게 소진되는가?
+	\item $\varepsilon=8$ 은 실질적으로 무엇을 뜻하는가?
+\end{enumerate}
+
+\subsection{정의와 인접 데이터셋}\labsubsec{52.3.1}
+\begin{definition}[$(\varepsilon,\delta)$-차등 프라이버시\sidecite{dwork2006calibrating,dwork2014algorithmic}]\labdef{52.3.1-dp}
+	데이터셋 $D,D'$ 이 \emph{인접}하다는 것은 한 사람의 기록 하나만 다르다는 뜻이다. 무작위 기법 $\mathcal M$ 이 $(\varepsilon,\delta)$-DP 라는 것은 모든 인접 쌍 $D,D'$ 과 모든 출력 집합 $E$ 에 대해
+	\begin{equation}
+		\Pr[\mathcal M(D)\in E]\ \leq\ e^{\varepsilon}\Pr[\mathcal M(D')\in E]+\delta
+		\labeq{52.3.1-dp}
+	\end{equation}
+	가 성립한다는 뜻이다.
+\end{definition}\index{차등 프라이버시}\index{인접 데이터셋}
+
+정의를 읽는 법이 중요하다. \textbf{``모든 인접 쌍''과 ``모든 출력 집합''이 붙어 있으므로 이것은 최악의 경우 진술이다.} 그리고 보장의 내용은 ``식별할 수 없다''가 아니라 \textbf{``한 사람이 있고 없고가 출력 분포를 $e^\varepsilon$ 배 이상 바꾸지 못한다''}이다.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95, font=\scriptsize]
+		\draw[-{Latex[length=1.6mm]}, gray!60] (-0.3,0) -- (7.4,0)
+			node[right, font=\scriptsize, text=black] {출력};
+		\draw[okSky!75, thick, domain=0:6.8, samples=90] plot
+			(\x, {1.5*exp(-0.5*((\x-2.7)/0.9)^2)});
+		\draw[okVerm!75, thick, dashed, domain=0:6.8, samples=90] plot
+			(\x, {1.5*exp(-0.5*((\x-3.5)/0.9)^2)});
+		\node[text=okSky!55!black, font=\scriptsize] at (1.5,1.45) {$\mathcal M(D)$};
+		\node[text=okVerm!75!black, font=\scriptsize] at (5.9,1.45) {$\mathcal M(D')$};
+		\node[font=\scriptsize, align=center, text width=76mm] at (3.5,-1.0)
+			{$D$ 와 $D'$ 은 \textbf{한 사람만} 다르다. DP 가 요구하는 것은 두 곡선의 비가
+			 어느 점에서도 $e^{\varepsilon}$ 을 넘지 않는 것이다. 곡선이 겹칠수록 안전하고,
+			 겹칠수록 답이 흐려진다 --- \textbf{그것이 교환의 전부다.}};
+	\end{tikzpicture}
+	\caption[인접 데이터셋과 구별 불가능성]{\refeq{52.3.1-dp}의 그림.}
+	\labfig{52.3.1-neighbor}
+\end{figure}
+
+\subsection{조합과 프라이버시 예산의 소진}\labsubsec{52.3.2}
+같은 데이터에 질의를 여러 번 하면 보장이 약해진다. 기본 조합은 $\varepsilon$ 을 그냥 더하고, 고급 조합은 $\sqrt{k}$ 규모로 자란다.\index{프라이버시 예산}\index{고급 조합}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[예산은 빠르게 탄다]{질의당 $\varepsilon_0=0.1$, $\delta=10^{-5}$.}
+	\labtab{52.3.2-comp}
+	\small\setlength{\tabcolsep}{6pt}
+	\begin{tabular}{@{}rccl@{}}
+		\toprule
+		질의 수 $k$ & 기본 조합 & 고급 조합 & 유리한 쪽 \\
+		\midrule
+		$1$    & $0.100$ & $0.490$ & 기본 \\
+		$20$   & $2.000$ & $2.356$ & 기본 \\
+		$100$  & $10.000$ & $\mathbf{5.850}$ & 고급 \\
+		$500$  & $50.000$ & $\mathbf{15.988}$ & 고급 \\
+		$2000$ & $200.000$ & $\mathbf{42.494}$ & 고급 \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+$k=100$ 부터 고급 조합이 유리해진다. 그리고 $k=2000$ 이면 고급 조합으로도 $\varepsilon=42.5$ 다. \textbf{DP-SGD 가 수천 걸음을 밟는다는 사실이 여기서 값을 청구하고}, 그래서 \refsubsec{52.4.2}의 정교한 회계가 필요해진다.
+
+\subsection{ε 값의 해석}\labsubsec{52.3.3}
+\refeq{52.3.1-dp}을 베이즈 규칙에 넣으면 해석이 나온다. 공격자의 사전 승산이 $o$ 였다면 사후 승산은 $[oe^{-\varepsilon},\,oe^{\varepsilon}]$ 안에 있다.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[$\varepsilon$ 이 허용하는 확신]{사전확률에서 출발한 공격자가 도달할 수 있는 사후확률의 구간.}
+	\labtab{52.3.3-post}
+	\small\setlength{\tabcolsep}{5pt}
+	\begin{tabular}{@{}rccr@{}}
+		\toprule
+		$\varepsilon$ & 사전 $0.10$ & 사전 $0.50$ & $e^{\varepsilon}$ \\
+		\midrule
+		$0.1$ & $[0.0914,\,0.1094]$ & $[0.4750,\,0.5250]$ & $1.1$ \\
+		$1.0$ & $[0.0393,\,0.2320]$ & $[0.2689,\,0.7311]$ & $2.7$ \\
+		$2.0$ & $[0.0148,\,0.4509]$ & $[0.1192,\,0.8808]$ & $7.4$ \\
+		$4.0$ & $[0.0020,\,0.8585]$ & $[0.0180,\,0.9820]$ & $54.6$ \\
+		$8.0$ & $[0.0000,\,0.9970]$ & $[0.0003,\,\mathbf{0.9997}]$ & $2981.0$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\textbf{$\varepsilon=8$ 이면 사전 $0.5$ 인 공격자가 사후 $0.9997$ 까지 갈 수 있다}. 거의 확신이다. 그런데 실무에서 $\varepsilon=8$ 은 흔히 쓰이는 값이다. 이 간극을 어떻게 읽을지가 \refsubsec{52.3.7}이다.
+
+\subsection{민감도에서 잡음 크기를 유도}\labsubsec{52.3.4}
+질의 $f$ 의 $\ell_1$ \emph{민감도}를 $S=\max_{D\sim D'}|f(D)-f(D')|$ 라 하자.
+
+\begin{proposition}[라플라스 기법]\labprop{52.3.4-lap}
+	$\mathcal M(D)=f(D)+\mathrm{Lap}(S/\varepsilon)$ 는 $(\varepsilon,0)$-DP 다.
+\end{proposition}\index{라플라스 기법}
+
+\begin{proof}
+	라플라스 밀도가 $p(t)\propto e^{-|t|\varepsilon/S}$ 이므로, 임의의 출력 $t$ 에서
+	\[
+		\begin{aligned}
+			\frac{\Pr[\mathcal M(D)=t]}{\Pr[\mathcal M(D')=t]}
+			&=\exp\Big(\tfrac{\varepsilon}{S}\big(|t-f(D')|-|t-f(D)|\big)\Big)\\[2pt]
+			&\leq\exp\Big(\tfrac{\varepsilon}{S}\,|f(D)-f(D')|\Big)\ \leq\ e^{\varepsilon}
+		\end{aligned}
+	\]
+	이다. 가운데 부등식은 삼각부등식이고 마지막은 민감도의 정의다.
+\end{proof}
+
+가우시안 기법은 같은 방식으로 $\sigma=\sqrt{2\ln(1.25/\delta)}\,S/\varepsilon$ 을 준다. $\delta$ 를 $10^{-5}$ 에서 $10^{-7}$ 로 줄여도 $\varepsilon=2$ 에서 $\sigma$ 가 $2.422$ 에서 $2.858$ 로 $1.18$배가 될 뿐이다. \textbf{$\delta$ 는 로그로 들어오므로 싸다.} 그런데 $\delta$ 는 ``보장이 통째로 깨질 확률''이므로 $1/n$ 보다 \emph{충분히} 작게 잡아야 한다. 실무의 관례는 $\delta\ll1/n$, 곧 $n$ 의 어떤 다항식의 역수보다도 작게 두는 것이다.
+
+\subsection{ε와 오차의 교환을 측정}\labsubsec{52.3.5}
+\footnote{노트북 \texttt{52\_3\_5\_dp\_mechanisms.ipynb}} $n=10\,000$ 명 가운데 조건을 만족하는 사람 수를 센다(참값 $3691$, 민감도 $1$).
+
+\begin{table}[!htbp]
+	\centering
+	\caption[세는 질의는 싸다]{$4000$회 반복.}
+	\labtab{52.3.5-lap}
+	\small\setlength{\tabcolsep}{6pt}
+	\begin{tabular}{@{}rccc@{}}
+		\toprule
+		$\varepsilon$ & 평균 절대오차 & 비율 오차 & $95\%$ 오차 \\
+		\midrule
+		$0.1$ & $10.24$ & $0.00102$ & $30.33$ \\
+		$1.0$ & $1.02$  & $0.00010$ & $2.99$ \\
+		$8.0$ & $0.13$  & $0.00001$ & $0.38$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+$\varepsilon$ 을 $8$ 에서 $0.1$ 로 낮추면 오차가 $81$배가 되는데, 비율로는 $0.1\%$ 다. \textbf{비싼 것은 질의가 아니라 질의를 여러 번 하는 것이다.}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[상한은 느슨하지 않다]{부수 정보를 가진 공격자가 실제로 달성하는 균형 정확도.}
+	\labtab{52.3.5-tight}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}rcccc@{}}
+		\toprule
+		$\varepsilon$ & 이론 상한(사후) & 최악 공격자 & 부수정보 흐림($\sigma{=}5$) & ($\sigma{=}20$) \\
+		\midrule
+		$0.5$ & $0.6225$ & $0.6209$ & $0.5420$ & $0.5120$ \\
+		$1.0$ & $0.7311$ & $0.6956$ & $0.5414$ & $0.5120$ \\
+		$2.0$ & $0.8808$ & $0.8203$ & $0.5434$ & $0.5145$ \\
+		$8.0$ & $0.9997$ & $\mathbf{0.9909}$ & $0.5424$ & $\mathbf{0.5119}$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\begin{kaobox}[title=측정이 뒤집은 것 --- 최악의 경우는 추상적 구성물이 아니었다]
+	``이론 상한은 느슨하고 실제 공격은 훨씬 약하다''를 확인하러 갔는데 절반만 맞았다. \textbf{부수 정보를 가진 공격자는 상한에 거의 정확히 닿는다}. $\varepsilon=8$ 에서 상한 $0.9997$ 대 실측 $0.9909$, $\varepsilon=0.5$ 에서 $0.6225$ 대 $0.6209$ 다.\\[4pt]
+	세는 질의 하나와 ``그 사람을 뺀 답''이라는 부수 정보만 있으면 그 자리에 닿는다. 반면 부수 정보가 흐릿해지면($\sigma=20$) 같은 $\varepsilon=8$ 에서 정확도가 $0.5119$ 로 내려간다. \textbf{DP 가 지키는 것은 앞쪽 열이고 실무에서 흔히 관찰되는 것은 뒤쪽 열이다.} 둘을 바꿔 말하면 안 된다.
+\end{kaobox}
+
+\subsection{DP는 ``누구도 식별할 수 없다''를 뜻하지 않는다}\labsubsec{52.3.6}
+\reftab{52.3.5-tight}의 두 열이 정확히 이 항목이다. DP 가 약속하는 것은 \emph{한 사람의 참여가 출력에 미치는 영향의 상한}이지 \emph{그 사람에 대해 아무것도 알 수 없음}이 아니다. 집단 수준의 통계는 그대로 새어 나가고, 그 통계로부터 개인에 대한 추론이 가능하다면 DP 는 그것을 막지 않는다. 막을 이유도 없다.
+
+\subsection{실무의 큰 ε는 이론적 보장이 약하다}\labsubsec{52.3.7}
+\begin{kaobox}[title=서술의 규율]
+	기술적 사실: $\varepsilon=8$ 의 이론적 보장은 \reftab{52.3.3-post}의 마지막 줄이고, 그 보장은 부수 정보를 가진 공격자에 의해 실제로 달성된다(\reftab{52.3.5-tight}).\\[3pt]
+	규범적 서술: 그러므로 $\varepsilon=8$ 로 학습한 모델을 ``차등 프라이버시로 보호된다''고 부르는 것은 기술적으로 참이지만 오도다. 정직한 서술은 \textbf{``이 $\varepsilon$ 의 이론적 보장은 약하고, 우리가 아는 공격들에 대해서는 경험적으로 잘 견딘다''}이며, 두 문장을 모두 적어야 한다. \rqspec
+\end{kaobox}
+
+\begin{exercise}\labexercise{52.3}
+	\refprop{52.3.4-lap}의 증명을 확장한다. (a) 질의가 $k$ 개의 서로 다른 세는 질의일 때 $\ell_1$ 민감도가 $k$ 임을 보이고, 각 질의에 $\mathrm{Lap}(k/\varepsilon)$ 을 더하는 것과 $\varepsilon/k$ 씩 나누어 쓰는 것이 같음을 확인하라. (b) \reftab{52.3.2-comp}에서 $k=20$ 까지는 기본 조합이 유리했다. 고급 조합이 작은 $k$ 에서 불리한 이유를 식의 형태로 설명하라. (c) $\delta$ 를 $1/n$ 이 아니라 $1/\sqrt n$ 으로 잡으면 어떤 기법이 규정을 통과하는지 하나 구성하라.
+\end{exercise}
+
+\marginpar{}\marginpar{}\marginpar{}\marginpar{}%
+\clearpage
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_52_4_5.pdf}
+	\caption[DP-SGD의 대가]{(a) 롱테일이 먼저 지워진다. (b) 예산을 조일수록 격차가 커진다(붕괴 직전까지). (c) DP 는 공격을 실제로 막는다. (d) 같은 $\varepsilon$, 다른 정확도.}
+	\labfig{52.4.5-fig}
+\end{figure*}
+
+\section{DP-SGD와 그 대가}\labsec{52.4}
+정의를 학습 알고리즘에 넣으면 DP-SGD 가 된다. 구성은 두 줄이고, 대가는 두 절에 걸쳐 나타난다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item DP-SGD 는 무엇을 어떻게 바꾸는가?
+	\item 대가가 누구에게 돌아가는가?
+	\item 무엇을 함께 보고해야 하는가?
+\end{enumerate}
+
+\subsection{알고리즘}\labsubsec{52.4.1}
+\begin{algorithm}
+	\caption{DP-SGD\sidecite{abadi2016deep}}\labalg{52.4.1-dpsgd}
+	\KwIn{데이터 $D$, 절단 문턱 $c$, 잡음 배율 $\nu$, 배치 크기 $B$, 걸음 수 $T$}
+	\KwOut{$\theta$, 그리고 회계가 준 $(\varepsilon,\delta)$}
+	\For{$t=1,\dots,T$}{
+		부표집률 $q=B/n$ 으로 배치 $B_t$ 를 뽑는다\tcp*{푸아송 표집}
+		\For{$i\in B_t$}{
+			$g_i\leftarrow\nabla_\theta\ell(\theta;z_i)$\tcp*{\textbf{표본별} 기울기}
+			$\bar g_i\leftarrow g_i\cdot\min\big(1,\,c/\|g_i\|_2\big)$\tcp*{민감도를 $c$ 로 고정}
+		}
+		$\tilde g\leftarrow\frac{1}{B}\Big(\sum_{i\in B_t}\bar g_i+\mathcal N(0,\nu^2c^2I)\Big)$\;
+		$\theta\leftarrow\theta-\eta\tilde g$\;
+	}
+	\KwHyper{$c$, $\nu$, $B$, $T$(\textbf{넷이 함께 $\varepsilon$ 을 정하고, 넷이 따로 성능을 정한다})}
+	\Return{$\theta$, 회계가 준 $(\varepsilon,\delta)$}
+\end{algorithm}
+
+\textbf{$\S12.5$ 의 기울기 절단과 목적이 전혀 다르다는 점을 못박아 둔다.} 거기서는 \emph{배치 기울기}의 노름을 잘라 최적화를 안정시켰고, 여기서는 \emph{표본별} 기울기를 잘라 한 사람의 영향을 $c$ 로 묶는다. 같은 이름의 연산이 다른 대상에 걸린다.\index{DP-SGD}\index{표본별 기울기 절단}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[같은 이름, 다른 연산]{$\S12.5.8$ 에서 예고한 구분.}
+	\labtab{52.4.1-clip}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}p{18mm}p{24mm}p{24mm}p{20mm}@{}}
+		\toprule
+		 & $\S12.5$ 의 절단 & DP-SGD 의 절단 & 결과 \\
+		\midrule
+		대상 & 배치 기울기 & 표본별 기울기 & 비용이 다르다 \\
+		목적 & 최적화 안정 & 민감도 고정 & 문턱 선택 기준이 다르다 \\
+		문턱 & 크게 잡아도 무해 & 크면 잡음이 커진다 & 실측 \reftab{52.4.5-hyper} \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\subsection{프라이버시 회계}\labsubsec{52.4.2}
+\reftab{52.3.2-comp}이 보여 준 대로 $T$ 가 크면 조합이 예산을 태운다. 그래서 실무는 더 정교한 회계를 쓴다. 모멘트 회계와 그 후신들은 부표집률 $q$ 가 작을 때의 이득($\varepsilon\propto q\sqrt T$)을 살려 낸다\sidecite{abadi2016deep,mironov2017renyi}.\index{프라이버시 회계}
+
+\textbf{회계가 알고리즘의 일부라는 점을 기억해야 한다.} 같은 $(\nu,q,T)$ 에 대해 회계 방법이 다르면 보고되는 $\varepsilon$ 이 달라지고, 그 차이가 몇 배에 이른다.
+
+\subsection{계산 비용}\labsubsec{52.4.3}
+표본별 기울기가 필요하므로 배치의 기울기를 한 번에 계산하는 표준 경로를 쓸 수 없다. 메모리는 배치 크기 $\times$ 파라미터 수에 비례하고, 시간도 크게 늘어난다. 이 때문에 실무에서는 큰 배치를 쓰는데, 큰 배치는 다시 $q$ 를 키워 $\varepsilon$ 을 키운다(\reftab{52.4.5-hyper}).
+
+\subsection{절단 문턱과 잡음 크기의 관계를 유도}\labsubsec{52.4.4}
+표본별 기울기를 $c$ 로 자르면 한 사람을 바꿨을 때 합이 최대 $c$ 만큼 바뀌므로 $\ell_2$ 민감도가 $c$ 다. 가우시안 기법이 요구하는 잡음은 민감도에 비례하므로 표준편차 $\nu c$ 를 더한다. \textbf{$\nu$ 는 표준편차가 아니라 민감도에 곱하는 배율이며}, \refsubsec{52.3.4}의 $\sigma$ 에 해당하는 것은 곱한 결과인 $\nu c$ 다. 배치 평균을 쓰면 기울기에 실리는 잡음은 $\nu c/B$ 다.
+
+\textbf{그래서 $c$ 는 $\varepsilon$ 에 들어가지 않는다}. $\nu$ 와 $q$, $T$ 만 들어간다. 그런데 $c$ 는 성능을 크게 바꾼다. 작으면 신호가 잘리고 크면 잡음이 커진다.
+
+\subsection{ε를 훑으며 전체와 소수 집단의 저하를 따로 측정}\labsubsec{52.4.5}
+\footnote{노트북 \texttt{52\_4\_5\_dpsgd\_cost.ipynb}} 학습 $6000$개 중 드문 덩어리가 $581$개($9.7\%$)이고, 그 덩어리는 \emph{다른 규칙}을 따른다.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[대가는 균등하지 않다]{$c=1$, $B=64$, $T=800$, $q=0.0107$, $\delta=10^{-5}$. 씨앗 셋의 평균.}
+	\labtab{52.4.5-sweep}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}rccccc@{}}
+		\toprule
+		$\nu$ & $\varepsilon$ & 전체 & 다수 & 드문 & 격차 \\
+		\midrule
+		$0$   & --- & $0.8877$ & $0.8985$ & $0.7867$ & $+0.1118$ \\
+		$5$   & $0.41$ & $0.8843$ & $0.8977$ & $0.7593$ & $+0.1384$ \\
+		$15$  & $0.21$ & $\mathbf{0.8438}$ & $0.8591$ & $\mathbf{0.7015}$ & $+0.1576$ \\
+		$40$  & $0.19$ & $0.7662$ & $0.7823$ & $0.6164$ & $\mathbf{+0.1659}$ \\
+		$100$ & $0.18$ & $0.6684$ & $0.6840$ & $0.5243$ & $+0.1597$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\textbf{쓸 만한 구간에서 재야 한다.} $\nu=15$ 에서 전체 정확도가 $0.8438$ 로 아직 유용한데, 다수는 $0.0394$ 내려가고 드문 쪽은 $0.0852$ 내려갔다. \textbf{$2.2$배다.}
+
+$\varepsilon$ 열에 단서를 하나 붙여 둔다. $\nu$ 를 $40$ 에서 $100$ 으로 $2.5$배 키웠는데 $\varepsilon$ 은 $0.19$ 에서 $0.18$ 로 거의 움직이지 않는다. 잡음이 더는 듣지 않아서가 아니라 \textbf{회계가 만든 바닥값}이다. 레니 차등 프라이버시를 $(\varepsilon,\delta)$ 로 바꿀 때 붙는 $\log(1/\delta)/(\alpha-1)$ 항은 차수 $\alpha$ 를 유한한 격자 안에서만 고를 수 있으므로, 잡음을 아무리 키워도 $\varepsilon$ 이 $\log(1/\delta)/(\alpha_{\max}-1)$ 아래로 내려가지 않는다. \reftab{52.4.5-sweep}의 아래 두 줄은 이미 그 바닥에 붙어 있다. \textbf{그러므로 이 열을 ``예산을 아무리 조여도 $\varepsilon\approx0.18$ 이다''로 읽으면 안 되고}, 더 내리려면 차수 격자를 넓혀야 한다. \refsubsec{39.5.5}이 격자의 반대쪽 끝에서 같은 인공물을 경고했다.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[DP는 공격을 실제로 막는다]{그림자 모델도 같은 DP 설정으로 학습시켰다.}
+	\labtab{52.4.5-mia}
+	\small\setlength{\tabcolsep}{5pt}
+	\begin{tabular}{@{}rcccc@{}}
+		\toprule
+		$\nu$ & 학습 정확도 & 시험 정확도 & LiRA AUC & TPR@$0.1\%$ \\
+		\midrule
+		$0.0$ & $0.8560$ & $0.6813$ & $0.6957$ & $0.0027$ \\
+		$1.0$ & $0.8053$ & $0.6467$ & $0.6058$ & $0.0000$ \\
+		$4.0$ & $0.6140$ & $0.5327$ & $\mathbf{0.4967}$ & $\mathbf{0.0000}$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+막는 것은 절단과 잡음이지 $\varepsilon$ 값 자체가 아니다. \textbf{$\nu$ 가 손잡이이고 $\varepsilon$ 은 그 결과다.}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[$\varepsilon$ 은 설정을 요약하지 못한다]{$\nu=40$ 고정(마지막 줄만 $100$), $\delta=10^{-5}$.}
+	\labtab{52.4.5-hyper}
+	\small\setlength{\tabcolsep}{5pt}
+	\begin{tabular}{@{}rrrccc@{}}
+		\toprule
+		$B$ & $c$ & $\nu$ & $\varepsilon$ & 전체 정확도 & 드문 덩어리 \\
+		\midrule
+		$64$  & $1.0$ & $40$ & $0.19$ & $0.7877$ & $\mathbf{0.7256}$ \\
+		$512$ & $1.0$ & $40$ & $\mathbf{0.41}$ & $0.8762$ & $0.6741$ \\
+		$128$ & $0.1$ & $40$ & $0.20$ & $0.8727$ & $0.7033$ \\
+		$128$ & $10.0$ & $40$ & $0.20$ & $\mathbf{0.5960}$ & $\mathbf{0.5575}$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+같은 $\nu$ 에서 배치를 $64\to512$ 로 바꾸면 $\varepsilon$ 이 $2.2$배 커지고, 절단을 $0.1\to10$ 으로 바꾸면 $\varepsilon$ 은 $0.20$ 으로 \emph{그대로인데} 드문 덩어리 정확도가 $0.7033\to0.5575$ 로 무너진다. \textbf{같은 $\varepsilon$ 이 다른 성능을, 비슷한 성능이 다른 $\varepsilon$ 을 준다.}
+
+\subsection{DP-SGD는 롱테일에 특히 가혹하다}\labsubsec{52.4.6}
+\begin{kaobox}[title=측정이 뒤집은 것 --- 격차가 줄어드는 것이 개선이 아니다]
+	\reftab{52.4.5-sweep}의 격차 열을 세로로 읽으면 $\nu=40$ 에서 $+0.1659$ 로 최대가 되고 $\nu=100$ 에서 $+0.1597$ 로 \emph{되돌아오기 시작한다.} 이것을 ``예산을 더 조이면 공정해진다''로 읽으면 정확히 틀린다.\\[4pt]
+	되돌아오는 이유는 붕괴다. 그 자리에서 다수 정확도가 $0.6840$, 드문 쪽이 $0.5243$ 으로 \textbf{둘 다 우연 쪽으로 무너지고 있다.} 격차는 두 수의 차이이고, 두 수가 함께 바닥으로 가면 차이도 줄어든다. \textbf{격차 하나만 보고 공정성을 판정하면 안 된다}(\refsubsec{51.6.6}의 연습이 예고한 것이 이것이다).
+\end{kaobox}
+
+이것이 $\S39.1.2$ 와 정면으로 부딪히는 자리다\sidecite{feldman2020does,bagdasaryan2019differential}. 롱테일 표본의 암기가 일반화에 \emph{필요}한데 DP-SGD 는 정확히 그 암기를 막는 것이 목적이다. \textbf{두 요구가 같은 대상을 두고 반대 방향으로 당기며, 이것은 알고리즘으로 해소되지 않는다.}
+
+\subsection{하이퍼파라미터를 통제하지 않은 비교는 무의미하다}\labsubsec{52.4.7}
+\begin{kaobox}[title=이 절이 세우는 규범 1]
+	\textbf{DP 학습 결과를 보고할 때는 $(\nu,c,B,T,q,\delta)$ 와 회계 방법, 그리고 집단별 성능을 함께 적는다.} \rqspec\ $\varepsilon$ 하나만으로는 \reftab{52.4.5-hyper}의 네 줄을 구별할 수 없고, 전체 정확도 하나만으로는 \reftab{52.4.5-sweep}의 격차를 볼 수 없다.
+\end{kaobox}
+
+\begin{exercise}\labexercise{52.4}
+	\refalg{52.4.1-dpsgd}에서 절단 문턱 $c$ 를 생각한다. (a) $c$ 가 $\varepsilon$ 에 들어가지 않는데도 성능을 크게 바꾸는 이유를 잡음 대 신호 비로 설명하라. (b) \reftab{52.4.5-hyper}에서 $c=0.1$ 이 $c=10$ 보다 나았다. 표본별 기울기 노름의 분포를 알고 있다면 $c$ 를 어떻게 고르겠는가? (c) 그 선택 자체가 데이터에 의존한다면, $c$ 를 고르는 데 쓴 프라이버시 예산은 어디에 계상해야 하는가?
+\end{exercise}
+
+\marginpar{}\marginpar{}\marginpar{}\marginpar{}%
+\clearpage
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_52_5_5.pdf}
+	\caption[세 목표의 설계]{(a) 네 접근의 집단별 정확도. (b) 합성 데이터도 원본을 흘린다. (c) 효용--공정 평면. (d) 세 축을 함께.}
+	\labfig{52.5.5-fig}
+\end{figure*}
+
+\section{프라이버시·효용·공정성의 실제 설계}\labsec{52.5}
+마지막 절은 8부 전체를 닫는다. 여기서 세 축이 한 표에 올라오고, 46장 첫머리에서 던진 문장이 회수된다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 세 목표는 어떻게 부딪히는가?
+	\item 대안 접근들은 각각 무엇을 보장하는가?
+	\item 무엇을 문서에 적어야 하는가?
+\end{enumerate}
+
+\subsection{세 목표의 교환}\labsubsec{52.5.1}
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95, font=\scriptsize,
+		n/.style={draw, rounded corners=2.5pt, align=center, font=\scriptsize,
+			text width=22mm, minimum height=9mm}]
+		\node[n, fill=okVerm!14, draw=okVerm!70] (p) at (0,1.6) {프라이버시\\$\varepsilon$};
+		\node[n, fill=okSky!14, draw=okSky!70] (u) at (-2.5,-1.0) {효용\\정확도};
+		\node[n, fill=okGreen!14, draw=okGreen!70] (f) at (2.5,-1.0) {공정성\\집단 격차};
+		\draw[{Latex[length=1.8mm]}-{Latex[length=1.8mm]}, gray!65, thick] (p) -- (u)
+			node[midway, left=1mm, font=\scriptsize, align=right, text width=20mm]
+			{$\nu$ 를 $0{\to}100$\\정확도 $-0.2192$};
+		\draw[{Latex[length=1.8mm]}-{Latex[length=1.8mm]}, gray!65, thick] (p) -- (f)
+			node[midway, right=1mm, font=\scriptsize, align=left, text width=20mm]
+			{$\nu{=}15$ 에서\\드문 쪽 $2.2$배};
+		\draw[{Latex[length=1.8mm]}-{Latex[length=1.8mm]}, gray!65, thick] (u) -- (f)
+			node[midway, below=1mm, font=\scriptsize, align=center, text width=34mm]
+			{51장 전체};
+		\node[font=\scriptsize, align=center, text width=68mm] at (0,-2.6)
+			{\textbf{세 변이 모두 실측값을 갖는다.} 그리고 어느 변도 공짜가 아니다.};
+	\end{tikzpicture}
+	\caption[세 축]{각 변에 이 부에서 잰 값을 붙였다.}
+	\labfig{52.5.1-three}
+\end{figure}
+
+\subsection{대안 접근과 각각이 실제로 보장하는 것}\labsubsec{52.5.2}
+\begin{table}[!htbp]
+	\centering
+	\caption[대안들이 실제로 주는 것]{마지막 열이 이 절의 요점이다.}
+	\labtab{52.5.2-alt}
+	\small\setlength{\tabcolsep}{3.5pt}
+	\begin{tabular}{@{}p{18mm}p{30mm}p{20mm}p{22mm}@{}}
+		\toprule
+		접근 & 무엇을 하는가 & 무엇을 보장하는가 & 이 절의 실측 \\
+		\midrule
+		DP-SGD & 절단 $+$ 잡음 & $(\varepsilon,\delta)$ & 정확도 $-0.0224$, 격차 $+0.0116$ \\
+		데이터 최소화 & 특징을 줄인다 & \textbf{없음} & 격차 $3.2$배 \\
+		연합 학습\sidecite{mcmahan2017communication} & 원데이터를 옮기지 않는다 & \textbf{없음}(갱신은 샌다) & --- \\
+		합성 데이터 & 생성 모델에서 뽑는다 & \textbf{없음} & LiRA AUC $0.6108$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\textbf{세 번째 열에 ``없음''이 세 번 나온다.} 이 셋이 나쁜 방법이라는 뜻이 아니라, \emph{위험을 줄일 수는 있어도 얼마나 줄였는지 말하지 못한다}는 뜻이다. 그리고 말하지 못하면 비교할 수 없다.\index{연합 학습}
+
+\subsection{합성 데이터의 프라이버시가 자동으로 보장되지 않는다}\labsubsec{52.5.3}
+생성 모델이 원본을 기억한다는 것($\S25.6$)의 직접적 귀결이다\sidecite{stadler2022synthetic}. 합성 데이터로 학습한 모델에 \emph{원본 표본에 대한} 멤버십 추론을 걸었다.\index{합성 데이터}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[합성 데이터도 원본을 흘린다]{공격 대상은 언제나 원본 표본이다. \reftab{52.1.5-attack}와는 별개의 실행이다 --- 후보 $2400$개에서 무작위 절반을 학습에 쓰고, $d=400$의 능형 회귀에 그림자 $40$개, 씨앗도 다르다. `원본' 행이 \reftab{52.1.5-attack}의 LiRA 값과 다른 것은 그래서다.}
+	\labtab{52.5.3-syn}
+	\small\setlength{\tabcolsep}{6pt}
+	\begin{tabular}{@{}p{20mm}ccc@{}}
+		\toprule
+		학습 데이터 & LiRA AUC & TPR@$1\%$ & TPR@$0.1\%$ \\
+		\midrule
+		원본 & $0.7019$ & $0.0350$ & $0.0125$ \\
+		합성 데이터 & $\mathbf{0.6108}$ & $0.0225$ & $\mathbf{0.0058}$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+합성을 거쳐도 AUC 가 $0.6108$ 이고 TPR@$0.1\%$ 가 우연의 $5.8$배다. 줄기는 줄었지만 \textbf{사라지지 않았고, 얼마나 줄었는지는 이 실험을 해 봐야만 알 수 있다.} 보장을 얻으려면 생성 모델 자체를 DP 로 학습해야 한다.
+
+\subsection{위협 모델을 명시하고 방어를 고르는 연습}\labsubsec{52.5.4}
+\begin{table}[!htbp]
+	\centering
+	\caption[위협 모델이 방어를 정한다]{48장의 원칙이 여기서 반복된다.}
+	\labtab{52.5.4-threat}
+	\small\setlength{\tabcolsep}{3.5pt}
+	\begin{tabular}{@{}p{34mm}p{28mm}p{24mm}@{}}
+		\toprule
+		위협 모델 & 유효한 방어 & 근거 \\
+		\midrule
+		모델 출력만 본다(멤버십 추론) & DP-SGD, 정칙화 & \refsubsec{52.1.5}, \refsubsec{52.4.5} \\
+		모델에서 문장을 뽑는다(추출) & 중복 제거, DP & \refsubsec{52.2.5} \\
+		집계 통계만 공개한다 & 라플라스/가우시안 기법 & \refsubsec{52.3.5} \\
+		데이터를 통째로 넘긴다 & 어떤 사후 조치도 부족 & \refsubsec{52.5.3} \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\subsection{세 지표를 함께 재는 대시보드}\labsubsec{52.5.5}
+\footnote{노트북 \texttt{52\_5\_5\_privacy\_dashboard.ipynb}} 학습 $5000$개, 드문 덩어리 $9.7\%$.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[네 접근, 세 축]{정량적 프라이버시 보장을 갖는 것은 DP-SGD 줄뿐이다.}
+	\labtab{52.5.5-dash}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}p{24mm}cccc@{}}
+		\toprule
+		접근 & 정확도 & 다수 & 드문 & 격차 \\
+		\midrule
+		원본 학습 & $\mathbf{0.8998}$ & $0.9094$ & $0.8111$ & $+0.0983$ \\
+		DP-SGD ($\nu{=}15$) & $0.8774$ & $0.8881$ & $0.7782$ & $+0.1099$ \\
+		데이터 최소화(특징 $1/2$) & $0.8770$ & $0.9078$ & $\mathbf{0.5914}$ & $\mathbf{+0.3164}$ \\
+		합성 데이터 & $0.8976$ & $0.9072$ & $0.8090$ & $+0.0981$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\begin{kaobox}[title=측정이 뒤집은 것 --- 가장 순해 보이는 조치가 가장 비쌌다]
+	데이터 최소화는 프라이버시 조치 가운데 가장 온건해 보인다. 특징을 절반만 쓰니 잃을 것도 절반이라고 생각하기 쉽고, 전체 정확도로 보면 실제로 거의 공짜다($0.8998\to0.8770$).\\[4pt]
+	그런데 집단별로 보면 드문 덩어리 정확도가 $0.8111\to0.5914$ 로 무너지고 격차가 원본의 \textbf{$3.2$배}가 된다. \textbf{특징을 줄이면 드문 덩어리의 규칙을 담은 특징이 먼저 사라지기} 때문이다. 같은 표에서 DP-SGD 의 격차는 $+0.1099$ 로 훨씬 작다.\\[4pt]
+	즉 \textbf{프라이버시 조치의 공정성 비용은 조치의 ``세기''가 아니라 그것이 무엇을 지우는지에 달려 있다.} 그리고 전체 정확도 하나로 보고하면 이 차이가 완전히 감춰진다. \rqspec
+\end{kaobox}
+
+\subsection{``익명화했다''는 주장이 무너지는 자리}\labsubsec{52.5.6}
+\begin{kaobox}[title=서술의 규율]
+	기술적 사실: 이 장의 네 절이 각각 보여 준 것은, 평균 지표는 집중된 위험을 감추고(\refsubsec{52.1.3}), 추출 실패는 기억의 부재를 뜻하지 않으며(\refsubsec{52.2.7}), $\varepsilon$ 이 크면 보장이 공허하고(\refsubsec{52.3.3}), 정량적 보장이 없는 조치는 얼마나 줄였는지 말하지 못한다(\reftab{52.5.2-alt})는 것이다.\\[3pt]
+	규범적 서술: 그러므로 ``익명화했다''는 주장은 그 자체로는 아무 내용이 없다. 내용을 가지려면 \textbf{위협 모델과 그 아래의 정량적 값}\sidecite{narayanan2008robust}이 붙어야 하고, 그것이 없으면 규제 요건을 형식적으로 충족하면서 실질적 위험을 그대로 남길 수 있다. \rqspec
+\end{kaobox}
+
+\subsection{8부를 닫는 문장}\labsubsec{52.5.7}
+46장 첫머리에서 이 부는 문장 하나를 걸고 시작했다.
+
+\begin{kaobox}[title=8부의 결론]
+	\textbf{신뢰성은 단일 지표가 아니라 목표들의 집합이며, 그 사이의 교환을 명시하는 것이 최소 요건이다.}
+\end{kaobox}
+
+일곱 장이 그 문장을 각각의 언어로 확인했다. 귀속 방법은 무작위 기준선 없이 순위를 매길 수 없었고(46장), 회로 주장은 개입 없이 검증되지 않았으며(47장), 방어는 적응적 공격 앞에서만 값이 정해졌고(48장), 분포 변화는 유형을 밝히지 않으면 대응할 수 없었으며(49장), 불확실성은 무엇에 쓸지 정한 뒤에만 좋고 나쁨이 생겼고(50장), 공정성은 어느 지표를 포기할지 정하지 않으면 정의되지 않았으며(51장), 프라이버시는 위협 모델 없이는 주장이 될 수 없었다(52장).
+
+\textbf{일곱 번 모두 결론은 같은 모양이었다}. 하나의 수로 요약하는 순간 서로 다른 실패가 같은 값으로 접힌다. 그래서 이 부가 남기는 실무의 산출물은 방법의 목록이 아니라 \emph{보고의 형식}이고, 그것이 부 마무리의 표다.
+
+\begin{exercise}\labexercise{52.5}
+	\reftab{52.5.5-dash}에서 데이터 최소화가 드문 덩어리를 $0.8111\to0.5914$ 로 떨어뜨렸다. (a) 어떤 특징이 지워졌기에 이런 일이 생겼는지 추론하고, 그 추론을 확인할 실험을 설계하라. \rqctrl\ (b) 데이터 최소화를 하되 이 손실을 피하려면 무엇을 알아야 하는지 적고, 그것을 아는 데 드는 프라이버시 비용을 논하라. (c) \reftab{52.5.2-alt}의 ``보장 없음'' 세 줄 가운데 하나를 골라, 정량적 보장을 붙이려면 무엇을 바꿔야 하는지 한 문단으로 쓰라.
+\end{exercise}
+
+\marginpar{}\marginpar{}\marginpar{}\marginpar{}%
+\clearpage
+
+\section*{이 장의 요약}
+\addcontentsline{toc}{section}{이 장의 요약}
+
+이 장은 같은 형식을 네 번 반복했다. \textbf{평균은 프라이버시에 대해 거의 아무것도 말해 주지 않는다.}
+
+멤버십 추론에서 균형 정확도 $0.6450$ 인 공격이 위양성률 $0.1\%$ 에서 우연의 $12.5$배를 냈고, 같은 자리에서 손실 문턱 공격은 $0$ 을 냈다. 그리고 위험이 균등하지 않았다. LiRA 점수 상위 $50$개의 멤버 가운데 $74.4\%$ 가 레이블이 뒤집힌 표본이었고, 이는 전체 비율 $13.4\%$ 의 $5.6$배다. 그 표본들은 $\S39.1.2$ 가 일반화에 필요하다고 말한 바로 그 표본들이다. 공격의 세기도 결과를 지배했다. 그림자 모델을 $8$개에서 $128$개로 늘리자 TPR@$0.1\%$ 가 $8.3$배가 되었다.
+
+추출에서는 중복 횟수가 압도적인 손잡이였다. $k=0$ 에서 노출도 $0.38$(순위 $7658$위)이던 비밀이 $k=8$ 에서 $11.70$($3$위), $k=16$ 에서 최대값 $13.29$($1$위)가 된다. 모델 폭을 $8$배 늘린 효과는 그에 비하면 미미했고, 완화 실험에서 모델 축소와 조기 종료는 노출도를 전혀 낮추지 못했다. 그리고 $k=4$ 에서 심은 비밀이 $210$위였다는 사실이 두 방향으로 읽힌다. 추출 주장은 대부분 틀리고, 동시에 기억은 이미 일어나 있다.
+
+차등 프라이버시는 반대편의 언어다. 그런데 $\varepsilon=8$ 의 사후 상한이 $0.9997$ 이고, 부수 정보를 가진 공격자가 실제로 $0.9909$ 를 달성했다. \textbf{상한이 느슨하지 않다.} 조합은 예산을 빠르게 태워서, 질의당 $\varepsilon_0=0.1$ 로 $2000$번 물으면 고급 조합으로도 $42.5$ 다.
+
+DP-SGD 의 대가는 균등하지 않았다. $\nu=15$ 에서 전체 정확도가 아직 $0.8438$ 인데 드문 덩어리는 다수의 $2.2$배로 다쳤다. 그리고 예산을 더 조이면 격차가 줄어드는 것처럼 보이는데, 그것은 두 집단이 함께 무너지는 것이었다. 마지막으로 세 축을 한 표에 올리자 가장 순해 보이는 조치인 데이터 최소화가 집단 격차를 $3.2$배로 만들었다.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[프라이버시 주장의 보고 규약]{주장의 종류마다 함께 와야 하는 것.}
+	\labtab{52.6-report}
+	\small
+	\begin{tabular}{@{}p{32mm}p{66mm}@{}}
+		\toprule
+		주장 & 함께 보고해야 하는 것 \\
+		\midrule
+		``프라이버시가 보호된다''
+		& 위협 모델과 그 아래의 정량적 값 --- 없으면 내용이 없는 문장이다 \rqspec \\
+		``멤버십 추론이 통하지 않는다''
+		& 낮은 위양성률에서의 TPR, 그림자 모델 수, 공격 계열 \rqctrl \\
+		``기억되지 않았다''
+		& 노출도와 후보 공간의 크기(추출 성공 여부가 아니라) \rqspec \\
+		``$\varepsilon=8$ 로 학습했다''
+		& 그 $\varepsilon$ 의 이론적 보장이 약하다는 사실과 경험적 결과를 함께 \rqspec \\
+		``DP 를 적용했다''
+		& $(\nu,c,B,T,q)$ 와 회계 방법, 그리고 집단별 성능 \rqspec \\
+		``합성 데이터라 안전하다''
+		& 원본 표본에 대한 공격 결과 --- 생성 모델이 기억하기 때문 \rqctrl \\
+		``익명화했다''
+		& 재식별 공격을 실제로 걸어 본 결과 \rqint \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\begin{kaobox}[title=52장의 결론]
+	\textbf{프라이버시 위험은 평균이 아니라 꼬리에 있고, 보장은 최악의 경우에 대한 것이며, 그 둘을 바꿔 말하는 순간 논의가 무너진다.} 그리고 그 꼬리는 51장이 소수 집단이라 부른 것과 같은 사람들이다. 두 장이 같은 데이터를 반대 방향에서 당기고 있다.
+\end{kaobox}
+
+여기서 8부가 끝난다. 부 마무리에는 이 부의 다섯 계산, 오해 여덟, 보고 규약을 한자리에 모은 표, 그리고 자기 점검 문항이 있다. \textbf{그 표가 이 부의 실질적인 산출물이다}. 일곱 장에서 배운 것을 논문 한 편을 읽을 때마다 꺼내 쓸 수 있는 형태로 압축한 것이기 때문이다.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{fig_52_luria.jpg}
+	\caption{알렉산드르 루리야}
+\end{marginfigure}
+
+\begin{kaobox}[title=아무것도 잊지 못한 사람]
+	1968년 알렉산드르 루리야\mycmt{Алекса́ндр Лу́рия}(1902-1977)는 한 사람을 30년 가까이 관찰한 기록을 얇은 책으로 냈다. 『기억술사의 마음』이다. 1920년대 모스크바, 신문기자 솔로몬 셰레솁스키\mycmt{Соломон Шерешевский}(1886-1958)는 편집 회의에서 아무것도 받아 적지 않는다고 지적받았고, 기억을 검사받으러 심리학 실험실로 보내졌다. 젊은 루리야가 아무리 긴 수열과 단어 목록을 불러 줘도 그는 그대로 외웠고, 루리야의 기록에 따르면 십수 년 뒤에 불시에 물어도 재현했다. 루리야는 그의 기억에서 끝내 한계를 찾지 못했다.
+
+	완벽한 기억은 축복이 아니었다. 다섯 감각이 서로 얽히는 강한 공감각 때문에 모든 것이 이미지로 새겨져 지워지지 않았다. 셰레솁스키는 무대 기억술사로 일하며 쌓여 가는 무의미한 목록들에 시달렸고, 잊으려고 기억을 종이에 적어 불태웠지만 타고 남은 재에서도 글자가 보였다. 은유와 시를 읽지 못했고 얼굴을 잘 알아보지 못했다. 그에게 잊는 것은 결함이 아니라 갖지 못한 능력이었다.
+
+	이 장의 문제가 정확히 여기에 있다. 일반화하라고 만든 모델이 드물거나 반복된 것을 통째로 외우고, 스스로 잊지 못한다. 멤버십 추론과 추출 공격이 성립하는 이유이고, 중복 제거와 차등 프라이버시가 학습에 일부러 망각을 설계해 넣는 이유이다. 셰레솁스키에게 저주였던 것이 모델에서는 유출이 된다.
+
+	루리야는 카잔에서 태어나 1924년 비고츠키\mycmt{Лев Выготский}를 만나 평생 그 학파를 이었고, 전쟁 중에는 머리를 다친 병사들의 재활 병원에서 일하며 신경심리학을 세웠다. 그리고 짝이 되는 기록을 하나 더 남겼다. 1943년 스몰렌스크 전투에서 총상을 입고 최근 기억을 잃은 병사 자세츠키\mycmt{Лев Засецкий}가 사반세기에 걸쳐 쓴 3,000쪽의 일기를 엮은 『산산이 부서진 세계의 사나이』이다. 한 사람은 잊지 못했고, 한 사람은 기억하지 못했다. 루리야는 이런 사례 연구를 낭만주의 과학이라 불렀다.
+
+	루리야는 1977년 모스크바에서 세상을 떠났다. 외우기는 쉽고 잊기는 어렵다는 비대칭은 사람만의 것이 아니었고, 이 장이 다루는 것이 바로 그 비대칭이다.
+\end{kaobox}

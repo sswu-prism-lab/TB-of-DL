@@ -1,0 +1,569 @@
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{좌표 기반 표현과 스펙트럼 편향}\labch{CH16}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}이}{산적인} 구조 위의 데이터, 격자 위의 픽셀(11장), 사슬 위의 토큰(12$\cdot$13$\cdot$14장), 그래프 위의 노드(15장)는 유한한 자리들의 값 목록이었고, 망은 그 목록을 읽는 장치였다. 이 장은 그 전제를 뒤집는 하나의 질문에서 출발한다. \textbf{신호를 값의 목록이 아니라, 좌표를 받아 값을 돌려주는 함수 그 자체로 표현하면 어떻게 되는가?} 이미지가 $H\times W$ 배열이 아니라 함수 $f_\theta:[0,1]^2\mapsto\bbR^3$이 되고, 3차원 장면이 복셀 격자가 아니라 함수 $f_\theta:\bbR^5\mapsto\bbR^4$가 된다. 망이 데이터를 처리하는 것이 아니라 \emph{망이 곧 데이터}가 되는 것이다.
+
+이 발상은 곧바로 벽에 부딪힌다. 좌표를 그대로 받은 신경망은 신호의 큰 윤곽만 배우고 세부를 배우지 못한다. 이 실패의 이름이 \textbf{스펙트럼 편향}이며, 신경망이 저주파부터 학습한다는 이 성질은 좌표 기반 표현만의 사정이 아니라 딥러닝 전체를 관통하는 현상이다(왜 조기 종료가 정칙화로 작동하는지까지 이 성질이 설명한다). 이 장의 뼈대는 병과 처방의 구조다. \refsec{16.1}에서 표현을 정의하고 실패를 겪은 뒤, \refsec{16.2}에서 실패를 커널의 언어로 진단하고, \refsec{16.3}(푸리에 특징)과 \refsec{16.4}(주기 활성)에서 두 갈래 처방을 유도하며, \refsec{16.5}에서 이 모든 부품이 조립된 신경 방사장으로 마친다. 13장의 위치 부호화가 여기서 커널 정리로 재등장하고(\refsubsec{16.3.3}), 이 장에서 등장하는 신경 접선 커널은 6부(\S35장)의 예고편이다.
+
+\section{좌표를 입력으로 받는 망: 암묵 신경 표현}\labsec{16.1}
+이 절을 읽고 나면, 독자들은 아래와 같은 두 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 신호를 배열이 아니라 함수로 표현하면 무엇이 달라지는가?
+	\item 이 표현은 일반화인가 압축인가?
+\end{enumerate}
+
+\subsection{배열이 아니라 함수로 신호를 표현하기}\labsubsec{16.1.1}
+\begin{definition}[암묵 신경 표현]\labdef{16.1.1-inr}
+	신호 $s$가 좌표 공간 $\mathcal{X}\subset\bbR^{d_{\mathrm{in}}}$ 위의 함수 $s:\mathcal{X}\mapsto\bbR^{d_{\mathrm{out}}}$로 주어져 있고, 그 관측이 좌표--값 쌍 $\{(\mathbf{x}_i,s(\mathbf{x}_i))\}_{i=1}^{N}$이라 하자. 파라미터 $\theta$를 가진 신경망 $f_\theta:\mathcal{X}\mapsto\bbR^{d_{\mathrm{out}}}$를
+	\begin{equation*}
+		\min_\theta\ \frac{1}{N}\sum_{i=1}^{N}\lVert f_\theta(\mathbf{x}_i)-s(\mathbf{x}_i)\rVert^2
+	\end{equation*}
+	로 적합해 $f_\theta$ 자체를 신호의 표현으로 삼는 것을 암묵 신경 표현\mycmt{implicit neural representation; INR}이라 한다.
+\end{definition}
+
+정의가 소박해서 무엇이 새로운지 놓치기 쉽다. 새로운 것은 문제 설정이 아니라 \emph{표현의 자격}이다. 회귀는 1장부터 해 온 일이지만, 여기서는 적합이 끝난 뒤 데이터 $\{(\mathbf{x}_i,y_i)\}$를 버리고 $\theta$만 남긴다. 이미지 한 장이 `가중치 파일 하나'가 되는 것이다. 이 교환이 사 오는 성질이 셋 있다. 첫째, \textbf{해상도 독립성}이다. $f_\theta$는 어느 좌표에서든 값을 돌려주므로 표현에 고유한 해상도가 없다. $256\times256$으로 학습한 표현을 $1024\times1024$로 질의하는 데 아무 추가 장치가 필요 없다(그 질의가 \emph{좋은} 값을 주는가는 별개의 질문이고, 이 장 전체가 그 질문에 대한 답이다). 둘째, \textbf{메모리의 재편}이다. $d$차원 격자의 저장은 해상도 $R$에 대해 $O(R^d)$로 자라지만 $|\theta|$는 신호의 복잡도에만 묶인다. 매끄러운 3차원 밀도장처럼 ``부피는 크지만 내용은 단순한'' 신호에서 이 차이는 결정적이다. 셋째, \textbf{해석적 미분 가능성}이다. $f_\theta$가 매끄러운 활성으로 만들어졌다면 $\nabla_{\mathbf{x}}f_\theta$를 자동미분으로 정확히 얻는다. 유한차분이 격자 간격의 오차를 피할 수 없는 것과 대조적이며, 미분방정식 제약을 손실에 넣는 응용(\S9.5의 물리 정보 신경망)에서 이 성질이 입장권이 된다.
+
+\begin{marginfigure}[-6cm]
+	\centering
+	\begin{tikzpicture}[scale=0.82]
+		\foreach \i in {0,...,7}
+		\foreach \j in {0,...,3}
+		\pgfmathsetmacro{\g}{55+35*sin(\i*47+\j*63)}
+		\fill[black!\g] ({\i*0.42},{\j*0.42}) rectangle ({\i*0.42+0.4},{\j*0.42+0.4});
+		\node[slab] at (1.75,-0.55) {배열: 자리마다 값};
+		\begin{scope}[yshift=-3.2cm]
+			\draw[axis] (-0.1,0.4) -- (3.6,0.4);
+			\draw[thick, okBlue, domain=0:3.4, samples=80] plot (\x,{0.9+0.55*sin(\x*220)+0.25*sin(\x*570)});
+			\fill[okVerm] (2.1,{0.9+0.55*sin(2.1*220)+0.25*sin(2.1*570)}) circle (0.07);
+			\draw[gap] (2.1,-0.15) -- (2.1,{0.75+0.55*sin(2.1*220)+0.25*sin(2.1*570)});
+			\node[slab, text=okVerm] at (2.15,-0.42) {임의 좌표 $\mathbf{x}$};
+			\node[slab] at (1.75,-1.15) {함수: 질의하면 값 $f_\theta(\mathbf{x})$};
+		\end{scope}
+	\end{tikzpicture}
+	\caption{같은 신호의 두 신분. 배열은 정해진 자리의 값 목록이고, 암묵 표현은 어느 좌표든 질의할 수 있는 연속 함수다.}
+	\labfig{16.1.1-repr}
+\end{marginfigure}
+
+\subsection{이산 표현과의 비교: 저장$\cdot$질의$\cdot$편집$\cdot$일반화}\labsubsec{16.1.2}
+두 표현을 비교해보자.
+
+\begin{table}[!htb]
+	\caption{이산 배열 표현과 암묵 신경 표현의 비용 대차. $R$은 축당 해상도, $d$는 좌표 차원, $|\theta|$는 파라미터 수다.}
+	\labtab{16.1.2-compare}
+	\begin{tabular}{lll}
+		\toprule
+		\bfseries 축 &\bfseries 이산 배열 &\bfseries 암묵 신경 표현\\
+		\midrule
+		저장 & $O(R^d)$ & $O(|\theta|)$, 해상도와 무관\\
+		점 질의 & $O(1)$ 조회(+보간) & 순전파 $O(|\theta|)$\\
+		공간 미분 & 유한차분(격자 오차) & 자동미분(해석적)\\
+		국소 편집 & 해당 원소만 수정 & $\theta$ 전역에 얽힘, 재학습\\
+		획득 방식 & 즉시 기록 & 최적화(수천 걸음)\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+표에서 두 행을 특히 눈여겨보라. \textbf{질의 비용의 역전}: 배열은 저장이 비싸고 질의가 싸며, 암묵 표현은 그 반대다. 신호를 수백만 번 질의해야 하는 응용(렌더링이 정확히 그렇다. 픽셀마다, 광선 위 표본마다 질의한다)에서 순전파 비용은 뼈아프고, \refsubsec{16.5.4}의 해시 인코딩은 정확히 이 행을 공격하는 설계다. \textbf{편집의 비국소성}: 배열에서 픽셀 하나를 바꾸는 일은 원소 하나의 대입이지만, $f_\theta$에서 한 지점의 값은 모든 파라미터가 함께 만든다. 국소 수정이라는 개념 자체가 성립하지 않고, 이것이 암묵 표현을 저작 도구로 쓰기 어렵게 하는 실무적 이유다. 마지막 행의 비대칭도 실무를 지배한다. 카메라는 배열을 즉시 기록하지만 암묵 표현은 신호 하나마다 최적화를 돌려야 얻어진다. 표현이 아니라 \emph{압축 알고리즘}에 가까운 획득 비용이다.
+
+\subsection{학습 격자 밖 좌표에서의 복원 실험}\labsubsec{16.1.3}
+예제를 통해 확인해보자.
+\begin{example}
+	신호 $s(x)=\sin(2\pi x)+\frac12\sin(6\pi x)$를 학습 격자 $x_i=i/16$ ($i=0,\dots,15$)의 16개 점에서만 관측해 작은 MLP로 적합했다. 학습에 없던 좌표 $x=1/32$(격자 두 점의 정중앙)에서 복원값은 무엇에 의해 결정되는가.
+\end{example}
+
+배열 표현이라면 답은 우리가 \emph{고른} 보간 공식(최근접, 선형, 큐빅)이 결정한다. 암묵 표현에서는 보간 공식을 고르지 않았는데도 값이 나온다. 그 값을 결정하는 것은 망의 \textbf{귀납 편향}이다. ReLU 망이면 $f_\theta$는 조각별 선형 함수이므로 격자 사이에서 대체로 선형 보간에 가까운 값을, 매끄러운 활성이면 더 부드러운 값을 돌려준다. 즉 임의 좌표 질의가 ``된다''는 것은 표현의 형식적 성질이고, 그 질의가 \emph{무엇을} 돌려주는가는 구조가 암묵적으로 품은 보간 규칙의 문제다. \refsec{CH01-SEC4-hypothesis-space-and-inductive-bias}에서 세운 관점(구조는 가설 공간의 선언이다)이 여기서는 문자 그대로 보간 커널의 선택으로 나타나며, \refsec{16.3}은 이 커널을 명시적으로 설계하는 기술이 된다. 실제로 16점 격자로 위 신호를 적합해 보면 $6\pi$ 성분(격자당 3주기)까지는 사이 좌표에서도 거의 정확히 복원된다. 표본화 정리(\refsubsec{11.3.1})가 허용하는 대역 안이기 때문이다. 나이퀴스트를 넘는 성분을 가진 신호였다면 어떤 표현도 격자 사이를 맞힐 수 없다. 임의 좌표 질의는 정보를 만들어 내는 장치가 아니다.
+
+\subsection{아무 처리 없이 적합했을 때의 흐릿한 결과}\labsubsec{16.1.4}
+이 항의 실습은 이 장의 문제의식을 만드는 실패 경험이다. 세부(가는 줄무늬, 날카로운 경계)를 가진 $96\times96$ 합성 이미지를 좌표 MLP $f_\theta:[0,1]^2\to\bbR$로 수천 걸음 적합하면, 손실은 꾸준히 줄지만 결과는 \textbf{흐릿하다}. 큰 밝기 배치는 맞는데 줄무늬는 뭉개지고 경계는 번진다. 복원의 방사 방향 스펙트럼을 목표와 겹쳐 보면 실패의 위치가 정확히 드러난다. 저주파 대역은 거의 완벽히 일치하고, 어느 주파수부터 위로는 에너지가 통째로 없다. 용량 부족이 아니다(같은 망이 \refsubsec{16.3.5}에서 같은 이미지를 선명하게 적합한다). 최적화가 실패한 것도 아니다(학습 손실은 계속 내려간다). 망이 \emph{어떤 함수부터 배우는가}의 문제, 즉 다음 절의 주제인 스펙트럼 편향이다. 결과 그림은 \reffig{16.1.4-fig1}에 있다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH16/16_1_4_raw_coordinate_fit.ipynb}에 공개되어 있다.}.
+
+\begin{figure*}[!htb]
+	\includegraphics[width=1.49\textwidth]{fig_16_1_4}
+	\caption{(a) 목표 이미지: 매끄러운 배경 위에 가는 줄무늬와 날카로운 경계를 배치한 합성 신호, (b) 좌표를 그대로 받은 MLP의 적합 결과: 윤곽은 있는데 세부가 없다, (c) 방사 방향 스펙트럼 비교: 낮은 주파수는 일치하고 높은 주파수의 에너지가 통째로 비어 있다, (d) 좌표 정규화 범위와 최적화기의 2$\times$2 비교: 고정 보폭에서는 $[-1,1]$이 앞서고 적응 보폭은 범위 차이를 흡수해 동률이 된다.}
+	\labfig{16.1.4-fig1}
+\end{figure*}
+
+\subsection{신호 하나당 하나의 망이라는 성격}\labsubsec{16.1.5}
+용어가 만드는 오해를 미리 끊는다. 암묵 신경 표현의 학습은 \textbf{일반화가 아니라 압축이다}. $f_\theta$는 신호 \emph{하나}에 적합된 물건이고, 다른 신호에 대해 아무것도 모른다. 고양이 사진 한 장을 표현한 망은 다른 고양이 사진을 표현하지 못하며, ``학습 데이터''라는 말도 여기서는 신호의 관측 좌표들을 뜻할 뿐 신호들의 모집단이 아니다. 그래서 이 장의 성능 지표는 시험 정확도가 아니라 복원 품질(PSNR)이고, 과적합이라는 말은 관측 좌표 \emph{사이}를 엉망으로 메우는 것을 뜻하게 된다(\refsubsec{16.3.2}에서 정확히 이 병을 본다). 신호들의 모집단을 배우려면 별도의 기계가 필요하다. 여러 신호의 표현을 잠재 부호로 조건화하거나($f_\theta(\mathbf{x},\mathbf{z})$), 새 신호에 몇 걸음 만에 적합되도록 초기값을 메타 학습하는(24장) 계보가 그것이다. 이 장에서는 신호 하나의 표현이라는 원형에 집중한다.
+
+\subsection{좌표 정규화 범위가 결과를 바꾸는 것}\labsubsec{16.1.6}
+사소해 보이는 전처리의 효과를 실측으로 기록해 둔다. 같은 이미지, 같은 망을 좌표 $[0,1]^2$과 $[-1,1]^2$로 각각 적합해 보면(\reffig{16.1.4-fig1}의 (d)), 결과는 통념보다 미묘하다. 원리부터 적으면, 첫 층이 만드는 특징 $\phi(\mathbf{w}^\top\mathbf{x}+b)$의 유효 주파수는 $\lVert\mathbf{w}\rVert$와 좌표 범위의 \emph{곱}으로 정해지므로 범위를 두 배로 늘리는 것은 첫 층 스케일을 두 배로 키우는 것과 같다. 즉 정규화 범위는 첫 층 주파수 스케일의 통로다. 실측은 이 통로가 \textbf{최적화기에 따라 열리기도 닫히기도 한다}는 것을 보여 준다. 고정 보폭(SGD)에서는 $[-1,1]$이 $[0,1]$보다 1.3 dB 앞서지만, Adam은 좌표별 적응 보폭이 첫 층의 스케일 차이를 몇십 걸음 안에 흡수해 두 범위가 동률이 된다(3장의 적응 보폭이 ``스케일 불변에 가깝다''는 성질의 실물). 그러나 주파수가 \emph{고정}된 구조에서는 흡수할 최적화 경로 자체가 없다. \marginnote{\refsec{16.3}의 푸리에 특징에서 좌표를 $[-1,1]$로 늘리는 것은 모든 주파수 $\mathbf{b}_j$를 두 배로 키우는 것과 항등적으로 같고($\gamma(2\mathbf{x}-\mathbf{1})$의 전개가 정확히 그것이다), \refsec{16.4}의 SIREN에서 관행값 $\omega_0=30$은 $[-1,1]$ 좌표를 전제로 맞춰진 상수다.} 결론의 형태를 눈여겨보라. ``정규화가 중요하다/아니다''가 아니라, \textbf{어느 부품(첫 층 스케일)에 닿는 손잡이인지와 그 부품을 다른 무엇(적응 보폭, 고정 주파수)이 건드리는지}까지 말해야 실무 지침이 된다.
+
+\subsection{저장과 질의의 비용 역전을 숫자로 확인하기}\labsubsec{16.1.7}
+연습문제를 직접 풀어보며 확인하자.
+\begin{exercise}\labexercise{16.1.7}
+	\reftab{16.1.2-compare}의 다섯 행을 실제 숫자로 채운다. 신호는 $512^3$ 격자의 3차원 밀도장이고, 암묵 표현은 폭 $256$, 은닉 $8$층, 입력 $3$차원, 출력 $1$차원의 MLP이며 저장은 모두 float32로 한다.
+	\begin{enumerate}
+		\item \refdef{16.1.1-inr}의 $f_\theta$가 갖는 파라미터 수를 층별로 세어 합하고, 격자 표현과 암묵 표현의 저장 바이트를 각각 계산해 압축비를 구하라. 해상도를 $1024^3$으로 올리면 두 숫자가 각각 몇 배가 되는가?
+		\item 질의 비용의 역전을 세라. $800\times800$ 화소마다 광선 위 $128$개 표본을 질의한다면 총 질의 수는 얼마이며, 질의당 연산을 $2|\theta|$로 어림할 때 총 연산 수는 얼마인가. 이 숫자가 \refsubsec{16.5.4}의 설계 동기가 되는 이유를 \reftab{16.1.2-compare}의 어느 행으로 설명할 수 있는지 지목하라.
+		\item \refsubsec{16.1.3}의 신호 $s(x)=\sin(2\pi x)+\frac12\sin(6\pi x)$와 격자 $x_i=i/16$을 다시 보자. 이 격자의 나이퀴스트 주파수를 주기 수로 적고 두 성분이 대역 안에 있는지 판정하라. 신호에 $\sin(2\pi\cdot10x)$ 성분이 추가되면 그 성분이 격자 위에서 어느 주파수로 접히는지 계산하고, 그때 격자 사이의 복원이 왜 원리적으로 불가능한지 적으라.
+		\item \refsubsec{16.1.6}의 주장을 항등식으로 만들라. 좌표를 $x\in[0,1]$에서 $\tilde{x}=2x-1\in[-1,1]$로 바꾸는 것이 첫 층의 $(W,b)$를 어떤 $(W',b')$로 바꾸는 것과 정확히 같은지 유도하라. 적응 보폭 최적화기가 이 차이를 몇십 걸음 만에 흡수한다는 관찰이 어떤 성질에서 나오는지 적으라.
+		\item \refsubsec{16.1.5}은 이 장의 지표가 시험 정확도가 아니라 복원 품질이라고 못 박는다. 같은 문장의 논리로, 이 설정에서 ``과적합''이 정확히 무엇을 뜻하는지 정의하고, 그 정의에 따라 과적합을 측정하려면 데이터를 어떻게 나눠야 하는지 절차로 적으라.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{스펙트럼 편향과 주파수 원리}\labsec{16.2}
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 학습은 어떤 주파수부터 진행되는가?
+	\item 이 현상은 어떤 이론으로 설명되는가?
+	\item 스펙트럼 편향은 나쁘기만 한 것인가?
+\end{enumerate}
+
+\subsection{저주파를 먼저 학습하는 현상의 정식화와 측정}\labsubsec{16.2.1}
+\refsubsec{16.1.4}의 실패를 현상으로 정식화한다. 신경망을 기울기법으로 회귀에 적합할 때, \textbf{목표 함수의 저주파 성분이 고주파 성분보다 먼저 학습된다}. 이 관찰은 두 연구 계열에서 독립적으로 정식화되었고\sidecite{rahaman2019spectral,xu2020frequency}, 주파수 원리\mycmt{frequency principle; F-principle} 또는 스펙트럼 편향\mycmt{spectral bias}이라 불린다. 구호가 아니라 측정 가능한 진술로 만들자. 측정 절차는 이렇다. (i) 학습 중 시점 $t$마다 예측 $f_{\theta_t}$를 관측 격자에서 평가하고, (ii) 잔차 $r_t=s-f_{\theta_t}$의 이산 푸리에 계수 $\hat r_t(k)$를 구해, (iii) 주파수별 잔차 에너지 $e_k(t)=|\hat r_t(k)|^2$의 궤적을 본다. 스펙트럼 편향의 정량적 내용은 \textbf{$e_k(t)$가 $k$가 작은 순서로 소멸한다}는 것, 더 세게는 각 $e_k$가 대략 지수 $e_k(t)\approx e_k(0)\,e^{-t/\tau_k}$로 죽되 시간 상수 $\tau_k$가 $k$에 대해 가파르게 증가한다는 것이다. 이 정식화의 좋은 점은 반증 가능하다는 것이다. $\tau_k$를 실측해 $k$에 대해 그리면 이론(다음 항)이 예측하는 멱법칙과 직접 대조할 수 있고, \refsubsec{16.2.5}에서 실제로 그 대조를 한다.
+
+\subsection{커널 스펙트럼으로 설명하는 수렴 순서}\labsubsec{16.2.2}
+설명의 열쇠는 학습 초기의 망을 파라미터에 대해 선형화하는 것이다. $f_\theta(\mathbf{x})\approx f_{\theta_0}(\mathbf{x})+\nabla_\theta f_{\theta_0}(\mathbf{x})^\top(\theta-\theta_0)$로 근사하면, 제곱 손실의 기울기 흐름 아래에서 관측점들 위의 잔차 벡터 $\mathbf{r}_t=(f_{\theta_t}(\mathbf{x}_i)-y_i)_{i}$는 닫힌 동역학을 따른다.
+
+\begin{proposition}[선형화 영역의 잔차 동역학]\labprop{16.2.2-ntk}
+	기울기 흐름 $\dot\theta=-\nabla_\theta\frac{1}{2}\lVert\mathbf{r}\rVert^2$과 위 선형화 아래에서, 잔차는
+	\begin{equation*}
+		\dot{\mathbf{r}}_t=-K\,\mathbf{r}_t,\  K_{ij}\triangleq\nabla_\theta f_{\theta_0}(\mathbf{x}_i)^\top\nabla_\theta f_{\theta_0}(\mathbf{x}_j)
+	\end{equation*}
+	를 따른다. $K$는 대칭 양반정치이므로 고유분해 $K=\sum_a\lambda_a\mathbf{v}_a\mathbf{v}_a^\top$를 갖고, 해는 성분별로
+	\begin{equation*}
+		\mathbf{v}_a^\top\mathbf{r}_t=e^{-\lambda_a t}\,(\mathbf{v}_a^\top\mathbf{r}_0)
+	\end{equation*}
+	이다. 즉 \textbf{잔차는 $K$의 고유벡터 방향별로 독립적으로, 고윳값에 비례하는 속도로 소멸한다}.
+\end{proposition}\index{잔차 동역학}
+
+\begin{proof}
+	연쇄 법칙으로 $\dot{\mathbf{r}}_t=J\dot\theta$이고($J_{i\cdot}=\nabla_\theta f(\mathbf{x}_i)^\top$), $\dot\theta=-J^\top\mathbf{r}$이므로 $\dot{\mathbf{r}}=-JJ^\top\mathbf{r}=-K\mathbf{r}$. 선형 상미분방정식의 해를 고유기저에서 성분별로 적으면 위 식이다.
+\end{proof}
+
+행렬 $K$가 신경 접선 커널\mycmt{neural tangent kernel; NTK}이다. 폭이 넓은 극한에서 이 선형화가 학습 내내 유효해진다는 것, 그리고 그 극한의 성립 조건과 한계는 35.2절의 주제이므로 여기서는 빌려 쓰기만 한다. 이 절에 필요한 사실은 하나다. 좌표 입력 MLP의 $K$를 균등 격자에서 계산하면 \textbf{고유벡터가 근사적으로 푸리에 모드이고, 고윳값이 주파수에 대해 멱법칙으로 감쇠한다}(1차원 원 위의 2층 ReLU 망에서 $\lambda_k\sim k^{-2}$ 수준의 감쇠가 알려져 있고\sidecite{basri2019convergence}, 입력 분포가 균등하지 않으면 그 지수가 달라진다\sidecite{basri2020frequency}). 명제에 대입하면 주파수 $k$ 성분의 시간 상수는 $\tau_k=1/\lambda_k\sim k^{2}$. 저주파가 먼저 죽는 것이 아니라, \emph{모든} 주파수가 지수적으로 죽되 고주파의 시계가 멱법칙으로 느린 것이다. 같은 수학을 우리는 이미 두 번 보았다. 10.7.2항에서 조기 종료가 큰 고윳값 방향만 적합된 능형 회귀와 같아지는 것, 6.1.4항에서 심층 선형망이 특잇값 큰 방향부터 순차 학습하는 것. 셋 모두 `이차 손실과 선형(화된) 모델은 고윳값이 빠른 방향부터'라는 한 문장의 변주다.
+
+\begin{figure}[!htb]
+	\centering
+	\begin{tikzpicture}[scale=0.9]
+		\begin{scope}
+			\draw[axis] (0,0) -- (3.4,0) node[below left, font=\scriptsize]{$k$};
+			\draw[axis] (0,0) -- (0,2.6) node[below left, font=\scriptsize]{$\lambda_k$};
+			\foreach \k/\h in {1/2.2, 2/0.55, 3/0.244, 4/0.137, 5/0.088, 6/0.061}
+				\draw[fill=okSky, draw=none] ({\k*0.5-0.12},0) rectangle ({\k*0.5+0.12},{\h});
+			\node[font=\scriptsize, text=okSky!70!black] at (1.7,2.3) {$\lambda_k\sim k^{-2}$};
+		\end{scope}
+		\begin{scope}[xshift=5cm]
+			\draw[axis] (0,0) -- (3.4,0) node[below left, font=\scriptsize]{$k$};
+			\draw[axis] (0,0) -- (0,2.6) node[below left, font=\scriptsize]{$\tau_k=1/\lambda_k$};
+			\foreach \k/\h in {1/0.06, 2/0.24, 3/0.54, 4/0.96, 5/1.5, 6/2.16}
+				\draw[fill=okOrange, draw=none] ({\k*0.5-0.12},0) rectangle ({\k*0.5+0.12},{\h});
+			\node[font=\scriptsize, text=okVerm] at (1.6,2.3) {$\tau_k\sim k^{2}$};
+		\end{scope}
+	\end{tikzpicture}
+	\caption{스펙트럼 편향의 산수. 커널 고윳값이 주파수에 대해 멱법칙으로 감쇠하면(왼쪽), 수렴 시간은 그 역수라 고주파에서 멱법칙으로 폭발한다(오른쪽). 학습이 ``저주파부터''인 것은 선택이 아니라 스펙트럼의 산술이다.}
+	\labfig{16.2.2-spectrum}
+\end{figure}
+
+\subsection{좌표 기반 망에서 이 편향이 치명적인 이유}\labsubsec{16.2.3}
+스펙트럼 편향은 모든 신경망 회귀에 있는데 왜 유독 좌표 기반 표현에서 재앙이 되는가. 세 사정이 겹친다. 첫째, \textbf{목표의 세부가 문자 그대로 고주파다}. 이미지 분류에서 목표 함수는 입력 공간의 어디가 얼마나 진동하는지 가늠하기 어렵지만, 좌표 회귀에서 목표는 신호 그 자체이고 에지$\cdot$텍스처$\cdot$머리카락은 정의상 스펙트럼의 꼭대기다. 자연 이미지의 전력 스펙트럼은 $1/k^2$ 꼴로 느리게 감쇠하므로 고주파에 실린 에너지가 무시할 수 없이 많다. 둘째, \textbf{좌표 차원이 낮다}. 입력이 2차원이나 3차원이면 같은 함수 복잡도가 온전히 주파수 축으로 표현되어야 하고, 커널 고윳값의 멱법칙 감쇠가 낮은 차원에서 그대로 수렴 시간의 멱법칙 폭발로 번역된다. 셋째, \textbf{예산이 유한하다}. $\tau_k\sim k^2$이면 줄무늬 하나를 두 배 가늘게 만들 때마다 필요한 걸음 수가 네 배가 된다. 유한한 걸음 예산 안에서 학습되는 대역에는 사실상의 상한이 생기고, \refsubsec{16.1.4}의 스펙트럼 그림에서 본 ``어느 주파수 위로는 통째로 빈'' 모양이 바로 그 상한의 사진이다. 요약하면, 좌표 기반 표현은 스펙트럼 편향이 가장 아픈 곳(고주파가 내용의 본체인 저차원 회귀)을 정확히 밟고 서 있다.
+
+\subsection{두 주파수 성분의 수렴 속도 비 계산}\labsubsec{16.2.4}
+\begin{example}
+	목표가 $s(x)=\sin(2\pi x)+\sin(2\pi\cdot 8x)$이고, 커널 고윳값이 $\lambda_k=c\,k^{-2}$라 하자. 두 성분의 잔차가 각각 10배 줄어드는 데 필요한 시간의 비는 얼마인가. $k=24$ 성분이라면.
+\end{example}
+
+명제 \ref*{prop:16.2.2-ntk}에서 성분 $k$의 잔차는 $e^{-\lambda_k t}$로 죽으므로 10배 감쇠 시간은 $t_k=\ln 10/\lambda_k\propto k^2$. 따라서 $t_8/t_1=8^2=64$배, $k=24$면 $576$배다. 걸음 수 3천으로 기본 진동을 배웠다면 같은 품질로 8배 주파수를 배우는 데 19만 걸음이 필요하다는 뜻이고, 이 산수가 \refsubsec{16.1.4}의 `손실은 내려가는데 세부가 안 생기는' 체감을 만든다. 거꾸로 읽으면 처방의 요건도 나온다. 걸음 수로 싸우는 것은 멱법칙과의 싸움이라 이길 수 없고, \textbf{커널의 스펙트럼 자체를 바꿔야 한다}. 그것이 \refsec{16.3}이다.
+
+\subsection{학습 중 예측 스펙트럼의 추적}\labsubsec{16.2.5}
+이 항의 실습에서는 여섯 주파수($k=1,2,3,4,8,24$)를 겹친 1차원 신호를 넓은 2층 망과 순수 경사 하강으로 적합하며 \refsubsec{16.2.1}의 측정 절차를 그대로 실행한다. 잔차 스펙트럼의 시간--주파수 지도에서 저주파부터 차례로 꺼지는 계단이 보이고, 각 주파수의 소멸 시간을 읽어 $\log\tau_k$ 대 $\log k$로 그리면 멱법칙을 실측으로 확인할 수 있다(측정 기울기는 3.1이다. 멱법칙이라는 \emph{형태}는 이론 그대로이되, 지수 2는 원 위 균등 입력이라는 특정 무대의 값이라 구간 정의역$\cdot$편향 초기화가 끼면 달라진다는 것까지가 정직한 대조다). 같은 실험을 푸리에 특징을 넣은 망(\refsec{16.3})으로 반복하면 여섯 소멸 시간이 좁은 띠 안으로 평평해져 계단이 사라지는 것까지가 이 노트북의 서사다. 결과 그림은 \reffig{16.2.5-fig1}에 있다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH16/16_2_5_spectral_dynamics.ipynb}에 공개되어 있다.}.
+
+\begin{figure*}[!htb]
+	\includegraphics[width=1.49\textwidth]{fig_16_2_5}
+	\caption{(a) 여섯 주파수를 겹친 목표와 3만 걸음 예산 끝의 예측: $k\leq4$는 얻고 $k=8,24$의 잔물결은 아직 없다, (b) 주파수별 잔차 에너지의 시간 궤적: 낮은 $k$부터 차례로, 각각 지수적으로 소멸한다($\tau=250,2000,8000,18650$걸음), (c) 잔차 스펙트럼의 시간--주파수 지도: 아래부터 위로 번지는 계단, (d) 소멸 시간 $\tau_k$의 로그--로그 그림: 실측 기울기 3.1의 멱법칙(점선은 원 위 이론의 기울기 2, 속 빈 표식은 예산 내 미완의 하한). 푸리에 특징을 주면 같은 여섯 성분의 $\tau_k$가 850~2500걸음의 띠로 평평해진다.}
+	\labfig{16.2.5-fig1}
+\end{figure*}
+
+\subsection{정칙화이기도 한 스펙트럼 편향}\labsubsec{16.2.6}
+같은 현상을 반대쪽에서 읽는다. 관측에 백색 잡음이 섞여 있다고 하자. 백색 잡음은 정의상 모든 주파수에 고르게 에너지를 두므로, 신호의 본체가 저주파에 있는 한 \textbf{잡음의 대부분은 망이 가장 늦게 배우는 대역에 산다}. 그렇다면 적당한 시점에 학습을 멈추는 것은 ``신호는 배웠고 잡음은 아직 못 배운'' 순간을 고르는 일이 된다. 조기 종료가 정칙화로 작동하는 이유(\S10.7.2)의 스펙트럼 번역이다. 실제로 명제 \ref*{prop:16.2.2-ntk}의 해에 잡음 성분을 넣어 보면, 시각 $t$의 예측은 고윳값 $\lambda_a\gtrsim 1/t$인 방향만 통과시킨 저역 통과 필터를 데이터에 적용한 것과 같다. 학습 시간이 필터의 차단 주파수를 조절하는 손잡이인 셈이다. 이 관점은 처방에 경고를 함께 붙인다. \refsec{16.3}에서 커널을 손봐 고주파를 빨리 배우게 만들면, \emph{잡음도 같이 빨리 배운다}. 스펙트럼 편향을 없애는 것은 공짜 성능이 아니라 자연이 주던 정칙화를 반납하는 거래이며, \refsubsec{16.3.2}의 과대역폭 실패가 그 청구서다.
+
+\subsection{편향이 항상 나쁜 것은 아니라는 관점의 회수}\labsubsec{16.2.7}
+\refsec{CH01-SEC4-hypothesis-space-and-inductive-bias}에서 세운 축을 이 장의 언어로 회수한다. 편향 없는 학습자는 없고, 문제는 편향의 유무가 아니라 편향과 과제의 \textbf{궁합}이다. 스펙트럼 편향은 ``세상의 함수는 대체로 매끄럽다''는 사전 믿음의 동역학적 구현이고, 그 믿음이 맞는 과제(잡음 낀 관측에서 매끄러운 규칙 찾기, 즉 통상의 지도 학습)에서는 일반화의 아군이다. 좌표 기반 표현이 특수한 것은 과제가 그 믿음을 배반하기 때문이다. 목표의 고주파가 잡음이 아니라 내용이다. 그래서 이 장의 처방들은 편향을 제거하는 기술이 아니라 \textbf{편향의 위치를 옮기는} 기술로 읽어야 한다. 푸리에 특징의 대역폭 $\sigma$(\refsubsec{16.3.2})와 SIREN의 $\omega_0$(\refsec{16.4})는 ``어느 대역까지를 내용으로 볼 것인가''라는 사전 믿음의 연속 손잡이이며, 그 값을 데이터가 정해 주지 않는다는 것(\refsubsec{16.3.6})까지가 궁합 관점의 정직한 결말이다. 15장에서 동종성 가정과 저역 통과 필터의 궁합을 두고 했던 논의(\refsubsec{15.5.5})와 정확히 같은 구도가, 그래프 스펙트럼 대신 푸리에 스펙트럼 위에서 반복되고 있다.
+
+\subsection{커널 고윳값에서 학습 시간표를 읽어 내는 계산}\labsubsec{16.2.8}
+연습문제를 직접 풀어보며 확인하자.
+\begin{exercise}\labexercise{16.2.8}
+	\refprop{16.2.2-ntk}의 결론과 $\lambda_k=ck^{-\alpha}$ 꼴의 스펙트럼을 함께 쓴다.
+	\begin{enumerate}
+		\item 명제에서 성분 $k$의 잔차가 $10$배 줄어드는 시간 $t_k$를 $\lambda_k$의 식으로 적고, $\alpha=2$일 때 $t_{16}/t_{2}$를 계산하라. \refsubsec{16.2.5}이 실측한 $\alpha=3.1$로 같은 비를 다시 계산하고, 두 값의 차이가 예산 계획에서 무엇을 뜻하는지 적으라.
+		\item \refsubsec{16.2.5}이 보고한 소멸 시간 $\tau_1=250$, $\tau_2=2000$, $\tau_3=8000$, $\tau_4=18650$걸음에서 지수 $\alpha$를 세 쌍으로 각각 추정하라. 세 추정값이 얼마나 일치하는지 적고, \refsubsec{16.2.4}의 어림이 $k=24$에 대해 예측하는 걸음 수를 $\alpha=2$와 $\alpha=3.1$에서 각각 계산하라.
+		\item \refprop{16.2.2-ntk}의 $K$가 양반정치임을 정의에서 직접 보이고, 그로부터 $\lVert\mathbf{r}_t\rVert$가 증가하지 않음을 유도하라. 어떤 잔차 성분이 영원히 줄지 않으려면 $K$에 무엇이 있어야 하는지 적고, 그런 성분이 실제로 생기는 상황을 하나 들라.
+		\item \refsubsec{16.2.6}의 저역 통과 독법을 정량화하라. 시각 $t$에 통과되는 성분이 $\lambda_a\gtrsim1/t$인 것들이라 할 때, $\lambda_k=ck^{-2}$ 아래에서 처음 $k_0$개 모드만 통과시키는 정지 시각 $t$를 $k_0$와 $c$의 식으로 적으라. 대역폭을 키워 고주파를 빨리 배우게 하면 이 시각이 어느 방향으로 움직이는가?
+		\item \refsubsec{16.2.3}의 셋째 사정을 숫자로 확인하라. 전력 스펙트럼이 $1/k^2$인 신호에서 $k=1$부터 $64$까지의 총 에너지 가운데 $k>8$에 실린 비율을 계산하고, 그 비율이 ``고주파가 내용의 본체''라는 서술을 지지하는지 판정하라. 같은 계산을 스펙트럼이 $1/k^4$인 신호에서 반복해 결론이 어떻게 뒤집히는지 보이라.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{푸리에 특징과 위치 인코딩의 통일}\labsec{16.3}
+이 절을 읽고 나면, 독자들은 아래와 같은 두 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 푸리에 특징은 유도 커널을 어떻게 바꾸는가?
+	\item 대역폭을 잘못 고르면 어떤 두 가지 실패가 나타나는가?
+\end{enumerate}
+
+\subsection{무작위 푸리에 특징과 정상 커널로의 변환}\labsubsec{16.3.1}
+처방은 입력을 바꾸는 것이다. 좌표 $\mathbf{x}$를 망에 넣기 전에, 주파수 벡터 $\mathbf{b}_1,\mathbf{b}_2,...,\mathbf{b}_J$로 만든 사인$\cdot$코사인 좌표
+\begin{align}
+	\gamma(\mathbf{x})\triangleq\frac{1}{\sqrt{J}}[&\cos(2\pi\mathbf{b}_1^\top\mathbf{x}),\sin(2\pi\mathbf{b}_1^\top\mathbf{x}),\nonumber\\
+	&\quad...,\cos(2\pi\mathbf{b}_J^\top\mathbf{x}),\sin(2\pi\mathbf{b}_J^\top\mathbf{x})]
+	\labeq{16.3.1-gamma}
+\end{align}
+로 올린 뒤 $f_\theta(\gamma(\mathbf{x}))$를 학습한다. 이것을 푸리에 특징\mycmt{Fourier features}이라 하며, 주파수를 가우시안에서 뽑으면($\mathbf{b}_j\sim\mathcal{N}(\mathbf{0},\sigma^2 I)$) 무작위 푸리에 특징\sidecite{rahimi2007random,tancik2020fourier}이 된다. 이 한 줄 전처리가 커널을 어떻게 바꾸는지가 이 절의 정리다.
+
+\begin{theorem}[푸리에 특징은 유도 커널을 정상으로 만든다]\labthm{16.3.1-stationary}
+	(i) 특징 자체의 내적은 좌표 차이만의 함수다.
+	\begin{equation*}
+		\gamma(\mathbf{x})^\top\gamma(\mathbf{x}')=\frac{1}{J}\sum_{j=1}^{J}\cos(2\pi\mathbf{b}_j^\top(\mathbf{x}-\mathbf{x}'))\ \triangleq\ h(\mathbf{x}-\mathbf{x}')
+	\end{equation*}
+	(ii) $\mathbf{b}_j\sim\mathcal{N}(\mathbf{0},\sigma^2 I)$이면 $J\to\infty$에서 이 커널은 가우시안 $\bbE[h(\boldsymbol{\Delta})]=e^{-2\pi^2\sigma^2\lVert\boldsymbol{\Delta}\rVert^2}$로 수렴하며, 폭 $1/(2\pi\sigma)$의 상관 길이를 갖는다.
+	(iii) $\gamma$를 첫 층으로 받은 망의 신경 접선 커널은 $K(\mathbf{x},\mathbf{x}')=\kappa\bigl(\gamma(\mathbf{x})^\top\gamma(\mathbf{x}')\bigr)$ 꼴, 즉 어떤 스칼라 함수 $\kappa$와 $h(\mathbf{x}-\mathbf{x}')$의 합성이 되어 역시 정상\mycmt{stationary}이다. 따라서 커널의 고유함수는 (주기 영역에서) 푸리에 모드이고, 고윳값 스펙트럼은 $\sigma$로 조절된다.
+\end{theorem}
+\begin{proof}
+	(i) 각 $j$에 대해 $\cos a\cos a'+\sin a\sin a'=\cos(a-a')$를 $a=2\pi\mathbf{b}_j^\top\mathbf{x}$, $a'=2\pi\mathbf{b}_j^\top\mathbf{x}'$에 적용하고 $j$에 대해 평균하면 된다.
+	(ii) $\mathbf{b}\sim\mathcal{N}(\mathbf{0},\sigma^2I)$에 대해 $u\triangleq2\pi\mathbf{b}^\top\boldsymbol{\Delta}$는 평균 0, 분산 $4\pi^2\sigma^2\lVert\boldsymbol{\Delta}\rVert^2$의 가우시안이고, 가우시안 특성함수에서 $\bbE[\cos u]=e^{-\operatorname{Var}(u)/2}=e^{-2\pi^2\sigma^2\lVert\boldsymbol{\Delta}\rVert^2}$. 독립 표본 평균이므로 대수의 법칙으로 수렴한다. 이것은 보흐너 정리(정상 커널과 스펙트럼 밀도의 푸리에 쌍대)의 표본화 방향이며, 가우시안 스펙트럼 밀도가 가우시안 커널을 준다는 익숙한 쌍이다.
+	(iii) 2층 망 $f(\mathbf{z})=\frac{1}{\sqrt{m}}\sum_r v_r\,\phi(\mathbf{w}_r^\top\mathbf{z})$의 폭 무한 극한 NTK가 입력 내적과 노름만의 함수 $K(\mathbf{z},\mathbf{z}')=\kappa_0(\mathbf{z}^\top\mathbf{z}',\lVert\mathbf{z}\rVert,\lVert\mathbf{z}'\rVert)$라는 것은 가우시안 초기화의 회전 불변성에서 나온다(구성 성분이 $\mathbf{w}^\top\mathbf{z}$의 가우시안 결합 분포뿐이고, 그 분포는 두 입력의 내적과 노름으로 완전히 결정된다. 35.3절에서 일반 유도를 다룬다). 그런데 식 \refeq{16.3.1-gamma}의 정규화 덕에 $\lVert\gamma(\mathbf{x})\rVert^2=\frac{1}{J}\sum_j(\cos^2+\sin^2)=1$로 \emph{모든} 좌표에서 상수다. 노름 인자가 상수로 고정되므로 $K$는 내적 $h(\mathbf{x}-\mathbf{x}')$만의 함수 $\kappa(h)$가 되고, 차이만의 함수의 합성은 차이만의 함수다. 정상 커널의 고유함수가 푸리에 모드라는 것은 합성곱 연산자의 대각화(\refsubsec{11.2.3}에서 순환 행렬로 본 그 사실)다.
+\end{proof}
+
+정리를 처방의 언어로 번역하자. \refsubsec{16.2.2}에서 병의 원인은 맨 좌표 MLP의 커널 스펙트럼이 우리가 손댈 수 없는 모양(가파른 멱법칙 감쇠)으로 굳어 있다는 것이었다. 푸리에 특징은 그 커널을 \textbf{설계 가능한 정상 커널로 갈아 끼운다}. (ii)에 따라 $\sigma$가 커널의 상관 길이를 직접 정하므로, 학습 가능한 대역이 걸음 수가 아니라 \emph{전처리 파라미터}의 문제가 된다. \refsubsec{16.1.3}에서 ``암묵적으로 품은 보간 규칙''이라 불렀던 것이 여기서 명시적 설계 대상으로 승격된 것이다.
+
+\begin{figure*}[!htb]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize,
+		clab/.style = {font=\scriptsize, anchor=north, align=center, text width=3.9cm},
+		dotv/.style = {okVerm}]
+		
+		% ================= ① 선분 위의 좌표 =================
+		\begin{scope}[shift={(1.30,0)}]
+			\draw[axis] (-1.50,0) -- (1.75,0);
+			\node[font=\scriptsize, anchor=west] at (1.85,0) {$x$};
+			\draw[line width=1.1pt, black!45] (-1.30,0) -- (1.30,0);
+			\foreach \x in {-1.30,-0.65,0,0.65,1.30}{ \fill[dotv] (\x,0) circle (0.055); }
+			\node[clab, text width=3.0cm] at (0,-1.18) {선분 위의 좌표};
+		\end{scope}
+		
+		\draw[flow] (3.55,0) -- (5.75,0);
+		
+		% ================= ② 원 위로 감기 =================
+		\begin{scope}[shift={(7.00,0)}]
+			\draw[okSky, line width=1.1pt] (0,0) circle (0.85);
+			\foreach \a in {90, 2, -86, -174, 98}{
+				\fill[dotv] ({0.85*cos(\a)},{0.85*sin(\a)}) circle (0.055); }
+			\node[clab] at (0,-1.18) {$[\cos 2\pi bx,\ \sin 2\pi bx]$: 원 위로 감기};
+		\end{scope}
+		
+		\draw[flow] (8.15,0) -- (10.35,0);
+		
+		% ================= ③ 원환면 위 나선 =================
+		% 큰반지름 1.0, 작은반지름 0.30, 감김 3회, 기울기 22도 (sin=0.375, cos=0.93)
+		\begin{scope}[shift={(12.00,0)}]
+			\draw[okSky, line width=1.0pt] (0,0) ellipse (1.30 and 0.487);
+			\draw[okSky, line width=1.0pt] (0,0) ellipse (0.70 and 0.262);
+			\draw[okVerm, line width=0.7pt]
+			plot[domain=0:360, samples=480, variable=\u]
+			({(1.0+0.30*cos(3*\u))*cos(\u)},
+			{(1.0+0.30*cos(3*\u))*sin(\u)*0.375 + 0.30*sin(3*\u)*0.93});
+			\node[clab] at (0,-1.18) {$J$개 주파수: 원환면 위 나선};
+		\end{scope}
+		
+	\end{tikzpicture}
+	\caption{푸리에 특징의 기하. 좌표 하나가 주파수 $b$마다 원 위의 점으로, $J$개 주파수로는 $J$차원 원환면 위의 나선으로 매장된다. 나선 위에서의 내적이 원래 좌표의 \emph{차이}만 기억하는 것(정리 \ref*{thm:16.3.1-stationary})이 정상성의 기하적 내용이고, \refsubsec{13.4.2}의 사인 위치 부호화가 정확히 같은 그림이었다.}
+	\labfig{16.3.1-torus}
+\end{figure*}
+
+\subsection{대역폭이 결정하는 학습 가능한 주파수 범위}\labsubsec{16.3.2}
+$\sigma$는 자유 손잡이이고, 양쪽 끝이 서로 다른 방식으로 실패한다. \textbf{과소 대역폭}($\sigma$ 작음): 커널 $e^{-2\pi^2\sigma^2\lVert\Delta\rVert^2}$의 상관 길이 $\sim1/(2\pi\sigma)$가 신호의 세부 규모보다 길다. 커널이 이웃을 넓게 뭉개므로 복원은 그 폭으로 흐려진다. 맨 좌표 MLP는 이 극단의 특수한 경우로 볼 수 있고, \refsubsec{16.1.4}의 실패가 여기 속한다. \textbf{과대 대역폭}($\sigma$ 큼): 상관 길이가 관측 격자 간격보다 짧아진다. 커널의 눈에는 이웃 관측점들이 서로 무관한 점이 되어, 각 관측을 따로 외우고 그 \emph{사이}에서는 아무 제약 없이 진동한다. 학습 오차는 0에 가깝고 관측 사이의 복원은 잡음이다. \refsubsec{16.1.5}에서 예고한 ``관측 좌표 사이를 엉망으로 메우는 과적합''이 정확히 이것이고, 스펙트럼 편향이라는 정칙화를 반납한 대가(\refsubsec{16.2.6})가 여기서 청구된다. 두 실패 사이 어딘가에, 신호의 대역은 덮고 격자의 나이퀴스트는 넘지 않는 창이 있다. 창의 위치는 신호와 격자가 함께 정하므로 보편 상수가 아니다.
+
+\begin{figure}[!htb]
+	\centering
+	\begin{tikzpicture}[scale=1.02]
+		\draw[axis] (0,0) -- (6.9,0) node[below left, font=\scriptsize]{$\lVert\Delta\rVert$};
+		\draw[axis] (0,0) -- (0,2.3) node[below left, font=\scriptsize]{$h_\sigma(\Delta)$};
+		\draw[thick, okSky,    domain=0:6.6, samples=70] plot (\x,{2.0*exp(-\x*\x/9.5)});
+		\draw[thick, okGreen,  domain=0:6.6, samples=70] plot (\x,{2.0*exp(-\x*\x/1.1)});
+		\draw[thick, okOrange, domain=0:6.6, samples=90] plot (\x,{2.0*exp(-\x*\x/0.075)});
+		\node[slab, text=okSky!70!black] at (4.5,1.1) {$\sigma$ 과소: 넓은 커널};
+		\node[slab, text=okGreen!60!black] at (2.15,0.62) {적정};
+		\node[slab, text=okOrange!75!black] at (1.62,-0.5) {$\sigma$ 과대: 좁은 커널};
+		\draw[dashed, black!55] (0.55,0) -- (0.55,2.25) node[above, font=\scriptsize, text=black!70]{격자 간격};
+		\draw[dashed, black!55] (2.6,0) -- (2.6,2.25) node[above, font=\scriptsize, text=black!70]{세부의 규모};
+	\end{tikzpicture}
+	\caption{대역폭의 두 실패를 한 그림으로. 커널 폭이 신호 세부의 규모(오른쪽 파선)보다 넓으면 세부가 뭉개지고, 관측 격자 간격(왼쪽 파선)보다 좁으면 이웃 관측이 풀려 관측 사이가 무제약이 된다. 적정 창은 두 파선 사이에 커널의 어깨를 두는 선택이다.}
+	\labfig{16.3.2-band}
+\end{figure}
+
+\subsection{위치 부호화와 같은 수학이라는 사실}\labsubsec{16.3.3}
+식 \refeq{16.3.1-gamma}를 본 독자는 기시감이 있을 것이다. \refsec{13.4}의 사인 위치 부호화가 정확히 이 꼴이었다. 정수 위치 $t$에 대해 $[\sin(\omega_j t),\cos(\omega_j t)]_j$를 만들고 $\omega_j$를 기하급수로 깔았던 것. 세 구성을 한 표에 놓으면 이들이 한 가족임이 드러난다.
+
+\begin{table*}[!htb]
+	\caption{푸리에 특징 가족. 셋 모두 좌표를 사인$\cdot$코사인 쌍으로 올려 내적을 차이의 함수로 만든다. 다른 것은 주파수의 선택과 그 목적뿐이다.}
+	\labtab{16.3.3-family}
+	\begin{tabular}{llll}
+		\toprule
+		&\bfseries 좌표 &\bfseries 주파수 \boldmath$\mathbf{b}_j$ &\bfseries 설계 목적\\
+		\midrule
+		사인 위치 부호화(\refsubsec{13.4.2}) & 정수 위치 $t$ & 기하급수(결정론) & 상대 이동의 선형 표현\\
+		RoPE(\refsubsec{13.4.3}) & 정수 위치 $t$ & 기하급수(결정론) & 내적을 상대 위치만의 함수로\\
+		푸리에 특징(이 절) & 연속 $\mathbf{x}$ & $\mathcal{N}(0,\sigma^2I)$ 무작위 & NTK 대역폭 $\sigma$의 설계\\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+셋의 공통 수학은 정리 \ref*{thm:16.3.1-stationary}(i)의 항등식 하나다. 사인$\cdot$코사인 쌍의 내적은 좌표 \emph{차이}만 남긴다. 13장에서는 그 성질을 ``절대를 넣어 상대를 얻는'' 장치로 썼고(내적이 $t-t'$만의 함수가 되는 것, 정리 \refthm{13.4.3-rope}), 이 장에서는 같은 성질을 ``커널을 정상으로 만드는'' 장치로 쓴다. 트랜스포머의 위치 부호화를 커널 관점에서 다시 보면, 어텐션 로짓이 내용 항과 \emph{상대 위치의 정상 커널} 항으로 분해된다는 뜻이 되고, 좌표 기반 표현 쪽에서 개발된 대역폭 감각($\sigma$가 위치 분별의 해상도를 정한다)이 그대로 이식된다. 같은 항등식의 세 번째 얼굴을 우리는 이미 보았다. 그래프에서 라플라시안 고유벡터를 노드의 좌표로 쓰는 것(\refsubsec{15.6.2})은 ``그 공간의 푸리에 모드로 위치를 표현한다''는 같은 문법의 비유클리드판이다. 유클리드 좌표$\cdot$시퀀스 위치$\cdot$그래프 노드라는 세 무대에서 위치의 표현이 전부 한 수학으로 수렴하는 것, 이것이 3부가 마지막에 보여 주는 통일 중 하나다.
+
+\subsection{1차원에서 유도 커널의 대역폭 의존성 계산}\labsubsec{16.3.4}
+\begin{example}
+	1차원에서 $\sigma\in\{1,4\}$의 기대 커널 $h_\sigma(\Delta)=e^{-2\pi^2\sigma^2\Delta^2}$를 몇 개의 간격에서 평가해 상관 길이를 감각하라. 관측 격자 간격이 $1/96$일 때 각 $\sigma$는 과소인가 과대인가.
+\end{example}
+
+$\sigma=1$: $h(0.1)=e^{-2\pi^2(0.01)}\approx0.821$, $h(0.25)\approx0.291$, $h(0.5)\approx0.007$. 커널이 4분의 1 좌표까지 강하게 묶으므로, 세부가 그보다 가는 신호는 흐려진다. $\sigma=4$: $h(0.1)=e^{-2\pi^2\cdot16\cdot0.01}\approx0.042$, $h(1/96)\approx0.966$, $h(3/96)\approx0.735$. 이웃 관측 두세 칸 안에서만 상관이 남는다. 격자 간격 $1/96$ 기준으로 $\sigma=1$은 상관 길이 $1/(2\pi)\approx0.159$가 격자 15칸에 달하는 과소 쪽, $\sigma=4$는 서너 칸 규모로 격자 해상도에 근접한 쪽이다. 신호의 최고 유효 주파수가 $k\approx20$(주기 $\approx$ 격자 5칸)쯤이라면 $\sigma$를 4 근방까지 올려야 세부가 살고, 더 올리면 관측 사이가 풀린다. 이 손계산의 눈금이 다음 항의 실측 U자에서 그대로 확인된다.
+
+\subsection{대역폭에 따른 적합 품질의 U자 곡선}\labsubsec{16.3.5}
+이 항의 실습은 \refsubsec{16.1.4}의 이미지로 돌아가 결말을 짓는다. 픽셀의 4분의 1을 검증용으로 감춰 두고, $\sigma$를 훑으며 학습 픽셀 PSNR과 검증 픽셀 PSNR을 따로 잰다. 실측은 예고한 두 곡선을 그대로 그린다. 학습 PSNR은 $\sigma$에 대해 단조 상승하고(18.9에서 41.2 dB까지: 대역폭을 올릴수록 외우기는 쉬워진다), 검증 PSNR은 $\sigma=4$에서 22.2 dB의 봉우리를 갖는 역U자다(맨 좌표의 18.9 dB에서 시작해 $\sigma=32$에서는 9.9 dB로, 흐릿한 실패보다 \emph{나쁘게} 끝난다). 봉우리가 4 근방이라는 것은 \refsubsec{16.3.4}의 상관 길이 손계산이 미리 맞힌 값이고, 두 곡선의 벌어짐이 \refsubsec{16.3.2}의 과대역폭 실패(관측 사이의 무제약 진동)의 정량이다. 결과 그림은 \reffig{16.3.5-fig1}에 있다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH16/16_3_5_bandwidth_sweep.ipynb}에 공개되어 있다.}.
+
+\begin{figure*}[!htb]
+	\includegraphics[width=1.49\textwidth]{fig_16_3_5}
+	\caption{(a) 세 대역폭의 복원: 과소는 흐릿하고 적정은 선명하며 과대는 검증 픽셀에서 잡음이 된다, (b) 학습$\cdot$검증 PSNR 대 $\sigma$: 학습은 단조, 검증은 역U자, (c) 복원의 방사 스펙트럼: $\sigma$가 학습된 대역의 상한을 밀어 올린다, (d) 학습--검증 간극 대 $\sigma$: 대역폭 과잉의 대가가 간극으로 나타난다.}
+	\labfig{16.3.5-fig1}
+\end{figure*}
+
+\subsection{자동 선택 방법이 없는 데이터 의존 하이퍼파라미터}\labsubsec{16.3.6}
+$\sigma$의 정체를 정직하게 적는다. 적정 대역폭은 신호의 스펙트럼과 관측 격자의 해상도가 함께 정하는 값인데, \textbf{신호의 스펙트럼은 우리가 배우려는 바로 그것이다}. 배우기 전에 알 수 없고, 그래서 원리적 자동 선택 공식이 없다. 실무의 답은 세 갈래다. 검증 곡선으로 고르기(\refsubsec{16.3.5}의 절차가 그대로 선택 절차다), 여러 대역을 함께 깔기(NeRF의 결정론적 기하급수 주파수가 이 쪽이다. 저주파부터 고주파까지 옥타브로 깔아 두면 어느 대역이 필요하든 커버되지만, 필요 없는 고주파 채널이 잡음 통로가 되는 비용을 진다), 그리고 대역을 점진 개방하기(학습 초반에는 고주파 채널을 죽여 두고 차츰 여는 조련\mycmt{coarse-to-fine annealing} 계열)다. 셋 모두 선택의 문제를 없애는 것이 아니라 옮기는 것이며, ``커널 손잡이는 결국 검증이 정한다''는 이 결론은 커널 방법 전체의 오래된 사정과 같다.
+
+\subsection{고주파 주입이 외삽을 나쁘게 만드는 것}\labsubsec{16.3.7}
+마지막 경고는 학습 영역 밖이다. 푸리에 특징의 모든 성분은 주기 함수이므로, $f_\theta(\gamma(\mathbf{x}))$는 학습 영역을 벗어나도 값이 얌전히 정의되며 \emph{주기적 무늬를 계속 만들어 낸다}. 관측 범위 밖에서 ReLU 망이 선형으로 뻗는 것(\refsubsec{1.9.2})과 대조적으로, 푸리에 특징 망은 밖에서 \textbf{진동}한다. 학습 창 안의 세부를 위해 넣은 고주파일수록 밖에서 만드는 유령 무늬의 진폭과 밀도가 높다. 내삽 품질과 외삽 안정성이 같은 손잡이의 양끝에 매달려 있는 교환이고, 좌표 기반 표현의 용도가 ``관측된 영역의 조밀한 내삽''으로 좁혀지는 이유다. 이 경고는 \refsubsec{16.5.7}에서 3차원으로 확대되어 돌아온다. 신경 방사장이 새 시점을 만드는 것도 결국 관측된 시점들 \emph{사이}에서만 믿을 수 있다.
+
+\subsection{대역폭을 커널 상관 길이로 환산하는 계산}\labsubsec{16.3.8}
+연습문제를 직접 풀어보며 확인하자.
+\begin{exercise}\labexercise{16.3.8}
+	\refeq{16.3.1-gamma}의 특징 사상을 손으로 다룬다. 관측 격자는 $[0,1]$ 위의 등간격 $256$점이다.
+	\begin{enumerate}
+		\item $J=2$, $b_1=1$, $b_2=3$에서 $\gamma(0.1)^{\top}\gamma(0.25)$를 정의대로 계산하고, \refthm{16.3.1-stationary}(i)의 공식으로 다시 계산해 두 값이 같음을 확인하라. 이어서 $\lVert\gamma(x)\rVert$가 모든 $x$에서 $1$임을 보이고, 이 사실이 정리의 (iii)에서 어느 걸음에 쓰이는지 지목하라.
+		\item \refsubsec{16.3.4}의 상관 길이 $1/(2\pi\sigma)$가 격자 간격 $1/256$과 같아지는 $\sigma$를 구하고, 세부의 규모가 격자 다섯 칸일 때 그것과 같아지는 $\sigma$도 구하라. \refsubsec{16.3.2}의 두 실패 사이에 놓이는 $\sigma$의 구간을 이 두 값으로 적으라.
+		\item $\sigma=8$에서 기대 커널 $h_\sigma(\Delta)=e^{-2\pi^2\sigma^2\Delta^2}$를 $\Delta=1/256,\ 5/256,\ 20/256$에서 각각 계산하라. 세 값을 \reffig{16.3.2-band}의 두 파선과 대조해, 이 $\sigma$가 과소 쪽인지 과대 쪽인지 적정 창 안인지 판정하라.
+		\item \refsubsec{16.3.7}의 유령 무늬를 계산으로 보이라. $J=1$, $b=8$에서 $\gamma(0.5)$와 $\gamma(1.5)$가 같음을 확인하고, 학습 구간 $[0,1]$ 밖에서 되풀이되는 무늬의 주기를 $b$의 식으로 적으라. $b$를 키우면 그 주기가 어느 방향으로 움직이는지, 그리고 그것이 내삽 품질과 어떤 교환 관계인지 적으라.
+		\item \reftab{16.3.3-family}의 셋째 행을 결정론적 주파수로 바꿔 보라. NeRF식으로 $b_j=2^{j}$, $j=0,...,9$를 깔았을 때의 최고 주파수를 적고, 그 대역을 가우시안 무작위 주파수로 흉내 내려면 $\sigma$가 대략 어느 규모여야 하는지 논하라. \refsubsec{16.3.6}이 자동 선택 공식이 없다고 한 이유를 이 비교로 설명하라.
+	\end{enumerate}
+\end{exercise}
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{주기 활성과 SIREN}\labsec{16.4}
+이 절을 읽고 나면, 독자들은 아래와 같은 두 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 주기 활성은 고계 미분에서 어떤 이점을 갖는가?
+	\item 정확한 초기화를 요구하는 구조는 왜 취약한가?
+\end{enumerate}
+
+\subsection{도함수가 다시 주기 함수가 되는 성질}\labsubsec{16.4.1}
+두 번째 처방은 첫 층의 특징이 아니라 \textbf{활성 함수 자체}를 바꾼다. 모든 층의 활성을 사인으로 둔 망
+\begin{equation*}
+	\mathbf{h}^{(1)}=\sin\bigl(\omega_0\,W^{(0)}\mathbf{x}+\mathbf{b}^{(0)}\bigr),\qquad
+	\mathbf{h}^{(l+1)}=\sin\bigl(W^{(l)}\mathbf{h}^{(l)}+\mathbf{b}^{(l)}\bigr)\ (l\geq1)
+\end{equation*}
+을 SIREN\mycmt{sinusoidal representation network}\sidecite{sitzmann2020siren}이라 한다($\omega_0$은 첫 층의 주파수 스케일로, 관행값은 30이다). 사인의 첫째 이점은 미분의 닫힘성이다. $\sin$의 도함수는 $\cos$, 즉 위상만 이동한 사인이므로, \textbf{SIREN의 공간 미분 $\nabla_{\mathbf{x}}f_\theta$는 다시 SIREN이다}(가중치는 같고 활성의 위상이 이동한 망). 몇 계를 미분해도 표현력이 같은 족 안에 머물고, 모든 계의 도함수가 유계이며 매끄럽다. ReLU 망의 2계 미분이 거의 모든 곳에서 0이라 곡률 정보를 아예 못 싣는 것과 대비된다. 이 성질이 값이 아니라 \emph{미분}에 손실을 거는 응용의 입장권이 된다. 기울기장을 관측해 함수를 복원하는 포아송 문제, 부호 있는 거리 함수의 $\lVert\nabla f\rVert=1$ 제약(에이코날 방정식), 그리고 미분방정식 잔차를 손실로 쓰는 물리 정보 신경망(\S9.5)이 그 목록이다. 좌표 기반 표현이 ``미분 가능한 신호''라는 관점(\refsubsec{16.1.1}의 셋째 성질)을 가장 진지하게 밀어붙인 구조가 SIREN이라 해도 좋다.
+
+\subsection{활성 분포를 유지하는 초기화의 유도}\labsubsec{16.4.2}
+사인은 공짜가 아니다. 주기 활성은 초기화에 예민하고, SIREN의 실용성은 정확한 초기화 처방과 한 몸이다. 처방을 외우는 대신 \S7.1의 방법(층을 지나도 활성 통계가 유지될 조건을 계산)을 사인에 대해 실행해 유도하자. 핵심 도구는 가우시안 특성함수 하나다.
+
+\begin{proposition}[사인 층의 분산 전파와 안정 고정점]\labprop{16.4.2-var}
+	층 입력이 성분별로 $x_r=\sin(z_r)$, $z_r\sim\mathcal{N}(0,q_{\mathrm{in}})$이고, 가중치가 평균 0, 분산 $V$로 독립이며 팬인이 $n$이면, 이 층의 사전 활성 $z'=\sum_{r=1}^{n}w_r x_r$의 분산은
+	\begin{equation}
+		q_{\mathrm{out}}=n V\,\bbE[\sin^2 z]=\frac{nV}{2}(1-e^{-2q_{\mathrm{in}}})
+		\labeq{16.4.2-recur}
+	\end{equation}
+	이다. $nV=2$로 두면 재귀 $q\mapsto1-e^{-2q}$는 $q^*\approx0.797$에서 안정 고정점을 갖는다(수렴률 $|{\opd}q_{\mathrm{out}}/{\opd}q_{\mathrm{in}}|_{q^*}=2e^{-2q^*}\approx0.41<1$). 균등 초기화 $w\sim\operatorname{Uniform}(-a,a)$로는 $V=a^2/3$이므로 $a=\sqrt{6/n}$이 정확히 $nV=2$다.
+\end{proposition}
+
+\begin{proof}
+	독립성에서 $\operatorname{Var}[z']=nV\,\bbE[x^2]$이고, $\bbE[\sin^2 z]=\frac12(1-\bbE[\cos 2z])$인데 $z\sim\mathcal{N}(0,q)$의 특성함수에서 $\bbE[\cos 2z]=e^{-\frac12\cdot4q}=e^{-2q}$. 식 \refeq{16.4.2-recur}가 나온다. $nV=2$일 때 고정점 방정식 $q=1-e^{-2q}$는 $q=0$과 $q^*>0$에서 성립하고, $q^*\approx0.797$은 수치로 확인된다($1-e^{-1.594}=0.797$). 안정성은 사상의 도함수 $2e^{-2q}$가 $q^*$에서 $0.41<1$, $q=0$에서 $2>1$이므로, 0은 불안정하고 $q^*$가 안정이다. 초기 분산이 어긋나도 몇 층 만에 $q^*$로 끌려온다는 뜻이다.
+\end{proof}
+
+이 유도가 SIREN 처방 $w\sim\mathcal{U}(-\sqrt{6/n},\sqrt{6/n})$의 정체다\marginnote{원 논문은 사전 활성이 표준정규에 가깝고 활성이 아크사인 분포를 따른다는 분포 수준의 유도를 제시하는데, 분산만 추적하는 본문의 계산이 같은 상수에 도달하면서 안정성(고정점의 흡인성)까지 보여 준다. $\omega_0$은 첫 층에만 곱하는 스케일이라 이 재귀에 영향을 주지 않는다.}. 두 가지를 눈여겨보라. 첫째, ReLU의 He 초기화가 $nV=2$였던 것(\S7.1)과 상수가 우연히 같다. $\bbE[\phi^2]$가 입력 분산의 절반이 되는 활성(ReLU는 반쪽 절단으로, 사인은 $q^*$ 근방의 진폭 포화로)이라는 공통점의 산물이다. 둘째, 고정점이 흡인적이라는 것이 ``그럼 왜 예민한가''라는 질문을 남긴다. 답은 분산이 아니라 \emph{주파수}에 있다. 다음 두 항에서 본다.
+
+\begin{figure}[!htb]
+	\centering
+	\begin{tikzpicture}[scale=3]
+		\draw[axis] (0,0) -- (1.45,0) node[below left, font=\scriptsize]{$q_{\mathrm{in}}$};
+		\draw[axis] (0,0) -- (0,1.25) node[below left, font=\scriptsize]{$q_{\mathrm{out}}$};
+		\draw[black!50, dashed] (0,0) -- (1.2,1.2);
+		\node[font=\scriptsize, text=black!50] at (1.33,1.14) {$y=x$};
+		\draw[thick, okSky, domain=0:1.4, samples=60] plot (\x, {1-exp(-2*\x)});
+		\node[font=\scriptsize, text=okSky!70!black] at (0.62,1.08) {$1-e^{-2q}$};
+		\fill[okVerm] (0.797,0.797) circle (0.022);
+		\node[font=\scriptsize, text=okVerm] at (1.02,0.72) {$q^*\!\approx\!0.80$};
+		\draw[->, okOrange, thin] (0.15,0) -- (0.15,{1-exp(-0.3)});
+		\draw[->, okOrange, thin] (0.15,{1-exp(-0.3)}) -- ({1-exp(-0.3)},{1-exp(-0.3)});
+		\draw[->, okOrange, thin] ({1-exp(-0.3)},{1-exp(-0.3)}) -- ({1-exp(-0.3)},{1-exp(-2*(1-exp(-0.3)))});
+	\end{tikzpicture}
+	\caption{명제 \ref*{prop:16.4.2-var}의 분산 재귀($nV=2$). 곡선과 대각선의 교점 $q^*\approx0.80$이 안정 고정점이고, 작은 초기 분산(주황 계단)도 층을 지나며 그리로 끌려온다. 0은 불안정 고정점이라 신호가 저절로 죽지는 않는다.}
+	\labfig{16.4.2-cobweb}
+\end{figure}
+
+\subsection{푸리에 특징 방식과의 같은 점과 다른 점}\labsubsec{16.4.3}
+두 처방을 나란히 놓자. \textbf{같은 점:} 첫 층이 주파수를 주입한다. 푸리에 특징의 $\sigma$와 SIREN의 $\omega_0$은 같은 역할(입력 좌표에 곱해지는 주파수의 규모)을 하는 손잡이이고, 실제로 SIREN의 첫 층 $\sin(\omega_0 W^{(0)}\mathbf{x})$는 주파수를 $\omega_0 W^{(0)}$의 행들로 삼은, 위상까지 학습되는 푸리에 특징으로 읽을 수 있다. 첫 층만 보면 두 방법은 표기가 다른 같은 물건이다. \textbf{다른 점:} 그 뒤가 다르다. 푸리에 특징+ReLU는 주입된 주파수들의 조각별 선형 결합만 만들 수 있는 반면, SIREN은 \emph{모든} 층이 주기적이라 층을 지날 때마다 주파수가 재합성된다. 사인 안에 사인이 들어가면($\sin(a\sin\omega x)$ 꼴) 베셀 전개로 $\omega$의 정수배 고조파가 생성되므로, 깊이가 곱해질수록 표현 스펙트럼이 조합적으로 붙어난다. 첫 층이 깔아 준 대역만 쓰는 망과 대역을 스스로 증식시키는 망의 차이이고, 그래서 SIREN은 더 적은 명시적 주파수로 넓은 대역을 덮는 대신 스펙트럼의 통제가 어렵다(고조파 생성은 설계자가 고른 것이 아니다). 미분 응용에서는 SIREN이 유리하고(모든 층이 매끄러움), 대역을 손으로 통제하고 싶은 응용에서는 푸리에 특징이 다루기 쉽다는 실무 감각이 이 구조 차이에서 나온다.
+
+\subsection{분산 전파 계산으로 초기화 상수 직접 얻기}\labsubsec{16.4.4}
+\begin{example}
+	식 \refeq{16.4.2-recur}의 재귀를 $nV\in\{1,2,4\}$에 대해 $q_0=1$에서 몇 번 반복해 고정점을 확인하라.
+\end{example}
+
+$nV=2$: $q\mapsto1-e^{-2q}$로 $1\to0.865\to0.823\to0.807\to0.801\to0.798$. 세 층 만에 $q^*=0.797$ 근방이다. $nV=1$: $q\mapsto\frac12(1-e^{-2q})$로 $1\to0.432\to0.289\to0.219\to0.177\to\cdots$ 층마다 줄어 0으로 흘러간다(0에서 사상의 기울기가 정확히 1이라 지수적이 아니라 대수적으로 느리게 죽는다. 깊이 20이면 사전 활성 분산이 0.05 아래로 내려가 사인이 사실상 선형 구간에서만 동작한다). $nV=4$: $1\to1.729\to1.938\to1.958\to1.960$로 커진 고정점 $q^*\approx1.96$에 앉는다. 분산 자체는 발산하지 않지만 사전 활성의 표준편차가 1.4를 넘어 사인의 여러 주기를 넘나들고, 다음 항에서 보듯 이것은 분산의 문제가 아니라 \emph{유효 주파수 폭발}의 문제를 일으킨다. 상수 $nV=2$는 `분산이 유지되는' 값이라기보다 `사인이 한 주기 안에서 일하게 하는' 값으로 읽는 것이 옳다.
+
+\subsection{초기화 상수를 바꿨을 때의 학습 실패 재현}\labsubsec{16.4.5}
+이 항의 실습은 8층 SIREN에서 초기화 스케일 $c\cdot\sqrt{6/n}$의 $c$를 $0.25$에서 $4$까지 훑으며 같은 신호 적합을 반복한다. 실측된 창은 이렇다. $c\in[1,2]$에서만 학습이 성립하고(43 dB에서 기계 정밀도 암기까지), 작은 쪽은 완만하게 무너지며($c\leq0.5$에서 20 dB: 사인이 선형 구간에 갇혀 사실상 얕은 저대역 망), 큰 쪽은 절벽이다($c=4$부터 13 dB, 평균만 맞히는 전면 붕괴. 초기 함수 자체가 좌표의 미세 변화에 격렬히 진동하는 잡음이라 최적화가 저주파 구조조차 잡지 못하고, 손실 곡선이 내려가다 마는 것이 아니라 처음부터 요동치며 정체한다). 실측이 보태는 각주가 둘 있다. 절벽 가장자리($c=2$)는 시드 추첨이어서 같은 설정이 33 dB로도 120 dB로도 끝나고, 같은 훑기를 4층에서 반복하면 $c=4$도 33 dB를 넘는다. \textbf{층마다 복리로 쌓이는 이탈이 깊이에서 절벽이 된다}는 것, 즉 취약성은 구조 상수가 아니라 깊이의 증가 함수라는 것이 이 실험의 요지다. 결과 그림은 \reffig{16.4.5-fig1}에 있다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH16/16_4_5_siren_init.ipynb}에 공개되어 있다.}.
+
+\begin{figure*}[!htb]
+	\includegraphics[width=1.49\textwidth]{fig_16_4_5}
+	\caption{(a) 초기화 배율 $c$에 따른 최종 복원 품질: 창은 $c\in[1,2]$이고, 작은 쪽은 완만히 열화하며 큰 쪽은 $c=4$부터 전면 붕괴하는 절벽이다, (b) 세 배율의 학습 곡선: 작으면 느리게 기고 크면 요동치며 정체한다, (c) 초기화 직후 망 출력의 단면: $c$가 크면 학습 전부터 고주파 잡음이다, (d) 층별 사전 활성 분산: 명제 \ref*{prop:16.4.2-var}의 고정점 예측(점선)과 실측의 일치. 분산은 어느 $c$에서도 발산하지 않는다는 것, 즉 큰 $c$의 병은 분산이 아니라 유효 주파수라는 것도 함께 보인다.}
+	\labfig{16.4.5-fig1}
+\end{figure*}
+
+\subsection{정확한 초기화를 요구하는 구조의 취약성}\labsubsec{16.4.6}
+한 걸음 물러나 교훈을 일반화한다. SIREN은 이론적으로 유도된 정확한 초기화가 있어야 작동하는 구조이고, 우리는 같은 종류의 물건을 이미 보았다. 자기 정규화 활성 SELU(\refsubsec{6.6.4})는 특정 상수 쌍에서만 고정점이 성립했고, 정규화 층 없는 심층 학습의 다른 시도들도 대체로 정밀한 초기화$\cdot$스케일 조건에 기댄다. 이런 구조들의 공통 운명이 있다. \textbf{유도의 전제가 학습 중에 깨진다}는 것이다. 초기화 정리는 초기화 시점의 진술일 뿐인데, 가중치 분포는 학습이 진행되며 이동하고, 아키텍처를 조금만 바꿔도(팬인 변화, 조건화 입력 추가, 층 삽입) 상수가 어긋난다. 정규화 층(8장)이 그 모든 이탈을 실행 시간에 되잡아 주는 구조적 보험이었다면, SIREN 계열은 보험 없이 정밀한 출발점에 의존하는 셈이다(주기 활성과 정규화 층은 상성도 나쁘다. 활성의 스케일을 실행 중에 바꾸면 유효 주파수가 함께 흔들린다). 실무 지침으로 줄이면, 검증된 조합(활성$\cdot$초기화$\cdot\omega_0\cdot$깊이)을 통째로 쓰고, 무엇이든 바꿨다면 \reffig{16.4.5-fig1}(d)류의 층별 통계 점검을 다시 하라. `이론이 준 상수'는 그 이론의 전제 목록과 함께만 유효하다.
+
+\subsection{주기 활성이 만드는 다중 최적해와 앨리어싱}\labsubsec{16.4.7}
+마지막 경고 둘은 주기성 자체의 그림자다. 첫째, \textbf{손실 지형의 다중성}이다. 사인의 주기성 때문에 서로 다른 가중치가 같은 함수를 만들고($\sin(z+2\pi)=\sin z$), 관측 격자 위에서만 같은 함수를 만드는 가중치는 그보다 훨씬 많다. 지형에 참인 대칭 최적해와 ``격자 위에서만 최적''인 가짜 웅덩이가 함께 깔리고, 초기 주파수가 클수록 웅덩이 사이 능선이 조밀해져 최적화가 진동한다(\refsubsec{16.4.5}의 큰 $c$ 실패가 이 모양이다). 둘째, \textbf{앨리어싱}이다. 학습 관측은 결국 격자 표본이므로, 격자의 나이퀴스트 주파수를 넘는 성분은 관측상 더 낮은 주파수와 구별되지 않는다(\refsubsec{11.3.1}의 표본화 정리가 활성 함수 수준에서 재등장한다). 망이 세부를 나이퀴스트 초과 주파수로 ``맞혀'' 버리면 학습 격자에서는 완벽하고 그 사이와 바깥에서는 유령 무늬가 생긴다. 고주파를 다루는 이 절의 도구 전부(큰 $\sigma$, 큰 $\omega_0$, 깊은 사인)가 이 함정 위에서 작동하며, 방어선은 결국 관측 밀도다. 표현이 배울 수 있는 대역의 진짜 상한은 망이 아니라 \emph{데이터의 격자}가 정한다.
+
+\subsection{사인 층 분산 재귀의 손 반복과 유효 주파수}\labsubsec{16.4.8}
+연습문제를 직접 풀어보며 확인하자.
+\begin{exercise}\labexercise{16.4.8}
+	\refeq{16.4.2-recur}의 재귀 $q\mapsto\frac{nV}{2}(1-e^{-2q})$를 \refsubsec{16.4.4}이 다룬 세 값 밖에서 한 번 더 돌린다.
+	\begin{enumerate}
+		\item $nV=3$에서 $q_0=1$부터 재귀를 다섯 번 반복해 고정점을 소수 셋째 자리까지 구하라. \refprop{16.4.2-var}가 쓴 안정성 판정 $|{\opd}q_{\mathrm{out}}/{\opd}q_{\mathrm{in}}|<1$을 그 고정점에서 계산해 안정임을 확인하고, $nV=2$의 고정점과 비교해 사전 활성 표준편차가 얼마나 커지는지 적으라.
+		\item 팬인 $n=256$에서 균등 초기화 $w\sim\operatorname{Uniform}(-a,a)$가 $nV=2$를 만드는 $a$를 구하고, 그 값이 $\sqrt{6/n}$과 같음을 확인하라. 대신 $V=1/n$인 초기화를 썼다면 재귀가 어느 고정점으로 가는지 \refsubsec{16.4.4}의 계산으로 판정하고, 깊이 $20$에서 사전 활성 분산이 어느 규모가 되는지 적으라.
+		\item \refsubsec{16.4.1}의 닫힘성을 식으로 확인하라. $\frac{\opd}{\opd x}\sin(wx+b)$를 다시 사인 꼴로 적고, $k$계 도함수의 진폭이 $w$에 대해 어떻게 자라는지 일반식으로 쓰라. ReLU 망의 2계 도함수와 대조해, 미분에 손실을 거는 응용에서 무엇이 결정적인지 한 문장으로 적으라.
+		\item \refsubsec{16.4.3}의 대응을 숫자로 만들라. 첫 층 가중치 성분의 표준편차를 $s$라 할 때 SIREN의 유효 주파수 규모는 $\omega_0s$이고 푸리에 특징의 그것은 \refeq{16.3.1-gamma}에서 $2\pi\sigma$다. $\omega_0=30$, $s=1$일 때 대응하는 $\sigma$를 구하고, \refsubsec{16.3.5}이 실측한 최적 $\sigma$와 비교하라.
+		\item \refsubsec{16.4.7}의 앨리어싱 문턱을 계산하라. 관측 격자 간격이 $1/96$일 때 나이퀴스트 주파수를 주기 수와 라디안 단위로 각각 적고, 첫 층의 유효 주파수 $\omega_0s$가 그 문턱에 닿는 $\omega_0$를 $s=1$에서 구하라. 관행값 $30$이 그 문턱에서 몇 배 떨어져 있는지 적고, \refsubsec{16.4.6}에 따라 팬인이 $256$에서 $512$로 바뀌면 어떤 상수를 어떤 비율로 다시 계산해야 하는지 적으라.
+	\end{enumerate}
+\end{exercise}
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{응용: 신경 방사장과 좌표 기반 생성}\labsec{16.5}
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 부피 렌더링 적분은 어떻게 미분 가능하게 이산화되는가?
+	\item 투과율 항은 확률적으로 무엇을 뜻하는가?
+	\item 이 방법은 3차원 재구성인가 관측된 뷰의 보간인가?
+\end{enumerate}
+
+\subsection{좌표에서 밀도와 색으로: 부피 렌더링의 유도}\labsubsec{16.5.1}
+이 장의 응용이 신경 방사장\mycmt{neural radiance field; NeRF}\sidecite{mildenhall2020nerf}이다. 설정은 이렇다. 한 장면을 여러 시점에서 찍은 사진들이 있고, 장면의 3차원 표현을 얻어 \emph{새로운} 시점의 사진을 만들고 싶다. NeRF의 표현은 이 장의 문법 그대로 좌표 함수다. 위치 $\mathbf{p}\in\bbR^3$와 시선 방향 $\mathbf{d}\in\mathbb{S}^2$를 받아 부피 밀도\mycmt{volume density} $\tau(\mathbf{p})\geq0$과 색 $\mathbf{c}(\mathbf{p},\mathbf{d})$를 돌려주는 5차원 입력의 좌표 MLP다(푸리에 특징을 입력에 깔며, 밀도는 방향과 무관하게 해 기하와 외관을 분리한다). 문제는 감독이다. 우리가 관측한 것은 3차원 함수값이 아니라 \textbf{픽셀}, 즉 광선 하나가 장면을 관통하며 만든 적분값이다. 표현과 관측을 잇는 다리가 부피 렌더링이고, 이 항에서 그 적분을 유도한 뒤 미분 가능하게 이산화한다.
+
+픽셀에 대응하는 광선 $\mathbf{r}(t)=\mathbf{o}+t\mathbf{d}$를 따라 빛의 세기 $I(t)$가 흡수$\cdot$방출 매질을 지나는 고전 모델을 세우자. 구간 $[t,t+\opd t]$에서 매질은 세기의 $\tau(t)\,\opd t$ 비율을 소멸시키고, 자체 방출로 $\tau(t)\,c(t)\,\opd t$를 더한다($\tau$는 광선 위 밀도 $\tau(\mathbf{r}(t))$의 약기). 카메라에 도달하는 색은, 각 지점의 방출이 카메라까지 오는 동안 살아남을 비율로 가중된 적분이다.
+
+\begin{theorem}[부피 렌더링 적분과 그 이산화]\labthm{16.5.1-render}
+	투과율\mycmt{transmittance}을 $T(t)\triangleq\exp\bigl(-\int_{t_n}^{t}\tau(s)\,\opd s\bigr)$로 정의하면, 근평면 $t_n$에서 원평면 $t_f$까지의 렌더링 적분은
+	\begin{equation}
+		C=\int_{t_n}^{t_f}T(t)\,\tau(t)\,c(t)\,\opd t
+		\labeq{16.5.1-integral}
+	\end{equation}
+	이다. 광선을 구간 $[t_i,t_{i+1})$ ($i=1,\dots,M$, 길이 $\delta_i=t_{i+1}-t_i$)로 나누고 각 구간에서 $\tau,c$를 상수 $\tau_i,c_i$로 근사하면, 이 적분은 \textbf{닫힌 형태로} 계산되어
+	\begin{equation}
+		\hat C=\sum_{i=1}^{M}T_i\,\alpha_i\,c_i,\ 
+		\alpha_i\triangleq1-e^{-\tau_i\delta_i},\ 
+		T_i\triangleq\prod_{j<i}(1-\alpha_j)
+		\labeq{16.5.1-discrete}
+	\end{equation}
+	가 된다. $\hat C$는 망 출력 $(\tau_i,c_i)$의 매끄러운 함수이므로 픽셀 손실 $\lVert\hat C-C_{\mathrm{obs}}\rVert^2$의 기울기가 모든 표본을 통해 흐른다.
+\end{theorem}\index{투과율}\index{렌더링 적분}
+
+\begin{proof}
+	소멸과 방출을 합친 전달 방정식은 $\frac{\opd I}{\opd t}=-\tau(t)I(t)+\tau(t)c(t)$다. 적분 인자 $e^{\int_{t_n}^{t}\tau}=1/T(t)$를 곱하면 $\frac{\opd}{\opd t}[I(t)/T(t)]=\tau(t)c(t)/T(t)$이고, $t_n$에서 $t_f$까지 적분한 뒤 카메라 쪽 값($t_n$에서의 기여)으로 정리하면 배경 항을 제외한 관측색이 식 \refeq{16.5.1-integral}이 된다(방향은 카메라를 향해 재매개화했다).
+	이산화: 구간별 상수 가정 아래 $t\in[t_i,t_{i+1})$에서 $T(t)=T(t_i)\,e^{-\tau_i(t-t_i)}$이므로
+	\begin{align*}
+		\int_{t_i}^{t_{i+1}}T(t)\tau(t)c(t)\,\opd t&=T(t_i)\,\tau_i c_i\int_{0}^{\delta_i}e^{-\tau_i u}\,\opd u\\
+		&=T(t_i)c_i(1-e^{-\tau_i\delta_i})\\
+		&=T(t_i)\alpha_ic_i
+	\end{align*}
+	로 구간 적분이 정확히 닫힌다(근사는 상수 가정뿐, 구간 안 적분은 엄밀하다). 남은 것은 $T(t_i)=\exp(-\sum_{j<i}\tau_j\delta_j)=\prod_{j<i}e^{-\tau_j\delta_j}=\prod_{j<i}(1-\alpha_j)$의 확인이고, 구간 기여를 합하면 식 \refeq{16.5.1-discrete}다. 미분 가능성: $\alpha_i$는 $\tau_i$의 지수함수 합성이라 매끄럽고, $\hat C$는 $\alpha$들의 다항식과 $c$의 선형 결합이다.
+\end{proof}
+
+\refeq{16.5.1-discrete}의 구조를 눈에 익혀 두라. 가중치 $w_i=T_i\alpha_i$는 `앞에서 살아남았고($T_i$) 여기서 잡혔다($\alpha_i$)'의 곱이고, 뒤 표본은 앞 표본들의 \emph{누적곱}으로 깎인다. 12장의 게이트 누적($\prod$ 꼴의 기억 감쇠)과 14장의 스캔(결합 법칙을 갖춘 누적곱의 병렬화)에서 본 그 대수가, 여기서는 광학에서 등장한 것이다.
+
+\begin{figure}[!htb]
+	\centering
+	\begin{tikzpicture}[scale=1.24]
+		\draw[->, thick, black!50] (0,0) -- (7.3,0) node[below, font=\scriptsize]{$t$};
+		\node[pt, fill=okBlue, label={[font=\scriptsize]below:카메라}] at (0,0) {};
+		\fill[okOrange, opacity=0.25] (2.2,0) ellipse (0.75 and 0.55);
+		\fill[okVerm, opacity=0.25] (4.9,0) ellipse (0.6 and 0.45);
+		\node[font=\scriptsize, text=okVerm] at (5.25,0.75) {밀도 덩어리};
+		\foreach \x in {0.6,1.2,1.8,2.4,3.0,3.6,4.2,4.8,5.4,6.0,6.6} \fill ({\x},0) circle (0.045);
+		\draw[thick, okSky] (0.2,2.0) .. controls (2.0,1.95) and (2.3,1.1) .. (3.2,1.0) .. controls (4.2,0.92) and (4.7,0.42) .. (5.6,0.35) -- (7.0,0.33);
+		\node[font=\scriptsize, text=okSky!70!black] at (1.05,2.22) {$T(t)$: 투과율};
+		\foreach \x/\h in {1.8/0.28, 2.4/0.9, 3.0/0.42, 4.8/0.75, 5.4/0.3}
+			\draw[fill=okGreen, draw=none, opacity=0.85] ({\x-0.09},-1.3) rectangle ({\x+0.09},{-1.3+\h});
+		\draw[axis] (0.2,-1.3) -- (7.0,-1.3);
+		\node[font=\scriptsize, text=okGreen!60!black] at (0.9,-0.7) {$w_i=T_i\alpha_i$: 픽셀 기여};
+	\end{tikzpicture}
+	\caption{부피 렌더링의 해부. 광선 위 표본(점)마다 망이 밀도와 색을 답하고, 투과율 $T(t)$는 밀도 덩어리를 지날 때마다 계단처럼 깎인다. 픽셀색은 기여 가중치 $w_i=T_i\alpha_i$(아래 막대)로 색을 섞은 것이며, 가중치가 첫 번째 덩어리 표면 근방에 몰리는 것이 ``표면이 보인다''의 정량적 내용이다.}
+	\labfig{16.5.1-ray}
+\end{figure}
+
+\subsection{투과율 항의 유도와 그 확률적 의미}\labsubsec{16.5.2}
+\refeq{16.5.1-integral}의 $T(t)$에는 광학과 무관하게 유용한 확률 해석이 있다. 광자가 광선을 따라 날아가다 매질 입자와 충돌해 소멸하는 사건을 비율 $\tau(t)$의 비동질 포아송 과정으로 모델링하면, \textbf{$T(t)$는 광자가 $t$까지 충돌 없이 생존할 확률}이다(생존 확률이 $\exp(-\int\tau)$라는 것은 포아송 과정의 무사건 확률 그 자체다). 그러면 각 항의 뜻이 즉시 풀린다. $\alpha_i=1-e^{-\tau_i\delta_i}$는 ``구간 $i$에 진입한 광자가 그 구간 안에서 잡힐'' 조건부 확률이고, $w_i=T_i\alpha_i=\prod_{j<i}(1-\alpha_j)\cdot\alpha_i$는 ``구간 $1..i{-}1$에서 살아남고 $i$에서 잡힐'' 확률, 즉 \textbf{첫 충돌 위치의 확률 질량}이다. 기하분포의 연속판인 셈이다. 따라서 $\sum_i w_i\leq1$이며(나머지 $1-\sum w_i=T_{M+1}$는 광선이 장면을 그냥 통과할 확률), 렌더링 식은
+\begin{equation*}
+	\hat C=\bbE_{i\sim w}\bigl[c_i\bigr]\quad(\text{통과 확률만큼 배경색 가중을 더해})
+\end{equation*}
+라는 기댓값으로 읽힌다. 픽셀색은 ``광자가 어디서 멈추는가''라는 분포에 대한 색의 기댓값이다. 이 해석은 다음 항의 표본화 전략에 곧바로 쓰이고, 불투명한 표면(밀도가 큰 얇은 껍질)에서 $w$가 표면 깊이에 델타처럼 몰리는 것, 안개(옅은 밀도가 넓게 퍼짐)에서 $w$가 광선 전체에 퍼지는 것처럼 장면의 성격을 $w$의 모양으로 진단하는 눈도 준다.
+
+\subsection{빈 공간에 표본을 낭비하지 않는 계층적 표본화}\labsubsec{16.5.3}
+이산화의 비용을 계산해 보면 문제가 보인다. 픽셀 하나에 표본 $M$개, 표본마다 망 순전파 한 번. $800^2$ 픽셀에 $M=128$이면 픽셀당 128번, 이미지 한 장에 8천만 번의 순전파다(\refsubsec{16.1.2}의 ``질의 비용 역전''이 여기서 폭발한다). 그런데 전형적 장면에서 광선의 대부분은 빈 공간이라 $\tau\approx0$, 즉 $w_i\approx0$인 표본이 대부분이다. 균등 표본화는 예산의 대부분을 픽셀색에 아무 기여도 없는 곳에 쓴다. 처방은 \refsubsec{16.5.2}의 해석에서 자동으로 나온다. $w$는 확률 분포이므로, \textbf{$w$가 큰 곳에 표본을 더 놓는 중요도 표본화}(\refsubsec{2.5.4}의 그 도구)를 하면 된다. 실제 구현은 두 단계다. 성긴 균등 표본으로 거친 망을 평가해 $\hat w_i$를 얻고, 그것을 (정규화해) 구간 위 확률로 삼아 역변환 표본화로 미세 표본들을 뽑아 정밀 망을 평가한다. 거친/정밀 두 망을 함께 학습하는 이 구조가 원 논문의 계층적 표본화\mycmt{hierarchical sampling}다. \marginnote{렌더링 품질을 좌우하는 것이 망 용량만이 아니라 \emph{적분의 분산}이라는 것, 그리고 그 분산을 줄이는 표준 도구가 몬테카를로의 오래된 상자에서 나온다는 것이 이 항의 교훈이다.}
+
+\subsection{용량을 망에서 데이터 구조로 옮기는 인코딩}\labsubsec{16.5.4}
+질의 비용의 두 번째 공격은 표현 자체를 재설계한다. 원조 NeRF에서 신호의 모든 내용은 MLP 가중치에 들어 있고, 한 점의 질의가 전체 망 순전파를 요구한다. 반대 극단에는 복셀 격자가 있다. 질의는 이웃 조회$\cdot$보간뿐이라 빠르지만 저장이 $O(R^3)$이다. 다중 해상도 해시 인코딩\sidecite{mueller2022instant}은 이 두 극단 사이의 절충이다. 여러 해상도의 가상 격자를 두고, 각 격자 꼭짓점에 학습 가능한 특징 벡터를 \emph{해시 테이블}로 저장한다. 질의는 각 해상도에서 꼭짓점 특징을 조회$\cdot$선형 보간해 이어 붙인 뒤 아주 작은 MLP에 통과시키는 것으로 끝난다. 거친 해상도 격자는 꼭짓점을 전부 저장하고, 미세 해상도는 꼭짓점 수가 테이블 크기를 넘겨 \textbf{해시 충돌}을 일으키지만, 충돌을 명시적으로 풀지 않는다. 기울기가 큰(장면 표면 근방의) 항목이 학습을 지배해 충돌을 통계적으로 흡수하고, 남는 모호함은 작은 MLP가 정리한다. 효과는 극적이어서 학습$\cdot$질의가 수십$\cdot$수백 배 빨라지는데, 원리의 눈으로 보면 이것은 \textbf{용량의 이사}다. 신호의 내용이 망(전역, 느린 질의)에서 자료구조(국소, 빠른 질의)로 옮겨 가고, 망은 표현이 아니라 마무리 해석기로 축소된다. \marginnote{\refsubsec{16.1.2}의 대차대조표에서 `저장 대 질의'의 행을 다시 쓴 것이며, 순수 MLP와 순수 격자를 양끝으로 하는 연속체 위에서 응용마다 다른 지점이 선택된다는 것이 정착된 그림이다.}
+
+\subsection{광선 하나에 대한 렌더링 방정식의 이산화}\labsubsec{16.5.5}
+예제를 통해 확인해보자.
+\begin{example}
+	광선 위 세 구간의 밀도가 $\tau=(0.5,\,2.0,\,1.0)$, 색이 $c=(0.2,\,0.9,\,0.4)$, 구간 길이가 모두 $\delta=1$이다. 식 \refeq{16.5.1-discrete}로 픽셀색을 계산하라.
+\end{example}
+
+$\alpha_1=1-e^{-0.5}=0.393$, $\alpha_2=1-e^{-2}=0.865$, $\alpha_3=1-e^{-1}=0.632$. 투과율은 $T_1=1$, $T_2=1-\alpha_1=0.607$, $T_3=T_2(1-\alpha_2)=0.607\times0.135=0.082$. 가중치는 $w=(0.393,\,0.525,\,0.052)$이고 통과 확률은 $1-\sum w=0.030$. 픽셀색은 $\hat C=0.393\cdot0.2+0.525\cdot0.9+0.052\cdot0.4=0.572$다. 읽을거리가 둘 있다. 밀도가 가장 큰 둘째 구간이 절반의 기여를 가져가되, 첫 구간이 밀도 대비 과한 기여(0.393)를 갖는 것은 \emph{앞에 있다는 것 자체가 특권}이기 때문이다(가림의 산술). 그리고 기울기도 손으로 나온다. $\partial\hat C/\partial c_2=w_2=0.525$는 즉시이고, $\partial\hat C/\partial\tau_2$는 $\alpha_2$를 통해 둘째 항을 키우는 양의 항과 $T_3$을 깎아 셋째 항을 줄이는 음의 항의 합, $\delta\,e^{-\tau_2\delta}(T_2 c_2)-\delta\,w_3c_3/(1-\alpha_2)\cdot(1-\alpha_2)=e^{-2}(0.607\cdot0.9)-0.052\cdot0.4/0.135\cdot0.135\approx0.074-0.021=0.053$이다. ``여기 밀도를 올리면 여기 색은 더 보이고 뒤는 가려진다''는 문장이 그대로 두 항의 부호다.
+
+\subsection{축소판 구현으로 원리만 확인하기}\labsubsec{16.5.6}
+이 항의 실습은 NeRF 전체를 2차원으로 축소해 원리를 CPU 몇 분 안에서 확인한다. 장면은 평면 위 밀도$\cdot$밝기 함수(원판 두 개), 카메라는 각도 $\phi$에서 평행 광선 다발을 쏘아 1차원 ``사진''(64픽셀)을 만드는 직교 투영이다. 좌표 망(푸리에 특징 포함)이 $(x,y)\mapsto(\tau,c)$를 표현하고, 정리 \ref*{thm:16.5.1-render}의 이산화로 렌더해 관측 사진들과의 제곱 오차를 줄인다. 역전파는 자동미분 없이 \refsubsec{16.5.5}에서 손으로 확인한 그 기울기 식을 코드로 옮겨 쓴다. 학습 시점들은 반원의 일부 구간에서만 뽑고, 평가는 (i) 학습 구간 \emph{안}의 새 각도(보간)와 (ii) 구간 \emph{밖}의 각도(외삽)로 나눈다. 보간 시점의 렌더가 관측 없이도 맞는 것, 복원된 밀도장이 실제 장면 기하를 닮는 것, 그리고 외삽 시점에서 무너지는 것(다음 항)까지가 한 노트북의 서사다. 결과 그림은 \reffig{16.5.6-fig1}에 있다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH16/16_5_6_toy_nerf.ipynb}에 공개되어 있다.}.
+
+\begin{figure*}[!htb]
+	\includegraphics[width=1.49\textwidth]{fig_16_5_6}
+	\caption{(a) 2차원 장면의 참 밀도장과 학습 시점(부채꼴)$\cdot$평가 시점의 배치, (b) 학습에 없던 보간 시점의 렌더와 참 사진의 비교, (c) 망에서 질의해 복원한 밀도장: 관측이 교차하는 영역에서 기하가 살아난다, (d) 시점 각도를 훑은 렌더 오차: 학습 구간 안(보간)은 낮고 구간에서 멀어질수록(외삽) 치솟는다.}
+	\labfig{16.5.6-fig1}
+\end{figure*}
+
+\subsection{관측되지 않은 각도에서 무너지는 것}\labsubsec{16.5.7}
+\reffig{16.5.6-fig1}(d)의 오른쪽 끝이 이 절의 가장 중요한 경고다. NeRF가 하는 일의 정확한 이름은 3차원 \emph{재구성}이 아니라 \textbf{관측된 뷰들의 보간}이다. 렌더링 손실은 관측된 광선들 위에서만 표현을 제약하므로, 어느 광선도 지나지 않은 공간$\cdot$각도의 값은 망의 귀납 편향이 채운 자유 변수다. 학습 시점들이 조밀히 둘러싼 각도에서는 여러 관측의 교차가 기하를 못 박아 새 시점이 맞지만, 관측 부채꼴 밖으로 나가는 순간 제약 없는 영역이 화면에 들어오고 렌더는 그럴듯한 잡음이 된다. \refsubsec{1.9.2}의 외삽 실패, \refsubsec{16.3.7}의 학습 창 밖 유령 진동과 같은 병의 3차원판이다. 실무에서 이 경계는 눈에 잘 안 보여서 위험하다. 렌더는 어디서나 \emph{매끄럽고 자신 있게} 나오기 때문에, 결과물만 봐서는 보간 영역과 외삽 영역을 구별할 수 없다. 시점 커버리지 지도를 결과와 함께 보는 습관, 그리고 ``이 각도는 관측이 몇 개나 교차하는 곳인가''를 묻는 습관이 유일한 방어다. 표현이 아무리 정교해도 감독이 광선 위에만 있다는 사실은 바뀌지 않는다.
+
+\subsection{원리만 남기고 방법 카탈로그는 남기지 않기}\labsubsec{16.5.8}
+이 절에서는 원리 네 가지만 남긴다. \marginnote{이 분야는 이 책의 어느 주제보다 빠르게 변해 왔고, 특정 방법의 세부는 교재의 수명 안에서 낡는다.} \textbf{좌표 함수라는 표현}(\refsec{16.1}), \textbf{대역을 설계하는 인코딩}(\refsec{16.3}), \textbf{미분 가능한 관측 모델}(정리 \ref*{thm:16.5.1-render}. 표현과 픽셀을 잇는 다리가 미분 가능해야 기울기 학습이 성립한다), \textbf{표본 배치는 중요도의 문제}(\refsubsec{16.5.3}). 어떤 방법이 나오든 이 네 축 위 어딘가의 선택이다. 하나만 예를 들면, 암묵 표현의 대안으로 정착한 가우시안 스플래팅\sidecite{kerbl2023splatting}은 장면을 좌표 함수 대신 \emph{명시적} 기본체(이방성 가우시안 점) 수백만 개로 표현하고, 관측 모델을 적분 대신 미분 가능한 래스터화로 바꾼 것이다. 질의라는 개념이 사라져 렌더가 극적으로 빨라지는 대신, 연속 함수가 주던 것들(임의 지점 질의, 해석적 미분, 매끄러운 사전)을 반납한다. 표가 아니라 축을 기억하라. ``표현은 암묵이냐 명시냐, 관측 모델은 무엇이냐, 용량은 어디에 두느냐''라는 질문이 방법 목록보다 오래 산다.
+
+\begin{center}
+	\decorule
+\end{center}
+
+장을 닫으며 3부의 자리에서 되돌아보자. 이 장은 3부의 다른 장들과 결이 하나 다르다. 지금까지 구조는 데이터의 대칭을 흡수하는 장치였는데(합성곱은 이동을, 그래프 망은 순열을), 이 장에서 망은 데이터를 처리하는 장치가 아니라 \textbf{데이터 그 자체}였다. 그 전환이 드러낸 것이 학습 동역학의 스펙트럼 편향이고, 그것을 다스리는 손잡이가 첫 층의 주파수 설계였다. 다음 장은 다시 다른 축을 비튼다. 지금까지 모든 장의 망은 어떤 입력이 오든 \emph{같은 파라미터 전부}를 썼다. 입력마다 계산의 경로를 다르게 고르면, 즉 용량과 계산을 분리하면 무엇이 가능해지고 무엇이 무너지는가. 조건부 계산의 장이다.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{fig_16_fourier.jpg}
+	\caption{조제프 푸리에}
+\end{marginfigure}
+
+\begin{kaobox}[title=임의의 함수를 표현할 수 있다는 주장]
+	1807년, 파리 과학원에 한 논문이 제출되었다. 저자는 조제프 푸리에\mycmt{Joseph Fourier}(1768-1830)로, 에콜 폴리테크니크에서 해석학을 가르친 이력이 있었지만 당시에는 도지사였다. 행정 업무 사이에 금속 막대의 열전도를 계산하고 있었다. 푸리에의 주장은 대담했다. ``임의의 함수를 삼각함수의 합으로 쓸 수 있다''는 것이었다.
+	
+	심사위원 중 라그랑주\mycmt{Lagrange}가 강하게 반대했고 그 반대는 정당했다. 푸리에의 수리적 논증은 엄밀하지 않았고, 불연속 함수를 연속 함수들의 합으로 쓴다는 주장은 당시의 함수 개념과 충돌했다. 1807년의 논문 자체는 끝내 당대에 출판되지 못했고, 그 내용은 15년 후인 1822년에 저서 ``열의 해석적 이론''으로 세상에 나왔다.
+	
+	1829년에 디리클레\mycmt{Dirichlet}가 푸리에 급수가 수렴하기 위한 조건을 처음으로 엄밀하게 증명했고, 1837년에는 함수의 정의 자체를 오늘날의 대응 규칙으로 바꾸었다. 다시 수십 년 후에 푸리에의 주장의 조건이 정리되어 받아들여졌다.
+\end{kaobox}

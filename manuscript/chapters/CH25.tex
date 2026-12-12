@@ -1,0 +1,903 @@
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{생성 모델의 지형도}\labch{CH25}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}모}{든 생성} 모델은 하나의 질문에 대한 서로 다른 답이다. \textbf{다루기 어려운 분포를 다루기 쉬운 것들의 연쇄로 어떻게 쪼갤 것인가.} 자기회귀는 위치로 쪼개고, 확산은 잡음 수준으로 쪼개며, 흐름은 가역 변환의 사슬로, VAE는 잠재변수로, GAN은 판별자를 통해 간접적으로 쪼갠다. 이 문장을 5부의 첫 페이지에 놓고, \refsec{32.7}에서 회수한다.
+
+이 장은 그 다섯 답을 나란히 놓는 지도다. 개별 계열의 유도는 26장부터 하나씩 하고, 여기서는 \emph{무엇을 비교할 수 있고 무엇을 비교할 수 없는가}를 먼저 정한다. 순서가 이런 이유가 있다. 생성 모델은 다른 어떤 분야보다도 \textbf{평가가 어려운} 대상이며, 평가 도구를 이해하지 못한 채 계열을 배우면 배운 것을 쓸 수가 없다.
+
+4부가 ``측정이 결론을 만든다''를 상대했다면, 5부의 첫 장은 그 문제의 생성 모델 판본을 상대한다. 차이가 하나 있다. 4부에서는 대조군을 하나 더 돌리면 대부분 해결되었다. 여기서는 그렇지 않다. \textbf{FID 하나로 순위를 매기는 관행에는 대체할 단일 지표가 없다.} 할 수 있는 일은 한 수를 여러 축으로 풀어 놓고, 각 축이 무엇을 보고 무엇을 못 보는지 명시하는 것뿐이다.
+
+구성은 다음과 같다. \refsec{25.1}이 밀도를 계산할 수 있는가로 계열을 나누고, \refsec{25.2}가 표본화 비용·우도·잠재 표현의 세 축을 실측한다. \refsec{25.3}은 FID와 IS가 각각 놓치는 것을, \refsec{25.4}는 그것을 정밀도와 재현율로 푸는 방법을 다룬다. \refsec{25.5}는 모든 생성 모델의 목적함수 뒤에 있는 두 방향의 KL을, \refsec{25.6}은 생성 모델이 학습 데이터를 기억하는 현상을 다룬다.
+
+\section{명시적 밀도와 암묵적 밀도}\labsec{25.1}
+생성 모델을 처음 분류하는 축은 ``$p(x)$로 무엇을 할 수 있는가''다. 값을 계산할 수 있는가, 값까지는 아니어도 최적화할 수 있는가, 아니면 표본을 뽑는 것만 되는가. 이 절은 그 셋을 정의하고, 각 능력이 무엇을 가능하게 하는지를 밝히며, 이 분류가 이미 흐려지고 있다는 것을 함께 적는다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 세 클래스는 각각 무엇을 할 수 있는가?
+	\item 밀도를 알면 무엇이 가능해지는가?
+	\item 이 분류가 왜 고정된 것이 아닌가?
+\end{enumerate}
+
+\subsection{세 클래스}\labsubsec{25.1.1}
+\begin{definition}[밀도 접근성에 따른 분류]\labdef{25.1.1-cls}
+	모델 $p_\theta$에 대해
+	\begin{enumerate}
+		\item \textbf{계산 가능} 임의의 $x$에 대해 $\log p_\theta(x)$의 값을 유한한 계산으로 정확히 얻을 수 있다.
+		\item \textbf{평가 가능(하한만)} $\log p_\theta(x)$의 하한 또는 상한만 계산할 수 있고, 격차의 크기는 알 수 없다.
+		\item \textbf{표본화만} $x\sim p_\theta$는 뽑을 수 있으나 $\log p_\theta(x)$에 대해 아무것도 계산할 수 없다.
+	\end{enumerate}
+\end{definition}\index{명시적 밀도}\index{암묵적 밀도}
+
+자기회귀 모델과 정규화 흐름이 첫째,\sidecite{bond2021deep} VAE와 확산이 둘째, GAN이 셋째다. 첫째와 둘째를 묶어 \textbf{명시적 밀도}, 셋째를 \textbf{암묵적 밀도} 모델이라 부른다.
+
+\begin{figure*}[h]
+	\centering
+	% 생성 모델 분류 — 크기 1.5 (전폭)
+	%   두 축을 각각 그림의 위/아래에 배치한다.
+	%   위: log p 로 무엇을 할 수 있는가 (중괄호)
+	%   아래: 분포를 무엇으로 쪼개는가 (상자 아래 라벨)
+	%   GAN 도 다른 넷과 같은 줄에 놓아 두 축 모두에서 자리를 갖게 한다.
+	\begin{tikzpicture}[font=\footnotesize,
+		fam/.style={rounded corners=3pt, draw=#1!65, fill=#1!12, line width=0.7pt,
+			minimum height=9.5mm, minimum width=2.65cm,
+			inner sep=3pt, align=center, font=\footnotesize},
+		brc/.style={decorate, decoration={brace, amplitude=4pt}, line width=0.7pt},
+		blab/.style={font=\scriptsize, anchor=south},
+		slab2/.style={font=\scriptsize, black!60, anchor=north, align=center,
+			text width=2.85cm},
+		axname/.style={font=\scriptsize\bfseries, black!55}]
+		
+		\def\yB{0}       % 상자 줄
+		\def\yBr{0.92}   % 중괄호
+		\def\ySub{-0.62} % 쪼개는 기준
+		
+		\def\xA{0}  \def\xB{2.95}  \def\xC{5.90}  \def\xD{8.85}  \def\xE{11.80}
+		
+		% ---------------- 상자 ----------------
+		\node[fam=okBlue]   (ar)  at (\xA,\yB) {\textbf{자기회귀}\\{\scriptsize 32장}};
+		\node[fam=okSky]    (fl)  at (\xB,\yB) {\textbf{정규화 흐름}\\{\scriptsize 27장}};
+		\node[fam=okGreen]  (va)  at (\xC,\yB) {\textbf{VAE}\\{\scriptsize 26장}};
+		\node[fam=okPurple] (df)  at (\xD,\yB) {\textbf{확산 · 흐름 정합}\\{\scriptsize 29--31장}};
+		\node[fam=okVerm]   (gan) at (\xE,\yB) {\textbf{GAN}\\{\scriptsize 28장}};
+		
+		% ---------------- 아래 축: 무엇으로 쪼개는가 ----------------
+		\node[slab2] at (\xA,\ySub) {위치로};
+		\node[slab2] at (\xB,\ySub) {가역 변환으로};
+		\node[slab2] at (\xC,\ySub) {잠재변수로};
+		\node[slab2] at (\xD,\ySub) {잡음 수준으로};
+		\node[slab2] at (\xE,\ySub) {판별자를 통해 \\ 간접적으로};
+		
+		\draw[black!25, line width=0.5pt] (-1.50,-1.70) -- (13.30,-1.70);
+		\node[axname, anchor=north] at (5.90,-1.78) {분포를 무엇으로 쪼개는가};
+		
+		% ---------------- 위 축: log p 로 무엇을 할 수 있는가 ----------------
+		\draw[brc, okBlue!70]   ({\xA-1.35},\yBr) -- ({\xB+1.35},\yBr);
+		\node[blab, okBlue!70]  at ({(\xA+\xB)/2},{\yBr+0.14}) {$\log p$ 를 정확히 계산};
+		
+		\draw[brc, okGreen!70]  ({\xC-1.35},\yBr) -- ({\xD+1.35},\yBr);
+		\node[blab, okGreen!65!black] at ({(\xC+\xD)/2},{\yBr+0.14}) {하한 · 상한만};
+		
+		\draw[brc, okVerm!75]   ({\xE-1.42},\yBr) -- ({\xE+1.42},\yBr);
+		\node[blab, okVerm]     at (\xE,{\yBr+0.14}) {표본화만};
+		
+		\draw[black!25, line width=0.5pt] (-1.50,1.70) -- (13.30,1.70);
+		\node[axname, anchor=south] at (5.90,1.78) {$\log p$ 로 무엇을 할 수 있는가};
+		
+	\end{tikzpicture}
+	\caption{\refdef{25.1.1-cls}에 따른 배치. 아래 줄의 이름표는 ``무엇으로 쪼개는가''이고, 위의 중괄호는 ``$\log p$로 무엇을 할 수 있는가''다. 두 축이 직교한다는 것이 이 그림의 요점이다.}
+	\labfig{25.1.1-map}
+\end{figure*}
+
+\subsection{밀도를 알면 무엇이 가능해지는가}\labsubsec{25.1.2}
+``우도가 왜 중요한가''에 답하지 않고 넘어가면, 5부 내내 왜 어떤 계열이 계산 비용을 치르면서까지 정확한 밀도를 고집하는지 알 수 없다. 네 가지가 가능해진다.
+
+\textbf{이상 탐지} $\log p_\theta(x)$가 낮은 $x$를 이상으로 판정한다\sidecite{nalisnick2019deep}. 다만 이 용법에는 잘 알려진 실패가 있다. 고차원에서 학습 분포 밖 데이터가 오히려 \emph{높은} 우도를 받는 경우가 흔하다. 이유는 \refsubsec{25.1.4}과 같다.
+
+\textbf{압축} 산술 부호화와 결합하면 $-\log_2p_\theta(x)$ 비트로 부호화할 수 있다. 그래서 우도의 단위를 \textbf{비트/차원}\mycmt{bits per dimension; bpd}으로 쓰는 관행이 생겼다. 이 단위는 실제 압축률이라는 물리적 의미를 갖는다.
+
+\textbf{모델 비교} 같은 데이터에서 잰 정확한 로그우도는 원리적으로 비교 가능하다. `정확한'이 조건이며, \refsubsec{25.2.3}이 그 조건이 얼마나 자주 깨지는지를 보인다.
+
+\textbf{중요도 가중} 제안 분포 $q$에서 뽑은 표본에 $p_\theta/q$를 곱해 $p_\theta$에 대한 기대를 추정한다. 강화학습과 시뮬레이션 기반 추론에서 쓰인다.
+
+\subsection{무엇이 필요한지 표로 정리한다}\labsubsec{25.1.3}
+\begin{table*}[h]
+	\centering
+	\caption{$p_\theta(x)$를 계산하려면 각 계열에서 무엇이 필요한가. `불가'는 원리적으로 불가능하다는 뜻이 아니라 다항 시간의 방법이 알려져 있지 않다는 뜻이다.}
+	\labtab{25.1.3-req}
+	\begin{tabular}{lp{0.65\textwidth}ll}
+		\toprule
+		\bfseries 계열 & \bfseries \boldmath$\log p(x)$ 계산에 필요한 것 & \bfseries 정확한가 & \bfseries 비용 \\
+		\midrule
+		자기회귀 & 조건부 확률의 곱. 마스킹 구조면 순전파 1회 & 예 & $O(1)$회 \\
+		정규화 흐름 & 야코비안 행렬식. 구조가 삼각이어야 쌈 & 예 & $O(1)$회 \\
+		VAE & 잠재 적분. ELBO는 하한, IWAE로 조임 & 아니오 & $O(K)$회 \\
+		확산 & 확률 흐름 ODE 적분 (\refsec{30.1}) 또는 ELBO & 예/아니오 & $O(T)$회 \\
+		GAN & 알려진 방법 없음 & 불가 & --- \\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+\subsection{고차원에서 우도는 지각 품질과 어긋난다}\labsubsec{25.1.4}
+가장 흔한 오해부터 끊어 둔다. \textbf{로그우도가 높은 모델이 더 좋아 보이는 표본을 내지 않는다.} 흐릿한 표본을 내는 모델이 또렷한 표본을 내는 모델보다 우도가 높은 경우가 표준적으로 관찰된다\sidecite{theis2016note}.
+
+이유는 \refsubsec{25.3.3}에서 계산으로 보인다. 요약하면, 고차원에서 로그우도의 대부분이 지각적으로 무의미한 미세 구조에 쓰이기 때문이다. $64\times64$ 컬러 이미지 하나에 12{,}288개의 차원이 있고, 각 차원의 마지막 몇 비트는 사람 눈에 보이지 않는 잡음이다. 그 비트를 잘 맞추는 것이 우도를 지배한다.
+
+\refsubsec{25.2.4}의 실측이 이 어긋남을 직접 보여 준다. 정확한 우도가 가장 좋았던 모델(흐름, $-2.369$ bpd)의 FID는 $30.88$이었고, 우도를 정확히 계산하지도 못하는 확산 모델의 FID가 $14.70$으로 그 절반이었다.
+
+\subsection{분류가 흐려지고 있다}\labsubsec{25.1.5}
+\refdef{25.1.1-cls}을 고정된 사실로 가르치면 안 된다. 확산 모델은 오랫동안 ``하한만''으로 분류되었지만, 확률 흐름 ODE(\refsec{30.1})를 쓰면 순간 변수 변환 공식으로 \textbf{정확한} 로그우도를 계산할 수 있다. 비용이 $O(T)$회의 망 평가일 뿐이다\sidecite{song2021maximum}.
+
+반대 방향의 이동도 있다. GAN의 판별자는 최적에서 $p_{\text{data}}/(p_{\text{data}}+p_g)$를 추정하고 그 로짓이 $\log(p_{\text{data}}/p_g)$이므로(\refsubsec{28.2.1}), 학습된 판별자를 밀도비 추정기로 읽으면 암묵적 모델에서도 밀도에 대한 부분적 접근이 생긴다.
+
+그러므로 이 장의 분류는 \textbf{현재 알려진 계산 방법에 대한 분류}이지 모델의 본질에 대한 분류가 아니다. 논문을 읽을 때 ``이 모델은 암묵적이다''라는 문장을 만나면, 그것이 정의인지 현재 방법의 한계인지를 물어야 한다.
+
+\clearpage
+\section{표본화·우도·잠재 표현의 삼각 트레이드오프}\labsec{25.2}
+계열을 고르는 일은 세 가지 능력 사이의 선택이다. 표본을 싸게 뽑을 수 있는가, 우도를 정확히 계산할 수 있는가, 쓸 만한 잠재 표현이 나오는가. 이 절은 세 축을 정량적으로 정의하고, 같은 데이터에 네 계열을 올려 실측한다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 네 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 표본화 비용을 재는 표준 단위는 무엇인가?
+	\item 어떤 모델도 세 능력을 모두 싸게 주지 않는다는 것이 무슨 뜻인가?
+	\item 실측하면 각 계열은 어디에 놓이는가?
+	\item 이 삼각 관계는 이론적 필연인가?
+\end{enumerate}
+
+\subsection{세 축과 그 위의 배치}\labsubsec{25.2.1}
+\begin{figure}[h]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize,
+		vtx/.style = {font=\footnotesize\bfseries, align=center},
+		mdl/.style = {font=\scriptsize, inner sep=2pt}]
+		
+		\coordinate (A) at (0,2.90);
+		\coordinate (B) at (-2.51,-1.45);
+		\coordinate (C) at (2.51,-1.45);
+		
+		\draw[black!45, line width=0.9pt] (A) -- (B) -- (C) -- cycle;
+		
+		% ---- 꼭짓점 ----
+		\node[vtx, okBlue, anchor=south] at ($(A)+(0,0.14)$)
+		{싼 표본화\\{\scriptsize 낮은 NFE}};
+		\node[vtx, okGreen!65!black, anchor=north east] at ($(B)+(0.30,-0.12)$)
+		{정확한 우도};
+		\node[vtx, okVerm, anchor=north west] at ($(C)+(-0.30,-0.12)$)
+		{쓸 만한 잠재};
+		
+		% ---- 모델 ----
+		\fill[okGreen!65!black] (-1.31,-0.93) circle (2.7pt);
+		\node[mdl, okGreen!55!black, anchor=south] at (-1.31,-0.79) {자기회귀};
+		
+		\fill[okSky!85!black] (-0.80,-0.06) circle (2.7pt);
+		\node[mdl, okSky!55!black, anchor=south] at (-0.80,0.10) {정규화 흐름};
+		
+		\fill[okVerm] (0.80,-0.06) circle (2.7pt);
+		\node[mdl, okVerm, anchor=south] at (0.80,0.10) {VAE};
+		
+		\fill[okPurple] (0.35,-0.84) circle (2.7pt);
+		\node[mdl, okPurple!80!black, anchor=north] at (0.35,-0.96) {확산};
+		
+		\fill[okBlue] (0.40,1.68) circle (2.7pt);
+		\node[mdl, okBlue, anchor=west] at (0.53,1.68) {GAN};
+		
+		% ---- 주 ----
+		\node[font=\scriptsize, black!55, anchor=north] at (0,-2.05)
+		{세 꼭짓점을 동시에 차지한 모델은 없다};
+		
+	\end{tikzpicture}
+	\caption{세 능력의 삼각형. 꼭짓점에 가까울수록 그 능력이 싸다. GAN은 표본화만 싸고 나머지 둘이 없으므로 위쪽 꼭짓점 근처에 홀로 놓인다. 자리는 \refsubsec{25.2.4}의 실측으로 정한 것이다.}
+	\labfig{25.2.1-tri}
+\end{figure}
+
+세 축을 정확히 정의해 둔다. 첫째 축은 \textbf{표본 하나를 만드는 데 드는 망 평가 횟수}이며 \refsubsec{25.2.2}에서 정식화한다. 둘째 축은 \textbf{$\log p_\theta(x)$를 얻는 데 필요한 계산과 그 정확성}이다. 셋째 축은 \textbf{모델이 부산물로 내놓는 표현의 유용성}이며, 4부의 도구로 잰다 --- 즉 선형 프로브다.
+
+\subsection{NFE --- 5부 전체가 공유할 비용 단위}\labsubsec{25.2.2}
+\begin{definition}[NFE]\labdef{25.2.2-nfe}
+	표본 하나를 생성하는 데 드는 \textbf{신경망 순전파 횟수}를 NFE(number of function evaluations)라 한다. 배치 처리로 병렬화되는 부분은 세지 않으며, \emph{순차적으로} 수행해야 하는 평가만 센다.
+\end{definition}\index{NFE}
+
+이 단위를 쓰는 이유는 그것이 하드웨어에 거의 독립이기 때문이다. FLOPs는 구조에 따라 달라지고 벽시계는 기기에 따라 달라지지만, ``순차 평가 $T$번''은 지연 시간의 하한을 직접 준다.
+
+주의할 점이 둘 있다. 첫째, \textbf{밀도 계산의 NFE와 표본화의 NFE가 다를 수 있다.} 자기회귀 모델은 밀도가 1회, 표본화가 $d$회다. 흐름은 방향에 따라 뒤집힌다(\refsec{27.3}). 둘째, NFE가 같아도 한 번의 평가 비용이 다르다. 비교할 때는 NFE와 모델 크기를 함께 적어야 한다.
+
+\begin{algorithm}[h]
+	\caption{NFE 회계 --- 네 개의 수를 따로 센다}\labalg{25.2-nfe}
+	\KwIn{모델 $\mathcal{M}$, 데이터 차원 $d$, 솔버 설정}
+	\KwOut{$(\mathrm{NFE}_{\text{표본}},\ \mathrm{NFE}_{\text{밀도}},\ \text{정확성},\ \text{잠재 차원})$}
+	$\mathrm{NFE}_{\text{표본}}\leftarrow$ 표본 1개를 얻기까지의 \textbf{순차} 평가 횟수
+	\tcp*[r]{병렬화 가능한 평가는 세지 않는다}
+	$\mathrm{NFE}_{\text{밀도}}\leftarrow$ $\log p(x)$ 1개를 얻기까지의 순차 평가 횟수\;
+	\uIf{정확한 폐형식이 있다}{정확성 $\leftarrow$ ``정확''}
+	\uElseIf{하한 또는 상한만 계산된다}{정확성 $\leftarrow$ ``하한'' 또는 ``상한''
+	\tcp*[r]{격차의 크기는 관측할 수 없다 (\refsubsec{26.2.6})}}
+	\Else{정확성 $\leftarrow$ ``불가''}
+	잠재 차원 $\leftarrow$ 모델이 부산물로 내놓는 표현의 차원 (없으면 0)\;
+	\Return 네 값을 \textbf{항상 함께} 보고
+	\tcp*[r]{하나만 보고하면 다른 축의 대가가 숨는다}
+\end{algorithm}
+
+\subsection{각 계열의 비용을 세어 본다}\labsubsec{25.2.3}
+\reftab{25.1.3-req}의 마지막 열을 \refalg{25.2-nfe}에 따라 채운다. 자기회귀 모델은 표본화가 $d$회이므로 $8\times8$ 이미지에서 $64$회, $256\times256$ 컬러 이미지에서 $196{,}608$회다. 이 폭발이 자기회귀 이미지 생성이 잠재 공간으로 옮겨간 이유이며(\refsec{26.6}과 \refsec{32.2}), 추측 디코딩(\refsec{32.5})이 필요한 이유다.
+
+확산은 $T$가 손잡이다. 표준 DDPM은 $T=1000$이고, DDIM과 증류로 $T$를 $10$ 이하로 줄이는 것이 \refsec{30.2}의 주제다.
+
+\begin{exercise}
+	$256\times256\times3$ 이미지에서 자기회귀 모델, $T=1000$ 확산 모델, $8$개 결합층 흐름의 표본화 NFE를 각각 세어라. 그다음 각 모델이 같은 벽시계 시간 안에 몇 장을 만들 수 있는지 추정하되, 배치 병렬화가 어느 계열에 유리한지를 함께 논하라.
+\end{exercise}
+
+\subsection{같은 데이터에 넷을 올린다}\labsubsec{25.2.4}
+네 계열을 같은 데이터, 같은 은닉 폭($256$), 같은 걸음 수($3{,}500$), 같은 최적화기로 학습시키고 세 축을 실측했다. 결과는 \reffig{25.2.4-tri}에 있다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH25/25_2_4_four_families.ipynb}에 공개되어 있다.}.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_25_2_4.pdf}
+	\caption{(a) NFE 대 FID, (b) 비트/차원과 그 값이 무엇인지, (c) 잠재 선형 프로브 정확도, (d) 세 축을 한 그림에.}
+	\labfig{25.2.4-tri}
+\end{figure*}
+
+\begin{table}[h]
+	\centering
+	\caption{네 계열의 실측. 같은 데이터, 같은 구조 예산이다. 비트/차원은 로짓 변환(확산은 $2x-1$ 척도 변환)의 야코비안까지 포함해 원 데이터 기준으로 통일했고 낮을수록 좋다. `우도' 열은 그 bpd가 참값인지 상한인지를 표시한다 --- bpd(음의 로그우도) 기준에서는 ELBO도, 변분 상한도 모두 \emph{상한}이 된다.}
+	\labtab{25.2.4-four}
+	\begin{tabular}{lllll}
+		\toprule
+		\bfseries 계열 & \bfseries 표본 NFE & \bfseries bpd & \bfseries 우도 & \bfseries FID \\
+		\midrule
+		VAE & 1 & $-1.678$ & 상한 (ELBO) & 66.74 \\
+		흐름 & 1 & $\mathbf{-2.369}$ & 정확 & 30.88 \\
+		확산 & 100 & $4.780$ & 상한 (변분) & \bfseries 14.70 \\
+		자기회귀 & 64 & $-0.653$ & 정확 & 65.75 \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+네 가지가 읽힌다.
+
+\textbf{우도와 표본 품질이 어긋난다.} 정확한 우도가 가장 좋은 흐름($-2.369$ bpd)의 FID가 $30.88$인데, 우도를 정확히 계산하지도 못하는 확산의 FID가 $14.70$이다. \refsubsec{25.1.4}이 말한 어긋남이 같은 데이터, 같은 예산에서 재현되었다.
+
+\textbf{확산만 비용을 손잡이로 갖는다.} NFE를 $5, 10, 25, 50, 100$으로 훑으면 FID가 $26.36, 18.79, 15.74, 15.00, 14.70$이었다. \textbf{NFE $25$에서 이미 $100$의 $93$\%를 얻는다.} 나머지 세 계열은 NFE가 구조로 고정되어 있어 이 손잡이가 없다.
+
+\textbf{잠재가 있다고 유용하지는 않다.} VAE의 $8$차원 잠재는 선형 프로브 정확도 $0.952$를 냈고, 흐름의 $64$차원 잠재는 $0.835$였다. 흐름의 잠재는 차원이 데이터와 같고 가역이므로 정보를 하나도 잃지 않는데도 더 낮다. \textbf{정보를 보존하는 것과 선형으로 읽히게 만드는 것은 다르다}. \refsubsec{19.4.5}에서 만난 구조가 그대로 반복된다.
+
+\textbf{어느 모델도 세 축을 모두 싸게 주지 않는다.} 표의 어떤 행도 세 열에서 동시에 최선이 아니다.
+
+\subsection{삼각 관계는 필연이 아니다}\labsubsec{25.2.5}
+\reffig{25.2.1-tri}을 물리 법칙처럼 읽으면 안 된다. 그것은 \textbf{현재 방법들에 대한 관찰}이지 정리가 아니다.
+
+실제로 삼각형은 최근 몇 년 사이 여러 번 좁아졌다. 일관성 모델(\refsec{30.2})은 확산의 NFE를 $1$까지 줄였고, 확률 흐름 ODE는 확산에 정확한 우도를 주었다. 잠재 확산(\refsec{30.4})은 표본화 비용과 잠재 표현을 동시에 개선했다.
+
+그러므로 이 절의 표를 읽는 올바른 방식은 ``이 계열은 원래 이렇다''가 아니라 \textbf{``지금까지 아무도 이 대가를 없애지 못했다''}다. 셋을 모두 싸게 주는 방법을 찾는 것이 열린 연구 주제다.
+
+\subsection{잠재가 있다는 것과 쓸모 있다는 것}\labsubsec{25.2.6}
+\refsubsec{25.2.4}의 셋째 결과가 이 항의 근거다. 흐름의 잠재는 데이터와 정보량이 정확히 같은데도 프로브 정확도가 VAE보다 $11.7$\%p 낮았다.
+
+4부 전체의 회수 지점이다. \refsubsec{19.1.2}에서 ``좋은 표현''의 조작적 정의를 세우면서 정보 보존만으로는 부족하다고 했고, \refsubsec{19.4.5}에서 가역 변환이 정보를 보존하면서 유사도를 무너뜨리는 것을 보았으며, \refsubsec{21.1.5}에서 상호정보 보존이 다운스트림 성능을 보장하지 않는 것을 보았다. \textbf{생성 모델의 잠재 공간도 예외가 아니다.}
+
+실무적 함의는 이렇다. ``이 생성 모델은 잠재 표현을 준다''는 문장은 그 자체로 아무것도 약속하지 않는다. 약속을 확인하려면 \refsec{19.2}의 프로브를 돌려야 하고, \refsubsec{19.3.6}의 대조군(무작위 표현)을 함께 돌려야 한다.
+
+\clearpage
+
+\section{평가 지표의 함정}\labsec{25.3}
+생성 모델에는 정확도가 없다. 정답이 없기 때문이다. 그 자리를 대신 채운 것이 IS와 FID인데, 둘 다 정의만 보면 알 수 없는 성질을 여럿 갖고 있다. 이 절은 두 지표를 정의하고, 각각이 구조적으로 놓치는 것을 계산과 실측으로 확인한다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 네 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item IS와 FID는 각각 무엇을 재고 무엇을 못 보는가?
+	\item FID가 표본 수에 따라 변하는 이유는 무엇인가?
+	\item 고차원에서 우도가 지각 품질과 어긋나는 이유는 무엇인가?
+	\item FID를 보고할 때 무엇을 함께 적어야 하는가?
+\end{enumerate}
+
+\subsection{두 지표의 정의와 숨은 가정}\labsubsec{25.3.1}
+\begin{definition}[인셉션 점수]\labdef{25.3.1-is}
+	고정된 분류기 $c(y\mid x)$에 대해
+	\begin{equation}
+		\mathrm{IS}(p_g)=\exp\left(\bbE_{x\sim p_g}[\kl(c(y| x)\|c(y))]\right),\  c(y)=\bbE_{x\sim p_g}[c(y\mid x)]
+		\labeq{25.3.1-is}
+	\end{equation}
+	이다. 각 표본의 예측이 또렷할수록, 그리고 예측의 주변분포가 고를수록 커진다.\sidecite{salimans2016improved}
+\end{definition}\index{인셉션 점수}
+
+\refeq{25.3.1-is}에 $p_{\text{data}}$가 등장하지 않는다는 것을 확인하라. \textbf{IS는 데이터 분포를 한 번도 보지 않는다.} 이것이 IS의 근본 한계이며\sidecite{barratt2018note}, 클래스마다 원형 하나씩만 찍어 내는 모델이 참 데이터보다 높은 IS를 받을 수 있는 이유다(\refsubsec{25.3.5}).
+
+\begin{definition}[프레셰 인셉션 거리]\labdef{25.3.1-fid}
+	특징 사상 $\phi$에 대해 $\phi(x)$의 평균과 공분산을 실제 데이터에서 $(\mu_r,\Sigma_r)$, 생성 데이터에서 $(\mu_g,\Sigma_g)$라 하면
+	\begin{equation}
+		\mathrm{FID}=\lVert\mu_r-\mu_g\rVert^2+\mathrm{tr}(\Sigma_r+\Sigma_g-2(\Sigma_r\Sigma_g)^{1/2})
+		\labeq{25.3.1-fid}
+	\end{equation}
+	이다. 이는 두 가우시안 $\mathcal{N}(\mu_r,\Sigma_r)$와 $\mathcal{N}(\mu_g,\Sigma_g)$ 사이의 2-바서슈타인 거리 제곱과 같다\sidecite{heusel2017gans}.
+\end{definition}\index{FID}
+
+숨은 가정이 둘이다. 첫째, \textbf{특징이 가우시안이라고 가정한다.} 실제 특징 분포는 다봉일 수 있고, 그 경우 \refeq{25.3.1-fid}은 두 분포의 첫 두 적률만 비교한다. 둘째, \textbf{특징 사상 $\phi$를 고정해야 한다.} 관행적으로 ImageNet으로 학습한 인셉션 망의 특정 층을 쓰지만, 이 선택은 자연 이미지에 대한 것이며 다른 도메인에는 근거가 없다.
+
+\begin{lstlisting}[caption={\refeq{25.3.1-fid}의 구현. 행렬 제곱근이 유일한 까다로운 부분이다}, language=Python, style=kaolstplain, captionpos=t]
+from scipy import linalg
+
+def fid(A, B):
+    # A, B: (n, d) feature matrices, float64
+    mA, mB = A.mean(0), B.mean(0)
+    CA = np.cov(A, rowvar=False)
+    CB = np.cov(B, rowvar=False)
+    cov, _ = linalg.sqrtm(CA @ CB, disp=False)
+    if np.iscomplexobj(cov):
+        cov = cov.real   # tiny imaginary parts
+    return float(((mA - mB) ** 2).sum()
+                 + np.trace(CA + CB - 2 * cov))
+\end{lstlisting}
+
+\subsection{표본 수에 따른 체계적 편향}\labsubsec{25.3.2}
+\refeq{25.3.1-fid}은 참 평균과 참 공분산으로 정의되지만, 실제로는 유한 표본의 추정량을 넣는다. 그 대입이 편향을 만든다\sidecite{chong2020effectively}.
+
+\begin{proposition}[FID의 유한 표본 편향]\labprop{25.3.2-bias}
+	두 표본이 \textbf{같은} 분포 $(\mu,\Sigma)$에서 독립으로 뽑힌 크기 $n$의 표본이라 하자. 참 FID는 0이지만, 표본 평균으로 계산한 첫 항의 기대값은
+	\begin{equation}
+		\bbE[\lVert\hat\mu_r-\hat\mu_g\rVert^2]=\frac{2 \mathrm{tr}(\Sigma)}{n}
+		\labeq{25.3.2-bias}
+	\end{equation}
+	이다. 즉 편향은 $\Theta(1/n)$이며 표본 수를 늘리는 것 말고 없앨 방법이 없다.
+\end{proposition}
+
+\begin{proof}
+	$\hat\mu_r-\hat\mu_g$는 평균 0, 공분산 $2\Sigma/n$인 확률벡터다(두 표본이 독립이고 각각의 표본 평균의 공분산이 $\Sigma/n$이므로). 따라서
+	\begin{equation*}
+		\bbE\lVert\hat\mu_r-\hat\mu_g\rVert^2=\mathrm{tr}\bigl(\mathrm{Cov}(\hat\mu_r-\hat\mu_g)\bigr)=\mathrm{tr}\Bigl(\frac{2\Sigma}{n}\Bigr)=\frac{2 \mathrm{tr}(\Sigma)}{n}
+	\end{equation*}
+	이다. 둘째 항도 같은 차수의 양의 편향을 갖는다. 표본 공분산이 참 공분산에서 $O(n^{-1/2})$만큼 벗어나고, 그 벗어남이 $\mathrm{tr}(\Sigma_r+\Sigma_g-2(\Sigma_r\Sigma_g)^{1/2})$에 이차로 들어가기 때문이다.
+\end{proof}
+
+\refsubsec{25.3.5}의 실측에서 로그--로그 기울기가 $-1.052$로 나온 것이 \refeq{25.3.2-bias}의 확인이다.
+
+이 명제의 실무적 결론은 단순하고 엄격하다. \textbf{표본 수가 다른 두 FID를 비교하면 안 된다.} 논문에서 ``FID $12.3$''을 인용할 때 표본 수를 함께 적지 않으면 그 수는 비교 불가능한 값이다.
+
+\begin{algorithm}[h]
+	\caption{FID 를 보고하는 절차 --- 값 하나가 아니라 여섯 개를 적는다}\labalg{25.3-fid}
+	\KwIn{생성 모델 $p_g$, 실제 데이터 $D_r$, 특징 사상 $\phi$, 표본 수 $n$}
+	\KwOut{$\mathrm{FID}$ 와 그것을 해석 가능하게 만드는 메타 정보}
+	$n$ 을 \textbf{모든 비교 대상에 대해 동일하게} 고정
+	\tcp*[r]{\refprop{25.3.2-bias}: 편향이 $\Theta(1/n)$}
+	$G\leftarrow$ $p_g$ 에서 $n$ 개 표본;\ \ $R\leftarrow$ $D_r$ 에서 $n$ 개 표본\;
+	$\mathrm{FID}\leftarrow$ \refeq{25.3.1-fid} 을 $\phi(G),\phi(R)$ 에 적용\;
+	$b\leftarrow$ $D_r$ 을 두 조각으로 나눠 잰 \textbf{참 데이터 대 참 데이터} FID
+	\tcp*[r]{그 $n$ 에서의 바닥값. 이것 없이는 크기를 읽을 수 없다}
+	\ForEach{$s\in\{1,\dots,S\}$}{$\mathrm{FID}_s\leftarrow$ 다른 시드로 반복}
+	\Return $\mathrm{FID}$, 표준편차, $n$, $b$, $\phi$ 의 신원(망·층), 그리고 \textbf{정밀도--재현율}
+	\tcp*[r]{\refsec{25.4}: 한 수로 순위를 매기지 않기 위해}
+\end{algorithm}
+
+\subsection{우도가 지각 품질과 어긋나는 이유}\labsubsec{25.3.3}
+\refsubsec{25.1.4}에서 현상만 말했다. 여기서 계산으로 이유를 밝힌다.
+
+\begin{proposition}[우도와 표본 품질의 분리]\labprop{25.3.3-decouple}
+	데이터 차원이 $d$이고 $p_{\text{data}}$가 최적 모델이라 하자. 임의의 ``쓰레기'' 분포 $p_0$에 대해 혼합
+	\begin{equation}
+		q(x)=(1-\epsilon) p_0(x)+\epsilon p_{\text{data}}(x)
+		\labeq{25.3.3-mix}
+	\end{equation}
+	를 생각하면, $q$의 표본 중 $1-\epsilon$의 비율이 쓰레기인데도
+	\begin{equation}
+		\frac{\bbE_{p_{\text{data}}}[\log p_{\text{data}}]-\bbE_{p_{\text{data}}}[\log q]}{d}\leq\frac{\log(1/\epsilon)}{d}
+		\labeq{25.3.3-gap}
+	\end{equation}
+	이다. \refeq{25.3.3-mix}의 $\epsilon$ 이 곧 `쓸 만한 표본의 비율'이며, $d=3072$이고 $\epsilon=0.01$이면 우변은 $0.0015$ 나트/차원, 즉 $0.0022$ 비트/차원이다.
+\end{proposition}
+
+\begin{proof}
+	$q(x)\geq\epsilon p_{\text{data}}(x)$이므로 $\log q(x)\geq\log p_{\text{data}}(x)+\log\epsilon$이다. 양변에 $p_{\text{data}}$에 대한 기대를 취하고 정리하면 \refeq{25.3.3-gap}을 얻는다. 한편 $q$에서 표본을 뽑으면 확률 $1-\epsilon=0.99$로 $p_0$의 표본이 나온다.
+\end{proof}\index{비트/차원}
+
+\refprop{25.3.3-decouple}이 말하는 것은 이렇다. \textbf{$99$\%의 표본이 쓰레기인 모델이 최적 모델과 $0.0022$ 비트/차원밖에 차이 나지 않을 수 있다.} 그런데 생성 모델 논문에서 $0.01$ 비트/차원의 개선은 유의미한 진전으로 보고된다. 즉 우도의 눈금에서 ``유의미한 차이''로 보이는 양이 표본 품질의 눈금에서는 아무것도 뜻하지 않는다.
+
+반대 방향도 성립한다. 학습 데이터의 한 점에 밀도 0을 주면 로그우도가 $-\infty$가 되지만 표본 품질은 전혀 나빠지지 않는다. \textbf{두 눈금은 원리적으로 분리되어 있다.}
+
+이것이 \refsubsec{25.1.4}에서 말한 ``고차원에서 대부분의 비트가 지각적으로 무의미한 세부에 쓰인다''의 정확한 형태다.
+
+\subsection{두 가우시안 사이의 FID}\labsubsec{25.3.4}
+\refeq{25.3.1-fid}을 1차원에서 손으로 계산해 둔다. $\Sigma_r=\sigma_r^2$, $\Sigma_g=\sigma_g^2$이면 $(\Sigma_r\Sigma_g)^{1/2}=\sigma_r\sigma_g$이므로
+\begin{equation*}
+	\mathrm{FID}=(\mu_r-\mu_g)^2+\sigma_r^2+\sigma_g^2-2\sigma_r\sigma_g=(\mu_r-\mu_g)^2+(\sigma_r-\sigma_g)^2
+\end{equation*}
+이다. 다차원에서 두 공분산이 교환 가능하면 같은 형태가 고윳값별로 성립한다.
+
+\begin{exercise}
+	$d$차원에서 $\Sigma_r=I$, $\Sigma_g=c I$일 때 FID를 $c$의 함수로 쓰라. 그리고 (i) 생성 분포가 과도하게 퍼진 경우($c>1$)와 (ii) 지나치게 좁은 경우($c<1$)가 같은 FID를 갖는 $c$의 쌍을 구하라. 이것이 \refsubsec{25.4.3}에서 다룰 ``FID는 두 축의 혼합''의 가장 단순한 사례다.
+\end{exercise}
+
+\subsection{세 가지 함정을 한 번에 실측한다}\labsubsec{25.3.5}
+표본 수 편향, 두 실패의 혼동, 특징 추출기 의존성을 같은 데이터에서 재었다. 결과는 \reffig{25.3.5-fid}에 있다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH25/25_3_5_fid_pitfalls.ipynb}에 공개되어 있다.}.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_25_3_5.pdf}
+	\caption{(a) 참 데이터 대 참 데이터 FID의 표본 수 의존, (b) 흐림 축과 모드 탈락 축이 같은 FID에서 만나는 지점, (c) 세 특징 추출기에서의 값, (d) FID와 IS의 산점도.}
+	\labfig{25.3.5-fid}
+\end{figure*}
+
+\textbf{참 데이터끼리 재도 0이 아니다.} 같은 분포에서 뽑은 두 조각의 FID가 $n=50$에서 $46.6$, $n=100$에서 $30.0$, $n=200$에서 $13.0$, $n=400$에서 $7.7$, $n=800$에서 $2.4$였다. 로그--로그 기울기는 $-1.052$로 \refprop{25.3.2-bias}의 $1/n$ 예측과 일치한다. \textbf{$n=50$에서 잰 FID $46$은 `완벽한 모델'의 값이다.}
+
+\textbf{서로 다른 실패가 같은 값을 낸다.} 클래스 $10$종 중 $5$종만 생성하는 모델(품질은 완벽, 다양성은 절반)이 FID $73.6$을 냈고, $10$종을 모두 생성하되 $\sigma=0.553$으로 흐린 모델이 FID $66.1$을 냈다. 두 수는 비슷한 값인데 실패의 종류는 정반대다.
+
+\textbf{특징 추출기가 값을 바꾼다.} 같은 네 후보에 대해 신경망 A는 44.8, 267.0, 134.8, 13.6, 신경망 B(시드만 다름)는 44.9, 273.7, 158.8, 14.0, 신경망 C(특징 차원 $32\to8$)는 29.9, 190.2, 70.5, 16.2였다. 이 실험에서는 순위가 유지되었지만 값의 비율이 크게 달라졌고, 특히 신경망 C에서는 `모드 4개'의 값이 절반으로 줄었다.
+
+\textbf{IS는 데이터 분포를 보지 않는다.} 클래스마다 원형 하나씩만 만들어 내는(즉 클래스 안의 다양성이 정확히 0인) 표본이 IS $9.834$를 받았다. 참 데이터의 IS는 $9.632$였다. \textbf{최악의 모드 붕괴 모델이 참 데이터보다 높은 점수를 받은 것이다.} 같은 표본의 FID는 $38.1$이었다.
+
+\subsection{한 수로 순위를 매기는 관행}\labsubsec{25.3.6}
+\refsubsec{25.3.5}의 둘째 결과가 이 항의 근거다. FID는 품질과 다양성을 한 수에 뭉갠다. 뭉개는 것 자체가 잘못은 아니다. 요약 통계는 원래 정보를 버린다. 문제는 \textbf{버려진 정보가 의사결정에 필요한 정보라는 것}이다.
+
+응용을 생각하면 분명해진다. 의료 영상 증강에서는 재현율(데이터 다양체를 덮는가)이 중요하고, 조건부 생성에서는 정밀도(요청한 것과 맞는가)가 중요하다. 두 응용이 같은 FID를 최소화하도록 모델을 고르면 한쪽은 반드시 틀린 모델을 고른다.
+
+\refsec{25.4}가 이 뭉갬을 해체한다. 그때까지 기억할 규칙은 하나다. \textbf{FID를 보고할 때는 정밀도와 재현율을 함께 보고한다.}
+
+\subsection{특징 추출기 선택이 값을 바꾼다}\labsubsec{25.3.7}
+\refsubsec{25.3.5}의 셋째 결과가 이 항의 근거다. 시드만 바꾼 두 망 사이에서도 값이 최대 $18$\% 달랐고, 특징 차원을 줄이면 $47$\%까지 달라졌다.
+
+관행적 FID는 ImageNet 분류기의 특정 층을 쓴다\sidecite{kynkaanniemi2023role}. 그 선택은 \emph{자연 이미지}에 대한 것이며, 다음 경우에는 근거가 사라진다. 의료 영상, 위성 영상, 분자 구조, 오디오 스펙트로그램, 그리고 해상도가 크게 다른 이미지. 이런 도메인에서 인셉션 FID를 그대로 쓰면 \textbf{그 망이 볼 수 있는 것만 재게 된다.}
+
+처방은 두 가지다. 도메인 특화 특징 추출기를 학습해 쓰고 그 신원을 명시하거나, 여러 추출기에서 재어 순위가 유지되는지 확인하는 것이다. 후자는 \refsubsec{21.10.6}의 `복수 프로토콜' 요구와 같은 구조다.
+
+\clearpage
+\section{정밀도--재현율로 생성 품질 분해하기}\labsec{25.4}
+FID가 뭉갠 두 축을 되돌려 놓는다. 생성 표본이 데이터 다양체 \emph{위에} 있는가가 한 축이고, 데이터 다양체를 \emph{덮는가}가 다른 축이다. 이 절은 두 축을 정의하고, 그 이상치 민감성을 고친 변형을 소개하며, 진단이 실제로 갈리는 것을 확인한다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 네 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 생성 모델의 정밀도와 재현율은 무엇인가?
+	\item 밀도와 포괄은 무엇을 고치는가?
+	\item 같은 FID를 갖는 두 실패가 두 축에서는 어떻게 갈리는가?
+	\item 이 지표들의 남은 한계는 무엇인가?
+\end{enumerate}
+
+\subsection{두 축의 정의}\labsubsec{25.4.1}
+\begin{definition}[생성 정밀도와 재현율]\labdef{25.4.1-pr}
+	특징 공간의 실제 표본 $R=\{r_1,\dots,r_n\}$과 생성 표본 $G=\{g_1,\dots,g_m\}$에 대해, 집합 $S$의 $k$-최근접 이웃 다양체를
+	\begin{equation*}
+		\mathcal{M}(S)=\bigcup_{s\in S}B(s,\ \rho_k(s;S))
+	\end{equation*}
+	($\rho_k(s;S)$는 $s$에서 $S$의 $k$번째 이웃까지의 거리, $B$는 닫힌 공)
+	라 정의하면
+	\begin{equation}
+		\begin{aligned}
+			\mathrm{precision}&=\frac{1}{m}|\{g\in G: g\in\mathcal{M}(R)\}|\\
+			\mathrm{recall}&=\frac{1}{n}|\{r\in R: r\in\mathcal{M}(G)\}|
+		\end{aligned}
+		\labeq{25.4.1-pr}
+	\end{equation}
+	이다\sidecite{sajjadi2018assessing, kynkaanniemi2019improved}.
+\end{definition}\index{정밀도와 재현율 (생성)}
+
+읽는 법은 이렇다. \textbf{정밀도가 낮으면} 생성 표본이 데이터가 없는 곳에 있다. 품질 문제다. \textbf{재현율이 낮으면} 데이터의 어떤 영역이 생성되지 않는다. 다양성 문제, 즉 모드 붕괴다.
+
+\begin{lstlisting}[caption={\refeq{25.4.1-pr}의 구현. 다양체는 이웃 반지름들의 합집합이다}, language=Python, style=kaolstplain, captionpos=t]
+def knn_radius(A, k=3):
+    dm = np.linalg.norm(A[:, None] - A[None], axis=2)
+    np.fill_diagonal(dm, np.inf)
+    return np.sort(dm, axis=1)[:, k - 1]
+
+def prec_recall(R, G, k=3):
+    rR, rG = knn_radius(R, k), knn_radius(G, k)
+    d = np.linalg.norm(G[:, None] - R[None], axis=2)
+    # prec: G inside M(R);  rec: R inside M(G)
+    prec = (d <= rR[None, :]).any(1).mean()
+    rec = (d.T <= rG[None, :]).any(1).mean()
+    return float(prec), float(rec)
+\end{lstlisting}
+
+\subsection{밀도와 포괄}\labsubsec{25.4.2}
+\refeq{25.4.1-pr}에는 결함이 있다. 실제 표본 중 하나가 이상치이면 그 점의 $\rho_k$가 매우 커지고, 그 큰 공 안에 들어온 나쁜 생성 표본이 모두 `정밀'하다고 세어진다\sidecite{naeem2020reliable}.
+
+\begin{definition}[밀도와 포괄]\labdef{25.4.2-dc}
+	같은 기호에서
+	\begin{equation}
+		\begin{aligned}
+			\mathrm{density}&=\frac{1}{km}\sum_{j=1}^{m}\bigl|\{i: g_j\in B_i\}\bigr|\\
+			\mathrm{coverage}&=\frac1n\bigl|\{i:\exists j,\ g_j\in B_i\}\bigr|,\  B_i=B\bigl(r_i,\rho_k(r_i;R)\bigr)
+		\end{aligned}
+		\labeq{25.4.2-dc}
+	\end{equation}
+	이다. 밀도는 ``몇 개의 공에 들어갔는가''를 세므로 이상치 하나가 만든 큰 공의 영향이 희석되고, 포괄은 실제 표본 쪽에서 세므로 생성 표본의 이상치에 둔감하다.
+\end{definition}\index{밀도와 포괄}
+
+밀도는 비율이 아니라는 점에 주의해야 한다. 생성 표본이 데이터가 밀집한 곳에 뭉치면 여러 공에 동시에 들어가 값이 $1$을 넘는다. \refsubsec{25.4.5}의 실측에서 `복사' 표본의 밀도가 $1.048$이었던 것이 그 경우다.
+
+\begin{algorithm}[h]
+	\caption{생성 품질의 네 수 --- 한 번에 함께 낸다}\labalg{25.4-pr}
+	\KwIn{실제 표본 $D_r$, 생성 표본 $D_g$, 특징 사상 $\phi$, 이웃 수 $k$}
+	\KwOut{$(\mathrm{FID},\mathrm{precision},\mathrm{recall},\mathrm{density},\mathrm{coverage})$ 와 두 개의 바닥}
+	$R\leftarrow\phi(D_r)$;\ \ $G\leftarrow\phi(D_g)$;\ \ 두 표본 크기를 같게 맞춤\;
+	$\mathrm{FID}\leftarrow$ \refalg{25.3-fid} 로 계산\;
+	$(\mathrm{prec},\mathrm{rec})\leftarrow$ \refeq{25.4.1-pr};\ \ $(\mathrm{dens},\mathrm{cov})\leftarrow$ \refeq{25.4.2-dc}\;
+	\tcp{바닥 하나 --- 참 데이터를 둘로 나눠 같은 계산}
+	$(\cdot)_{\text{real}}\leftarrow$ $D_r$ 의 두 조각으로 위 넷을 재계산
+	\tcp*[r]{이 $n$ 과 이 $k$ 에서 도달 가능한 상한}
+	\tcp{바닥 둘 --- $k$ 를 훑는다}
+	\ForEach{$k'\in\{2,3,5,8,12\}$}{$(\mathrm{prec},\mathrm{rec})_{k'}$ 를 기록
+	\tcp*[r]{\refsubsec{25.4.6}: 값이 $k$ 에 얼마나 의존하는지 드러낸다}}
+	\Return 네 수, 참 데이터 바닥, $k$ 민감도 곡선
+\end{algorithm}
+
+\subsection{FID는 두 축의 혼합이다}\labsubsec{25.4.3}
+\begin{marginfigure}[-2cm]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize,
+		ax/.style  = {-{Stealth[length=1.8mm]}, black!55, line width=0.55pt},
+		iso/.style = {okSky!75!black, line width=1.0pt},
+		lab/.style = {font=\scriptsize, inner sep=2pt}]
+		
+		\def\S{3.00}
+		
+		\draw[ax] (-0.10,0) -- (3.62,0);
+		\draw[ax] (0,-0.10) -- (0,3.62);
+		\node[slab, anchor=north east] at (3.58,-0.06) {재현율};
+		\node[slab, anchor=south, rotate=90] at (-0.34,1.60) {정밀도};
+		\node[slab, black!50, anchor=north east] at (-0.04,-0.04) {$0$};
+		\node[slab, black!50, anchor=north] at (\S,-0.06) {$1$};
+		\node[slab, black!50, anchor=east] at (-0.08,\S) {$1$};
+		
+		% ---- 등 FID 호 (이상점 중심) ----
+		\begin{scope}
+			\clip (0,0) rectangle (\S,\S);
+			\draw[iso, opacity=0.45] (\S,\S) circle (0.90);
+			\draw[iso] (\S,\S) circle (1.86);
+			\draw[iso, opacity=0.45] (\S,\S) circle (2.76);
+		\end{scope}
+		\node[lab, okSky!55!black, anchor=west] at (0.22,0.42) {등 FID 곡선};
+		\draw[okSky!75!black, line width=0.4pt] (1.68,0.44) -- (2.02,0.46);
+		
+		% ---- 이상점 ----
+		\fill[black!65] (\S,\S) circle (2.5pt);
+		\node[lab, black!65, anchor=south east] at ({\S-0.06},{\S+0.08}) {참 데이터};
+		
+		% ---- 같은 FID 를 갖는 세 실패 ----
+		\fill[okGreen!65!black] (1.18,2.61) circle (2.5pt);
+		\node[lab, okGreen!55!black, anchor=south] at (1.18,2.74) {모드 붕괴};
+		
+		\fill[okPurple] (1.68,1.68) circle (2.5pt);
+		\node[lab, okPurple!80!black, anchor=north east] at (1.58,1.60) {흐릿함};
+		
+		\fill[okVerm] (2.61,1.18) circle (2.5pt);
+		\node[lab, okVerm, anchor=north] at (2.61,1.06) {잡음 과다};
+		
+	\end{tikzpicture}
+	\caption{같은 FID를 갖는 점들이 정밀도--재현율 평면에서 곡선을 이룬다. 한 수로 순위를 매기면 이 곡선 위의 서로 다른 실패가 구별되지 않는다.}
+	\labfig{25.4.3-iso}
+\end{marginfigure}
+
+\refeq{25.3.1-fid}을 다시 보면 두 항이 있다. 평균의 차이 $\lVert\mu_r-\mu_g\rVert^2$와 공분산의 차이다. 모드 붕괴는 주로 공분산을 줄이고, 흐림은 주로 평균을 옮기며 공분산도 함께 줄인다. 두 효과가 같은 합으로 더해지므로, \reffig{25.4.3-iso}처럼 등 FID 곡선 위에서 서로 다른 실패가 만난다.
+
+\refsubsec{25.3.5}에서 그 만남을 실제로 만들었고, \refsubsec{25.4.5}에서 두 축이 그것을 가르는지 확인한다.
+
+\subsection{정밀도는 높고 재현율은 낮은 쌍을 구성하기}\labsubsec{25.4.4}
+가장 단순한 구성은 이렇다. 실제 데이터에서 $m$개를 뽑아 그것만 반복해서 내놓는 ``복사'' 모델을 만든다. 생성 표본이 전부 실제 표본과 같으므로 정밀도는 (거의) $1$이고, $m$이 작으면 데이터의 대부분이 덮이지 않으므로 재현율은 $0$에 가깝다. 다만 정밀도가 유한한 $k$로 세운 다양체 추정 위에서 재는 값이라 $1$에는 못 미친다. \refsubsec{25.4.5}의 실측에서 복사 모델의 정밀도가 $0.828$, 참 홀드아웃조차 $0.909$인 것이 그 때문이다.
+
+반대 쌍도 쉽다. 실제 데이터에 큰 잡음을 더하면 표본이 데이터 다양체를 벗어나므로 정밀도가 떨어지지만, 넓게 퍼지므로 재현율은 오히려 오른다.
+
+\begin{exercise}
+	위 두 구성의 FID를 정성적으로 예측하라. 그다음, `복사' 모델의 $m$을 키우면 정밀도·재현율·FID가 각각 어떻게 움직이는지 쓰고, $m=n$일 때 세 값이 어디로 수렴하는지 논하라. 이 극한이 \refsec{25.6}의 기억 문제와 어떻게 연결되는가?
+\end{exercise}
+
+\subsection{진단이 갈리는 것을 확인한다}\labsubsec{25.4.5}
+다섯 개의 표본(참 홀드아웃, 모드 붕괴, 흐릿함, 잡음 과다, 복사)에 대해 다섯 지표를 모두 쟀다. 결과는 \reffig{25.4.5-pr}에 있다.\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH25/25_4_5_precision_recall.ipynb}에 공개되어 있다.}
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_25_4_5.pdf}
+	\caption{(a) 다섯 표본의 FID, (b) 정밀도--재현율 평면, (c) 밀도--포괄 평면, (d) $k$에 대한 민감도.}
+	\labfig{25.4.5-pr}
+\end{figure*}
+
+\begin{table}[h]
+	\centering
+	\caption{다섯 표본의 다섯 지표. 참 홀드아웃 행이 이 표본 수와 이 $k$에서 도달 가능한 바닥이다.}
+	\labtab{25.4.5-pr}
+	\begin{tabular}{lccccc}
+		\toprule
+		\bfseries 표본 & \bfseries FID & \bfseries 정밀도 & \bfseries 재현율 & \bfseries 밀도 & \bfseries 포괄 \\
+		\midrule
+		참 홀드아웃 & 7.90 & 0.909 & 0.900 & 1.006 & 0.863 \\
+		모드 붕괴 (3종) & 221.05 & 0.887 & 0.253 & 0.999 & 0.281 \\
+		흐릿함 & 166.60 & 0.588 & 0.062 & 0.365 & 0.244 \\
+		잡음 과다 & 39.64 & 0.581 & 0.791 & 0.366 & 0.456 \\
+		복사 (30장 반복) & 46.92 & 0.828 & 0.000 & 1.048 & 0.241 \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\textbf{두 축이 실패의 방향을 정확히 가른다.} 모드 붕괴는 정밀도 $0.887$(참 홀드아웃의 $0.909$에 근접)에 재현율 $0.253$이다. 잡음 과다는 정반대로 정밀도 $0.581$에 재현율 $0.791$이다. \textbf{FID만 보면 잡음 과다($39.6$)가 모드 붕괴($221.1$)보다 훨씬 나은 모델으로 보이지만, 다양성이 필요한 응용에서는 반대다.}
+
+\textbf{FID를 맞춰 놓아도 두 축은 갈린다.} 흐림 세기를 조절해 모드 붕괴와 FID를 정확히 맞추면($221.05$ 대 $221.00$) 정밀도--재현율은 $0.887/0.253$ 대 $0.494/0.028$이었다. 같은 수, 다른 진단이다.
+
+\textbf{`복사'가 지표의 시금석이다.} 재현율이 정확히 $0.000$, 밀도가 $1.048$($>1$)이다. \refsubsec{25.4.4}이 구성하라고 한 쌍이 실제로 그 패턴을 낸다. \refsec{25.6}의 기억 문제가 여기서 지표로 검출된다.
+
+\textbf{흐릿함은 두 축 모두에서 낮다.} 정밀도 $0.588$, 재현율 $0.062$. 흐림은 다양성을 유지한 채 품질만 떨어뜨리는 것으로 흔히 서술되지만, 특징 공간에서 보면 흐린 표본들은 서로 비슷해지므로 재현율도 함께 떨어진다.
+
+\subsection{이 지표들도 특징 공간에 의존한다}\labsubsec{25.4.6}
+근본 문제가 해결된 것은 아니다. 같은 다섯 표본을 다른 특징 공간에서 재면 정밀도가 참 홀드아웃 $0.909\to0.934$, 모드 붕괴 $0.887\to0.922$, 흐릿함 $0.588\to0.659$, 잡음 과다 $0.581\to0.744$로 모두 올랐다. 순위는 유지되었지만 값은 크게 움직였다.
+
+$k$ 의존성은 더 크다. 흐릿함의 정밀도는 $k=2$에서 $0.44$, $k=12$에서 $0.97$이었다. \textbf{$k$ 하나로 ``품질이 나쁘다''가 ``품질이 좋다''로 바뀐다.} 참 홀드아웃도 $k=8$부터 $1.00$으로 포화하므로, $k$를 크게 잡으면 모든 모델이 완벽해 보인다.
+
+그러므로 \refalg{25.4-pr}이 요구하는 두 가지를 지켜야 한다. 참 데이터 바닥을 함께 보고할 것, 그리고 $k$를 훑은 곡선을 보일 것.
+
+\subsection{다양성이 항상 좋은 것은 아니다}\labsubsec{25.4.7}
+재현율을 높이는 것이 언제나 목표는 아니다. 조건부 생성에서는 요청한 조건을 충실히 따르는 것이 우선이고, 그것은 정의상 다양성을 줄인다. 분류자 없는 안내(\refsec{30.3})의 안내 강도가 정확히 이 손잡이이며, 강도를 올리면 정밀도가 오르고 재현율이 떨어진다.
+
+그러므로 두 축을 ``둘 다 높을수록 좋다''로 읽으면 안 된다. 올바른 읽기는 \textbf{응용이 요구하는 지점이 어디인지 먼저 정하고, 모델이 그 지점에 도달할 수 있는지를 보는 것}이다. 안내 강도처럼 지점을 이동시키는 손잡이가 있는 모델은 곡선 전체를 보고해야 한다.
+
+\refremark{24.4.7-sp}에서 안정성--가소성을 쌍으로 보고하라고 한 것과 같은 구조다. \textbf{교환 관계가 있는 두 지표는 언제나 쌍으로, 가능하면 곡선으로 보고한다.}
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{모드 포괄과 모드 추구}\labsec{25.5}
+생성 모델의 목적함수는 거의 전부 두 분포 사이의 발산이다. 그런데 KL 발산은 대칭이 아니고, 어느 인자를 앞에 놓느냐에 따라 \emph{완전히 다른} 근사를 고른다. 이 절은 그 차이를 폐형식으로 유도하고, 각 계열의 목적함수가 어느 쪽인지 확인하며, 흔한 단순화 하나를 실측으로 반박한다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 네 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 두 방향의 KL은 각각 어떤 근사를 고르는가?
+	\item 최대우도와 변분 추론은 각각 어느 쪽인가?
+	\item 모드 붕괴는 목적함수의 필연인가?
+	\item 지지집합이 어긋나면 어느 쪽이 먼저 무너지는가?
+\end{enumerate}
+
+\subsection{두 최적해}\labsubsec{25.5.1}
+목표 $p$를 모델족 $\{q_\theta\}$로 근사한다고 하자. 모델족이 $p$를 담을 수 없을 때 두 방향의 KL이 갈린다\sidecite{minka2005divergence}.
+
+\begin{theorem}[질량 포괄과 최빈값 추구]\labthm{25.5.1-two}
+	$q_\theta=\mathcal{N}(m,s^2)$이고 $p$가 임의의 분포일 때, 순방향 KL의 최적해는 \textbf{적률 맞추기}
+	\begin{equation}
+		(m^\star,s^{2\star})=\bigl(\bbE_p[x],\ \mathrm{Var}_p[x]\bigr)
+		\labeq{25.5.1-fwd}
+	\end{equation}
+	이다. 반면 역방향 KL $\kl(q\| p)=\bbE_q[\log q-\log p]$는 $p(x)$가 작은 영역에 $q$가 질량을 두는 것을 강하게 벌하므로, $p$가 다봉이면 최적해가 \textbf{하나의 봉우리에 국한}된다.
+\end{theorem}
+
+\begin{proof}
+	순방향은 직접 계산된다. $\kl(p\| q)=\bbE_p[\log p]-\bbE_p[\log q]$이고 첫 항은 $\theta$와 무관하므로, $-\bbE_p[\log q]$를 최소화하면 된다. 가우시안의 로그밀도를 대입하면
+	\begin{equation*}
+		-\bbE_p[\log q]=\frac{\bbE_p[(x-m)^2]}{2s^2}+\log s+\tfrac12\log2\pi
+	\end{equation*}
+	이며, $m$에 대해 미분하면 $m=\bbE_p[x]$에서 0이 되고, $s$에 대해 미분하면 $s^2=\bbE_p[(x-m)^2]$에서 0이 된다. 이것이 \refeq{25.5.1-fwd}이다. \textbf{$p$의 모양은 첫 두 적률로만 들어온다} --- 그래서 다봉이어도 최적해가 전체를 덮는 하나의 넓은 가우시안이 된다.
+
+	역방향은 폐형식이 없지만 구조는 명확하다. 피적분함수는 $q\log(q/p)$이므로, $p(x)\to0$인 영역에 $q(x)>0$을 두면 발산한다. 반대로 $q(x)=0$인 영역은 기여가 0이다. 따라서 역방향 KL은 \textbf{$q$의 지지집합이 $p$의 지지집합 안에 들어가도록} 강제하고, 봉우리 사이의 골짜기($p$가 작은 곳)를 덮는 것을 벌한다. $p$가 충분히 분리된 다봉이면 하나의 봉우리 안에 머무는 것이 최적이 된다.
+\end{proof}\index{순방향 KL}\index{역방향 KL}
+
+\begin{lstlisting}[caption={두 방향의 몬테카를로 추정량. 어느 분포에서 표본을 뽑는지가 유일한 차이다}, language=Python, style=kaolstplain, captionpos=t]
+def kl_forward(logp, logq, xs_from_p):
+    # samples come from p: we need to be able to
+    # SAMPLE p but only EVALUATE q
+    return (logp(xs_from_p) - logq(xs_from_p)).mean()
+
+def kl_reverse(logp, logq, xs_from_q):
+    # samples come from q: we need to be able to
+    # SAMPLE q but only EVALUATE p (up to a constant)
+    return (logq(xs_from_q) - logp(xs_from_q)).mean()
+
+# The asymmetry in what each side REQUIRES is why
+# MLE uses the forward one and variational inference
+# uses the reverse one (25.5.2).
+\end{lstlisting}
+
+\subsection{최대우도는 순방향, 변분 추론은 역방향}\labsubsec{25.5.2}
+어느 쪽을 쓸지는 취향이 아니라 \textbf{무엇을 할 수 있는가}가 정한다.\sidecite{huszar2015how}
+
+최대우도는 데이터에서 표본을 갖고 있고 모델을 평가할 수 있다. 즉 $p_{\text{data}}$에서 표본을 뽑고 $q_\theta$를 평가한다. 위 코드의 첫 함수 형태이며,
+\begin{equation}
+	\arg\max_\theta\bbE_{x\sim p_{\text{data}}}[\log q_\theta(x)]=\arg\min_\theta\kl(p_{\text{data}}\| q_\theta)
+	\labeq{25.5.2-mle}
+\end{equation}
+이다. \refeq{25.5.2-mle}은 \refsubsec{2.1.2}에서 유도한 것과 같은 등식이며, 최대우도가 순방향 KL 최소화라는 사실을 명시한다.
+
+변분 추론은 반대다. 사후분포 $p(z\mid x)$에서 표본을 뽑을 수 없고 정규화 상수도 모르지만, $\log p(x,z)$는 평가할 수 있고 $q_\phi(z\mid x)$에서는 표본을 뽑을 수 있다. 그래서 역방향 $\kl(q_\phi\| p)$를 쓴다. \refsec{26.2}에서 ELBO를 유도할 때 이 선택이 다시 나타난다.
+
+\textbf{그러므로 두 방향의 차이는 두 계열의 성격 차이로 이어진다.} 최대우도로 학습한 모델(자기회귀·흐름)은 질량을 포괄하려 하므로 흐릿한 표본을 내는 경향이 있고, 역방향에 가까운 목적을 쓰는 모델은 또렷하지만 다양성이 부족한 표본을 내는 경향이 있다. \refsubsec{25.2.4}의 실측에서 흐름과 자기회귀의 FID가 각각 $30.88$과 $65.75$로 확산($14.70$)보다 나빴던 것이 이 경향의 한 사례다.
+
+\subsection{GAN은 어느 쪽인가}\labsubsec{25.5.3}
+자주 ``GAN은 역방향 KL이라 모드 붕괴가 일어난다''고 서술되지만, 정확하지 않다.
+
+원래의 GAN 목적함수는 최적 판별자를 대입하면 젠슨--섀넌 발산이 되고(\refsubsec{28.1.2}), JS는 대칭이므로 어느 쪽도 아니다. 그런데 실무 GAN은 비포화 손실을 쓰고, 그 손실의 최적화 동역학은 JS 유도가 그대로 적용되지 않는다(\refsubsec{28.1.6}). $f$-발산을 바꾸면 목적이 순방향에 가까워지기도 하고 역방향에 가까워지기도 한다.
+
+정확한 서술은 이렇다. \textbf{GAN의 목적함수는 판별자의 상태에 따라 학습 도중 변한다.} 그래서 ``어느 발산인가''라는 질문 자체가 고정된 답을 갖지 않는다.
+
+\subsection{이봉 혼합을 단봉으로 근사하기}\labsubsec{25.5.4}
+\refthm{25.5.1-two}을 손으로 확인한다. $p=\tfrac12\mathcal{N}(-3,1)+\tfrac12\mathcal{N}(3,1)$이라 하자.
+
+순방향은 \refeq{25.5.1-fwd}이 곧바로 답을 준다. $\bbE_p[x]=0$이고
+\begin{equation*}
+	\mathrm{Var}_p[x]=\bbE_p[x^2]=\tfrac12(1+9)+\tfrac12(1+9)=10
+\end{equation*}
+이므로 $m^\star=0$, $s^\star=\sqrt{10}\approx3.162$다.
+
+역방향은 폐형식이 없지만, $q$를 한 봉우리에 맞추면($m=\pm3$, $s\approx1$) 피적분함수가 골짜기를 거의 밟지 않는다는 것으로 값을 가늠할 수 있다. \refsubsec{25.5.5}의 수치 계산이 $m^\star=\pm3.000$, $s^\star=1.025$를 준다.
+
+\begin{exercise}
+	두 봉우리의 간격을 $2a$로 두고 $a$를 $0$에서 키우면서, 역방향 KL의 최적해가 언제 ``중앙 하나''에서 `봉우리 하나'로 갈라지는지 수치로 찾아라. 그 분기가 일어나는 $a$를 봉우리의 표준편차와 비교하고, 왜 그 근처에서 갈라지는지 설명하라.
+\end{exercise}
+
+\subsection{지형을 직접 그려 본다}\labsubsec{25.5.5}
+$(m,s)$ 격자 위에서 두 발산을 모두 계산하고, 여러 초기값에서 경사하강을 돌렸다. 결과는 \reffig{25.5.5-kl}에 있다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH25/25_5_5_two_kls.ipynb}에 공개되어 있다.}.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_25_5_5.pdf}
+	\caption{(a) 목표와 두 최적해, (b) 역방향 KL의 지형과 경사하강 궤적, (c) 2차원 고리 위의 다섯 봉우리, (d) 지지집합을 좁힐 때 두 발산의 거동.}
+	\labfig{25.5.5-kl}
+\end{figure*}
+
+\textbf{이론이 정확히 맞는다.} 순방향 최적해가 $m=0.0000$, $s=3.1623$으로 $\sqrt{10}$과 소수점 넷째 자리까지 일치했다.
+
+\textbf{역방향의 두 최소는 값이 정확히 같다.} $m=-3.000$과 $m=+3.000$에서 값이 모두 $0.6889$였고 차이가 $0.00\times10^{0}$이었다. 대칭이므로 당연하지만, 이것이 \refsubsec{25.5.6}의 근거가 된다.
+
+\textbf{예상 밖의 결과가 있다.} 역방향 KL에는 \textbf{세 번째 정류점}이 있었다. 중앙 $m=0$, $s=2.747$에 값 $0.8402$의 국소 최소가 존재하며, 여섯 개의 초기값 중 \textbf{네 개가 이 더 나쁜 국소 최소로 수렴했다.} $m_0=\pm5$에서 출발한 둘만 봉우리 최소($0.6888$)에 도달했다.
+
+\textbf{2차원에서도 같다.} 고리 위 다섯 봉우리에 대해 순방향 최적은 분산 대각 $[4.712, 4.800]$의 넓은 가우시안이었고, 역방향 최적은 반지름 $0.45$로 봉우리 하나만 덮었다.
+
+\textbf{지지집합이 어긋나면 순방향이 먼저 터진다.} $q$의 지지 반폭을 $12\to3$으로 좁히자 순방향 KL이 $0.462\to343.411$로 발산한 반면, 역방향은 $0.932\to1.429$에 머물렀다.
+
+\subsection{`모드 붕괴는 역방향 KL 때문'은 단순화다}\labsubsec{25.5.6}
+\refsubsec{25.5.5}의 둘째와 셋째 결과가 이 항의 근거다.
+
+둘째 결과부터 보자. 봉우리 하나만 덮는 해가 \textbf{전역} 최소다. 그러므로 그 상태를 `최적화의 실패'라고 부르면 안 된다. 목적함수가 정확히 그것을 요구한다.
+
+그런데 셋째 결과가 반대 방향의 단서를 준다. 역방향 KL의 지형에는 전역 최소가 아닌 국소 최소도 있고, 초기값 여섯 중 넷이 거기에 갇혔다. 그 국소 최소는 오히려 \emph{질량 포괄}에 가까운 해다($s=2.747$은 순방향 최적 $3.162$에 가깝다). \textbf{즉 역방향 KL을 최적화한다고 반드시 모드를 추구하게 되는 것도 아니다.}
+
+정리하면 이렇다. 모드 붕괴에는 최소한 두 개의 서로 다른 원인이 있다. 하나는 \textbf{목적함수의 최적해가 실제로 붕괴한 것}이고, 다른 하나는 \textbf{최적화가 어떤 정류점에 갇힌 것}이다. 둘은 처방이 다르다. 전자는 목적함수를 바꿔야 하고, 후자는 초기화나 최적화를 바꾸면 된다. GAN의 모드 붕괴가 어느 쪽인지는 \refsubsec{28.3.6}에서 다시 다루며, 그때도 합의된 답은 없다.
+
+\subsection{지지집합이 어긋날 때}\labsubsec{25.5.7}
+\refsubsec{25.5.5}의 다섯째 결과가 이 항의 근거다. $p$가 질량을 두는 곳에 $q$가 0을 주면 순방향 KL의 피적분함수에 $p\log(p/0)$이 생겨 발산한다.
+
+이것은 \refsubsec{2.5.6}에서 예고한 문제다. 그리고 생성 모델에서 특히 심각하다. 데이터가 저차원 다양체 위에 있다면(\refsec{23.6}), 데이터 분포와 모델 분포의 지지집합이 측도 0 집합 위에서만 만날 수 있고, 그러면 KL도 JS도 유용한 기울기를 주지 않는다.
+
+이것이 \refsec{28.4}에서 바서슈타인 거리를 도입하는 동기다\sidecite{arjovsky2017wasserstein}. $W_1$은 지지집합이 겹치지 않아도 유한하고 연속이며, 두 분포를 가까이 옮기는 방향으로 기울기를 준다. \refsubsec{28.4.1}의 평행선 예제가 그 차이를 가장 짧게 보여 준다.
+
+\clearpage
+\section{기억과 학습 데이터 추출}\labsec{25.6}
+생성 모델이 학습 표본을 그대로 뱉어 내는 일이 있다. 이 절은 그 현상을 정의하되 \textbf{정의에 임계값이 들어간다}는 것을 명시하고, 측정 방법과 그 함정을 다루며, 중복이 기억을 만드는 기제를 실측으로 확인한다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 네 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 기억을 어떻게 정의하고 재는가?
+	\item 왜 대조군 없이는 잴 수 없는가?
+	\item 무엇이 기억을 만드는가?
+	\item 기억과 과적합은 어떻게 다른가?
+\end{enumerate}
+
+\subsection{정의에 임계값이 들어간다}\labsubsec{25.6.1}
+\begin{definition}[기억]\labdef{25.6.1-mem}
+	거리 $d$와 임계값 $\tau$에 대해, 생성 표본 $x$가 학습 집합 $D$에 대해 $\tau$-복제라는 것은
+	\begin{equation}
+		\min_{x'\in D}d(x,x')<\tau
+		\labeq{25.6.1-mem}
+	\end{equation}
+	를 뜻한다. 모델의 \textbf{복제율}은 $\Pr_{x\sim p_\theta}[\text{$x$가 $\tau$-복제}]$다.
+\end{definition}\index{기억 (생성 모델)}
+
+$\tau$가 정의의 일부라는 점을 흐리면 안 된다. $\tau$를 크게 잡으면 모든 표본이 복제이고 작게 잡으면 아무것도 복제가 아니다. \refsubsec{25.6.5}의 실측에서 $\tau=0.6$일 때 복제율이 $0.177$이었던 모델이 $\tau=1.5$에서는 $0.892$였다.
+
+그러므로 복제율을 보고할 때는 반드시 셋을 함께 적어야 한다. 거리 $d$가 무엇인지(픽셀 공간인지 특징 공간인지), $\tau$가 얼마인지, 그리고 \textbf{그 $\tau$에서 진짜 새로운 데이터의 복제율이 얼마인지}.
+
+\subsection{측정 방법과 그 함정}\labsubsec{25.6.2}
+\refeq{25.6.1-mem}은 최근접 이웃 검색이므로 구현은 간단하다. 함정은 해석에 있다.
+
+\textbf{함정 하나 --- 기준선이 없으면 ``가깝다''를 읽을 수 없다.} 학습에 쓰이지 않은 진짜 데이터도 학습 집합에 어느 정도 가깝다. 그 거리 분포가 눈금이다. 이 대조군 없이 ``생성 표본이 학습 표본에서 거리 $0.8$에 있다''고 말하면 아무 정보가 없다.
+
+\textbf{함정 둘 --- 학습 데이터 안의 중복이 착시를 만든다.} 같은 이미지가 학습 집합에 여러 번 있으면 모델이 그것을 자주 생성하고, 그 표본은 정의상 복제로 판정된다. 이것은 기억이 맞지만, ``모델이 특정 개인의 사진을 외웠다''와 ``흔한 구도를 배웠다''를 구분하려면 중복 제거 후에도 남는지를 봐야 한다.
+
+\textbf{함정 셋 --- 거리 공간의 선택.} 픽셀 거리는 밝기 이동에 취약하고, 특징 거리는 특징 추출기의 편향을 물려받는다(\refsubsec{25.3.7}과 같은 문제).
+
+\begin{lstlisting}[caption={복제 검사와 그것을 해석 가능하게 만드는 대조군}, language=Python, style=kaolstplain, captionpos=t]
+def nn_dist(G, R, block=256):
+    G = G.reshape(len(G), -1); R = R.reshape(len(R), -1)
+    out = np.empty(len(G))
+    for i in range(0, len(G), block):
+        blk = G[i:i + block, None] - R[None]
+        d = np.linalg.norm(blk, axis=2)
+        out[i:i + block] = d.min(1)
+    return out
+
+def copy_rate(gen, train, holdout, tau):
+    # holdout: real data NEVER used for training.
+    # Its rate is the floor: genuinely new data also
+    # lands this close. Report both or neither.
+    m = float((nn_dist(gen, train) < tau).mean())
+    f = float((nn_dist(holdout, train) < tau).mean())
+    return dict(model=m, floor=f)
+\end{lstlisting}
+
+\begin{algorithm}[h]
+	\caption{기억 측정 프로토콜 --- 세 집합과 하나의 곡선}\labalg{25.6-mem}
+	\KwIn{모델 $p_\theta$, 학습 집합 $D$, 홀드아웃 $H$, 거리 $d$}
+	\KwOut{복제율 곡선과 그 해석에 필요한 전부}
+	$D_u\leftarrow$ $D$ 의 \textbf{고유} 표본 (중복 제거)
+	\tcp*[r]{중복이 만드는 착시를 먼저 걷어낸다}
+	$G\leftarrow$ $p_\theta$ 에서 $n$ 개 표본\;
+	$g\leftarrow d_{\mathrm{NN}}(G, D_u)$;\ \ $h\leftarrow d_{\mathrm{NN}}(H, D_u)$;\ \
+	$e\leftarrow d_{\mathrm{NN}}(D_u, D_u\setminus\{\cdot\})$
+	\tcp*[r]{세 번째는 학습 집합 내부의 자기 거리}
+	\ForEach{$\tau$ in 격자}{
+		$c_\theta(\tau)\leftarrow\Pr[g<\tau]$;\ \ $c_H(\tau)\leftarrow\Pr[h<\tau]$
+		\tcp*[r]{$c_H$ 가 바닥. 두 곡선을 같은 축에 그린다}
+	}
+	각 생성 표본의 최근접 학습 표본을 기록하고 그 \textbf{중복도}로 집계
+	\tcp*[r]{\refsubsec{25.6.4}: 중복도가 기억을 예측하는가}
+	\Return $(c_\theta, c_H)$ 곡선 전체와 중복도별 복제율
+\end{algorithm}
+
+\subsection{추출 공격의 원리와 성공 조건}\labsubsec{25.6.3}
+\refdef{25.6.1-mem}은 우연히 복제가 나오는 확률을 잰다. 추출 공격은 그 확률을 의도적으로 높이는 절차다\sidecite{carlini2023extracting}.
+
+원리는 단순하다. 조건부 생성 모델에서 학습 데이터에 붙어 있던 조건(캡션·프롬프트)을 그대로 주면, 모델이 그 조건에서 학습한 것을 재생한다. 같은 조건으로 여러 번 뽑아 서로 가까운 표본들이 나오면 그것이 기억된 데이터일 가능성이 높다\sidecite{somepalli2023diffusion}.
+
+성공 조건이 셋이다. \textbf{중복도:} 같은 데이터가 학습 집합에 여러 번 있을수록 성공률이 높다. \textbf{조건의 구체성:} 조건이 데이터 하나를 거의 특정할 만큼 구체적일수록 높다. \textbf{모델 용량:} 데이터 대비 파라미터가 많을수록 높다.
+
+세 조건 모두 \refsubsec{25.6.5}에서 첫째를 직접 실험한다. 나머지 둘은 규모가 필요해 이 책의 실험 범위를 벗어난다.
+
+\subsection{중복도와 기억 확률}\labsubsec{25.6.4}
+중복이 왜 기억을 만드는지 최대우도의 관점에서 보면 간단하다. 학습 집합에서 표본 $x_0$이 $k$번 나타나면 목적함수에 $k\log p_\theta(x_0)$가 들어간다. 즉 \textbf{중복은 그 점의 밀도에 대한 가중치다.} 모델이 데이터 분포를 잘 근사한다면 $p_\theta(x_0)$은 대략 $k/N$에 비례해야 하고, 표본화하면 그 비율만큼 자주 나온다.
+
+이 예측은 검증 가능하다. 중복도 $k$인 무리가 학습 행의 $k\cdot m/N$을 차지한다면, 생성 표본 중 그 무리를 최근접으로 갖는 비율도 같아야 한다.
+
+\begin{exercise}
+	위 논증을 정식화하라. $N$개의 학습 행 중 고유 표본 $x_i$가 $k_i$번 나타날 때, 완벽한 최대우도 모델에서 생성 표본이 $x_i$의 근방에 떨어질 확률을 쓰고, 그것이 $k_i/N$임을 보여라. 그다음 이 예측이 \emph{어긋나는} 조건 두 가지를 제시하라.
+\end{exercise}
+
+\subsection{중복이 기억을 만드는 것을 확인한다}\labsubsec{25.6.5}
+고유 이미지 $64$장을 골라 $16$장씩 네 무리로 나누고 각각 $1, 2, 4, 16$번 복제해 학습 행 $368$개를 만들었다. 같은 확산 모델을 중복 있는 데이터와 중복 제거 데이터에 각각 학습시켰다. 결과는 \reffig{25.6.5-mem}에 있다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH25/25_6_5_memorisation.ipynb}에 공개되어 있다.}.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_25_6_5.pdf}
+	\caption{(a) 최근접 이웃 거리 분포와 대조군, (b) 중복도별 복제율, (c) 중복 제거 전후, (d) 임계값에 따른 복제율 곡선.}
+	\labfig{25.6.5-mem}
+\end{figure*}
+
+\textbf{첫째, 대조군이 눈금을 만든다.} 최근접 거리 중앙값이 생성 표본 $1.062$, 홀드아웃 진짜 데이터 $1.640$, 학습 집합 내부 $1.705$였다. 생성 표본이 진짜 데이터보다 학습 집합에 \emph{더} 가깝다는 것이 기억의 증거이며, 홀드아웃 곡선 없이는 $1.062$가 큰지 작은지 말할 수 없다.
+
+\textbf{둘째, 중복도의 효과는 $16$회에서만 뚜렷하다.} 홀드아웃의 $2$백분위($\tau=0.895$)를 임계값으로 잡으면, 중복도 $16$회 무리의 복제율이 $0.498$인 반면 $1$회 무리는 $0.167$, $2$회는 $0.000$, $4$회는 $0.074$였다. $1$회, $2$회, $4$회 사이에서는 값이 단조롭지 않아 순서를 읽을 수 없다.
+
+\textbf{셋째 --- 그리고 \refsubsec{25.6.4}의 예측이 정확히 맞았다 ---} 생성 표본이 각 무리를 최근접으로 갖는 비율은 $0.045, 0.058, 0.170, 0.728$이었고, 학습 행 점유율은 $0.043, 0.087, 0.174, 0.696$이었다. \textbf{모델이 학습 집합의 중복 빈도를 거의 그대로 재현했다.} 이것이 기억의 기제다 --- 특별한 병리가 아니라 최대우도가 하라고 시킨 것이다.
+
+\textbf{넷째, 중복 제거가 듣는다.} 전체 복제율이 $0.383$에서 $0.278$로 떨어졌다. 다만 $0$이 되지는 않았다. 데이터가 $64$장뿐인 이 규모에서는 중복이 없어도 기억이 남는다.
+
+\textbf{다섯째, 임계값이 답을 정한다.} 세 값(중복 있음, 중복 제거, 홀드아웃)이 $\tau=0.6$에서 $0.177/0.060/0.000$, $\tau=1.0$에서 $0.448/0.370/0.036$, $\tau=1.5$에서 $0.892/0.840/0.363$이 되었다. \textbf{$\tau$ 하나로 ``$18$\%가 복제''가 ``$89$\%가 복제''로 바뀐다.}
+
+\subsection{기억은 과적합의 다른 이름이 아니다}\labsubsec{25.6.6}
+가장 흔한 오해다. ``기억하는 모델은 과적합한 모델이니, 일반화가 잘 되면 기억도 없다''는 추론은 성립하지 않는다.
+
+\refsubsec{25.6.4}의 논증이 이유를 준다. 데이터 분포를 \emph{정확히} 근사하는 모델은 학습 집합에서 중복이 많은 점의 밀도를 높게 잡아야 한다. 그것이 옳은 근사다. 그리고 밀도가 높으면 표본화할 때 자주 나온다. \textbf{일반화가 완벽한 모델도 기억한다.}
+
+39장에서 이 문제를 정면으로 다룬다.\sidecite{feldman2020does} 거기서 보게 될 것은 더 강한 진술이다 --- 어떤 종류의 데이터에서는 학습 표본의 일부를 정확히 기억하는 것이 \emph{일반화에 필요하다}. 여기서는 다음만 확정해 둔다. 기억은 과적합의 징후가 아니라 \textbf{데이터 분포를 근사한다는 것의 논리적 귀결}이며, 그래서 성능을 떨어뜨리지 않고 제거하는 것이 어렵다.
+
+\subsection{기술적 사실과 규범적 판단을 분리하기}\labsubsec{25.6.7}
+이 절이 확립한 것은 기술적 사실이다. 특정 조건(높은 중복도, 구체적 조건, 큰 용량, 작은 데이터)에서 생성 모델이 학습 표본의 근사 복제를 만들어 내며, 그 비율은 임계값을 정해야 수가 된다.
+
+이 사실이 저작권이나 프라이버시에 대해 무엇을 뜻하는지는 \emph{다른 종류의 질문}이며, 이 책은 그 질문에 답하지 않는다. 관련 논의는 52장에서 다루되 거기서도 원칙은 같다. \textbf{측정 가능한 것과 규범적 판단을 같은 문단에 섞지 않는다.}\marginnote{실무자에게 이 절이 주는 것은 절차다. 배포 전에 \refalg{25.6-mem}을 돌리고, 복제율 곡선과 홀드아웃 바닥을 함께 기록하며, 중복 제거를 파이프라인에 넣는 것. 그 기록이 있어야 나중에 어떤 판단이 내려지든 근거를 댈 수 있다.}
+
+5부의 첫 장에서 지도를 그렸다. 다섯 계열이 같은 문제 --- 다루기 어려운 분포를 다루기 쉬운 것들의 연쇄로 쪼개기 --- 에 대한 다섯 개의 답이라는 것, 그리고 어떤 답도 표본화·우도·표현의 세 능력을 동시에 싸게 주지 않는다는 것을 실측으로 확인했다.
+
+그러나 이 장의 절반은 지도가 아니라 \textbf{자}에 관한 것이었다. 그 이유는 실측이 말해 준다. FID는 참 데이터끼리 재도 표본 수에 따라 $46.6$에서 $2.4$까지 변했고, 서로 정반대인 두 실패를 같은 값으로 만들었으며, 특징 추출기를 바꾸면 값이 절반이 되었다. IS는 클래스 안의 다양성이 정확히 0인 표본에 참 데이터보다 높은 점수를 주었다. 우도는 $99$\%의 표본이 쓰레기인 모델과 최적 모델을 $0.0022$ 비트/차원 안에 놓았다.
+
+그래서 이 장이 요구하는 것은 4부의 대조군 요구와 같은 형태다. \textbf{한 수를 보고하지 말고, 그 수가 무엇을 못 보는지 아는 다른 수를 함께 보고하라.} FID에는 정밀도와 재현율을, 복제율에는 홀드아웃 바닥을, 비트/차원에는 그것이 정확한 값인지 하한인지를 붙인다.
+
+\begin{center}
+	\decorule
+\end{center}
+
+26장부터 계열을 하나씩 유도한다. 잠재변수에서 시작해(26장) 가역 변환(27장), 적대적 학습(28장), 점수와 확산(29 -- 31장), 자기회귀(32장) 순서다. 각 장에서 새 목적함수를 만날 때마다 물어야 할 것은 \refsec{25.5}가 준비해 두었다. \textbf{이 목적함수는 어느 방향의 발산인가. 담을 수 없을 때 무엇을 포기하는가.}
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{fig_25_parzen.png}
+	\caption{에마누엘 파르젠}
+\end{marginfigure}
+
+\begin{kaobox}[title=블록을 쌓아 밀도를 만들기]
+	밀도를 추정하는 가장 직접적인 방법은 관측된 점마다 작은 블록을 쌓아, 전부 더하는 것이다. 에마누엘 파르젠\mycmt{Emanuel Parzen}(1929-2016)이 1962년에 정리한 커널 밀도 추정법이다. 블록의 폭을 대역폭이라 부르고, 그것만 정하면 된다.
+	
+	이 추정량은 밀도 모델에서 가장 단순한 방법이다. 밀도가 명시적이고 정규화되어 있으며, 어느 점에서든 우도를 정확히 계산할 수 있다. 그러나 고차원에서 쓸 수는 없다. 필요한 표본 수가 차원에 지수적으로 늘어나게 된다. 오늘날 밀도 모델들은 이 벽을 우회하기 위해 개발되었다.
+\end{kaobox}
+

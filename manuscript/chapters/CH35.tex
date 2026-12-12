@@ -1,0 +1,754 @@
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{게으른 학습과 특징 학습}\labch{CH35}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}알}{고리즘이} 해를 고른다는 사실은 여러 각도에서 확인된다. 그런데 한 가지 질문이 남았다. \textbf{신경망이 커널 기계와 다른 점은 무엇인가.} 파라미터가 아주 많을 때 신경망의 학습이 고정된 특징 위의 선형 회귀로 환원된다면, 34장이 말한 `알고리즘의 선택'도 결국 커널 하나로 요약될 것이다.
+
+이 장은 그 환원이 언제 성립하고 언제 깨지는지를 다룬다. 답은 뜻밖에 명확하다. \textbf{환원은 특정한 극한에서 정확히 성립하고, 그 극한에서 특징 학습은 정의상 사라진다.} 그러므로 물음은 ``신경망은 커널인가''가 아니라 \textbf{``지금 이 학습은 그 극한에서 얼마나 떨어져 있는가''}가 된다. 이 장의 절반은 그 거리를 재는 방법이고, 나머지 절반은 그 거리가 무엇을 바꾸는지다.
+
+순서는 이렇다. 먼저 접선 커널을 정의하고 커널 회귀로의 환원을 유도한다(\refsec{35.1}). 그 다음 환원의 정확한 조건인 선형화를 다루고(\refsec{35.2}), 커널이 고정되어 있을 때 무엇이 먼저 학습되는지를 스펙트럼으로 읽는다(\refsec{35.3}). 후반부는 실무로 넘어간다. 게으른 영역을 판별하는 지표(\refsec{35.4}), 그 이론이 낳은 가장 쓸모 있는 도구인 $\mu$P(\refsec{35.5}), 그리고 특징 학습이 있어야만 풀리는 과제(\refsec{35.6})다.
+
+한 가지를 미리 적어 둔다. \textbf{이 장의 이론은 34장의 \reftab{34.8.7-status}에서 `정리'로 분류될 것들이 유난히 많다.} 무한 폭 극한의 결과들은 증명된 정리이고 그 조건도 명시되어 있다. 문제는 다른 데 있다. \textbf{그 조건이 실무의 학습에서 성립하지 않는다.} 정리가 참인데 적용되지 않는 상황을 어떻게 다루어야 하는지가 이 장이 연습하는 기술이다.
+
+\section{신경 접선 커널의 정의}\labsec{35.1}
+기울기 흐름 아래에서 파라미터가 아니라 \emph{함수}가 어떻게 움직이는지를 적어 보면, 뜻밖에 익숙한 대상이 나온다. 이 절은 그 대상을 정의하고 무엇을 잃으면서 얻는 것인지를 밝힌다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 두 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 기울기 흐름 아래에서 함수의 진화는 무엇이 되는가?
+	\item 커널 회귀로 환원되면 특징 학습은 어디로 가는가?
+\end{enumerate}
+
+\subsection{정의와 커널 회귀로의 환원 유도}\labsubsec{35.1.1}
+\begin{definition}[경험적 신경 접선 커널]\labdef{35.1.1-ntk}
+	파라미터 $\theta$의 스칼라 출력 모델 $f_\theta$에 대해
+	\begin{equation}
+		\hat K_\theta(x,x')= \langle\nabla_\theta f_\theta(x), \nabla_\theta f_\theta(x') \rangle
+		\labeq{35.1.1-ntk}
+	\end{equation}
+	를 경험적 신경 접선 커널\mycmt{neural tangent kernel}이라 한다\sidecite{jacot2018neural}.
+\end{definition}\index{신경 접선 커널}
+
+이 정의가 유용한 이유는 다음 한 줄에 있다.
+
+\begin{theorem}[함수 공간에서의 기울기 흐름]\labthm{35.1.1-flow}
+	학습 집합 $X=\{x_i\}_{i=1}^n$과 제곱 손실 $L=\frac12\sum_i(f_\theta(x_i)-y_i)^2$에 대한 기울기 흐름 $\dot\theta=-\nabla_\theta L$ 아래에서, 임의의 점 $x$에서의 출력은
+	\begin{equation}
+		\frac{\opd}{\opd t}f_{\theta_t}(x)=-\sum_{i=1}^n\hat K_{\theta_t}(x,x_i)  (f_{\theta_t}(x_i)-y_i )
+		\labeq{35.1.1-flow}
+	\end{equation}
+	를 만족한다. 특히 학습점에서의 잔차 $r_t=f_{\theta_t}(X)-y$는
+	\begin{equation}
+		\dot r_t=-\hat K_{\theta_t}(X,X) r_t
+		\labeq{35.1.1-resid}
+	\end{equation}
+	를 따른다.
+\end{theorem}
+
+\begin{proof}
+	연쇄법칙 한 번이다. $\dot f_{\theta_t}(x)=\langle\nabla_\theta f_{\theta_t}(x),\dot\theta_t\rangle$이고, $\dot\theta_t=-\nabla_\theta L=-\sum_i\nabla_\theta f_{\theta_t}(x_i) r_{t,i}$이므로 둘을 대입하면 \refeq{35.1.1-flow}이 나온다. $x=x_j$로 두면 \refeq{35.1.1-resid}이다.
+\end{proof}
+
+\begin{proposition}[커널 회귀로의 환원]\labprop{35.1.1-reduce}
+	학습 내내 $\hat K_{\theta_t}=K$로 고정되어 있고 $K(X,X)$가 양의 정부호이면
+	\begin{gather}
+		r_t=e^{-K(X,X)t} r_0\nonumber\\
+		f_{\theta_t}(x)=f_{\theta_0}(x)-K(x,X) K(X,X)^{-1}
+			 (I-e^{-K(X,X)t} ) r_0
+		\labeq{35.1.1-reduce}
+	\end{gather}
+	이고, $t\to\infty$에서 이것은 잔차 $r_0$에 대한 커널 회귀의 해다.
+\end{proposition}
+
+\refeq{35.1.1-reduce}이 이 절의 전부다. \textbf{커널이 고정되어 있으면 학습의 전 궤적이 닫힌 식으로 쓰인다.} 초기 함수 $f_{\theta_0}$를 기준으로 삼는다는 점만 빼면 익숙한 커널 회귀이고, 34장이 물었던 ``어느 해를 고르는가''도 여기서는 답이 하나로 정해진다.
+
+\subsection{무한 폭 극한에서의 결정론성과 학습 중 불변성}\labsubsec{35.1.2}
+\refprop{35.1.1-reduce}의 전제는 두 가지다. 커널이 \emph{결정론적}이고 학습 중 \emph{변하지 않는다}는 것이다. 무한 폭 극한에서 둘 다 성립한다.
+
+\begin{theorem}[무한 폭 극한]\labthm{35.1.2-limit}
+	NTK 파라미터화된 $L$층 완전연결망을 생각하자. 각 층이 $h^{(\ell)}=\frac{1}{\sqrt{m_{\ell-1}}}W^{(\ell)}\phi(h^{(\ell-1)})$이고 $W^{(\ell)}_{ij}\sim\mathcal{N}(0,1)$이다. 폭 $m_1,\dots,m_{L-1}\to\infty$일 때
+	\begin{enumerate}
+		\item $\hat K_{\theta_0}\to K$ (확률수렴). 극한 $K$는 초기화에 무관한 결정론적 커널이며 층에 대한 재귀식으로 계산된다.
+		\item 임의의 유한 시간 $T$에 대해 $\sup_{t\leq T}\lVert\hat K_{\theta_t}-\hat K_{\theta_0}\rVert\to0$.
+	\end{enumerate}
+	두 결과 모두 알려진 수렴 속도는 $O(m^{-1/2})$이다\sidecite{jacot2018neural,lee2019wide,arora2019exact}. 이것은 \emph{상한}이므로, \refsubsec{35.1.4}에서 학습 중 커널 이동이 $m^{-0.80}$으로 더 빠르게 줄어드는 것과 모순되지 않는다.
+\end{theorem}\index{무한 폭 극한}
+
+2층 ReLU 망에서 극한은 닫힌 식이다. 입력을 $\lVert x\rVert=\sqrt d$로 정규화하고 코사인을 $u=\langle x,x'\rangle/d$라 하면
+\begin{align}
+	K(u)&=\frac12 [\kappa_1(u)+u \kappa_0(u) ],\nonumber\\
+	\kappa_0(u)&=\frac{\pi-\arccos u}{\pi},\ 
+	\kappa_1(u)=\frac{u(\pi-\arccos u)+\sqrt{1-u^2}}{\pi}
+	\labeq{35.1.2-arccos}
+\end{align}
+이다\sidecite{cho2009kernel}. 곧 $K(x,x')$가 코사인 $u$ 하나만의 함수이므로, 이 장은 인자 수로 둘을 구분한다. 두 인자면 커널 자체이고, 한 인자면 코사인으로 줄여 쓴 꼴 $K(u)$다. \textbf{기호 $\Theta$는 이 장에서 점근 표기로만 쓴다.} \refsubsec{35.1.4}이 이 식을 실측과 대조한다.
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[scale=0.72,
+		ar/.style={-{Stealth[length=2mm]}, thick}]
+		\draw[ar, gray!70] (-2.1, 0) -- (2.5, 0);
+		\node[font=\scriptsize] at (2.9, 0) {$1/m$};
+		\fill[okGreen!60!black] (-2.1, 0) circle (2.4pt);
+		\node[font=\scriptsize, okGreen!45!black, align=center] at (-2.1, 0.82)
+		{무한 폭\\커널 고정};
+		\node[font=\scriptsize, okGreen!45!black, align=center] at (-2.1, -0.6)
+		{특징 학습\\없음};
+		\fill[okVerm] (1.7, 0) circle (2.4pt);
+		\node[font=\scriptsize, okVerm, align=center] at (1.7, 0.82) {유한 폭\\커널 이동};
+		\node[font=\scriptsize, okVerm, align=center] at (1.7, -0.6) {특징 학습\\있음};
+		\draw[okSky!70!black, very thick] (-2.1, 0.05) .. controls (0, 0.9) .. (1.7, 0.05);
+		\node[font=\scriptsize, okSky!50!black] at (-0.18, 0.88) {$O(m^{-1/2})$};
+	\end{tikzpicture}
+	\caption[극한과 유한 폭]{무한 폭 극한에서 커널이 고정되고 특징 학습이 사라진다. 유한 폭에서의 거리가 $O(m^{-1/2})$이며, 그 거리가 곧 특징 학습이다.}
+	\labfig{35.1.2-limit}
+\end{marginfigure}
+
+\begin{algorithm}[htbp]
+	\caption{경험적 접선 커널의 계산}
+	\labalg{35.1-ntk}
+	\KwIn{모델 $f_\theta$ (스칼라 출력), 점 집합 $X=\{x_i\}_{i=1}^n$}
+	\KwOut{$n\times n$ 커널 행렬 $\hat K$}
+	\ForEach{$i=1,\dots,n$}{
+		$g_i\leftarrow\nabla_\theta f_\theta(x_i)$\tcp*{표본별 기울기 (vmap + jacrev)}
+	}
+	$J\leftarrow[ g_1^\top;\dots;g_n^\top ]$\tcp*{$n\times P$ 야코비안}
+	$\hat K\leftarrow JJ^\top$\;
+	\tcp{비교할 때는 대각을 1로 정규화한다: 전체 배수는 뜻이 없다}
+	\Return{$\hat K$}\;
+\end{algorithm}
+
+\subsection{2층 망의 커널 손계산}\labsubsec{35.1.3}
+연습문제를 직접 풀어보며 확인하자.
+\begin{exercise}\labexercise{35.1.3}
+	$f(x)=\frac{1}{\sqrt m}\sum_{j=1}^m a_j \mathrm{ReLU}\left(\frac{1}{\sqrt d}w_j^\top x\right)$이고 $w_j\sim\mathcal{N}(0,I_d)$, $a_j\sim\mathcal{N}(0,1)$이라 하자. 입력은 이 장의 규약대로 $\lVert x\rVert=\sqrt d$로 정규화되어 있고, $u=\langle x,x'\rangle/d$다.
+	\begin{enumerate}
+		\item $\partial f/\partial a_j$와 $\partial f/\partial w_j$를 적으라.
+		\item $m\to\infty$에서 $\hat K(x,x')$가 두 항의 합으로 수렴함을 보이고, 각 항을 기댓값으로 적으라.
+		\item $\bbE\left[\mathrm{ReLU}\left(\frac{1}{\sqrt d}w^\top x\right)\mathrm{ReLU}\left(\frac{1}{\sqrt d}w^\top x'\right)\right]=\frac12\kappa_1(u)$와 $\bbE[\mathbf{1}\{w^\top x>0\}\mathbf{1}\{w^\top x'>0\}]=\frac12\kappa_0(u)$를 써서 \refeq{35.1.2-arccos}을 유도하라.
+		\item $u=1$에서 $K(1)$을 계산하라. \refalg{35.1-ntk}의 대각 평균이 이 값에 가까워야 한다.
+		\item $K$를 $u$에 대해 미분하고 $u\to1$에서의 거동을 보이라. 이 특이성이 \refsubsec{35.3.2}의 고윳값 감쇠와 어떻게 연결되는가?
+	\end{enumerate}
+\end{exercise}
+
+\subsection{유한 폭에서 커널의 폭에 따른 변동 측정}\labsubsec{35.1.4}
+\refthm{35.1.2-limit}의 두 결론을 각각 잰다. 시드를 바꿔도 같은 커널이 나오는가, 그리고 학습 도중 커널이 고정되어 있는가\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH35/35_1_4_kernel_variation.ipynb}에 공개되어 있다.}.
+
+측정 결과는 이론과 정확히 맞는다. 입력 $8$차원, 표본 $48$개에서 경험적 커널과 \refeq{35.1.2-arccos}의 최대 차이가 폭 $16$에서 $0.396$, 폭 $2048$에서 $0.035$로 줄고, 로그-로그 기울기가 $-0.54$다. 시드 사이의 차이도 $0.481$에서 $0.045$로 줄며 기울기가 $-0.48$이다. 둘 다 이론의 $-1/2$과 맞는다. \textbf{``무한 폭에서 결정론적''이 값으로 확인된다.} 커널 대각의 평균도 폭이 커질수록 이론값 $K(1)=1$에 붙는다. 폭 $16$에서 $0.849$, 폭 $2048$에서 $1.037$이다.
+
+학습 중 변동도 같은 방향이다. $800$걸음을 학습시킨 뒤 커널의 상대 변화가 폭 $16$에서 $0.307$, 폭 $2048$에서 $0.0067$이고 기울기가 $-0.80$이다. \textbf{그러나 어느 폭에서도 $0$이 아니다.} 그 $0$이 아닌 부분이 \refsubsec{35.1.6}의 주제이며 이 장의 나머지 전부다.
+
+\begin{figure*}[htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_35_1_4.pdf}
+	\caption[접선 커널의 폭 의존성]{(a) 폭이 커지면 경험적 커널이 해석식에 붙는다. (b) 해석식과의 차이와 시드 간 차이가 모두 $1/\sqrt m$다. (c) 유한 폭에서는 학습 중 커널이 움직인다. (d) 구조와 파라미터화마다 다른 커널이다.}
+	\labfig{35.1.4-kernel}
+\end{figure*}
+
+\subsection{``그 커널''이라는 것은 없다는 점}\labsubsec{35.1.5}
+\begin{dlcaution}
+	접선 커널은 \textbf{구조·깊이·활성함수·파라미터화·입력 정규화}에 모두 의존한다. ``신경망의 접선 커널''이라는 단수 표현은 이 다섯을 명시하지 않으면 뜻이 없다.
+\end{dlcaution}
+
+\refsubsec{35.1.4}의 마지막 실험이 이 사실을 값으로 만든다. 폭을 $1024$로 고정하고 깊이만 $2\to4$로 바꾸면 커널의 상대 차이가 $0.46$이 되고, 파라미터화만 바꿔도 $0.49$로 비슷하게 달라진다. 스펙트럼의 모양도 함께 바뀐다. 유효 계수가 $2$층에서 $4.81$, $4$층에서 더 작아진다. 그러므로 \refsec{35.3}이 예측하는 \emph{학습 순서}까지 달라진다.
+
+이것이 사소한 지적이 아닌 이유가 있다. 논문에서 ``NTK 이론에 따르면\dots''이라는 문장이 나올 때, 그 이론이 예측하는 것은 \textbf{특정한} 커널의 성질이다. 다른 구조에 그 결론을 옮기려면 그 구조의 커널을 다시 계산해야 하며, 대개 계산되어 있지 않다.
+
+\begin{dlconvention}
+	이 책은 접선 커널을 언급할 때마다 \textbf{어떤 구조의 어떤 파라미터화}인지를 함께 적는다. 실험을 보고할 때는 입력 정규화 규약(이 장에서는 $\lVert x\rVert=\sqrt d$)도 명시한다. 커널의 절대 배수는 뜻이 없으므로 비교는 언제나 대각을 $1$로 정규화한 뒤에 한다.
+\end{dlconvention}
+
+\subsection{커널 회귀로 환원되는 순간 사라지는 특징 학습}\labsubsec{35.1.6}
+\begin{dlcaution}
+	\refprop{35.1.1-reduce}이 성립하는 극한에서 \textbf{특징은 정의상 학습되지 않는다.} 커널이 고정되어 있다는 것이 곧 표현이 고정되어 있다는 뜻이기 때문이다.
+\end{dlcaution}
+
+이 사실이 이 장 전체의 긴장을 만든다. 무한 폭 이론은 \textbf{깔끔한 정리}를 주지만, 그 정리가 서술하는 대상은 \emph{표현을 배우지 않는 모델}이다. 그런데 심층 학습의 실무적 성공은 대체로 표현 학습의 성공으로 이야기된다. 둘을 나란히 놓으면 결론은 하나다.
+
+\textbf{무한 폭 극한은 딥러닝이 왜 잘되는지를 설명하는 이론이 아니라, 딥러닝에서 표현 학습을 빼면 무엇이 남는지를 정확히 알려 주는 이론이다.} 남는 것이 상당히 강력하다는 사실 자체가 유용한 정보이고(\refsubsec{35.6.6}), 남지 않는 것이 무엇인지를 재는 자가 \refsec{35.4}다.
+
+
+\section{무한 폭 극한에서의 선형화}\labsec{35.2}
+\refprop{35.1.1-reduce}은 커널이 고정되어 있다는 가정 위에 있었다. 그 가정의 정확한 형태는 ``모델이 파라미터에 대해 선형이다''이며, 이 절은 그 근사가 언제 얼마나 좋은지를 다룬다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 1차 전개는 어떤 조건에서 유효한가?
+	\item 가우시안 과정 극한과 접선 커널은 무엇이 다른가?
+	\item 선형화된 모델과 실제 망의 격차는 무엇을 뜻하는가?
+\end{enumerate}
+
+\subsection{1차 전개의 유효 조건과 오차 소멸 속도}\labsubsec{35.2.1}
+\begin{definition}[선형화된 모델]\labdef{35.2.1-lin}
+	초기 파라미터 $\theta_0$에서의 1차 전개
+	\begin{equation}
+		f^{\mathrm{lin}}_\theta(x)=f_{\theta_0}(x)+ \langle\nabla_\theta f_{\theta_0}(x),\ \theta-\theta_0 \rangle
+		\labeq{35.2.1-lin}
+	\end{equation}
+	를 선형화된 모델이라 한다. 이 모델은 $\theta$에 대해 선형이므로 그 학습은 정확히 커널 회귀다.
+\end{definition}\index{선형화된 모델}
+
+\begin{theorem}[선형화 오차]\labthm{35.2.1-err}
+	NTK 파라미터화된 망을 학습률 $\eta$의 기울기 하강으로 학습시킬 때, 임의의 유한 시간 $T$와 컴팩트 집합 위에서
+	\begin{equation}
+		\sup_{t\leq T}\ \sup_{x} |f_{\theta_t}(x)-f^{\mathrm{lin}}_{\theta_t}(x) |=O\!\left(\frac{1}{\sqrt m}\right),
+		\ 
+		\frac{\lVert\theta_t-\theta_0\rVert}{\lVert\theta_0\rVert}=O\!\left(\frac{1}{\sqrt m}\right)
+		\labeq{35.2.1-err}
+	\end{equation}
+	이다\sidecite{lee2019wide}.
+\end{theorem}
+
+두 결론이 같은 이유는 간단하다. 파라미터가 $O(m^{-1/2})$만 움직이면 야코비안도 그만큼만 변하고, 2차 항이 이동량의 제곱에 비례하므로 $O(m^{-1})$인데, 그것이 출력 규모 $O(1)$에 대해 상대적으로 $O(m^{-1/2})$가 된다. \textbf{``덜 움직인다''와 ``더 선형이다''가 같은 말이다.}
+
+\begin{remark}[느린 수렴]\labremark{35.2.1-slow}
+	$O(m^{-1/2})$는 느리다. 오차를 $10$분의 $1$로 줄이려면 폭을 $100$배 해야 한다. 정리는 극한에 대한 진술이고, 실무의 폭이 그 극한에 얼마나 가까운지는 \emph{별도로 재야 하는 양}이다.
+\end{remark}
+
+\subsection{초기화 극한과 학습 극한의 차이}\labsubsec{35.2.2}
+무한 폭에서 두 가지가 극한을 갖는데, 둘은 다른 대상이다.
+
+\textbf{초기화 극한.} 무작위 초기화된 함수 $f_{\theta_0}$는 평균 $0$, 공분산 $\Sigma$인 가우시안 과정으로 수렴한다\sidecite{neal1996bayesian,lee2018deep}. $\Sigma$는 순전파만으로 결정되는 재귀식으로 계산된다. \textbf{이 극한은 무작위다}. 시드를 바꾸면 다른 함수가 나오고, 그 크기는 폭이 커져도 줄지 않는다.
+
+\textbf{학습 극한.} 접선 커널 $K$는 결정론적이다. 시드를 바꿔도 같은 커널이고, 그것이 \refprop{35.1.1-reduce}의 동역학을 결정한다.
+
+\begin{dlcaution}
+	``무한 폭 신경망은 가우시안 과정이다''와 ``무한 폭 신경망의 학습은 커널 회귀다''는 서로 다른 정리이며, 전자는 \textbf{초기화}에 대한 것이고 후자는 \textbf{학습}에 대한 것이다. 두 커널($\Sigma$와 $K$)도 다르다.
+\end{dlcaution}
+
+\refeq{35.1.1-reduce}에 초기 함수 $f_{\theta_0}$가 남아 있는 것이 이 구분의 흔적이다. 무한 폭에서도 학습된 함수는 \emph{무작위 성분}을 갖는다. 그 성분을 없애려면 \refsubsec{35.6.5}에서 쓰는 중심화 $f_\alpha=\alpha(f_\theta-f_{\theta_0})$ 같은 장치가 따로 필요하다.
+
+\subsection{파라미터화가 극한 자체를 바꾼다는 점}\labsubsec{35.2.3}
+\refthm{35.2.1-err}은 ``NTK 파라미터화된 망''에 대한 정리다. 이 단서가 장식이 아니다.
+
+\begin{table*}[htbp]
+	\centering
+	\caption[세 파라미터화]{같은 구조의 세 파라미터화(SGD 기준). $d$는 입력 차원, $m$은 폭, $m_0$은 기준 폭이다. 다른 것은 초기화 분산과 층별 학습률뿐인데, 무한 폭 극한이 서로 다르다.}
+	\labtab{35.2.3-param}
+	\begin{tabular}{lcccccc}
+		\toprule
+		& \multicolumn{3}{c}{\bfseries 초기화 분산} & \multicolumn{3}{c}{\bfseries 학습률 배수} \\
+		\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+		\bfseries 파라미터화 &\bfseries 입력층 &\bfseries 은닉층 &\bfseries 출력층 &\bfseries 입력층 &\bfseries 은닉층 &\bfseries 출력층 \\
+		\midrule
+		표준 (SP) & $1/d$ & $1/m$ & $1/m$ & $1$ & $1$ & $1$ \\
+		NTK & $1$ & $1$ & $1$ & $1$ & $1$ & $1$ \\
+		$\mu$P & $1/d$ & $1/m$ & $1/m^2$ & $m/m_0$ & $1$ & $m_0/m$ \\
+		\bottomrule
+	\end{tabular}
+	\\[2pt]
+	\footnotesize NTK 파라미터화는 순전파에서 층마다 $1/\sqrt{\text{fan-in}}$을 곱한다.
+\end{table*}
+
+\reftab{35.2.3-param}의 세 줄은 같은 함수족을 나타낸다. 그런데 무한 폭에서 도달하는 곳이 다르다. NTK 파라미터화에서는 파라미터 이동량이 $O(m^{-1/2})$로 줄어 커널이 고정되고, $\mu$P에서는 각 층의 기여가 $\Theta(1)$로 유지되어 \textbf{특징 학습이 극한에서도 살아남는다}\sidecite{yang2021tensor}.\index{NTK 파라미터화}\index{표준 파라미터화}
+
+\begin{dlcaution}
+	``무한 폭 신경망은 커널 기계다''는 문장은 \textbf{파라미터화를 명시하지 않으면 참도 거짓도 아니다.} 무한 폭 극한은 망의 성질이 아니라 파라미터화의 성질이다.
+\end{dlcaution}
+
+\subsection{폭에 따른 파라미터 상대 이동량의 계산}\labsubsec{35.2.4}
+연습문제를 직접 풀어보며 확인하자.
+\begin{exercise}\labexercise{35.2.4}
+	NTK 파라미터화된 2층 망 $f(x)=\frac{1}{\sqrt m}a^\top\mathrm{ReLU}(\frac{1}{\sqrt d}Wx)$를 생각하자.
+	\begin{enumerate}
+		\item $\lVert\theta_0\rVert$가 폭에 대해 어떻게 자라는지 계산하라.
+		\item 잔차 $r$을 $O(1)$만큼 줄이는 데 필요한 $\lVert\Delta\theta\rVert$를 \refeq{35.1.1-flow}에서 추정하라. (힌트: $\hat K=O(1)$이다.)
+		\item (1)과 (2)로부터 상대 이동량이 $O(m^{-1/2})$임을 보이라.
+		\item 표준 파라미터화에서 같은 계산을 하면 무엇이 달라지는가? 출력층의 스케일이 어디에서 개입하는가?
+		\item (4)의 답이 \refsubsec{35.5.2}의 학습률 이동과 어떻게 연결되는지 한 문장으로 적으라.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{폭에 따른 선형화 오차와 이론 수렴률의 대조}\labsubsec{35.2.5}
+\refthm{35.2.1-err}의 두 차수를 직접 잰다. 그리고 세 파라미터화를 \textbf{각자의 안정 학습률}에서 비교한다. 같은 학습률을 강요하면 비교가 아니라 사고가 되기 때문이다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH35/35_2_5_linearisation.ipynb}에 공개되어 있다.}.
+
+측정된 로그-로그 기울기는 파라미터 이동량 $-0.50$, 선형화 오차 $-0.62$로 이론의 $-1/2$ 근처다. \refremark{35.2.1-slow}가 말한 느림도 그대로 확인된다. 폭을 $16$에서 $1024$까지 $64$배 키우는 동안 선형화 오차가 $0.83$에서 $0.046$으로 줄었을 뿐이다.
+
+파라미터화 비교는 더 흥미롭다. 안정한 최대 학습률의 폭 의존성이 표준 파라미터화에서 $m^{-1.01}$이고 NTK와 $\mu$P에서 $m^{0.00}$이다. 표준 파라미터화의 안정 학습률이 폭 $16$에서 $1.0$, 폭 $1024$에서 $0.02$로 떨어지는 동안 나머지 둘은 전혀 움직이지 않는다. \textbf{\refeq{35.5.2-blowup}이 예측한 $1/m$ 그대로다.} 각자의 안정 학습률에서 재면 $\mu$P의 이동량이 가장 덜 줄어든다.
+
+\begin{figure*}[htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_35_2_5.pdf}
+	\caption[선형화와 파라미터화]{(a) 선형화 오차와 이동량이 모두 $1/\sqrt m$이다. (b) 표준 파라미터화에서는 쓸 수 있는 학습률이 폭에 반비례해 밀려난다. (c) 각자의 안정 학습률에서 비교한 커널 변화와 이동량. (d) 초기화 극한(무작위)과 학습 극한(결정론적).}
+	\labfig{35.2.5-lin}
+\end{figure*}
+
+\subsection{선형화 모델과 실제 망의 격차가 갖는 의미}\labsubsec{35.2.6}
+\begin{dlcaution}
+	$\lVert f-f^{\mathrm{lin}}\rVert\to0$은 \textbf{좋은 소식이 아니다.} 그 격차가 곧 특징 학습이며, 격차가 사라진 극한은 실무의 성공을 설명할 수단을 잃은 극한이다.
+\end{dlcaution}
+
+이 문장을 한 번 더 뒤집어 보자. 선형화가 잘 맞는다는 것은 ``이론이 잘 맞는다''는 뜻이면서 동시에 ``그 설정에서는 표현을 배우지 않았다''는 뜻이다. 그러므로 \refthm{35.2.1-err}을 인용해 실험을 정당화하는 문장은 대개 자기모순이다. 정당화되는 것은 \emph{그 실험에서 특징 학습이 없었다는 사실}이지 그 실험이 실무를 대표한다는 주장이 아니다.
+
+\subsection{무한 폭 이론이 유한 폭 실무에 주는 제한된 함의}\labsubsec{35.2.7}
+그렇다면 이 이론은 실무에 무엇을 주는가. 셋을 구분해 적자.
+
+\textbf{하나, 계산 가능한 기준선.} 접선 커널 회귀는 실제로 돌릴 수 있는 알고리즘이고, ``특징 학습 없이 이 구조가 낼 수 있는 성능''의 정량적 기준선이 된다. \refsubsec{35.6.5}이 이 기준선을 쓴다.
+
+\textbf{둘, 거리 측정의 언어.} \refsec{35.4}의 두 지표는 무한 폭 이론이 없으면 정의할 수 없다. \textbf{이론의 쓸모가 예측이 아니라 측정의 눈금을 준 데 있는 경우다.}
+
+\textbf{셋, 파라미터화 설계.} \reftab{35.2.3-param}의 관점이 \refsec{35.5}의 $\mu$P를 낳았다. 이것이 이 장의 이론이 실무에 준 가장 큰 이득이며, \textbf{극한 자체가 아니라 극한을 비교하는 틀에서 나왔다.}
+
+주지 않는 것도 분명하다. \textbf{유한 폭 망의 성능 예측은 주지 않는다.} $O(m^{-1/2})$의 상수가 얼마인지 이론은 말해 주지 않고, 실무의 폭에서 그 항은 작지 않다.
+
+\clearpage
+
+\section{NTK 스펙트럼이 정하는 학습 순서}\labsec{35.3}
+커널이 고정되어 있으면 \refeq{35.1.1-resid}은 선형 미분방정식이고, 선형 미분방정식은 고유분해로 완전히 풀린다. 이 절은 그 풀이가 무엇을 예측하는지와 그 예측의 유효 범위를 다룬다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 어떤 성분이 먼저 학습되는가?
+	\item 스펙트럼 편향은 이 틀에서 어떻게 설명되는가?
+	\item 이 설명은 어디까지 유효한가?
+\end{enumerate}
+
+\subsection{커널 회귀에서 큰 고윳값 성분이 먼저 학습되는 것}\labsubsec{35.3.1}
+\begin{proposition}[성분별 지수 감쇠]\labprop{35.3.1-decay}
+	$K(X,X)=\sum_k\lambda_k\phi_k\phi_k^\top$가 고유분해라 하자. 잔차를 $r_t=\sum_k r_{t,k}\phi_k$로 전개하면 \refeq{35.1.1-resid}에서
+	\begin{equation}
+		r_{t,k}=r_{0,k} e^{-\lambda_k t}
+		\labeq{35.3.1-decay}
+	\end{equation}
+	이고, 학습률 $\eta$의 이산 갱신에서는 $r_{t,k}=(1-\eta\lambda_k)^t r_{0,k}$다.
+\end{proposition}
+
+\begin{proof}
+	$K$가 대칭이므로 고유벡터가 직교기저를 이룬다. \refeq{35.1.1-resid}의 양변에 $\phi_k^\top$를 곱하면 $\dot r_{t,k}=-\lambda_k r_{t,k}$이고, 이는 각 $k$에 대해 독립인 1차 선형 방정식이다.
+\end{proof}
+
+\refeq{35.3.1-decay}이 이 절의 전부다. \textbf{큰 고윳값의 성분이 먼저 사라지고 작은 고윳값의 성분은 오래 남는다.} 그리고 학습을 중간에 멈추면(조기 종료) 남는 것은 작은 고윳값 방향이다. 곧 \textbf{조기 종료는 스펙트럼에 대한 절단}이며, 능선 정칙화가 하는 일과 같은 구조다\sidecite{bordelon2020spectrum}.
+
+\subsection{스펙트럼 편향과 주파수 원리의 이론적 근거}\labsubsec{35.3.2}
+경험적으로 널리 관찰된 사실이 있다. \textbf{신경망은 낮은 주파수를 먼저 배운다}\sidecite{rahaman2019spectral,xu2020frequency}. \refprop{35.3.1-decay}이 그 사실을 정리로 바꾼다. 남은 것은 ``고윳값이 주파수에 대해 어떻게 줄어드는가''뿐이다.\index{스펙트럼 편향}\index{주파수 원리}
+
+구에서 균등한 데이터에 대해 ReLU 접선 커널의 고윳값은 다항식 차수 $k$에 대해 다항적으로 감쇠한다\sidecite{bietti2019inductive}. 그 감쇠의 근원은 \refexercise{35.1.3}(5)에서 본 $u\to1$의 특이성이다. 매끄러운 커널이면 고윳값이 지수적으로 줄어 고차 성분이 아예 학습되지 않지만, ReLU 접선 커널의 $(1-u)^{1/2}$ 꼴 특이성이 다항 감쇠를 만들어 \textbf{고차 성분도 느리게나마 학습되게} 한다. 이 항은 \refeq{35.1.2-arccos}의 $u\kappa_0$에서 온다. NNGP 성분 $\kappa_1$만 보면 비해석적 항이 $(1-u)^{3/2}$로 더 약하고, 그것만으로는 16장이 인용한 원 위의 $\lambda_k\sim k^{-2}$ 감쇠가 나오지 않는다.
+
+\begin{remark}[학습되지 않는 성분]\labremark{35.3.2-zero}
+	감쇠보다 강한 성질도 있다. 2층 ReLU 접선 커널을 원 위에서 푸리에 전개하면 \textbf{$3$ 이상의 홀수 주파수에서 계수가 정확히 $0$}이다. 그 성분은 느리게 학습되는 것이 아니라 \emph{이 커널로는 표현되지 않는다}. \refsubsec{35.3.5}이 값으로 확인한다.
+\end{remark}
+
+\subsection{커널 고유함수와 데이터 분포의 관계}\labsubsec{35.3.3}
+\refprop{35.3.1-decay}의 $\phi_k$가 무엇인지 다시 보아야 한다. 그것은 커널만의 성질이 아니다.
+
+\begin{definition}[측도에 대한 머서 분해]\labdef{35.3.3-mercer}
+	입력 분포 $\rho$에 대한 적분작용소 $(T_K g)(x)=\int K(x,x')g(x') \opd\rho(x')$의 고유함수를 $\phi_k$, 고윳값을 $\lambda_k$라 한다. 유한 표본에서 $K(X,X)/n$의 고유벡터가 $\phi_k$를 근사한다.
+\end{definition}\index{머서 분해}
+
+\refdef{35.3.3-mercer}에 $\rho$가 들어 있다. \textbf{같은 커널이라도 데이터 분포가 다르면 고유함수도 고윳값도 다르다.} 균등 분포의 원 위에서 커널 행렬이 순환 행렬이 되어 고유함수가 정확히 푸리에 모드가 되는 것은 \emph{그 분포에서만} 성립하는 특수한 사정이다\sidecite{basri2020frequency}.
+
+\subsection{균등 분포에서 고유함수가 푸리에 모드임을 확인}\labsubsec{35.3.4}
+연습문제를 직접 풀어보며 확인하자.
+\begin{exercise}\labexercise{35.3.4}
+	원 위의 균등 격자 $\theta_i=2\pi i/n$과 회전 불변 커널 $K(\theta_i,\theta_j)=c(\theta_i-\theta_j)$를 생각하자.
+	\begin{enumerate}
+		\item 커널 행렬이 순환 행렬임을 보이라.
+		\item 순환 행렬의 고유벡터가 $\phi_k=(e^{\mathrm{i}k\theta_i})_i$이고 고윳값이 $c$의 이산 푸리에 변환임을 보이라.
+		\item 실수 커널에서 $\phi_k$와 $\phi_{-k}$가 같은 고윳값을 가지며, 실기저로는 $\cos k\theta$와 $\sin k\theta$가 됨을 보이라.
+		\item 격자를 균등하지 않게 바꾸면 (1)이 깨지는 이유를 한 문장으로 적으라.
+		\item \refremark{35.3.2-zero}을 확인하라. $K(u)=\frac12[\kappa_1(u)+u\kappa_0(u)]$에 $u=\cos\theta$를 넣고 홀수 $k\geq3$의 푸리에 계수를 수치로 계산하라.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{주파수 성분별 학습 속도와 스펙트럼 예측의 대조}\labsubsec{35.3.5}
+\refprop{35.3.1-decay}은 정량 예측이므로 정량으로 검증할 수 있다. 성분별 잔차의 반감기를 재어 $\eta\lambda_k$와 대조한다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH35/35_3_5_spectral_bias.ipynb}에 공개되어 있다.}.
+
+먼저 \refremark{35.3.2-zero}이 확인된다. 폭 $2048$의 경험적 커널을 원 위에서 푸리에 변환하면 $k=3,5,7,9$의 고윳값이 $10^{-7}$ 이하로 정확히 $0$이다. 그래서 이후 실험은 $k\in\{1,2,4,6,8\}$만 쓴다.
+
+측정 결과는 예측과 맞는다. 주파수 $1,2,4,6,8$에서 측정된 감쇠율이 $0.0257, 0.0082, 0.00072, 0.00012, 0.000057$로 $450$배에 걸쳐 퍼지는데, 이론값 $\eta\lambda_k/n$과의 로그 상관이 $+0.99$이고 측정/이론 비의 흩어짐이 $3.9$배에 그친다. \textbf{전체 배수는 시간 눈금의 문제라 뜻이 없고, 확인해야 하는 것은 주파수 사이의 비율이다.}
+
+\begin{figure*}[htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_35_3_5.pdf}
+	\caption[스펙트럼 편향]{(a) 낮은 주파수의 잔차가 먼저 사라진다. (b) 측정된 감쇠율이 커널 고윳값에 비례한다. (c) 데이터 분포를 바꾸면 감쇠율의 비가 달라진다. (d) 커널이 움직이기 시작하면 예측이 깨진다.}
+	\labfig{35.3.5-spectral}
+\end{figure*}
+
+\subsection{데이터 분포에 의존하는 스펙트럼 편향}\labsubsec{35.3.6}
+\begin{dlcaution}
+	``낮은 주파수가 먼저''는 \textbf{커널의 성질이 아니라 커널과 데이터 분포가 함께 만드는 성질}이다. 분포를 바꾸면 고유함수도 고윳값도 달라진다.
+\end{dlcaution}
+
+\refsubsec{35.3.5}의 두 번째 실험이 이것이다. 점을 한쪽에 몰아 놓으면(각도 간격의 변동계수가 $0$에서 $1.05$로 커지면) 같은 주파수의 감쇠율이 균등 데이터 대비 $0.64$에서 $0.90$배 사이로 흩어진다. 순서가 완전히 뒤집히지는 않지만 \textbf{비율이 무너진다}. 그리고 비율이야말로 \refprop{35.3.1-decay}이 예측하는 대상이다.
+
+실무적으로 더 중요한 것은 이 사실의 방향이다. \textbf{자연 데이터는 균등하지 않다.} 그러므로 균등 분포에서 계산한 스펙트럼으로 자연 데이터의 학습 순서를 예측하는 것은, 커널을 잘못 고른 것과 같은 종류의 오류다.
+
+\subsection{게으른 영역에서만 유효한 순서 예측}\labsubsec{35.3.7}
+\begin{dlcaution}
+	\refprop{35.3.1-decay}은 커널이 고정되어 있다는 가정에서 나왔다. 커널이 움직이면 \textbf{예측의 정량뿐 아니라 순서까지} 바뀔 수 있다.
+\end{dlcaution}
+
+\refsubsec{35.3.5}의 마지막 실험이 그 경계를 잰다. 학습률을 $0.02$에서 $1.5$로 키우면 커널 변화가 $0.077$에서 $0.15$로 커지고, 측정/이론 비의 흩어짐이 $1.63$배에서 $4.55$배로 벌어진다. \textbf{같은 예측이 같은 망에서 점점 덜 맞는다.}
+
+이것이 스펙트럼 편향 논의에서 가장 자주 생략되는 조건이다. 실무에서 관찰되는 ``낮은 주파수 먼저''는 실재하지만, 그 관찰을 커널 고윳값으로 \emph{정량적으로} 설명하려면 그 학습이 게으른 영역에 있었음을 먼저 보여야 한다. \refsec{35.4}가 그 확인의 도구다.
+
+
+\section{게으른 영역의 판별 기준 --- 파라미터 이동량}\labsec{35.4}
+앞의 세 절이 모두 ``게으른 영역에서는''이라는 단서를 달았다. 이 절은 그 단서를 검사 가능한 절차로 만든다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 두 지표는 각각 무엇을 재는가?
+	\item 게으름을 만드는 세 요인은 무엇인가?
+	\item 실제 대규모 학습은 게으른 영역에 있는가?
+\end{enumerate}
+
+\subsection{상대 이동량과 커널 변화량, 두 지표를 함께 보는 이유}\labsubsec{35.4.1}
+\begin{definition}[게으름의 두 지표]\labdef{35.4.1-two}
+	학습 전후의 파라미터를 $\theta_0,\theta_T$라 하고 학습 집합에서의 커널을 $\hat K_0,\hat K_T$라 할 때
+	\begin{equation}
+		\delta_\theta=\frac{\lVert\theta_T-\theta_0\rVert}{\lVert\theta_0\rVert},
+		\ 
+		\delta_K=\frac{\lVert\hat K_T-\hat K_0\rVert_F}{\lVert\hat K_0\rVert_F}
+		\labeq{35.4.1-two}
+	\end{equation}
+	를 각각 상대 이동량과 커널 변화량이라 한다.
+\end{definition}\index{커널 변화량}
+
+두 지표를 함께 보아야 하는 이유는 \refsubsec{35.4.6}에서 값으로 확인하겠지만, 논리는 지금 적을 수 있다. \textbf{$\delta_\theta$는 파라미터 공간의 거리이고 $\delta_K$는 함수 공간에서 무엇이 달라졌는가다.} 이론이 요구하는 것은 후자이고, 재기 쉬운 것은 전자다.
+
+\subsection{게으름을 만드는 세 요인의 수식화}\labsubsec{35.4.2}
+Chizat와 Bach의 정식화가 셋을 하나의 스케일로 묶는다\sidecite{chizat2019lazy}. 중심화된 모델
+\begin{equation}
+	f_\alpha(x)=\alpha (f_\theta(x)-f_{\theta_0}(x) )
+	\labeq{35.4.2-scaled}
+\end{equation}
+를 학습률 $\eta/\alpha^2$로 학습시키면, $\alpha$가 클수록 같은 손실 감소에 필요한 파라미터 이동이 작아진다.
+
+\begin{proposition}[게으름 상수]\labprop{35.4.2-kappa}
+	\refeq{35.4.2-scaled}에서 초기 잔차를 $r_0$라 할 때, 학습 전체에 걸친 파라미터 이동량은
+	\begin{equation}
+		\lVert\theta_T-\theta_0\rVert=O\!\left(\frac{\lVert r_0\rVert}{\alpha \lVert\nabla_\theta f_{\theta_0}\rVert}\right)
+		\labeq{35.4.2-move}
+	\end{equation}
+	이고, 야코비안이 변하는 정도는 그 이동량과 헤시안의 곱에 비례한다. 곧 게으름은 $\alpha$에 비례하고, 초기 잔차의 크기에 반비례한다.
+\end{proposition}\index{게으름 상수}\index{게으른 영역}\index{풍부한 영역}
+
+\reftab{35.4.2-three}이 세 요인을 정리한 것이다.
+
+\begin{table*}[htbp]
+	\centering
+	\caption[게으름의 세 요인]{게으름을 키우는 방향과 그 기제. 셋은 서로 독립이며, 어느 하나를 말하지 않은 ``게으르다/아니다'' 판정은 미완성이다.}
+	\labtab{35.4.2-three}
+	\begin{tabular}{llll}
+		\toprule
+		\bfseries 요인 &\bfseries 게으르게 하려면 &\bfseries 기제 &\bfseries 관련 절 \\
+		\midrule
+		폭 $m$ & 키운다 & 이동량이 $m^{-1/2}$로 줄어든다 & \refsubsec{35.2.1} \\
+		출력 스케일 $\alpha$ & 키운다 & 같은 손실 감소에 필요한 이동이 준다 & \refsubsec{35.4.2} \\
+		학습률 $\eta$ & 줄인다 & 이동량이 직접 작아진다 & \refsubsec{35.4.5} \\
+		파라미터화 & NTK로 둔다 & 층별 기여의 스케일이 달라진다 & \refsubsec{35.2.3} \\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+\subsection{게으름 지표와 최종 성능의 관계}\labsubsec{35.4.3}
+\begin{dlcaution}
+	두 지표는 \textbf{어느 이론이 적용되는지}를 말해 주지 \textbf{어느 설정이 좋은지}를 말해 주지 않는다. ``덜 게으르니 더 좋다''는 따라 나오지 않는다.
+\end{dlcaution}
+
+\refsubsec{35.4.5}의 $30$개 설정에서 커널 변화와 시험 손실의 켄달 $\tau$가 $+0.297$이다. 부호가 양수라는 것은 이 과제에서 \emph{덜 게으른} 쪽이 오히려 조금 나빴다는 뜻이다. 가장 게으른 $25\%$의 시험 손실 중앙값이 $0.217$인데 가장 덜 게으른 $25\%$는 $0.316$이었다. 가장 좋은 설정은 격자의 가운데(폭 $64$, 학습률 $0.5$)에 있었다. \refsec{35.6}이 보이듯 특징 학습이 결정적으로 유리한 과제가 분명히 존재하지만, 그것은 \emph{과제의 성질}이고 모든 과제에서 성립하는 규칙이 아니다.
+
+\subsection{폭에 따른 이동량의 스케일링 계산}\labsubsec{35.4.4}
+연습문제를 직접 풀어보며 확인하자.
+\begin{exercise}\labexercise{35.4.4}
+	\refeq{35.4.2-scaled}의 중심화된 2층 NTK 파라미터화 망을 생각하자.
+	\begin{enumerate}
+		\item $\lVert\nabla_\theta f_{\theta_0}\rVert^2=\hat K(x,x)$임을 확인하고, 그것이 폭에 대해 $O(1)$임을 보이라.
+		\item \refprop{35.4.2-kappa}로부터 $\delta_\theta$가 $\alpha$와 $m$에 대해 어떻게 스케일하는지 적으라.
+		\item 학습률을 $\eta/\alpha^2$가 아니라 $\eta$로 두면 무엇이 잘못되는가?
+		\item $\delta_K$가 $\delta_\theta$에 대해 몇 차인지 추정하라. (힌트: 야코비안의 변화는 이동량에 1차다.)
+		\item (4)의 답과 \refsubsec{35.1.4}에서 측정된 기울기($\delta_K$가 $m^{-0.80}$, $\delta_\theta$가 $m^{-0.5}$)를 비교하고, 차이가 나는 이유를 한 문장으로 설명하라.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{폭과 학습률 평면 위의 영역 지도}\labsubsec{35.4.5}
+$(m,\eta)$ 격자에서 두 지표를 모두 재어 지도를 그린다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH35/35_4_5_regime_map.ipynb}에 공개되어 있다.}.
+
+결과는 \reftab{35.4.2-three}의 예측대로다. 폭 $16$--$512$와 학습률 $0.05$--$4.0$의 $30$개 설정에서 커널 변화의 로그-로그 기울기가 폭에 대해 $-0.75$, 학습률에 대해 $+0.18$이다. 그리고 \textbf{같은 정도의 게으름을 여러 $(m,\eta)$ 조합이 만든다}. 커널 변화 $0.057$ 근처를 $(64,0.15)$, $(128,1.5)$, $(64,0.05)$, $(128,4.0)$이 모두 만든다. 그러므로 ``폭이 크니 게으르다''는 문장은 학습률을 말하지 않으면 미완성이다.
+
+\begin{figure*}[htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_35_4_5.pdf}
+	\caption[영역 지도]{(a) 폭과 학습률 평면 위의 커널 변화. (b) 두 지표는 다른 것을 잰다 --- 초록 선이 이동량은 같고 커널 변화가 $2.8$배 다른 짝이다. (c) 여러 조합이 같은 게으름을 만든다. (d) 게으름과 성능 사이에 단조 관계는 없다.}
+	\labfig{35.4.5-map}
+\end{figure*}
+
+\subsection{이동량이 작아도 커널이 변할 수 있다는 점}\labsubsec{35.4.6}
+\begin{dlcaution}
+	$\delta_\theta$가 작다는 것이 $\delta_K$가 작다는 뜻은 아니고, 그 반대도 아니다. \textbf{두 지표는 서로를 대신할 수 없다.}
+\end{dlcaution}
+
+두 가지 반례가 있고, \refsubsec{35.4.5}이 둘 다 만든다.
+
+\textbf{첫째, 같은 이동량, 다른 커널 변화.} 격자 안에서 이동량이 $10\%$ 안에서 같은 두 설정을 찾으면, 커널 변화가 $2.8$배 다른 짝이 나온다. 폭 $16$에 학습률 $0.05$인 설정(이동량 $0.205$, 커널 변화 $0.170$)과 폭 $128$에 학습률 $1.5$인 설정(이동량 $0.203$, 커널 변화 $0.060$)이다. \textbf{$\delta_\theta$ 하나로는 게으름이 정해지지 않는다.}
+
+\textbf{둘째, 어느 파라미터에 대한 커널인가.} 이쪽이 더 근본적이다. 접선 커널은 \emph{실제로 학습시키는} 파라미터에 대해 정의된다. 2층 망 $f=\frac{1}{\sqrt m}a^\top\phi(Wx)$에서 마지막 층만 학습시키면 $\nabla_af=\frac{1}{\sqrt m}\phi(Wx)$가 $a$에 의존하지 않으므로 \textbf{그 파라미터에 대한 커널 변화가 정확히 $0$}이다. 측정값도 소수점 여섯째 자리까지 $0$이며, 그동안 파라미터는 상대적으로 $0.257$만큼(전체를 학습시킨 경우의 $0.153$보다 많이) 움직였다.
+
+\textbf{그런데 같은 학습을 전체 파라미터에 대한 커널로 재면 $0.073$이 나온다.} $\nabla_Wf$가 $a$에 의존하기 때문이다. 전체 학습에서의 값 $0.042$보다도 크다. 두 값 모두 맞고, 다른 이유는 질문이 다르기 때문이다.
+
+이 두 반례가 실무에 주는 함의는 명확하다. \textbf{선형 프로빙(마지막 층만 학습시키는 미세조정)은 정의상 커널 회귀다.} 그리고 게으름을 보고할 때 어느 층을 학습시켰고 어느 파라미터에 대한 커널을 쟀는지를 말하지 않으면 그 수는 해석되지 않는다.
+
+\begin{dlconvention}
+	이 책은 게으름을 보고할 때 $\delta_\theta$와 $\delta_K$를 \textbf{둘 다} 적고, 어떤 층을 학습시켰는지, \textbf{어느 파라미터에 대한 커널}인지, 어떤 점 집합에서 쟀는지를 함께 적는다. 커널은 대각을 $1$로 정규화한 뒤 비교한다.
+\end{dlconvention}
+
+\subsection{실제 대규모 학습이 놓여 있는 자리}\labsubsec{35.4.7}
+그렇다면 실무의 대규모 학습은 어디에 있는가. 정직한 답은 \textbf{``직접 재기 전에는 모른다''}이다. 그리고 그 측정을 어렵게 만드는 사정이 몇 가지 있다.
+
+\textbf{하나, 커널을 재는 비용.} $\hat K$의 계산은 표본별 기울기를 요구하므로 파라미터 수에 비례하는 메모리를 쓴다. 큰 모델에서는 부분집합이나 근사가 필요하고, 그때 무엇을 근사했는지가 결과를 바꾼다.
+
+\textbf{둘, 층마다 다른 답.} 대규모 모델의 층들은 서로 다른 정도로 움직인다. 임베딩과 마지막 층이 많이 움직이고 중간 층이 덜 움직이는 것이 흔한 관찰이며, 전체 $\delta_\theta$ 하나로 요약하면 그 구조가 사라진다.
+
+\textbf{셋, 사전학습과 미세조정의 차이.} 사전학습은 거의 확실히 특징 학습 영역이다(그것이 목적이므로). 미세조정은 설정에 따라 양쪽 다 가능하며, 저계수 적응처럼 이동을 명시적으로 제한하는 방법은 의도적으로 게으른 쪽으로 미는 장치다.\marginnote{그러므로 이 절의 지표는 ``딥러닝은 게으른가''라는 질문에 답하기 위한 것이 아니라, 개별 실험이 어느 영역에서 이루어졌는지를 보고하기 위한 것이다.}
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{\boldmath$\mu$P와 폭에 걸친 하이퍼파라미터 이전}\labsec{35.5}
+지금까지의 이론은 대부분 ``실무에는 적용되지 않는다''로 끝났다. 이 절은 예외다. 파라미터화를 비교하는 틀 하나에서 실제로 쓰이는 도구가 나왔다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 각 층의 초기화와 학습률은 폭에 대해 어떻게 스케일해야 하는가?
+	\item 표준 파라미터화에서는 왜 이전되지 않는가?
+	\item 이것은 무엇에 대한 것이고 무엇에 대한 것이 아닌가?
+\end{enumerate}
+
+\subsection{최대 갱신 파라미터화의 정의와 유도}\labsubsec{35.5.1}
+설계 목표를 먼저 적자. 폭 $m$을 키울 때 다음 셋이 모두 $\Theta(1)$이어야 한다.
+
+\begin{enumerate}
+	\item 초기화에서 각 층의 전활성 좌표가 $\Theta(1)$일 것.
+	\item 한 걸음의 갱신이 각 층의 전활성을 $\Theta(1)$만큼 바꿀 것.
+	\item 갱신 뒤 출력이 $\Theta(1)$일 것(초기 출력은 $O(m^{-1/2})$로 사라져도 된다).
+\end{enumerate}
+
+\begin{definition}[최대 갱신 파라미터화]\labdef{35.5.1-mup}
+	위 세 조건을 모두 만족하는 층별 초기화 분산과 학습률의 조합을 최대 갱신 파라미터화\mycmt{maximal update parameterisation}, 줄여서 $\mu$P라 한다\sidecite{yang2021tensor}. SGD에 대한 그 값이 \reftab{35.2.3-param}의 셋째 줄이다.
+\end{definition}\index{최대 갱신 파라미터화}
+
+유도를 한 층에 대해 적어 보면 규칙이 어디에서 오는지 보인다. 은닉층 $h'=Wh$에서 $h\in\bbR^m$의 좌표가 $\Theta(1)$이라 하자.
+
+\textbf{초기화.} $h'$의 좌표가 $\Theta(1)$이려면 $W$의 원소 분산이 $1/m$이어야 한다. $m$개 항의 합이므로 $m\cdot(1/m)=\Theta(1)$이다.
+
+\textbf{갱신.} SGD 한 걸음의 갱신은 $\Delta W=-\eta \delta h^\top$ 꼴이고, 그 갱신이 만드는 전활성 변화는 $\Delta W h=-\eta \delta (h^\top h)$다. $h^\top h=\Theta(m)$이므로, 이것이 $\Theta(1)$이려면 $\eta=\Theta(1/m)$이어야 할 것 같다. 그런데 은닉층에서는 $\delta$ 자체가 뒤에서 오면서 $\Theta(1/m)$로 작아지므로 상쇄되어 $\eta=\Theta(1)$이 된다.
+
+\textbf{출력층.} 출력은 $m$개 항의 합이므로 초기화 분산을 $1/m^2$로 두면 출력 분산이 $m\cdot(1/m^2)=1/m$이 되어 \textbf{초기 출력이 $O(m^{-1/2})$로 사라진다.} 그리고 위 계산에서 $\delta$의 상쇄가 일어나지 않으므로 학습률이 $\Theta(1/m)$이어야 하고, 그때 한 걸음의 갱신이 출력을 $\Theta(1)$만큼 바꾼다.
+
+\textbf{입력층.} $h^\top h$가 $\Theta(d)$로 폭과 무관하므로 상쇄가 반대로 일어나 $\eta=\Theta(m)$이 된다.
+
+\begin{lstlisting}[language=Python, caption={muP의 세 규칙. 초기화·학습률·곱셈자를 모두 옮겨야 한다.}, label={lst:35-5-mup}]
+def mup_groups(layers, width, base_width, lr):
+    # layers: [input, hidden..., output]; ratio r = width / base_width
+    r, groups = width / base_width, []
+    for idx, W in enumerate(layers):
+        first, last = idx == 0, idx == len(layers) - 1
+        if last:
+            mult = 1.0 / r            # output: lr scaled down
+        elif first:
+            mult = r                  # input: lr scaled up
+        else:
+            mult = 1.0                # hidden: lr unchanged
+        groups.append({"params": [W], "lr": lr * mult})
+    return groups
+
+def mup_init(W, fan_in, last):
+    # output layer starts at variance 1 / fan_in^2, others at 1 / fan_in
+    std = (1.0 / fan_in) if last else (1.0 / fan_in) ** 0.5
+    torch.nn.init.normal_(W, mean=0.0, std=std)
+\end{lstlisting}
+
+\subsection{표준 파라미터화에서 이전이 실패하는 계산}\labsubsec{35.5.2}
+표준 파라미터화에서 무엇이 어긋나는지는 출력층만 보면 된다. 초기화 분산이 $1/m$이므로 출력의 분산이 $m\cdot(1/m)\cdot\Theta(1)=\Theta(1)$로 맞다. 그런데 \emph{갱신}이 문제다.
+
+출력층 가중치 $a\in\bbR^m$과 마지막 은닉 $h$에 대해 $f=a^\top h$이고, SGD 한 걸음의 갱신은 $\Delta a=-\eta r h$다. 그 갱신이 만드는 출력 변화는
+\begin{equation}
+	\Delta f=\Delta a^\top h=-\eta r \lVert h\rVert^2=-\eta r \Theta(m)
+	\labeq{35.5.2-blowup}
+\end{equation}
+이다. \textbf{폭에 비례해 커진다.} 그러므로 안정한 학습률이 $\Theta(1/m)$로 줄어들 수밖에 없고, 작은 모델에서 고른 학습률을 큰 모델에 쓰면 발산한다.\marginnote{\refsubsec{35.2.5}이 이 계산을 값으로 확인했다. 안정한 최대 학습률의 폭 의존성이 표준 파라미터화에서 $m^{-1.01}$이었고, 이론값 $m^{-1}$과 맞는다.}
+
+\subsection{이전 절차와 절감되는 탐색 비용의 정량화}\labsubsec{35.5.3}
+\begin{algorithm}[htbp]
+	\caption{$\mu$P를 통한 하이퍼파라미터 이전}
+	\labalg{35.5-transfer}
+	\KwIn{목표 폭 $m^\ast$, 기준 폭 $m_0\ll m^\ast$, 탐색 격자 $\mathcal{H}$}
+	\KwOut{목표 모델의 하이퍼파라미터}
+	모든 층의 초기화와 학습률을 \reftab{35.2.3-param}의 $\mu$P 규칙으로 설정\;
+	\ForEach{$h\in\mathcal{H}$}{
+		폭 $m_0$에서 짧게 학습시키고 검증 손실을 기록\;
+	}
+	$h^\ast\leftarrow$ 검증 손실이 최소인 하이퍼파라미터\;
+	\tcp{여기서 폭만 $m^\ast$로 바꾼다. 학습률은 그대로 $h^\ast$를 쓴다}
+	폭 $m^\ast$에서 $h^\ast$로 한 번 학습\;
+	\tcp{점검: 목표 폭에서 인접 격자점 두 개만 확인해 최적이 이동하지 않았는지 본다}
+	\Return{$h^\ast$}\;
+\end{algorithm}
+
+절감되는 비용은 산수로 나온다. 격자가 $|\mathcal{H}|$개이고 학습 비용이 폭에 비례한다면, 순진한 탐색은 $|\mathcal{H}|\cdot m^\ast$이고 이전은 $|\mathcal{H}|\cdot m_0+m^\ast$다. $m^\ast/m_0=16$이고 $|\mathcal{H}|=27$이면 비용비가 $27\cdot16/(27+16)$이므로 \textbf{약 $10$배가 절감된다.}
+
+\subsection{폭에 대한 층별 적정 학습률 스케일의 유도}\labsubsec{35.5.4}
+연습문제를 직접 풀어보며 확인하자.
+\begin{exercise}\labexercise{35.5.4}
+	폭 $m$의 은닉층 $h'=Wh$를 생각하자. $h$의 좌표는 $\Theta(1)$이다.
+	\begin{enumerate}
+		\item 초기화 분산이 $\sigma^2$일 때 $h'$의 좌표 분산을 $m$과 $\sigma^2$로 적고, $\Theta(1)$이 되는 $\sigma^2$를 구하라.
+		\item SGD 한 걸음의 갱신 $\Delta W=-\eta \delta h^\top$이 만드는 $\Delta h'=\Delta W h$의 좌표 크기를 $\eta$, $\lVert h\rVert^2$, $\delta$로 적으라.
+		\item 은닉층에서 $\delta$가 $\Theta(1/m)$인 이유를 역전파 한 단계로 설명하고, 그로부터 $\eta=\Theta(1)$을 유도하라.
+		\item 출력층에서는 (3)의 상쇄가 왜 일어나지 않는가? $\eta=\Theta(1/m)$을 유도하라.
+		\item 입력층에서 $\lVert h\rVert^2=\Theta(d)$임을 쓰고 $\eta=\Theta(m)$을 유도하라.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{폭을 늘릴 때 최적 학습률이 이동하는지 확인하기}\labsubsec{35.5.5}
+\refalg{35.5-transfer}의 전제를 직접 검사한다. 폭을 바꿔 가며 학습률 격자를 훑고, 최적점이 움직이는지 본다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH35/35_5_5_mup_transfer.ipynb}에 공개되어 있다.}.
+
+두 파라미터화의 대조가 이 절의 결과다. 폭을 $48$에서 $768$까지 $16$배 키우면 표준 파라미터화의 최적 학습률이 $8$분의 $1$로 밀리고 로그-로그 기울기가 $-0.90$이다. \refeq{35.5.2-blowup}이 예측한 $-1$에 가깝다. $\mu$P에서는 기울기가 $-0.50$으로 절반이다.
+
+\textbf{그런데 실무적으로 중요한 차이는 기울기가 아니라 그 다음이다.} 폭 $48$에서 고른 학습률을 그대로 큰 폭에 쓰면, 표준 파라미터화는 폭 $192$부터 \emph{발산}한다. $\mu$P에서는 발산하지 않고 손실이 최적값의 $1.0$--$2.3$배 안에 머문다. 이전이 완벽하지는 않지만 \textbf{쓸 수 있는가 없는가의 차이}다.
+
+규칙을 하나만 빼면 그 이득도 사라진다. 출력층 학습률 규칙만 빼면 기울기가 $-1.60$으로 표준 파라미터화보다도 나빠진다.
+
+\begin{figure*}[htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_35_5_5.pdf}
+	\caption[하이퍼파라미터 이전]{(a) 표준 파라미터화에서 최적 학습률이 폭에 따라 왼쪽으로 밀린다. (b) $\mu$P에서는 훨씬 덜 움직인다. (c) 두 파라미터화의 최적점 궤적. (d) 규칙을 하나만 빠뜨리면 이동이 되살아난다.}
+	\labfig{35.5.5-transfer}
+\end{figure*}
+
+\subsection{폭에 대한 것이며 다른 축은 별개 문제라는 점}\labsubsec{35.5.6}
+\begin{dlcaution}
+	$\mu$P가 보장하는 것은 \textbf{폭에 대한} 이전이다. 깊이·데이터량·배치 크기·학습 길이에 대한 이전은 별도의 문제이며, 그중 일부는 아직 정리가 없다.
+\end{dlcaution}
+
+축마다 사정이 다르다. \textbf{깊이}에 대해서는 잔차 연결의 스케일을 함께 다루는 확장이 제안되어 있으나 폭만큼 정착되지 않았다. \textbf{배치 크기}는 34장에서 본 $\eta/B$ 관계와 얽히며, $\mu$P는 그 관계를 대신하지 않는다. \textbf{학습 길이}는 특히 미묘하다. 최적 학습률은 총 걸음 수에도 의존하므로, 이전을 검사한 걸음 수와 실제로 쓸 걸음 수가 다르면 결론이 옮겨 가지 않는다.\marginnote{즉, ``$\mu$P를 쓰면 하이퍼파라미터를 찾지 않아도 된다''는 요약은 틀렸다. 옳은 요약은 \textbf{``폭 축의 탐색을 한 번으로 줄여 준다''}이다.}
+
+\subsection{구현 세부를 틀리면 효과가 통째로 사라진다는 점}\labsubsec{35.5.7}
+\begin{dlcaution}
+	$\mu$P는 초기화·학습률·곱셈자의 \textbf{묶음}이다. 하나만 빠뜨리면 효과가 반쯤 나오는 것이 아니라 \textbf{통째로 사라진다.}
+\end{dlcaution}
+
+\refsubsec{35.5.5}의 마지막 실험이 이것이다. 출력층 학습률 규칙만 빼거나 출력층 초기화 규칙만 빼면 최적 학습률의 이동이 되살아난다. 이유는 \refsubsec{35.5.1}의 유도에 있다. 세 조건이 \emph{동시에} 만족되어야 각 층의 기여가 $\Theta(1)$이 되고, 하나가 어긋나면 그 층이 전체를 지배한다.
+
+실무에서 자주 틀리는 자리를 적어 둔다. \textbf{옵티마이저}가 다르면 표가 다르다(SGD 표와 Adam 표는 다른 값이다). \textbf{가중치 감쇠}는 학습률과 곱해지는지 아닌지에 따라 스케일이 달라진다. \textbf{임베딩과 정규화 층}은 입력층 규칙을 따르는지 별도인지 명시되어야 한다. \textbf{기준 폭 $m_0$}을 무엇으로 잡았는지가 학습률의 절대값을 정한다.
+
+\begin{dlconvention}
+	이 책은 $\mu$P를 쓴 실험을 보고할 때 옵티마이저, 기준 폭, 각 층 범주의 배정(임베딩·정규화·편향을 어느 규칙에 넣었는지), 그리고 \textbf{이전이 실제로 성립했는지 확인한 결과}를 함께 적는다. 마지막 항목이 없으면 $\mu$P를 썼다는 주장은 검증되지 않은 것이다.
+\end{dlconvention}
+
+\clearpage
+
+\section{특징 학습 영역으로 넘어가는 조건}\labsec{35.6}
+마지막 절은 이 장이 계속 미뤄 온 질문에 답한다. 특징 학습이 실제로 무엇을 더 할 수 있는가.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 두 영역을 가르는 스케일 파라미터는 무엇인가?
+	\item 특징 학습이 있어야만 풀리는 과제가 존재하는가?
+	\item ``설명하지 못한다''와 ``쓸모없다''는 같은 말인가?
+\end{enumerate}
+
+\subsection{두 영역을 가르는 스케일 파라미터와 그 상호작용}\labsubsec{35.6.1}
+\refprop{35.4.2-kappa}의 $\alpha$가 그 파라미터다. \refeq{35.4.2-scaled}에서 $\alpha\to\infty$는 게으른 영역, $\alpha=\Theta(1)$은 특징 학습 영역이다. 그리고 \reftab{35.2.3-param}이 보였듯 파라미터화가 폭을 통해 같은 축을 움직인다.
+
+중요한 것은 \textbf{이 축이 하나라는 점}이다. 폭·출력 스케일·학습률·파라미터화는 서로 다른 손잡이지만 결국 같은 양(손실을 내리는 데 필요한 상대 이동량)을 조절한다. 그래서 \refsubsec{35.4.5}에서 여러 조합이 같은 게으름을 만들었던 것이다.
+
+\subsection{커널 방법의 표본 복잡도 하한과 이론적 분리}\labsubsec{35.6.2}
+분리를 증명하려면 커널 방법의 \emph{하한}이 필요하다.
+
+\begin{theorem}[커널 방법의 표본 복잡도 하한, 요지]\labthm{35.6.2-lower}
+	$d$차원 등방 가우시안 입력 위에서 목표가 $k$차 에르미트 성분을 갖는 단일 인덱스 함수 $y=g(\langle u,x\rangle)$라 하자. 회전 불변 커널에 대한 임의의 커널 방법이 $L^2$ 오차를 상수 이하로 만들려면 $n=\Omega(d^{k})$개의 표본이 필요하다. 반면 기울기 하강으로 학습된 2층 신경망은 $k\geq2$에서 $n=\tilde O(d^{k-1})$ 규모로 같은 오차에 도달한다. \refprop{35.6.3-time}이 주는 방향 학습의 표본 수와 같은 규모다\sidecite{ghorbani2021linearized,benarous2021online,damian2022neural}.
+\end{theorem}\index{표본 복잡도 하한}
+
+증명의 직관은 한 줄이다. \textbf{회전 불변 커널은 방향 $u$에 대한 정보를 갖지 않으므로 $d$차원 전체에서 $k$차 다항식 공간을 채워야 하고, 그 차원이 $\binom{d+k}{k}\sim d^k$다.} 특징 학습은 $u$를 먼저 찾아 문제를 1차원으로 줄인다.
+
+\subsection{정보 지수와 계단식 학습으로 본 특징 학습의 동역학}\labsubsec{35.6.3}
+$g$를 에르미트 기저로 전개했을 때 처음으로 $0$이 아닌 계수의 차수를 \textbf{정보 지수}\mycmt{information exponent}라 한다. 이 수가 특징 학습의 난이도를 지배한다.\index{정보 지수}
+
+\begin{proposition}[방향 학습의 시간 척도]\labprop{35.6.3-time}
+	정보 지수가 $k$인 단일 인덱스 목표에 대해, 온라인 SGD가 참 방향과의 정렬을 상수 수준까지 끌어올리는 데 필요한 표본 수는 $k=1$에서 $\Theta(d)$, $k=2$에서 $\Theta(d\log d)$, $k\geq3$에서 $\Theta(d^{k-1})$이다\sidecite{benarous2021online}.
+\end{proposition}\index{단일 인덱스 모델}
+
+$k$가 커질수록 초기 정렬이 어려워지는 이유는 기하적이다. 무작위 방향과 참 방향의 내적이 $\Theta(d^{-1/2})$이고, 기울기 신호가 그 내적의 $k-1$제곱에 비례하므로 신호가 $d^{-(k-1)/2}$로 작아진다. \textbf{방향을 찾는 국면과 함수를 맞추는 국면이 나뉘는 것}이 여기에서 나오며, 여러 방향을 순서대로 찾아야 하는 다중 인덱스 문제에서 이것이 계단식 학습이 된다\sidecite{abbe2023sgd}.
+
+\subsection{단일 인덱스 모델에서 커널 방법의 표본 복잡도 추정}\labsubsec{35.6.4}
+연습문제를 직접 풀어보며 확인하자.
+\begin{exercise}\labexercise{35.6.4}
+	$d$차원 등방 가우시안 입력과 $y=\mathrm{He}_k(\langle u,x\rangle)$를 생각하자.
+	\begin{enumerate}
+		\item $d$차원 $k$차 다항식 공간의 차원을 $d$와 $k$로 적고, 큰 $d$에서의 근사를 구하라.
+		\item $d=48$, $k=2$와 $k=3$에서 그 값을 계산하라.
+		\item 무작위 방향 $w$와 참 방향 $u$의 내적이 $\Theta(d^{-1/2})$임을 보이라.
+		\item $\mathrm{He}_k$의 기울기 신호가 그 내적의 $k-1$제곱에 비례한다고 할 때, 신호 대 잡음비로부터 \refprop{35.6.3-time}의 $d^{k-1}$을 대략 유도하라.
+		\item (2)와 (4)를 비교해, $k=2$에서 두 방법의 표본 복잡도 비가 $d$에 대해 어떻게 자라는지 적으라.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{특징 학습 영역에서만 풀리는 과제의 확인}\labsubsec{35.6.5}
+\refthm{35.6.2-lower}의 분리를 실제로 본다. 같은 구조·같은 폭에서 접선 커널 회귀와 학습된 망을 비교한다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH35/35_6_5_feature_learning.ipynb}에 공개되어 있다.}.
+
+\textbf{차원을 키우면 커널이 먼저 무너진다.} 정보 지수 $2$인 링크에서 표본을 $n=10d$로 유지한 채 $d$를 $8$에서 $64$까지 키우면, 커널 회귀의 상대 오차가 $0.452\to0.572\to0.718\to0.937$로 나빠져 평균 예측 수준에 이른다. 같은 조건에서 학습된 망은 $0.470\to0.412\to0.321\to0.276$으로 오히려 좋아진다. 두 오차의 비가 $0.96$배에서 $3.39$배로 벌어진다. \textbf{같은 데이터, 같은 구조, 같은 폭이다.}
+
+\textbf{정렬이 실제로 일어난다.} 첫 층 행들과 참 방향의 정렬도가 무작위 기준 대비 $d=8$에서 $1.08$배, $d=64$에서 $1.98$배다. 커널 회귀에는 이런 일이 정의상 일어날 수 없다.
+
+\textbf{분리는 절대적 무능이 아니다.} $d$를 고정하고 표본만 늘리면 커널 쪽도 결국 배운다. 다른 것은 \emph{얼마나 필요한가}다.
+
+\textbf{그리고 스케일 하나가 영역을 가른다.} \refeq{35.4.2-scaled}의 $\alpha$를 $1$에서 $64$로 키우면 커널 변화가 $0.14$에서 $0.0004$로 줄고 정렬도가 무작위 기준으로 돌아가며 시험 오차가 나빠진다. \textbf{같은 망이 파라미터 하나로 두 영역을 오간다.}
+
+\begin{figure*}[htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_35_6_5.pdf}
+	\caption[커널과 특징 학습의 분리]{(a) 차원을 키우면 커널 회귀가 먼저 무너진다. (b) 차원을 고정하고 표본만 늘리면 커널도 배운다. (c) 정렬과 오차 하강의 시점. (d) 출력 스케일 하나가 두 영역을 가른다.}
+	\labfig{35.6.5-feature}
+\end{figure*}
+
+\subsection{설명하지 못하는 것과 쓸모없는 것의 구분}\labsubsec{35.6.6}
+\begin{dlcaution}
+	``커널 이론이 심층망의 성공을 설명하지 못한다''와 ``커널 방법이 쓸모없다''는 다른 문장이다. \textbf{전자는 참이고 후자는 거짓이다.}
+\end{dlcaution}
+
+\refsubsec{35.6.5}의 마지막 표가 그 구분이다. 정보 지수가 $1$인 링크에서는 커널 회귀가 학습된 망보다 오히려 낫다. \textbf{격차는 과제가 만든 것이지 방법의 절대적 우열이 아니다.}
+
+이 구분을 유지해야 하는 실무적 이유도 있다. 접선 커널 회귀는 \refsubsec{35.2.7}에서 말한 대로 \textbf{계산 가능한 기준선}이다. 새 구조나 새 학습법이 특징 학습으로 무엇을 얻었는지 주장하려면, 같은 구조의 접선 커널이 내는 성능과 비교해야 한다. 그 비교 없이 보고된 이득은 33장이 반복해 경고한 ``무엇과 비교한 이득인가''의 문제를 그대로 갖는다.
+
+\begin{dlconvention}
+	이 책은 특징 학습의 이득을 주장할 때 \textbf{같은 구조의 접선 커널 회귀}를 기준선으로 함께 보고한다. 33장의 널 기준선, 34장의 같은 예산 기준선과 같은 역할이다.
+\end{dlconvention}
+
+\subsection{이분법이 아니라 연속인 영역 경계}\labsubsec{35.6.7}
+\begin{dlcaution}
+	``게으른 영역''과 ``특징 학습 영역''은 두 개의 상태가 아니라 \textbf{한 축의 양 끝}이다. 실무의 학습은 대개 그 사이에 있다.
+\end{dlcaution}
+
+\refsubsec{35.6.5}의 $\alpha$ 실험이 이 사실을 그대로 보여 준다. $\alpha=1,4,16,64$에서 커널 변화가 연속적으로 줄고 정렬도가 연속적으로 사라진다. 어디에도 상전이는 없다.
+
+그래서 이 장의 실무적 결론은 다음 한 문장으로 요약된다. \textbf{``이 학습은 게으른가''가 아니라 ``이 학습은 얼마나 게으른가''를 물어야 하고, 그 답은 \refeq{35.4.1-two}의 두 수로 적어야 한다.} \marginnote{그 수가 작으면 \refsec{35.3}의 예측을 쓸 수 있고, 크면 쓸 수 없다. 두 경우 모두 이 장의 이론은 쓸모가 있다. 한쪽에서는 예측을 주고, 다른 쪽에서는 무엇을 쓰면 안 되는지를 알려 준다.}
+
+\begin{center}
+	\decorule
+\end{center}
+
+이제 남은 질문은 특징 학습이 \emph{언제} 일어나는가다. \refsubsec{35.6.3}에서 방향을 찾는 국면이 함수를 맞추는 국면보다 앞선다는 것을 보았고, 그 두 국면이 시간 축에서 뚜렷이 갈릴 때 학습 곡선에 계단이 생긴다. 36장이 그 계단을 정면으로 다룬다.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{fig_35_taylor.jpg}
+	\caption{브룩 테일러}
+\end{marginfigure}
+
+\begin{kaobox}[title=반세기 뒤에 읽힌 정리]
+	1715년, 브룩 테일러\mycmt{Brook Taylor}(1685-1731)는 ``증분법''이라는 책에서 함수를 한 점에서의 미분 계수들로 전개하는 정리를 적었다. 같은 해에 낸 또 한 권은 화가들을 위한 책이었다. 소실점과 소실선을 수학적으로 정의한 ``선형 원근법''이다. 3차원 장면이 화폭이라는 평면 위에 어떻게 눌려 담기는지를 계산했다.
+	
+	%두 책의 운명은 닮았다. 전개 정리는 뉴턴, 라이프니츠, 요한 베르누이가 이미 그 변형들을 알고 있었고, 당대에는 거의 주목받지 못했다. 반세기가 지난 1772년에야 라그랑주가 이 정리를 ``미분학의 근본 원리''라 선언했다. 원근법 책은 정작 화가들이 읽기에는 너무 어려웠고, 수학자들에게도 난해하기로 악명이 높았다.
+	
+	이 장의 게으른 학습이 그의 정리 위에 서 있다. 폭이 넓은 망은 학습 내내 초기화점 근처에 머무르므로, 망을 초기화점에서의 1차 테일러 전개로 바꿔도 오차가 폭과 함께 사라진다. 곡면을 접평면으로 바꾸는 이 근사가 성립하는 순간 학습은 커널 회귀가 되고, 특징 학습은 정의상 사라진다. \emph{전개가 언제 유효한가}라는 300년 전의 질문이, 이 장에서는 폭과 학습률과 파라미터화의 조건으로 다시 나타났다.
+	
+	테일러 자신이 상당한 수준의 화가이자 음악가였고, 진동하는 현을 수학으로 다룬 연구도 음악에 대한 애정에서 나온 것으로 여겨진다. 1712년 왕립학회 회원으로 뽑혔고, 그해 뉴턴과 라이프니츠의 미적분 우선권 분쟁을 심사하는 위원회에 앉았다. %요한 베르누이와는 오랫동안 지면에서 다퉜는데, 한때는 50기니가 걸린 내기까지 갔다.
+	
+	%삶의 끝은 순탄치 않았다. 아버지의 반대를 무릅쓴 첫 결혼에서 아내는 1723년 아이를 낳다가 아이와 함께 세상을 떠났고, 두 번째 아내도 1730년 출산 중에 목숨을 잃었다. 딸 하나가 남았다. 테일러는 이듬해 마흔여섯에 세상을 떠났다.
+\end{kaobox}
