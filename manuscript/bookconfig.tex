@@ -1,0 +1,308 @@
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%  bookconfig.tex — 권 구성과 부분 컴파일 설정
+%
+%  [무엇을 하는 파일인가]
+%  이 책은 하나의 원고에서 여섯 가지 산출물을 뽑는다.
+%     통합본 1종 (전자판) + 개별 권 5종 (인쇄판)
+%  원고는 절대로 나누지 않는다. 무엇을 넣고 뺄지만 여기서 정한다.
+%
+%  [쓰는 법 — main.tex 를 고치지 않는다]
+%     통합본      : pdflatex main.tex
+%     3권만       : pdflatex "\def\VOL{3}\input{main}"
+%     6장만       : pdflatex "\def\DRAFT{CH06}\input{main}"
+%     5,6장만     : pdflatex "\def\DRAFT{CH05,CH06}\input{main}"
+%     부록 I만    : pdflatex "\def\DRAFT{APX_I}\input{main}"
+%  (build.sh 가 이 명령들을 감싸 두었다. ./build.sh draft CH06 처럼 쓰면 된다.)
+%
+%  [반드시 지켜야 할 한 가지]
+%  부분 컴파일이 다른 장의 번호를 정확히 찍는 것은, 직전 통합본 빌드가
+%  남긴 chapters/*.aux 를 읽기 때문이다. 그러므로
+%     (1) 처음 한 번은 통합본을 끝까지 빌드해 둘 것,
+%     (2) 장을 새로 쓰거나 절 구조를 바꾼 뒤에는 통합본을 다시 돌려
+%         번호를 정착시킬 것.
+%  이 둘만 지키면 부분 컴파일의 참조 번호는 통합본과 항상 같다.
+%
+%  [번호 체계의 원칙 — 권이 갈려도 번호는 하나다]
+%  * 장 번호는 main.tex 의 \dlch{NN} 이 명시적으로 고정한다. 2권만 빌드해도
+%    11장은 11장이다 (\includeonly 로 앞 장을 빼면 카운터가 안 올라가므로,
+%    고정하지 않으면 11장이 1장으로 찍힌다).
+%  * 부록 문자는 \dlapx{N}{파일} 이 고정한다. 4권에 부록 E,H 만 넣어도
+%    E 는 E, H 는 H 다.
+%  * 절.항, 식, 그림, 표, 리스팅, 정리류는 모두 장 번호를 접두어로 갖는다
+%    (KOMA/kao 기본값 + kaotheorems 의 numberwithin=section). 따라서
+%    "정리 35.2.1", "식 (6.6)", "그림 18.4" 는 어느 권에서 읽어도 유일하다.
+%  * 쪽 번호도 전권 통일이다. \includeonly 가 빠진 장의 카운터 검사점을
+%    복원하므로, 3권의 첫 쪽은 1쪽이 아니라 통합본에서의 그 쪽 번호다.
+%    덤으로 얻는 성질이 하나 있다. 전자판(통합본)의 쪽 번호와 인쇄본 각 권의
+%    쪽 번호가 같아서, 수업에서 "283쪽을 보라"가 두 매체에 동시에 통한다.
+%    권마다 1쪽부터 시작하게 하려면 main.tex 의 \mainmatter 다음에
+%    \setcounter{page}{1} 을 넣고, 이 성질을 포기하면 된다.
+%  * 참고문헌 번호만은 권마다 달라진다. 여백에 저자.연도가 함께 뜨므로
+%    (sidecite) 실질 혼란은 없다. 권별 인쇄 시에는 그 권만 biber 를 다시
+%    돌려 목록을 그 권의 인용으로 줄일지, 전권 목록을 그대로 실을지
+%    정하면 된다 (지금은 전권 목록이 실린다).
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+% ── 스위치 기본값 ──────────────────────────────────────────────────────────
+\providecommand{\VOL}{0}        % 0 = 통합본, 1..5 = 개별 권
+\providecommand{\DRAFT}{}  % 비어 있지 않으면 그 파일들만 (권 설정 무시), ~39, P6_closing
+\makeatletter   % 이 파일 전체에서 \dl@... 이름을 쓴다 (파일 끝에서 \makeatother)
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%  ★ 권 구성 — 고치려면 여기만 고친다 ★
+%
+%  아래 다섯 줄이 인쇄본의 권 경계 전부다. 원고는 한 글자도 건드리지 않고
+%  경계를 옮길 수 있다. 지금 값은 잠정이며, 원고가 8할쯤 찼을 때 실제 쪽수를
+%  보고 확정한다. (현재 추정: 1권 460, 2권 330, 3권 500, 4권 480, 5권 540)
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+% 각 부가 어느 권에 속하는가 (부 번호 1..9)
+\newcommand{\dl@volofpart}[1]{%
+  \ifcase#1\relax
+    0\or 1\or 1\or 2\or 3\or 3\or 4\or 4\or 5\or 5\else 5\fi}
+%           1부 2부 3부 4부 5부 6부 7부 8부 9부
+
+% 각 부에 속한 장 목록 (파일 이름, 쉼표 구분)
+%   부 마무리(Pn_closing)도 그 부의 장이다 — 여기서 빠뜨리면 권 빌드에서
+%   본문은 빠지는데 목차 필터가 그 파일을 몰라 옛 .aux 의 목차 줄만 남는다.
+\newcommand{\dl@chaptersofpart}[1]{%
+  \ifcase#1\relax
+    \or chapters/CH01,chapters/CH02,chapters/CH03,chapters/CH04,chapters/P1_closing%
+    \or chapters/CH05,chapters/CH06,chapters/CH07,chapters/CH08,chapters/CH09,chapters/CH10,chapters/P2_closing%
+    \or chapters/CH11,chapters/CH12,chapters/CH13,chapters/CH14,chapters/CH15,chapters/CH16,chapters/CH17,chapters/CH18,chapters/P3_closing%
+    \or chapters/CH19,chapters/CH20,chapters/CH21,chapters/CH22,chapters/CH23,chapters/CH24,chapters/P4_closing%
+    \or chapters/CH25,chapters/CH26,chapters/CH27,chapters/CH28,chapters/CH29,chapters/CH30,chapters/CH31,chapters/CH32,chapters/P5_closing%
+    \or chapters/CH33,chapters/CH34,chapters/CH35,chapters/CH36,chapters/CH37,chapters/CH38,chapters/CH39,chapters/P6_closing%
+    \or chapters/CH40,chapters/CH41,chapters/CH42,chapters/CH43,chapters/CH44,chapters/CH45,chapters/P7_closing%
+    \or chapters/CH46,chapters/CH47,chapters/CH48,chapters/CH49,chapters/CH50,chapters/CH51,chapters/CH52,chapters/P8_closing%
+    \or chapters/CH53,chapters/CH54,chapters/CH55,chapters/CH56,chapters/CH57,chapters/P9_closing,chapters/CH99%
+  \fi}
+
+% 부록 귀속 — "주로 쓰는 권에 붙인다"는 원칙. I(표기 규약)는 전 권 공통.
+%   A 선형대수 · B 확률과 정보이론 · C 최적화 · D 미분   -> 1권 (기초 수학)
+%   E 확률 부등식                                        -> 4권 (일반화 이론)
+%   F 자주 쓰는 폐형식                                   -> 1권
+%   G 재현성 사례집 · H 멱법칙 적합.검증                 -> 5권 (규모.시스템)
+%   I 표기 규약                                          -> 전 권 (공통 시트)
+\newcommand{\dl@apxofvol}[1]{%
+  \ifcase#1\relax
+    \or chapters/APX_A,chapters/APX_B,chapters/APX_C,chapters/APX_D,chapters/APX_F%
+    \or %
+    \or %
+    \or chapters/APX_E%
+    \or chapters/APX_G,chapters/APX_H%
+  \fi}
+\newcommand{\dl@apxcommon}{chapters/APX_I}   % 모든 권에 들어가는 공통 시트
+
+% 권별 부제 — 표제지의 \subtitle 이 \dlsubtitle 을 쓴다 (main.tex).
+%   통합본(\VOL=0)은 다섯 권의 부제를 가운뎃점으로 이어 전부 보인다.
+%   부제 문구를 고치려면 아래 다섯 줄만 고친다 (통합본 줄도 함께).
+\newcommand{\dl@subtitleofvol}[1]{%
+  \ifcase#1\relax
+    학습의 정식화와 최적화 $\cdot$ 뉴럴 네트워크 구조와 귀납 편향 $\cdot$ 표현과 생성 $\cdot$ 일반화와 물리적 접근 $\cdot$ 신뢰성과 범위%
+    \or 학습의 정식화와 최적화%
+    \or 뉴럴 네트워크 구조와 귀납 편향%
+    \or 표현과 생성%
+    \or 일반화와 물리적 접근%
+    \or 신뢰성과 범위%
+    \else 학습의 정식화와 최적화 $\cdot$ 뉴럴 네트워크 구조와 귀납 편향 $\cdot$ 표현과 생성 $\cdot$ 일반화와 물리적 접근 $\cdot$ 신뢰성과 범위%
+  \fi}
+\newcommand{\dlsubtitle}{\dl@subtitleofvol{\VOL}}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%  이 아래는 설정이 아니라 기계 장치다. 평소에 고칠 일이 없다.
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+% 지금 빌드가 통합본인가 (부 표지.맺음말 출력 여부를 가른다)
+\newif\ifdlfull      \dlfulltrue
+\newif\ifdldraft     \dldraftfalse
+
+\edef\dl@draftarg{\DRAFT}
+\ifx\dl@draftarg\@empty\else \dldrafttrue \dlfullfalse \fi
+\ifnum\VOL>0\relax \dlfullfalse \fi
+
+%  ── 물리 쪽 홀짝 정렬 (권 인쇄 모드 전용) ────────────────────────────────
+%  권 빌드는 빠진 장의 검사점 복원으로 쪽 '번호'가 건너뛰는데 물리 쪽은
+%  이어지므로, "홀수 쪽 번호 = 펼침의 오른쪽(recto)"이라는 양면 조판의
+%  전제가 재개 지점마다 어긋날 수 있다 (쪽 번호 점프의 홀짝이 복불복).
+%  그래서 출하한 물리 쪽 수를 세어 두고, 이번 빌드에 실제로 실리는
+%  부 표지·장·부록이 시작되기 직전에 어긋나 있으면 번호를 쓰지 않는
+%  백지 한 장을 넣어 정렬을 되돌린다. 쪽 번호는 전권 통일 그대로다.
+\newif\ifdl@volmode \dl@volmodefalse
+\ifdldraft\else\ifnum\VOL>0\relax \dl@volmodetrue \fi\fi
+\newcount\dl@shipped \dl@shipped=\z@
+\ifdefined\AddToHook
+  \AddToHook{shipout/before}{\global\advance\dl@shipped\@ne}
+\else
+  \ifdl@volmode
+    \GenericWarning{}{bookconfig: \noexpand\AddToHook 이 없어 홀짝 정렬을 끕니다}%
+    \dl@volmodefalse
+  \fi
+\fi
+\newcommand{\dl@alignrecto}{%
+  \ifdl@volmode
+    \clearpage
+    % 다음 물리 쪽 = \dl@shipped+1, 그 쪽에 찍힐 번호 = \c@page. 홀짝이 같아야 정렬.
+    \ifodd\numexpr\c@page-\dl@shipped-\@ne\relax
+      \begingroup
+        \ifdefined\Hy@pageanchorfalse\Hy@pageanchorfalse\fi
+        \thispagestyle{empty}\hbox{}\clearpage
+      \endgroup
+      \addtocounter{page}{\m@ne}% 백지는 번호를 쓰지 않는다 --- 전권 통일 번호 유지
+    \fi
+  \fi}
+% 이번 빌드에 포함되는 파일 앞에서만 정렬을 잡는다 (건너뛰는 중에는 금지)
+\newcommand{\dl@maybealign}[1]{%
+  \ifdl@volmode
+    \edef\dl@tmpa{#1}%
+    \edef\dl@basesan{\detokenize\expandafter{\dl@tmpa}}%
+    \dl@knownfalse
+    \@for\dl@x:=\@partlist\do{%
+      \edef\dl@y{\detokenize\expandafter{\dl@x}}%
+      \ifx\dl@y\dl@basesan\dl@knowntrue\fi}%
+    \ifdl@known\dl@alignrecto\fi
+  \fi}
+
+% 목록 누적기 (앞에 쉼표가 붙지 않도록 첫 항목만 따로 처리한다)
+\newif\ifdl@first \dl@firsttrue
+\def\dl@only{}
+\def\dl@add#1{%
+  \ifdl@first
+    \edef\dl@only{#1}\dl@firstfalse
+  \else
+    \edef\dl@only{\dl@only,#1}%
+  \fi}
+
+\ifdldraft
+  % 초안 모드: 지정한 파일만. chapters/ 접두어는 붙여 준다.
+  \@for\dl@i:=\DRAFT\do{\edef\dl@tmp{chapters/\dl@i}\expandafter\dl@add\expandafter{\dl@tmp}}
+  \expandafter\includeonly\expandafter{\dl@only}
+\else
+  \ifnum\VOL>0\relax
+    \@tempcnta=0
+    \loop\ifnum\@tempcnta<9\relax
+      \advance\@tempcnta by 1
+      \edef\dl@thisvol{\dl@volofpart{\the\@tempcnta}}%
+      \ifnum\dl@thisvol=\VOL\relax
+        \edef\dl@tmp{\dl@chaptersofpart{\the\@tempcnta}}%
+        \expandafter\dl@add\expandafter{\dl@tmp}%
+      \fi
+    \repeat
+    \edef\dl@tmp{\dl@apxofvol{\VOL}}%
+    \ifx\dl@tmp\@empty\else \expandafter\dl@add\expandafter{\dl@tmp}\fi
+    \edef\dl@tmp{\dl@apxcommon}%
+    \expandafter\dl@add\expandafter{\dl@tmp}%
+    \expandafter\includeonly\expandafter{\dl@only}
+    \typeout{[bookconfig] VOL=\VOL  includeonly = \dl@only}
+  \fi
+\fi
+
+%  ── 목차 필터 ────────────────────────────────────────────────────────────
+%  \includeonly 는 "빠진 장의 목차 항목은 그대로 남긴다"가 기본 동작이다
+%  (빠진 장의 .aux 안에 있는 \@writefile{toc}{...} 를 다시 실행하기 때문).
+%  초안 빌드에서는 편리하지만 인쇄용 권에서는 그 권에 없는 장이 목차에
+%  실리는 결함이 된다. 그래서 빠진 장의 .aux 를 읽을 때만 \@writefile 을
+%  잠시 무력화한다. \newlabel(참조 번호)은 그대로 읽으므로, 다른 권을
+%  가리키는 참조 번호는 여전히 정확하다.
+
+% 포함 가능한 파일 전체 목록 (필터의 대상 판별용)
+\edef\dl@allfiles{%
+  \dl@chaptersofpart{1},\dl@chaptersofpart{2},\dl@chaptersofpart{3},%
+  \dl@chaptersofpart{4},\dl@chaptersofpart{5},\dl@chaptersofpart{6},%
+  \dl@chaptersofpart{7},\dl@chaptersofpart{8},\dl@chaptersofpart{9},%
+  chapters/APX_A,chapters/APX_B,chapters/APX_C,chapters/APX_D,chapters/APX_E,%
+  chapters/APX_F,chapters/APX_G,chapters/APX_H,chapters/APX_I}
+
+\newif\ifdl@skipwrite
+\newif\ifdl@known
+% 이름 끝의 .aux 를 떼어 낸다. 뒤에 .aux 를 하나 더 붙여 넘기므로
+% 확장자가 없는 이름(main.toc 등)에서도 패턴이 반드시 맞는다.
+\long\def\dl@stripaux#1.aux#2\@nil{\def\dl@auxbase{#1}}
+% 주의: \@partlist 의 항목은 catcode 12 로 무해화되어 있고 우리 쪽 이름은
+% 자연 catcode 다. 그대로 \ifx 하면 글자가 같아도 절대 일치하지 않는다.
+% 그래서 양쪽을 \detokenize 로 맞춘 뒤 비교한다.
+\def\dl@testaux#1{%
+  \dl@skipwritefalse
+  \if@partsw                        % \includeonly 가 실제로 쓰인 빌드에서만
+    \edef\dl@auxarg{#1}%
+    \expandafter\dl@stripaux\dl@auxarg.aux\@nil
+    \edef\dl@basesan{\detokenize\expandafter{\dl@auxbase}}%
+    \dl@knownfalse
+    \@for\dl@x:=\dl@allfiles\do{%
+      \edef\dl@y{\detokenize\expandafter{\dl@x}}%
+      \ifx\dl@y\dl@basesan\dl@knowntrue\fi}%
+    \ifdl@known
+      \dl@skipwritetrue           % 포함 가능한 장인데
+      \@for\dl@x:=\@partlist\do{% 이번 빌드에 들어 있으면 통과시킨다
+        \edef\dl@y{\detokenize\expandafter{\dl@x}}%
+        \ifx\dl@y\dl@basesan\dl@skipwritefalse\fi}%
+    \fi
+  \fi}
+\let\dl@orig@input\@input
+\def\@input#1{%
+  \dl@testaux{#1}%
+  \ifdl@skipwrite
+    \begingroup\long\def\@writefile##1##2{}\dl@orig@input{#1}\endgroup
+  \else
+    \dl@orig@input{#1}%
+  \fi}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%  본문에서 쓰는 매크로
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+% \dlch{06}  — 장 번호를 명시적으로 고정하고 그 장을 include 한다.
+%              \includeonly 로 앞 장이 빠져도 번호가 밀리지 않게 하는 장치.
+\newcommand{\dlch}[1]{%
+  \dl@maybealign{chapters/CH#1}%
+  \setcounter{chapter}{\numexpr#1-1\relax}%
+  \include{chapters/CH#1}}
+
+% \dlplain{P1_closing} — 번호 없는 장(\chapter*)을 include 한다.
+\newcommand{\dlplain}[1]{%
+  \dl@maybealign{chapters/#1}%
+  \include{chapters/#1}}
+
+% \dlapx{5}{APX_E} — 부록 문자를 고정하고 include 한다 (5 -> E).
+\newcommand{\dlapx}[2]{%
+  \dl@maybealign{chapters/#2}%
+  \setcounter{chapter}{\numexpr#1-1\relax}%
+  \include{chapters/#2}}
+
+% \dlpart{3}{제목} — 그 부가 이번 빌드에 포함될 때만 부 표지를 낸다.
+%                    부 번호도 명시적으로 고정한다.
+\newcommand{\dlpart}[2]{%
+  \ifdldraft\else
+    \ifdlfull
+      \dl@emitpart{#1}{#2}%
+    \else
+      \ifnum#1>9\relax
+        \dl@emitpart{#1}{#2}%   부록 표지는 모든 권에 들어간다 (공통 시트 때문)
+      \else
+        \edef\dl@pv{\dl@volofpart{#1}}%
+        \ifnum\dl@pv=\VOL\relax \dl@emitpart{#1}{#2}\fi
+      \fi
+    \fi
+  \fi}
+\newcommand{\dl@emitpart}[2]{%
+  \dl@alignrecto
+  \setcounter{part}{\numexpr#1-1\relax}%
+  \pagelayout{wide}%
+  \addpart{#2}%
+  \pagelayout{margin}}
+
+% 이번 빌드가 통합본이 아닐 때 표지 뒷면에 한 줄 남긴다.
+\newcommand{\dlvolumenote}{%
+  \ifdlfull\else
+    \ifdldraft
+      \par\medskip\noindent\textbf{[초안 빌드]} 이 PDF 는 일부 장만 조판한
+      작업용 출력이다. 쪽 번호와 목차는 전체본과 다르다.\par
+    \else
+      \par\medskip\noindent\textbf{[분책 안내]} 이 책은 다섯 권으로 나뉘어
+      인쇄되며, 이 PDF 는 그 중 \VOL 권이다. 장, 절, 식, 그림, 정리의 번호는
+      전권 통일 번호이므로, 다른 권의 내용을 가리키는 참조(예: 35장,
+      정리 35.2.1)는 그 권에서 같은 번호로 찾을 수 있다. 전자판은
+      전권 통합본 한 파일로 배포된다.\par
+    \fi
+  \fi}
+\makeatother

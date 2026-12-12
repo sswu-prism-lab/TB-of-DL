@@ -1,0 +1,1249 @@
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{효율}\labch{CH54}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}53}{장이} 학습을 \emph{끝내는} 공학이었다면 이 장은 학습이 끝난 뒤의 공학이다. 모델은 이미 있고, 이제 그것을 더 작게, 더 싸게, 더 빠르게 돌려야 한다. 도구는 넷이다. \textbf{정밀도를 낮추고}(\refsec{54.1}), \textbf{연결을 지우고}(\refsec{54.2}, \refsec{54.3}), \textbf{작은 모델에 옮겨 담고}(\refsec{54.4}), \textbf{일부만 다시 학습한다}(\refsec{54.5}). 그다음 세 절은 추론 시스템으로 넘어간다. 캐시(\refsec{54.6}), 추측 디코딩(\refsec{54.7}), 그리고 배치와 지연의 균형(\refsec{54.8})이다.
+
+이 장에는 이 책 전체를 관통해 온 두 규율이 마지막으로 적용된다. 하나는 \emph{FLOPs 장부와 벽시계 장부는 다르다}는 것이다. 3부에서 네 번, 53장에서 한 번 말했고, \refsubsec{54.3.5}에서 마지막으로 잰다. 다른 하나는 \emph{조건을 명시하지 않은 속도 주장을 믿지 않는다}는 것이다. \refsubsec{54.7.6}이 그 마지막 사례이며, 거기서 ``$n$배 빨라졌다''는 문장에 반드시 붙어야 할 조건이 무엇인지를 확정한다.
+
+한 가지를 미리 말해 둔다. 이 장의 압축 기법들은 전부 \textbf{무언가를 버리는} 일이다. 3부 마무리의 원리 넷(구조를 고르는 것은 무엇을 버릴지 고르는 것)이 여기서는 사후 압축으로 되돌아온다. 그래서 이 장의 모든 절에서 같은 질문을 반복한다. \emph{무엇을 버렸고, 그것이 없어졌다는 사실을 어떤 지표로 알아챌 수 있는가.} 첫 절의 실험이 그 질문의 답을 가장 날카롭게 보여 준다.
+
+\section{양자화: 학습 후 양자화와 양자화 인식 학습}\labsec{54.1}
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 이상치 채널은 왜 문제가 되며 어디에서 오는가?
+	\item 양자화 인식 학습은 어떤 도구에 기대는가?
+	\item perplexity만으로 압축 손상을 평가해도 되는가?
+\end{enumerate}
+
+\subsection{정수 양자화의 정의와 단위 선택의 교환}\labsubsec{54.1.1}
+정수 양자화\mycmt{integer quantization}\index{양자화}는 실수 텐서를 정수 격자에 올린다\sidecite{jacob2018quantization}. 대칭 형태는 스케일 하나로 정해진다.
+\begin{equation}
+	s=\frac{\max|w|}{2^{b-1}-1},
+	\qquad
+	\hat w=s\cdot\mathrm{clip}\bigl(\mathrm{round}(w/s),\,-2^{b-1},\,2^{b-1}-1\bigr).
+	\labeq{54.1.1-quant}
+\end{equation}
+비대칭 형태는 영점 $z$를 하나 더 두어 $\hat w=s(q-z)$로 적고, 분포가 한쪽으로 치우쳤을 때 격자를 더 알뜰하게 쓴다.
+
+설계 선택은 \textbf{단위}다. 스케일을 어느 범위마다 하나씩 둘 것인가.
+
+\emph{텐서별}은 스케일 하나로 텐서 전체를 덮는다. 저장이 가장 싸고, \refeq{54.1.1-quant}에서 보듯 \emph{최대값 하나가} 전체 격자 간격을 정한다.
+
+\emph{채널별}은 출력 채널마다 스케일을 둔다. 채널 하나가 유난히 커도 나머지가 끌려가지 않는다. 저장이 채널 수만큼 늘지만 $b$비트 가중치에 비하면 무시할 만하다.
+
+\emph{그룹별}은 채널 안을 다시 몇십 개씩 묶어 스케일을 둔다. 정밀도가 가장 좋고 저장 오버헤드가 가장 크다. 4비트 이하에서 표준이 된 방식이다.
+
+\refsubsec{54.1.6}의 실측에서 3비트 양자화의 답 정확도가 채널별 $0.998$, 텐서별 $0.883$이었다. \textbf{스케일을 몇 개 더 저장하는 것만으로 한 비트를 벌었다.}
+
+세 선택과 이상치 처리를 한 절차로 묶으면 \refalg{54.1-ptq}이 된다.
+
+\begin{algorithm}[h]
+	\caption{학습 후 양자화 --- 보정, 단위, 이상치 분리}\labalg{54.1-ptq}
+	\KwIn{가중치 $W$, 비트 수 $b$, 단위(텐서$\cdot$채널$\cdot$그룹), 이상치 열 수 $\kappa$}
+	\KwOut{양자화된 가중치와 스케일}
+	\uIf{단위 $=$ 텐서}{
+		$\mathcal G\leftarrow\{W\}$ \tcp*[r]{스케일 하나 --- 최대값 하나가 정한다}
+	}
+	\uElseIf{단위 $=$ 채널}{
+		$\mathcal G\leftarrow$ $W$ 의 행들 \tcp*[r]{행마다 스케일 하나}
+	}
+	\Else{
+		$\mathcal G\leftarrow$ 행을 다시 $g$ 개씩 자른 묶음\;
+	}
+	\If{$\kappa>0$}{
+		$\mathcal O\leftarrow$ 열별 최대 절대값 상위 $\kappa$ 개 \tcp*[r]{이 열은 부동소수점으로 남긴다}
+	}
+	\ForEach{$G\in\mathcal G$}{
+		$s_G\leftarrow\max|G\setminus\mathcal O|/(2^{b-1}-1)$ \tcp*[r]{\refeq{54.1.1-quant}}
+		$\hat G\leftarrow s_G\cdot\mathrm{clip}\bigl(\mathrm{round}(G/s_G)\bigr)$\;
+	}
+	\Return $\hat W$ 와 $\{s_G\}$, 그리고 남겨 둔 $\mathcal O$\;
+\end{algorithm}
+
+\refalg{54.1-ptq}에서 스케일을 정하는 줄이 이 절의 전부다. $\max|G|$ 의 $G$ 를 무엇으로 잡느냐가 단위이고, 거기서 이상치를 빼느냐가 \refsubsec{54.1.3}의 분리다.
+
+\subsection{이상치 채널 문제와 그 원인}\labsubsec{54.1.2}
+
+\begin{marginfigure}
+	\begin{tikzpicture}[scale=0.78]
+		\node[slab] at ({1.9},{3.15}) {\scriptsize 채널별 최대 절대값};
+		\foreach \i/\h in {0/0.35, 1/0.40, 2/0.32, 3/0.38, 4/1.75, 5/0.36, 6/0.34, 7/0.39} {
+			\draw[fill=okSky!35, draw=okBlue, line width=0.5pt]
+				({\i*0.44+0.15},{0.55}) rectangle ({\i*0.44+0.5},{0.55+\h});
+		}
+		\draw[axis] ({0.05},{0.55}) -- ({3.75},{0.55});
+		\node[slab, okVerm] at ({2.15},{2.55}) {\scriptsize 이상치 채널 하나};
+		\draw[gap, okVerm] ({2.15},{2.4}) -- ({1.98},{2.35});
+		\draw[faint, densely dashed, okVerm] ({0.05},{2.3}) -- ({3.75},{2.3});
+		\node[slab, okVerm] at ({3.1},{2.05}) {\scriptsize 텐서별 스케일};
+		\draw[faint, densely dashed, okGreen] ({0.05},{0.98}) -- ({1.9},{0.98});
+		\node[slab, okGreen] at ({0.95},{1.22}) {\scriptsize 채널별};
+		\node[slab, align=center] at ({1.9},{-0.05})
+			{\scriptsize 텐서별은 격자 간격을 이상치가 정한다};
+	\end{tikzpicture}
+	\caption{텐서별 스케일은 최대값 \emph{하나}에 끌려간다. 그러면 나머지 채널의 값들이 격자의 좁은 구간에만 놓여 유효 비트가 줄어든다. 채널별 스케일이 이 결합을 끊는다.}
+	\labfig{54.1.2-outlier}
+\end{marginfigure}
+\reffig{54.1.2-outlier}이 그 이유를 그림으로 보여 준다. 텐서별 스케일이 불리한 이유는 분포의 모양에 있다. 활성의 채널별 최대 절대값을 재면 몇 개의 채널이 나머지보다 자릿수로 크다\sidecite{dettmers2022llmint8}. 그러면 \refeq{54.1.1-quant}의 $\max|w|$가 그 몇 개에 끌려가고, 나머지 채널의 값들은 격자의 아주 좁은 구간에만 놓인다. 유효 비트 수가 줄어드는 것이다.\index{이상치 채널}
+
+이 이상치는 어디에서 오는가. 부분적인 답이 3부에 있다. \refsubsec{13.9.6}에서 본 \textbf{어텐션 싱크}가 그 하나다. 소프트맥스가 가중치의 합을 1로 강제하므로 ``아무 데도 주목하지 않음''을 표현할 방법이 없고, 모델은 특정 토큰을 배수구로 쓴다. 그 토큰의 값 벡터와 그것을 만드는 채널이 유난히 커진다. 다른 원인으로는 정규화 층의 이득 파라미터가 특정 채널에서 크게 자라는 것, 그리고 위치 부호화가 특정 좌표에 집중되는 것이 보고되어 있다.
+
+\refsubsec{54.1.6}의 실측에서 이 장난감 모델의 최대/중앙값 비는 $1.9$에서 $3.0$배로 온건했다. 대형 언어 모델에서 보고되는 100배 규모에 비하면 작다. \textbf{기제는 같은 방향이지만 세기는 규모의 함수}이며, 그래서 다음 항의 기법들이 큰 모델에서 특히 중요해진다.
+
+\subsection{이상치를 다루는 세 가지 기법}\labsubsec{54.1.3}
+셋 다 같은 목표를 갖는다. \emph{스케일을 정하는 최대값을 낮추는 것}이다.
+
+\emph{분리.} 이상치 채널을 골라내 그것만 부동소수점으로 계산하고 나머지를 정수로 계산한 뒤 합친다\sidecite{dettmers2022llmint8}. 구현이 복잡하고 커널이 두 갈래로 갈리는 대신 정확도 회복이 확실하다. \refsubsec{54.1.6}에서 여덟 열만 빼도 상대 오차가 자릿수로 줄었다.
+
+\emph{스무딩.} 활성의 큰 채널을 가중치 쪽으로 옮긴다\sidecite{xiao2023smoothquant}. 대각 행렬 $\mathrm{diag}(t)$에 대해
+\begin{equation}
+	XW=\bigl(X\,\mathrm{diag}(t)^{-1}\bigr)\bigl(\mathrm{diag}(t)\,W\bigr)
+	\labeq{54.1.3-smooth}
+\end{equation}
+는 항등이므로(\refeq{54.1.3-smooth}), $t$를 골라 활성의 범위를 줄이고 가중치의 범위를 늘릴 수 있다. \textbf{양자화 난이도를 두 텐서 사이에서 재배분하는 것}이며, 활성이 가중치보다 양자화하기 어렵다는 관찰이 근거다.
+
+\emph{회전.} 하다마드 변환 같은 직교 행렬 $H$를 곱해 $XW=(XH)(H^\top W)$로 두면, 회전이 이상치의 에너지를 여러 좌표로 퍼뜨린다. 함수는 그대로이고 분포만 평평해진다. 8장의 스케일 불변성이 그랬듯, \textbf{함수를 바꾸지 않는 재매개변수화가 수치 성질을 바꾼다}는 같은 이야기다.
+
+\subsection{양자화 인식 학습과 직통 추정기의 세 번째 등장}\labsubsec{54.1.4}
+학습 후 양자화가 충분하지 않으면 양자화를 \emph{학습 안으로} 넣는다. 순전파에서 \refeq{54.1.1-quant}을 적용하고 역전파에서는 그것을 항등으로 취급한다. 문제는 $\mathrm{round}$의 도함수가 거의 모든 곳에서 0이라는 것이고, 답은 \textbf{직통 추정기}\mycmt{straight-through estimator}\sidecite{bengio2013estimating}다.\index{양자화 인식 학습}
+
+이 도구가 이 책에 세 번째로 등장한다. \refsubsec{5.5.7}에서 기울기가 끊기는 연산의 우회로 정의했고, \refsubsec{17.3.2}에서 전문가 라우팅의 이산 선택에 썼으며, 여기서 양자화에 쓴다. 세 자리의 공통 구조는 하나다. \emph{순전파는 이산, 역전파는 연속의 대리.} 그리고 세 자리 모두 같은 대가를 치른다. \textbf{역전파가 계산하는 것은 우리가 적은 목적함수의 기울기가 아니다}(\refsubsec{5.8.1}).
+
+\begin{lstlisting}[caption={직통 추정기로 만든 가짜 양자화 노드. 한 줄이 전부다}, language=Python, style=kaolstplain, captionpos=t]
+import torch
+
+def fake_quant(w, bits, per_channel=True):
+    qmax = 2 ** (bits - 1) - 1
+    dim = 1 if (per_channel and w.dim() == 2) else None
+    s = (w.abs().amax(dim=dim, keepdim=True) if dim is not None
+         else w.abs().amax())
+    s = torch.clamp(s / qmax, min=1e-12)
+    q = torch.round(w / s).clamp(-qmax - 1, qmax) * s
+    return w + (q - w).detach()      # forward: q,  backward: identity
+
+# The trick is the last line. The value equals q, but the graph sees w,
+# so d/dw is 1 instead of 0. What backward computes is NOT the gradient
+# of the quantized objective: it is a surrogate we chose (5.5.7, 17.3.2).
+\end{lstlisting}
+
+\subsection{주어진 비트 수에서 균등 양자화 오차의 이론값 계산}\labsubsec{54.1.5}
+\begin{example}
+	값이 $[-A,A]$에 균등하게 분포하고 $b$비트 대칭 균등 양자화를 쓴다. 양자화 오차의 분산과 신호 대 잡음 비를 구하라.
+\end{example}
+
+격자 간격은 $\Delta=2A/2^{b}$다. \refeq{54.1.1-quant}의 $s=A/(2^{b-1}-1)$과는 격자가 조금 다르다. 그쪽은 $+A$를 마지막 준위에 정확히 맞추느라 $\Delta=2A/(2^{b}-2)$를 쓴다. 비가 $2^{b}/(2^{b}-2)$이므로 $b=8$이면 $0.8\%$ 차이이고, 아래의 $6.02b$ 규칙은 어느 격자를 써도 사실상 같다. 반올림 오차는 $[-\Delta/2,\Delta/2]$에 대략 균등하므로 분산이
+\begin{equation*}
+	\sigma_q^2=\frac{\Delta^2}{12}=\frac{A^2}{3\cdot4^{b}}
+\end{equation*}
+이다. 신호의 분산은 $A^2/3$이므로 신호 대 잡음 비가 $4^{b}$, 데시벨로 $6.02b$다. \textbf{비트 하나가 6dB}라는 신호처리의 규칙이 그대로 나온다.
+
+여기서 두 가지를 읽자. 첫째, 오차는 $b$에 대해 \emph{지수적으로} 준다. 8비트에서 4비트로 내리면 오차 분산이 256배다. 둘째, 이 계산은 분포가 격자를 꽉 채운다고 가정한다. 이상치 하나가 $A$를 열 배로 키우면 나머지 값들의 유효 비트가 $\log_2 10\approx3.3$비트 줄어든다. \refsubsec{54.1.2}의 문제가 이 한 줄이다.
+
+\subsection{비트 수에 따른 perplexity와 다운스트림 능력의 동시 측정}\labsubsec{54.1.6}
+이 항의 실습이 이 절에서 가장 중요하다. 키--값 회상 과제를 완벽히 푸는 작은 트랜스포머를 학습시킨 뒤 가중치만 양자화하고, \textbf{전체 perplexity와 답 위치의 정확도를 함께} 잰다. 결과 그림은 \reffig{54.1.6-fig1}에 있다.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.48\textwidth]{fig_54_1_6}
+	\caption{(a) 같은 손상에 대한 두 perplexity의 반응, (b) 답 정확도, (c) 채널별 활성 최대값, (d) 이상치를 제외했을 때의 양자화 오차}
+	\labfig{54.1.6-fig1}
+\end{figure*}
+
+(a)가 결론이다. \textbf{같은 모델에 같은 손상을 주었는데 두 지표가 자릿수로 갈린다.} 2비트 채널별 양자화에서 전체 perplexity는 $2.8$배 오르는데 답 위치의 perplexity는 $47$배($1.01\to47.2$) 오른다. 3비트 텐서별에서는 더 위험한 모양이 나온다. 전체 perplexity가 $4.61$에서 $5.12$로 \textbf{11\%} 오르는 데 그쳐 보고서에는 ``약간의 손실''로 적히겠지만, 답 정확도는 $1.000$에서 $\mathbf{0.883}$으로 떨어져 있다.
+
+(b)에서 채널별과 텐서별이 3비트에서 갈린다. (c)의 이상치 비는 이 규모에서 $1.9$--$3.0$배로 온건했고, (d)는 여덟 열만 부동소수점으로 남겨도 오차가 크게 준다는 확인이다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH54/54_1_6_quantization.ipynb}에 공개되어 있다.}.
+
+\subsection{perplexity가 양자화 손상에 둔감하다는 점}\labsubsec{54.1.7}
+\reffig{54.1.6-fig1}(a)의 이유는 구조적이다. perplexity는 시퀀스의 \emph{모든} 위치를 평균한다. 그런데 능력은 대개 몇 개의 위치에 달려 있다. 추론의 결정적 한 걸음, 인용해야 할 사실 하나, 코드의 변수명 하나다. 평균이 그 몇 자리의 실패를 희석한다.
+
+정량화하면 이렇다. 길이 $n_{\mathrm{ctx}}$의 시퀀스에서 $m$개 위치가 능력에 해당하고 그 자리의 손실이 $\delta$만큼 올랐다면, 전체 손실의 증가는 $m\delta/n_{\mathrm{ctx}}$다. $T=1000$, $m=5$면 희석 비가 200배다. \textbf{능력이 완전히 사라져도 perplexity는 소수점 셋째 자리에서 움직인다.}
+
+그래서 이 절의 규율이 나온다.
+
+\begin{quote}
+	\textbf{압축의 손상은 압축이 겨냥하지 않은 지표로 재야 한다.} perplexity 하나로 보고된 압축 결과는 아무것도 보장하지 않는다. 최소한 (i) 능력별 과제, (ii) 긴 문맥 과제, (iii) 분포 밖 입력의 셋을 함께 보고해야 한다.
+\end{quote}
+
+이것은 압축 논문에서 가장 흔한 평가 결함이며, 56장의 평가 방법론에서 다시 다룬다. 그리고 같은 함정이 \refsubsec{54.6.7}에서 캐시 축출의 형태로 한 번 더 나온다.
+
+\subsection{하드웨어 지원에 의존하는 양자화 이득}\labsubsec{54.1.8}
+마지막으로 값싼 오해 하나. 4비트로 양자화하면 계산이 네 배 빨라지는가. \textbf{아니다.}
+
+이득의 경로는 둘이고 성격이 다르다. \emph{메모리 이득}은 거의 언제나 실현된다. 가중치가 4분의 1이면 읽어 오는 바이트가 4분의 1이고, \refsec{53.3}에서 본 대로 디코드 단계는 대역폭 병목이므로 그대로 시간이 준다. \emph{계산 이득}은 하드웨어가 그 비트 폭의 곱셈-누산을 지원할 때만 생긴다. 지원이 없으면 정수를 부동소수점으로 풀어 계산해야 하므로 \emph{오히려 느려진다}. 풀어 놓는 비용이 더해지기 때문이다.
+
+그래서 실무 규칙은 이렇다. \textbf{비트 폭은 알고리즘이 아니라 하드웨어가 고른다.} 8비트와 4비트가 널리 쓰이는 것은 그 폭에 명령이 있기 때문이고, 5비트나 6비트가 드문 것은 정확도가 나빠서가 아니라 실행할 방법이 없어서다. \refsubsec{54.3.7}에서 같은 이야기가 희소성 패턴으로 반복된다.
+
+\subsection{양자화 단위별 저장 오버헤드와 잡음 예산의 계산}\labsubsec{54.1.9}
+\begin{exercise}\labexercise{54.1.9}
+	$4096\times4096$ 가중치 행렬을 $4$비트로 양자화한다. 스케일은 fp16($2$바이트)으로 저장하고 그룹 크기는 $g=128$이다.
+	\begin{enumerate}
+		\item \refalg{54.1-ptq}의 세 단위에서 스케일의 개수를 각각 세라. 값이 차지하는 바이트를 먼저 구하고, 단위별 스케일 저장이 그 몇 \%인지, 파라미터당 유효 비트가 얼마가 되는지 계산하라.
+		\item \refsubsec{54.1.5}의 유도를 다시 밟아 $b\in\{2,3,4,8\}$에서 $\sigma_q^2$를 $A$의 식으로 적고 신호 대 잡음 비를 dB로 계산하라. $8$비트에서 $4$비트로 내릴 때 오차 분산이 몇 배가 되는지도 적으라.
+		\item 한 채널의 최대 절대값이 나머지의 $10$배라 하자. \refeq{54.1.1-quant}의 $\max|w|$가 그 채널에 끌려갈 때 나머지 값들이 잃는 유효 비트 수를 계산하고 2번의 dB 눈금으로 환산하라. \refsubsec{54.1.2}이 보고한 장난감 모델의 배수와 대형 모델의 배수를 각각 대입해 비교하라.
+		\item \refeq{54.1.3-smooth}가 항등임을 확인하고, $t$를 채널별로 고를 때 활성 쪽 최대값과 가중치 쪽 최대값이 각각 어떻게 변하는지 적으라. 두 텐서의 양자화 오차 합을 최소화하는 $t$가 $t\to0$이나 $t\to\infty$의 극단이 아닌 이유를 한 문장으로 적으라.
+		\item 1번의 그룹별 저장 오버헤드와 3번의 이상치 손실을 나란히 놓고 ``스케일을 몇 개 더 저장해 한 비트를 번다''는 \refsubsec{54.1.1}의 문장을 숫자로 다시 적으라. 이 이득이 \refsubsec{54.1.8}의 하드웨어 조건 아래에서도 실현되는지, 실현되지 않는 경우가 무엇인지 판정하라.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{가지치기와 복권 가설}\labsec{54.2}
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 복권 가설은 무엇을 주장했는가?
+	\item 되감기는 왜 필요해졌는가?
+	\item 가지치기 비율은 실제 절감과 어떻게 다른가?
+\end{enumerate}
+
+\subsection{두 가지 가지치기의 정의와 기준}\labsubsec{54.2.1}
+\emph{비구조적 가지치기}는 개별 가중치를 0으로 만든다. 자유도가 최대이므로 같은 희소도에서 정확도 손실이 가장 작다.
+
+\emph{구조적 가지치기}는 채널, 헤드, 블록처럼 \emph{계산 단위}를 통째로 지운다. 자유도가 낮아 정확도 손실이 크지만, 남은 것이 그대로 조밀 연산이라 실제 속도가 준다.
+
+무엇을 지울지 정하는 기준은 셋이다. \emph{크기} $|w|$가 가장 흔하고 값싸다. \emph{기울기} 기반은 손실 변화의 1차 근사 $|w\cdot\partial L/\partial w|$를 쓴다. \emph{헤시안} 기반은 2차까지 써서 $w^2 H_{ii}/2$ 같은 양을 쓰며, 4장에서 만든 곡률 도구(\refsubsec{4.1.2})가 여기서 재사용된다. 이론적으로는 뒤로 갈수록 낫지만, 대규모에서는 크기 기준이 비용 대비 성능에서 좀처럼 지지 않는다.
+
+\subsection{복권 가설의 진술과 반복적 크기 가지치기 절차}\labsubsec{54.2.2}
+\textbf{복권 가설}\mycmt{lottery ticket hypothesis}\index{복권 가설}은 이렇게 진술된다\sidecite{frankle2019lottery}.
+
+\begin{quote}
+	무작위로 초기화된 조밀 망 안에는, \emph{그 초기값 그대로} 따로 학습시켰을 때 원래 망과 비슷한 성능에 비슷한 걸음 안에 도달하는 부분망이 존재한다.
+\end{quote}
+
+주장의 핵심은 마지막 조건이다. 부분망이 존재한다는 것만으로는 새롭지 않다. 결정적인 것은 \emph{초기값이 함께 당첨된다}는 부분이며, 그래서 대조군이 정해진다. 같은 마스크에 다른 초기값을 넣은 판보다 나아야 한다.
+
+\begin{algorithm}[h]
+	\caption{반복적 크기 가지치기 --- 되감기 지점이 유일한 손잡이다}\labalg{54.2-imp}
+	\KwIn{초기값 $\theta_0$, 되감기 지점 $k$, 한 바퀴 유지율 $\rho$, 바퀴 수 $R$}
+	\KwOut{마스크 $m$}
+	$m\leftarrow\mathbf{1}$, \quad $\mathrm{keep}\leftarrow1$\;
+	\For{$r\leftarrow1$ \KwTo $R$}{
+		$\theta\leftarrow$ 마스크 $m$ 아래에서 학습 \tcp*[r]{매 걸음 $m$ 을 다시 적용}
+		$\mathrm{keep}\leftarrow\mathrm{keep}\cdot\rho$\;
+		$m\leftarrow$ $|\theta|$ 의 상위 $\mathrm{keep}$ 비율 \tcp*[r]{전역 기준}
+		$\theta\leftarrow\theta_k$ \tcp*[r]{$k=0$ 이면 원 논문, $k>0$ 이면 되감기}
+	}
+	\Return $m$\;
+\end{algorithm}
+
+\refalg{54.2-imp}에서 마지막 줄이 전부다. $\theta_k$를 무작위 재초기화로 바꾸면 대조군이 되고, $k$를 0에서 몇백 걸음 뒤로 옮기면 다음 항의 되감기가 된다. 그리고 학습 줄의 주석(\emph{매 걸음 마스크를 다시 적용})을 빠뜨리면 모멘텀과 가중치 감쇠가 0으로 만든 자리를 다시 살려 놓는다.
+
+\begin{lstlisting}[caption={가지치기 학습 루프. 마스크를 매 걸음 다시 씌우는 한 줄이 없으면 결과가 달라진다}, language=Python, style=kaolstplain, captionpos=t]
+import torch
+
+def train_masked(net, masks, batches, opt, loss_fn):
+    for x, y in batches:
+        opt.zero_grad()
+        loss_fn(net(x), y).backward()
+        opt.step()
+        with torch.no_grad():
+            for m, mk in zip(prunable(net), masks):
+                m.weight.mul_(mk)      # re-apply AFTER the step
+    return net
+
+# Why after the step, every step:
+#   momentum carries a nonzero velocity into pruned slots
+#   weight decay and Adam's epsilon also move exact zeros
+#   one missing line turns "90 percent sparse" into "dense with small weights"
+# Check it: assert (m.weight[mk == 0] == 0).all() at the end of training.
+\end{lstlisting}
+
+\subsection{되감기가 필요하다는 후속 발견}\labsubsec{54.2.3}
+원 논문의 형태는 작은 망과 작은 데이터에서 재현되었지만 \emph{규모를 키우자 그대로 성립하지 않았다.} 후속 연구가 찾은 수정은 되감기 지점을 초기값이 아니라 학습 몇백 걸음 뒤로 옮기는 것이었다\sidecite{frankle2020linear}.
+
+왜 그런지에 대한 설명이 하나 제안되어 있다. 학습 초기에 SGD의 잡음이 크면 궤적이 분기하고, 그러면 ``이 초기값에서 이 마스크로 학습하면 저기로 간다''는 대응이 깨진다. 몇백 걸음이 지나 궤적이 안정된 뒤로 되감으면 그 대응이 회복된다. 이 설명은 6부의 선형 모드 연결성 논의와 이어진다.
+
+이것이 이 교재가 수집한 \textbf{열세 번째 재현성 사례}이자 마지막 사례다(\refch{app-repro}). 형태를 정확히 적어 두자. 원 주장이 틀린 것이 아니라 \emph{성립 범위가 좁았고}, 후속 연구가 그 범위를 넓히는 수정을 찾았다. \refch{app-repro}의 다른 사례들과 같은 구조이며, \refsubsec{8.2.7}에서 세운 태도(반증된 설명이 문헌에 존속하는 방식을 아는 것)가 여기서도 필요하다.
+
+\subsection{가지치기 비율과 실제 절감의 관계 계산}\labsubsec{54.2.4}
+\begin{example}
+	$256\times256$ fp32 가중치 행렬을 CSR로 저장한다. 희소도가 몇 \%를 넘어야 조밀 저장보다 작아지는가. 90\%에서 실제 절감은 몇 배인가.
+\end{example}
+
+CSR은 값 하나마다 열 인덱스 하나를 저장하고 행 포인터를 하나 더 둔다. 값과 인덱스가 각각 4바이트면
+\begin{equation*}
+	B_{\mathrm{CSR}}=\mathrm{nnz}\cdot(4+4)+(n+1)\cdot4,
+	\qquad
+	B_{\mathrm{dense}}=n^2\cdot4
+\end{equation*}
+이므로, $\mathrm{nnz}=n^2(1-s)$를 넣고 부등식을 풀면 $s>1/2+(n+1)/(2n^2)$이고 $n=256$에서 $s>0.502$다. \textbf{희소도 50\%까지는 희소 저장이 오히려 크다.} 행 포인터가 만든 둘째 항은 $n$이 커지면 사라지므로 손익분기가 $1/2$에 수렴한다.
+
+90\%에서는 $B_{\mathrm{CSR}}=52.2$KiB 대 $B_{\mathrm{dense}}=256$KiB로 $4.90$배 절감이다. 이상적인 10배의 절반이다. 99\%에서는 $41.8$배로 이상적 100배의 42\%다. \refsubsec{54.2.5}의 계산이 이 값들을 확인한다.
+
+\textbf{``90\% 가지치기했다''는 문장에서 ``10배 작아진다''로 건너뛰는 다리는 없다.} 인덱스가 값만큼 비싸기 때문이며, 이것이 \refsec{54.3}의 구조적 희소성이 나온 첫째 이유다.
+
+\subsection{무작위 재초기화 대조군과의 비교}\labsubsec{54.2.5}
+이 항의 실습은 \refalg{54.2-imp}를 세 되감기 방식으로 돌린다. 결과 그림은 \reffig{54.2.5-fig1}에 있다.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.48\textwidth]{fig_54_2_5}
+	\caption{(a) 세 되감기 방식의 희소도--정확도 곡선, (b) 대조군 대비 차이, (c) CSR 저장 크기, (d) 이상적 절감과 실제 절감}
+	\labfig{54.2.5-fig1}
+\end{figure*}
+
+(a)가 이 항의 전부다. 희소도 80\%까지 세 곡선이 사실상 겹친다. \textbf{이 구간에서는 ``당첨 티켓을 찾았다''고 말할 근거가 없다.} 마스크만 있으면 어떤 초기값으로도 같은 성능이 나오기 때문이다. 차이가 벌어지는 것은 90\%를 넘어서다. 희소도 $91.5$\%에서 초기값 되감기가 $0.975$인데 $90.5$\%의 무작위 재초기화는 $0.950$이고, $94.1$\%에서는 $0.927$까지 떨어진다.
+
+150걸음 되감기가 전 구간에서 가장 안정적이었다($89.9$\%에서 $0.980$). 이 규모에서도 되감기가 손해는 아니라는 뜻이다.
+
+(c)와 (d)는 \refsubsec{54.2.4}의 손계산을 확인한다. 손익분기점이 손계산대로 50\% 바로 위였다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH54/54_2_5_lottery_ticket.ipynb}에 공개되어 있다.}.
+
+\subsection{비구조적 희소성을 하드웨어가 활용하지 못한다는 점}\labsubsec{54.2.6}
+\refsubsec{6.3.6}에서 ReLU의 희소성을 두고 이미 말했고 \refsubsec{17.6.6}에서 전문가 혼합을 두고 반복한 이야기가 여기서 세 번째로 나온다. 이번에는 가지치기다.
+
+이유는 매번 같다. 조밀 행렬곱이 빠른 것은 메모리 접근이 규칙적이고 벡터 명령이 그대로 먹기 때문이다. 0의 위치가 불규칙하면 (i) 인덱스를 읽어야 하고, (ii) 접근이 흩어지고, (iii) 벡터 레인이 놀게 된다. 이 셋이 절감분을 먹는다.
+
+\refsubsec{54.3.5}의 실측에서 희소도 75\%의 CSR이 조밀보다 \emph{느렸고}($0.80$배), 90\%에서 겨우 $1.84$배였다. 이상적인 10배의 18\%다. 답은 두 갈래다. 희소도를 극단으로 올리거나(대개 정확도가 못 버틴다), 희소성에 \emph{구조}를 주는 것이다. 다음 절이 후자다.
+
+\subsection{원 형태가 규모 확대에서 수정된 사례}\labsubsec{54.2.7}
+\refsubsec{54.2.3}의 이야기를 이 책의 재현성 목록에 등재하며, 그 형태를 정확히 적어 둔다.
+
+\emph{원 주장.} 초기값 그대로의 부분망이 조밀 망에 필적한다.
+
+\emph{재현 결과.} 작은 규모에서 재현되었고, 큰 규모에서는 그대로 재현되지 않았다.
+
+\emph{수정.} 되감기 지점을 초기값이 아니라 학습 초기의 어느 지점으로 옮기면 큰 규모에서도 성립한다.
+
+\emph{남은 것.} 왜 그 지점이어야 하는지, 그 지점을 사전에 고르는 방법이 무엇인지는 열려 있다.
+
+이 형태가 중요한 이유는 \emph{``틀렸다''와 ``범위가 좁았다''를 구분}하기 때문이다. 이 책은 두 경우를 다르게 적는다. \refsec{8.2}의 내부 공변량 변화는 반증된 설명이고, 복권 가설은 범위가 수정된 주장이다. 논문을 읽을 때도 이 구분을 유지하는 것이 정확한 독해다. 그리고 두 경우 모두에서 \textbf{규모를 바꾸면 결론이 바뀔 수 있다}는 것이 이 책이 반복해 온 경고다.
+
+\clearpage
+\section{구조적 희소성과 하드웨어 지원}\labsec{54.3}
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 왜 하필 그 패턴이 하드웨어 가속을 받는가?
+	\item 구조적 제약은 무엇을 대가로 하는가?
+	\item 연산량 절감과 실측 속도는 얼마나 일치하는가?
+\end{enumerate}
+
+\subsection{2:4 희소성의 정의와 하드웨어 가속 원리}\labsubsec{54.3.1}
+\textbf{2:4 희소성}은 연속한 네 개의 가중치 가운데 정확히 두 개만 0이 아니게 하는 제약이다\sidecite{mishra2021accelerating}. 희소도가 정확히 50\%로 \emph{고정}된다.\index{2:4 희소성}
+
+왜 하필 이 패턴인가. 인덱스 저장 비용과 압축률의 균형 때문이다. 네 자리 가운데 두 자리를 고르는 경우의 수가 $\binom{4}{2}=6$이므로 $\lceil\log_2 6\rceil=3$비트면 되고, 실제 구현은 자리마다 2비트씩 총 4비트를 쓴다. 값이 fp16 두 개(32비트)이므로 인덱스 오버헤드가 12.5\%다. \refsubsec{54.2.4}의 CSR에서 인덱스가 값과 같은 크기였던 것과 비교하면 자릿수가 다르다.
+
+\begin{marginfigure}
+	\begin{tikzpicture}[scale=0.78]
+		\node[slab] at ({1.9},{2.6}) {\scriptsize 원래 네 값};
+		\foreach \i/\c/\t in {0/okSky/{$w_1$}, 1/okVerm/{$w_2$}, 2/okSky/{$w_3$}, 3/okVerm/{$w_4$}} {
+			\node[box, fill=\c!16, minimum width=0.8cm, minimum height=0.5cm]
+				at ({\i*1.0+0.4},{2.0}) {\scriptsize \t};
+		}
+		\node[slab, okVerm] at ({1.9},{1.5}) {\scriptsize 큰 것 둘만 남긴다};
+		\draw[flow] ({1.9},{1.75}) -- ({1.9},{1.15});
+		\node[slab] at ({1.9},{0.85}) {\scriptsize 압축된 형태};
+		\foreach \i/\t in {0/{$w_2$}, 1/{$w_4$}} {
+			\node[box, fill=okVerm!16, minimum width=0.8cm, minimum height=0.5cm]
+				at ({\i*1.0+0.9},{0.3}) {\scriptsize \t};
+		}
+		\node[box, fill=okGreen!16, minimum width=1.0cm, minimum height=0.5cm]
+			at ({3.1},{0.3}) {\scriptsize 1,3};
+		\node[slab, okGreen] at ({3.1},{-0.25}) {\scriptsize 인덱스 4비트};
+		\node[slab, align=center] at ({1.9},{-0.85})
+			{\scriptsize 값 절반 $+$ 인덱스 12.5\% $=$ 저장 1.78배 절감};
+	\end{tikzpicture}
+	\caption{2:4 압축. 네 자리 가운데 둘을 고르는 인덱스가 4비트뿐이라, CSR 처럼 인덱스가 값만큼 커지지 않는다. 이 비율이 하드웨어가 이 패턴을 고른 이유다.}
+	\labfig{54.3.1-24}
+\end{marginfigure}
+
+\reffig{54.3.1-24}이 그 계산이다. 가속의 원리는 이렇다. 전용 회로가 압축된 값 두 개와 인덱스를 그대로 읽어, 상대편 활성 벡터에서 해당 두 자리를 골라 곱한다. \emph{압축을 풀지 않는다}는 것이 요점이며, 그래서 이론상 두 배의 처리량이 나온다.
+
+\subsection{구조적 패턴들과 각각의 정확도 손실}\labsubsec{54.3.2}
+제약의 단위를 키울수록 활용도가 오르고 자유도가 떨어진다.
+
+\begin{table}[h]
+	\centering
+	\caption{구조적 희소성의 스펙트럼. 아래로 갈수록 활용은 쉽고 정확도는 어렵다.}
+	\labtab{54.3.2-spec}
+	\small
+	\begin{tabular}{lll}
+		\toprule
+		단위 & 활용 방식 & 정확도\\
+		\midrule
+		개별 가중치 & 인덱스 필요, 가속 없음 & 손실 최소\\
+		2:4 & 전용 명령 & 대개 회복 가능\\
+		블록 & 조밀 커널 재사용 & 블록이 클수록 손실\\
+		채널$\cdot$헤드 & 텐서를 실제로 줄임 & 손실 큼\\
+		층 & 모델을 얕게 만듦 & 손실 가장 큼\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\reftab{54.3.2-spec}의 아래 두 행이 특별한 이유가 있다. 채널이나 헤드를 지우면 \emph{텐서의 모양 자체가 작아진다.} 희소 행렬이 아니라 그냥 작은 조밀 행렬이 되므로 어떤 하드웨어에서도 이득이 실현되고, 메모리도 실제로 준다. 그래서 배포 관점에서는 이쪽이 가장 확실하다. 대신 지운 채널이 하던 일이 통째로 사라진다.
+
+\subsection{처음부터 희소한 학습과 사후 희소화의 비교}\labsubsec{54.3.3}
+사후 희소화는 조밀 망을 학습한 뒤 자른다. 학습 비용이 조밀 망 그대로다.
+
+처음부터 희소하게 학습하면 학습 비용도 줄일 수 있다. 다만 마스크를 고정하면 초기의 잘못된 선택을 되돌릴 수 없어, 실무 방법들은 학습 중에 \emph{마스크를 바꾼다}. 가지를 잘랐다가 다른 자리를 다시 키우는 식이다.
+
+셋의 관계를 정리하면 이렇다. \emph{정확도}는 대개 사후 희소화가 낫다. 조밀 학습이 찾은 해가 기준점이 되기 때문이다. \emph{학습 비용}은 처음부터 희소한 쪽이 낫다. \emph{구현 난이도}는 사후가 훨씬 쉽다. 그리고 \refsubsec{54.2.5}이 보여 준 대로, 어느 쪽이든 \textbf{무작위 마스크 대조군}과 비교해야 방법의 기여를 분리할 수 있다.
+
+\subsection{제약 아래 최적 마스크 문제와 탐욕 해의 최적성}\labsubsec{54.3.4}
+\begin{example}
+	2:4 제약 아래에서 $\|W-M\odot W\|_F^2$를 최소화하는 마스크 $M$을 구하는 문제를 정식화하고, 각 네 자리에서 절댓값 상위 둘을 고르는 탐욕 해가 최적임을 보여라.
+\end{example}
+
+목적함수를 네 자리 묶음별로 쪼개 쓰면
+\begin{equation*}
+	\|W-M\odot W\|_F^2=\sum_{g}\sum_{i\in g}(1-m_i)w_i^2
+\end{equation*}
+이고, 각 묶음 $g$에서 $\sum_{i\in g}m_i=2$라는 제약이 다른 묶음과 독립이다. 따라서 전체 문제가 묶음별 문제로 \emph{완전히 분리}된다.
+
+묶음 하나의 문제는 ``$w_i^2$ 네 개 가운데 둘을 버려 합을 최소화하라''이고, 답은 작은 둘을 버리는 것이다. 즉 \textbf{절댓값 상위 둘을 남기는 탐욕 해가 정확히 최적}이다.
+
+이 결과가 실무에서 중요한 이유는 마스크를 고르는 데 탐색이 필요 없다는 것이다. 다만 목적함수가 \emph{가중치의 프로베니우스 거리}라는 점을 기억해야 한다. 실제로 최소화하고 싶은 것은 손실의 증가이고, 그것을 쓰면 헤시안이 들어와 묶음 사이가 더 이상 분리되지 않는다. \textbf{분리 가능성이 이 정리의 전부이며, 그것은 목적함수를 단순하게 잡았기 때문에 얻어진 것이다.}
+
+\subsection{세 희소성에서 실측 속도 향상 비교}\labsubsec{54.3.5}
+이 항의 실습이 이 책에서 ``FLOPs 절감과 벽시계의 괴리''를 확인하는 마지막 자리다. 결과 그림은 \reffig{54.3.5-fig1}에 있다.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.48\textwidth]{fig_54_3_5}
+	\caption{(a) 세 방식의 실측 시간, (b) 이상적 절감과 실측 속도 향상, (c) 2:4의 시간과 저장, (d) 블록 크기에 따른 달성률}
+	\labfig{54.3.5-fig1}
+\end{figure*}
+
+(a)에서 마스크만 씌운 조밀 곱의 시간은 희소도와 무관하게 평평하다. 0을 곱하는 것도 곱하는 것이기 때문이다. CSR은 희소도 75\%에서 아직 조밀보다 느리고($0.80$배), 90\%에서 $1.84$배, 99\%에서 $11.9$배가 된다.
+
+(b)가 이 책의 마지막 FLOPs-대-벽시계 그림이다. 90\%에서 이상은 10배, 실측은 $1.84$배로 \textbf{달성률 18\%}다. 99\%에서도 12\%다.
+
+(c)에서 2:4는 이 CPU에서 속도를 전혀 주지 못했다($0.84$배). 저장은 $1.88$배 줄었다. \textbf{전용 명령이 없으면 압축을 풀어 조밀 곱을 하는 것 말고 할 수 있는 일이 없다}는 \refsubsec{54.3.7}의 진술이 이 막대들이다.
+
+(d)가 가장 배울 것이 많다. 희소도 75\%에서 블록 크기를 훑으면 달성률이 크기 16에서 3\%, 32에서 24\%, 128에서 58\%, 256에서 71\%로 오른다. \textbf{구조적 희소성의 이득은 ``구조적''이라는 사실만으로 나오지 않고 그 구조가 하드웨어의 효율 구간과 맞을 때 나온다}\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH54/54_3_5_structured_sparsity.ipynb}에 공개되어 있다.}.
+
+\subsection{구조적 제약이 정확도를 더 떨어뜨린다는 교환}\labsubsec{54.3.6}
+\refsubsec{54.3.4}의 최적 마스크는 \emph{제약 아래에서} 최적이다. 제약이 없을 때의 최적보다는 나쁘다. 같은 희소도에서 비구조적 마스크가 언제나 구조적 마스크 이상이라는 것은 정의상 참이며, 문제는 그 차이가 얼마나 되느냐다.
+
+경험적으로 알려진 순서는 \reftab{54.3.2-spec}의 순서와 같다. 2:4는 재학습으로 대개 회복되고, 블록은 블록이 클수록 회복이 어려우며, 채널 단위는 상당한 재학습을 요구한다.
+
+그래서 설계 질문이 정확히 정해진다. \textbf{어느 제약이 내 하드웨어에서 실제 이득으로 바뀌는가, 그리고 그 제약의 정확도 대가를 재학습으로 감당할 수 있는가.} 두 질문 모두 자기 설정에서 재야 하며, 앞의 것은 \reffig{54.3.5-fig1}(d)가, 뒤의 것은 \refsubsec{54.2.5}식의 대조군 실험이 답한다.
+
+\subsection{하드웨어 세대에 따라 달라지는 지원 패턴}\labsubsec{54.3.7}
+2:4는 특정 세대의 가속기가 지원하기 시작했고, 그전 세대에는 없다. 4:8이나 블록 단위 지원은 또 다른 세대에서 논의된다. 즉 \emph{패턴 자체가 이동 표적}이다.
+
+이 사실의 설계상 귀결이 둘이다. 첫째, \textbf{압축 형태를 모델에 굳히지 마라.} 2:4로 재학습해 배포한 모델은 그 패턴을 지원하지 않는 하드웨어에서 아무 이득이 없고, 되돌리려면 다시 학습해야 한다. 마스크를 메타데이터로 분리해 두고 필요할 때 다시 적용하는 편이 안전하다.
+
+둘째, \textbf{이식성을 성능과 함께 저울에 올려라.} 특정 하드웨어에 최적화된 압축이 그 하드웨어에서 두 배를 벌어도, 배포 대상이 여러 세대에 걸쳐 있으면 평균 이득은 훨씬 작다. \refsubsec{53.4.7}에서 토폴로지가 병렬 구성을 정했듯, 여기서는 명령 집합이 압축 형태를 정한다. \emph{하드웨어가 소프트웨어 설계를 정한다}는 같은 문장이 9부에서 두 번째로 나오는 자리다.
+
+\subsection{2:4 압축의 저장 장부와 구조 제약의 오차 대가}\labsubsec{54.3.8}
+\begin{exercise}\labexercise{54.3.8}
+	\reffig{54.3.1-24}의 계산을 정밀도별로 다시 하고, \refsubsec{54.3.4}의 탐욕 해를 작은 예에서 확인한다.
+	\begin{enumerate}
+		\item 네 자리 묶음의 저장을 fp16$\cdot$int8$\cdot$int4에서 각각 세라. 값 두 개와 인덱스 $4$비트를 더한 비트 수를 원래의 네 값과 비교해 압축비를 구하고, 인덱스 오버헤드의 비율이 정밀도가 낮아질수록 어떻게 변하는지 적으라.
+		\item 네 자리에서 둘을 고르는 경우의 수로 정보이론적 최소 인덱스 비트를 구하고, 실제 구현이 쓰는 $4$비트와의 차이가 어디에서 오는지 적으라. 같은 논법을 $4{:}8$에 적용해 최소 비트와 오버헤드를 계산하고, \reftab{54.3.2-spec}의 어느 행 쪽으로 움직이는지 판정하라.
+		\item 가중치 여덟 개 $(0.9,\,-1.4,\,0.2,\,0.5\mid 0.1,\,-0.05,\,0.3,\,-0.2)$에서 2:4 마스크의 $\lVert W-M\odot W\rVert_F^2$를 묶음별로 계산해 합하라. 같은 희소도 $50\%$의 비구조적 마스크가 내는 값도 구하고 두 값의 비를 적으라.
+		\item 3번에서 묶음별 문제가 서로 독립이라 탐욕 해가 최적이었다. 목적함수를 손실 증가로 바꾸면 헤시안이 들어와 독립성이 깨진다. 그때 3번의 마스크가 여전히 최적이라는 보장이 있는지 판정하고, \refsubsec{54.3.4}의 마지막 문장을 근거로 적으라.
+		\item 1번의 저장 절감과 \refsubsec{54.3.5}의 실측을 나란히 놓으라. 저장은 줄었는데 속도가 그대로였던 경우를 지목하고 그 원인을 \refsubsec{54.3.7}의 두 귀결 가운데 하나로 설명하라. 배포 대상의 절반만 2:4를 지원하고 나머지 절반은 이득이 없을 때 전체 평균 속도 향상이 얼마가 되는지 계산하라.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{지식 증류 --- 무엇이 전달되는가}\labsec{54.4}
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 소프트 타깃은 무엇을 더 담고 있는가?
+	\item 온도는 기울기를 어떻게 바꾸는가?
+	\item ``지식이 전달되었다''고 말하려면 무엇이 필요한가?
+\end{enumerate}
+
+\subsection{증류 손실의 정의와 소프트 타깃이 담은 정보}\labsubsec{54.4.1}
+
+\begin{marginfigure}
+	\begin{tikzpicture}[scale=0.72]
+		\foreach \r/\lb/\ha/\hb/\hc in {2.6/{원-핫}/1.0/0.0/0.0,
+			1.3/{평활}/0.88/0.06/0.06, 0.0/{교사}/0.90/0.09/0.01} {
+			\node[slab, anchor=east] at ({-0.15},{\r+0.35}) {\scriptsize \lb};
+			\draw[fill=okSky!30, draw=okBlue, line width=0.5pt]
+				({0.1},{\r}) rectangle ({0.1+\ha*1.0},{\r+0.28});
+			\draw[fill=okGreen!35, draw=okGreen, line width=0.5pt]
+				({1.35},{\r}) rectangle ({1.35+\hb*1.0},{\r+0.28});
+			\draw[fill=okVerm!35, draw=okVerm, line width=0.5pt]
+				({2.6},{\r}) rectangle ({2.6+\hc*1.0},{\r+0.28});
+		}
+		\node[slab] at ({0.5},{3.35}) {\scriptsize 클래스1};
+		\node[slab] at ({1.75},{3.35}) {\scriptsize 클래스2};
+		\node[slab] at ({3.0},{3.35}) {\scriptsize 클래스3};
+		\node[slab, okVerm, align=left] at ({1.9},{-0.6})
+			{\scriptsize 교사만 클래스2 대 클래스3 을 구별한다};
+	\end{tikzpicture}
+	\caption{세 목표 분포. 평활은 모든 오답에 같은 질량을 주고, 교사는 표본마다 다른 비를 준다. 그 차이가 증류 이득의 63\%였다.}
+	\labfig{54.4.1-targets}
+\end{marginfigure}
+지식 증류\mycmt{knowledge distillation}\index{지식 증류}는 교사의 출력 분포를 학생의 목표로 쓴다\sidecite{hinton2015distilling}. 손실은 두 항의 배합이다.
+\begin{equation}
+	L=\alpha\,L_{\mathrm{CE}}(z_s,y)
+	+(1-\alpha)\,T^2\,\kl\bigl(\mathrm{softmax}(z_t/T)\,\|\,\mathrm{softmax}(z_s/T)\bigr).
+	\labeq{54.4.1-kd}
+\end{equation}
+온도 $T$가 두 분포를 함께 부드럽게 만든다.
+
+\reffig{54.4.1-targets}이 세 목표 분포를 나란히 놓은 것이다. 무엇이 전달되는가. 원-핫 레이블은 ``이것은 3이다''만 말한다. 교사의 분포는 ``3이고, 8일 가능성이 5일 가능성보다 열 배 높다''까지 말한다. 이 \textbf{클래스 사이의 상대적 유사도}가 소프트 타깃의 추가 정보이며, 원 논문이 암흑 지식\mycmt{dark knowledge}이라 부른 것이다.
+
+온도가 필요한 이유도 여기 있다. 잘 학습된 교사는 대개 과신하므로 $T=1$에서 분포가 사실상 원-핫이고 추가 정보가 없다. $T$를 올리면 작은 확률들 사이의 비가 드러난다. 다만 $T$가 너무 크면 분포가 균등에 가까워져 역시 정보가 없다. \refsubsec{54.4.5}의 실측에서 최적이 $T=6$ 근처였다.
+
+\subsection{온도에 따른 기울기 스케일과 그 보정}\labsubsec{54.4.2}
+\refeq{54.4.1-kd}에 $T^2$이 붙어 있는 이유를 계산한다.
+
+\begin{proposition}[온도가 기울기를 $1/T^2$로 줄인다]\labprop{54.4.2-t2}
+	소프트 타깃 항을 $\kl(p_t^{(T)}\|p_s^{(T)})$라 할 때 학생 로짓에 대한 기울기는
+	\begin{equation*}
+		\frac{\partial}{\partial z_{s,i}}\kl
+		=\frac{1}{T}\bigl(p_{s,i}^{(T)}-p_{t,i}^{(T)}\bigr)
+	\end{equation*}
+	이고, $T$가 클 때 $p^{(T)}_i\approx\frac1K+\frac{z_i-\bar z}{KT}$이므로 기울기가 $O(1/T^2)$이다. 따라서 $T^2$을 곱해야 온도에 무관한 크기가 된다.
+\end{proposition}
+
+\begin{proof}
+	$p_{s}^{(T)}=\mathrm{softmax}(z_s/T)$이므로 연쇄법칙에서 $1/T$가 한 번 나온다. 한편 $\mathrm{softmax}$를 $z/T$에 대해 1차 전개하면 $p_i^{(T)}=\frac1K\bigl(1+\frac{z_i-\bar z}{T}\bigr)+O(T^{-2})$이므로 $p_{s,i}^{(T)}-p_{t,i}^{(T)}=\frac{1}{KT}\bigl((z_{s,i}-\bar z_s)-(z_{t,i}-\bar z_t)\bigr)+O(T^{-2})$이다. 둘을 곱하면 $1/T^2$이다.
+\end{proof}
+
+\refprop{54.4.2-t2}의 실무적 귀결은 분명하다. $T^2$ 보정을 빠뜨리면 온도를 올릴 때 소프트 항의 기여가 조용히 사라지고, ``$T$를 올려도 별 차이가 없다''는 잘못된 결론에 이른다. \refsubsec{54.4.5}의 코드에서 그 한 줄을 확인할 수 있다.
+
+전개의 부산물도 하나 있다. $T\to\infty$에서 소프트 항이 \emph{로짓의 중심화된 차이의 제곱}에 비례하므로, 높은 온도의 증류는 로짓 회귀에 가까워진다.
+
+\subsection{증류 계열과 각각이 전달하려는 것}\labsubsec{54.4.3}
+전달 대상을 무엇으로 잡느냐로 계열이 갈린다.
+
+\emph{로짓 증류}는 출력 분포를 맞춘다. 구조가 달라도 되고 구현이 가장 쉽다.
+
+\emph{특징 증류}는 중간 층의 표현을 맞춘다. 정보가 더 많지만 층 대응과 차원 정합이 필요하고, \emph{어느 층을 어느 층에 맞출지}가 새 하이퍼파라미터가 된다.
+
+\emph{관계 증류}는 표본 \emph{사이}의 관계를 맞춘다. 교사의 표현 공간에서 두 표본이 가까웠다면 학생에서도 가깝기를 요구하며, 4부의 표현 유사도 도구(\refsubsec{19.4.1})와 같은 언어를 쓴다.
+
+\emph{자기 증류}는 교사와 학생이 같은 구조다. 용량이 늘지 않는데 성능이 오른다는 보고가 있고, 그렇다면 전달된 것은 ``지식''이 아니라 목표 분포의 부드러움(곧 정칙화)일 가능성이 높다. 다음 두 항이 그 가능성을 재는 방법이다.
+
+세 모드를 한 절차에 넣으면 \refalg{54.4-kd}이 된다. \textbf{대조군을 코드 밖의 별도 실험이 아니라 같은 함수의 분기로 두는 것}이 \refsubsec{54.4.6}의 규율을 실제로 지키게 만드는 요령이다.
+
+\begin{algorithm}[h]
+	\caption{증류 한 걸음 --- 대조군 스위치를 알고리즘 안에 둔다}\labalg{54.4-kd}
+	\KwIn{교사 $f_t$(선택), 배치 $(x,y)$, 온도 $T$, 배합 $\alpha$, 평활 $\epsilon$, 모드}
+	\KwOut{학생 파라미터 갱신}
+	$z_s\leftarrow f_s(x)$\;
+	\uIf{모드 $=$ 하드}{
+		$L\leftarrow\mathrm{CE}(z_s,y)$ \tcp*[r]{기준선}
+	}
+	\uElseIf{모드 $=$ 평활}{
+		$q\leftarrow(1-\epsilon)\,\mathrm{onehot}(y)+\epsilon/K$ \tcp*[r]{교사 없는 대조군}
+		$L\leftarrow-\textstyle\sum_i q_i\log\mathrm{softmax}(z_s)_i$\;
+	}
+	\Else{
+		$z_t\leftarrow f_t(x)$ (기울기 차단)\;
+		$L\leftarrow\alpha\,\mathrm{CE}(z_s,y)+(1-\alpha)\,T^2\,
+		\kl\bigl(\sigma(z_t/T)\,\|\,\sigma(z_s/T)\bigr)$ \tcp*[r]{$T^2$ 는 \refprop{54.4.2-t2}}
+	}
+	$\theta_s\leftarrow\mathrm{Opt}(\theta_s,\nabla L)$\;
+	\Return $\theta_s$\;
+\end{algorithm}
+
+\subsection{소프트 타깃이 더 많은 정보를 주는 것의 계산}\labsubsec{54.4.4}
+\begin{example}
+	세 클래스 문제에서 참 레이블이 1이다. 교사의 출력이 $(0.9,\,0.09,\,0.01)$일 때 이 목표가 원-핫 $(1,0,0)$보다 더 담고 있는 것을 정량화하라.
+\end{example}
+
+원-핫 목표의 엔트로피는 0이다. 교사 분포의 엔트로피는
+\begin{equation*}
+	H=-0.9\ln0.9-0.09\ln0.09-0.01\ln0.01=0.3576\ \text{nats}
+\end{equation*}
+이며, 이 값은 교사가 남긴 \emph{불확실성의 총량}이다. ``클래스 2가 클래스 3보다 아홉 배 그럴듯하다''는 것은 그 분포가 담은 정보의 한 조각이고, 그 비 자체의 크기는 $\ln9=2.20$ nats로 따로 세어야 한다. 원-핫 목표는 엔트로피도 0이고 두 오답 사이의 비도 담지 않는다.
+
+핵심은 그 \emph{비}가 표본마다 다르다는 점이다. 어떤 3은 8을 닮았고 어떤 3은 5를 닮았다. 원-핫 목표는 두 표본을 구별하지 않지만 교사의 분포는 구별한다. \textbf{소프트 타깃이 주는 것은 표본별로 다른 목표}이며, 그래서 균일한 레이블 평활과 원리적으로 다르다.
+
+그런데 \emph{원리적으로 다르다}는 것과 \emph{실제로 그 차이가 성능을 만든다}는 것은 다른 주장이다. 다음 항이 그 둘을 가른다.
+
+\subsection{온도에 따른 학생 성능과 레이블 평활 대조군 비교}\labsubsec{54.4.5}
+이 항의 실습은 증류의 이득을 \emph{분해}한다. 결과 그림은 \reffig{54.4.5-fig1}에 있다.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.48\textwidth]{fig_54_4_5}
+	\caption{(a) 온도에 따른 학생 성능, (b) 레이블 평활 대조군, (c) 학생 용량에 따른 증류 이득, (d) 조교 경유 여부}
+	\labfig{54.4.5-fig1}
+\end{figure*}
+
+(a)에서 증류가 하드 타깃보다 낫고 $T=6$ 근처에서 최적이다. 세 시드 평균으로 하드 $0.9555$, 증류 최고 $0.9715$다.
+
+(b)가 이 항의 핵심이다. \textbf{교사를 전혀 쓰지 않은 레이블 평활만으로 $0.9614$에 닿는다.} 증류의 이득 $+0.0160$ 가운데 $+0.0059$, 곧 \textbf{37\%가 교사 없이 설명된다.} 남은 63\%가 교사가 실제로 전달한 몫이고, 대조군 없이는 이 분해를 할 수 없다.
+
+(c)에서 증류 이득이 학생 크기에 따라 달라진다. 폭 8에서 $+0.064$, 폭 24에서 $+0.003$, 폭 192에서 $+0.008$이다. \textbf{단조가 아니다}. 폭 24에서 거의 꺼졌다가 폭 192에서 조금 되살아나므로, 세 점으로 말할 수 있는 것은 ``용량이 아주 작을 때 이득이 크다''까지이고, 그 뒤의 모양을 말하려면 점을 더 찍어야 한다.
+
+(d)는 예상이 빗나간 자리이므로 그대로 적는다. \refsubsec{54.4.7}의 조교 논리대로라면 폭 8 학생은 조교를 거치는 편이 나아야 하는데, 여기서는 \textbf{직접 배운 쪽이 더 좋았다}($0.9446$ 대 $0.9370$)\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH54/54_4_5_distillation.ipynb}에 공개되어 있다.}.
+
+\subsection{증류 이득의 일부가 레이블 평활 효과라는 점}\labsubsec{54.4.6}
+\reffig{54.4.5-fig1}(b)의 37\%가 이 항의 근거다. 그리고 그 비율이 설정마다 다르다는 것이 요점이다. 어떤 설정에서는 거의 전부가 평활 효과이고, 어떤 설정에서는 대부분이 진짜 전달이다.
+
+그래서 보고 규칙이 하나 굳는다.
+
+\begin{quote}
+	\textbf{``교사의 지식이 전달되었다''는 문장을 쓰려면 교사 없는 대조군이 필요하다.} 최소한 (i) 하드 타깃만, (ii) 같은 목표 엔트로피의 레이블 평활, (iii) 증류의 셋을 같은 예산에서 비교해야 한다.
+\end{quote}
+
+레이블 평활 자체가 무엇을 하는지에 대한 연구가 이 비교를 더 흥미롭게 만든다\sidecite{muller2019does}. 평활은 같은 클래스의 표현을 더 촘촘히 모으는데, 그 성질이 \emph{증류의 교사로 쓰일 때는} 오히려 해로울 수 있다고 보고되어 있다. 평활로 학습한 교사가 전달할 정보를 스스로 지웠기 때문이다. 이런 상호작용이 있으므로, 두 기법을 함께 쓸 때는 각각의 대조군만으로 부족하고 조합까지 재야 한다.
+
+\subsection{교사와 학생의 용량 격차가 클 때의 실패}\labsubsec{54.4.7}
+증류는 용량 격차에 대해 \emph{비단조}다. 격차가 없으면 배울 것이 없고, 너무 크면 배울 수 없다. 후자의 이유는 학생이 교사의 분포를 흉내 낼 표현력 자체가 없기 때문이며, 그때 소프트 타깃을 강하게 맞추라고 요구하면 오히려 하드 타깃의 학습까지 방해한다.
+
+제안된 처방이 \textbf{조교}\mycmt{teacher assistant}다\sidecite{mirzadeh2020improved}. 중간 크기 모델을 교사에게서 증류한 뒤, 그것을 교사로 삼아 최종 학생을 증류한다. 격차를 두 번에 나눠 건너는 것이다.
+
+그런데 \reffig{54.4.5-fig1}(d)에서 이 처방이 듣지 않았다. 이 규모에서는 교사와 학생의 격차가 조교가 필요할 만큼 크지 않았고, 조교를 한 번 거치며 잃은 정보가 더 컸다는 읽기가 자연스럽다. 조교가 보고된 설정은 격차가 훨씬 컸다.
+
+이 결과를 실패가 아니라 \emph{조건의 확인}으로 읽어야 한다. \textbf{기법의 이득은 조건부이고, 그 조건을 자기 설정에서 확인하지 않으면 남의 조건을 빌려 쓰는 것이다.} 2부 마무리의 원리 셋(무엇을 고정하고 재느냐가 결론을 바꾼다)이 여기서도 그대로다.
+
+\clearpage
+\section{저계수 적응과 PEFT 계열}\labsec{54.5}
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item ``적응이 저계수''라는 가설의 근거는 무엇인가?
+	\item 초기화 규약은 왜 항등에서 출발하는가?
+	\item 여러 갱신을 합치면 가법적인가?
+\end{enumerate}
+
+\subsection{저계수 갱신의 정의와 적응이 저계수라는 가설}\labsubsec{54.5.1}
+\textbf{저계수 적응}\mycmt{low-rank adaptation}\index{저계수 적응}은 사전학습 가중치를 얼려 두고 갱신만 저계수로 제한한다\sidecite{hu2022lora}.
+\begin{equation}
+	W'=W_0+\Delta W,
+	\qquad
+	\Delta W=s_r\,BA,
+	\quad B\in\bbR^{d_{\mathrm{out}}\times r},\ A\in\bbR^{r\times d_{\mathrm{in}}}.
+	\labeq{54.5.1-lora}
+\end{equation}
+학습되는 파라미터가 $d_{\mathrm{out}}d_{\mathrm{in}}$에서 $r(d_{\mathrm{out}}+d_{\mathrm{in}})$으로 줄어든다. 계수 $r$이 두 차원보다 훨씬 작으면 자릿수의 차이가 된다.
+
+이 방법이 통하려면 가설이 하나 필요하다. \emph{적응에 필요한 갱신이 실제로 저계수여야 한다.} 이것은 증명된 정리가 아니라 경험적 가설이고, 직접 잴 수 있다. 전체 미세조정을 한 뒤 $\Delta W=W_{\mathrm{ft}}-W_0$의 특잇값을 보면 된다.
+
+\refsubsec{54.5.6}의 측정에서 층별로 상위 특잇값 하나가 에너지의 $52$--$76$\%를 담았고, \textbf{에너지의 90\%에 도달하는 데 필요한 계수가 계수 64인 층에서 6개, 192인 층에서 8개}였다(계수 10인 출력층은 4개). 가설의 직접 증거이며, 동시에 그 성립 정도가 층마다 다르다는 것도 함께 보인다.
+
+\subsection{계수$\cdot$스케일$\cdot$적용 층 선택의 영향과 초기화 규약}\labsubsec{54.5.2}
+\refeq{54.5.1-lora}에는 손잡이가 셋 있다.
+
+\emph{계수 $r$.} 표현 가능한 갱신의 계수 상한이자 학습 파라미터 수를 정한다.
+
+\emph{스케일 $s_r$.} 관례는 $s_r=\alpha/r$로 두어(양자화의 스케일 $s$와 다른 손잡이라 첨자를 단다) $r$을 바꿔도 갱신의 크기가 비슷하게 유지되도록 하는 것이다. 그러면 $r$을 바꿀 때 $s$도 함께 바뀌므로 손잡이 둘이 한꺼번에 움직인다. \textbf{계수 사이를 공정하게 비교하려면 $s$를 고정하는 편이 낫다.}
+
+\emph{적용 층.} 모든 선형층에 붙일 수도 있고 어텐션의 질의$\cdot$값에만 붙일 수도 있다. 파라미터 예산이 같을 때 어디에 쓰는 것이 나은지는 과제에 따라 다르다.
+
+초기화 규약이 이 방법의 우아한 부분이다. \textbf{$A$는 작은 무작위, $B$는 정확히 0}으로 시작한다. 그러면 $\Delta W=0$이므로 적응 시작 시점의 함수가 사전학습 모델과 \emph{정확히} 같다. 7장에서 잔차 분기의 스칼라를 0으로 시작하던 것(\refsubsec{7.7.3})과 같은 논리다. \emph{새로 붙이는 것은 항등에서 출발시킨다.}
+
+\begin{algorithm}[h]
+	\caption{저계수 적응 --- 항등에서 출발해 저계수만 배운다}\labalg{54.5-lora}
+	\KwIn{사전학습 가중치 $W_0$, 계수 $r$, 스케일 $s_r$}
+	\KwOut{적응된 유효 가중치}
+	$A\sim\mathcal N(0,1/d_{\mathrm{in}})$, \quad $B\leftarrow\mathbf{0}$ \tcp*[r]{$\Delta W=0$ 에서 시작}
+	$W_0$ 를 얼린다\;
+	\For{$t\leftarrow1$ \KwTo $T$}{
+		$y\leftarrow xW_0^\top+s\,(xA^\top)B^\top$ \tcp*[r]{$BA$ 를 만들지 않는다}
+		$(A,B)\leftarrow\mathrm{Opt}\bigl((A,B),\,\nabla_{A,B}L\bigr)$\;
+	}
+	\Return $W_0+s_rBA$ \tcp*[r]{배포 시 합쳐 두면 추론 지연이 0}
+\end{algorithm}
+
+\refalg{54.5-lora}의 넷째 줄이 구현의 요령이다. $BA$를 명시적으로 만들면 $d_{\mathrm{out}}d_{\mathrm{in}}$짜리 행렬이 생기므로, $x$에 $A^\top$를 먼저 곱해 $r$차원으로 내린 뒤 $B^\top$를 곱한다. 그리고 마지막 줄이 이 방법이 어댑터 계열과 갈리는 지점이다. \textbf{저계수 갱신은 원래 가중치에 더해 넣을 수 있으므로 추론 시 추가 지연이 없다.}
+
+\begin{lstlisting}[caption={저계수 어댑터. B를 0으로 시작하고, 배포 시 합쳐 넣는다}, language=Python, style=kaolstplain, captionpos=t]
+import torch
+import torch.nn as nn
+
+class LoRALinear(nn.Module):
+    def __init__(self, base: nn.Linear, r=8, scale=1.0):
+        super().__init__()
+        self.base = base
+        for p in self.base.parameters():
+            p.requires_grad_(False)          # freeze the pretrained weight
+        d_out, d_in = base.weight.shape
+        self.A = nn.Parameter(torch.randn(r, d_in) / d_in ** 0.5)
+        self.B = nn.Parameter(torch.zeros(d_out, r))   # identity at step 0
+        self.scale = scale
+
+    def forward(self, x):
+        # never build B @ A: go through the r-dimensional bottleneck
+        return self.base(x) + self.scale * (x @ self.A.T) @ self.B.T
+
+    @torch.no_grad()
+    def merge_(self):
+        self.base.weight += self.scale * (self.B @ self.A)
+        self.A.zero_(); self.B.zero_()       # inference cost is now zero
+\end{lstlisting}
+
+\subsection{PEFT 계열의 3자 비교표}\labsubsec{54.5.3}
+파라미터 효율 미세조정의 여러 방법을 세 축으로 비교한다.
+
+\begin{table}[h]
+	\centering
+	\caption{PEFT 계열. 마지막 열이 실무 채택을 가른 항목이다.}
+	\labtab{54.5.3-peft}
+	\small
+	\begin{tabular}{llll}
+		\toprule
+		방법 & 학습 파라미터 & 추론 지연 & 특징\\
+		\midrule
+		어댑터 & 중간 & 증가 & 층 사이에 모듈 삽입\\
+		접두사 조정 & 작음 & 증가 & 문맥 앞에 학습된 키$\cdot$값\\
+		프롬프트 조정 & 매우 작음 & 증가 & 입력 임베딩만 학습\\
+		IA$^3$ & 매우 작음 & 합칠 수 있음 & 활성에 학습된 스케일\\
+		저계수 적응 & 조절 가능 & \textbf{없음} & 가중치에 합쳐 넣는다\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\reftab{54.5.3-peft}의 셋째 열이 요점이다. 어댑터 계열\sidecite{houlsby2019parameter}은 새 모듈을 층 사이에 넣으므로 추론 경로가 길어지고, 특히 여러 장치에 걸친 서빙에서 동기화 지점이 늘어난다. 접두사와 프롬프트 조정은 문맥을 길게 만들어 \refsec{54.6}의 캐시 비용을 늘린다. 저계수 적응만 배포 시점에 흔적이 사라진다.
+
+파라미터 수만 보면 프롬프트 조정이 가장 효율적인데 실무에서 저계수 적응이 표준이 된 이유가 이 표의 셋째 열에 있다. \textbf{``효율''이라는 말은 축과 함께 써야 한다}는 \refsubsec{9.4.7}의 규율이 여기서도 그대로다.
+
+\subsection{양자화와의 결합에서 생기는 정밀도 상호작용}\labsubsec{54.5.4}
+사전학습 가중치를 4비트로 양자화해 얼려 두고 저계수 갱신만 부동소수점으로 학습하면 미세조정의 메모리가 극적으로 준다\sidecite{dettmers2023qlora}. 얼린 가중치는 기울기도 옵티마이저 상태도 필요 없으므로 \reftab{53.5.1-mem}의 $16\Psi$ 가운데 $14\Psi$가 사라진다.
+
+여기서 정밀도 상호작용이 셋 생긴다.
+
+첫째, \emph{순전파는 양자화된 가중치를 쓰지만 역전파는 그것을 통과해 $A,B$로 간다.} 양자화 오차가 기울기에 편향으로 들어오며, 그 편향이 저계수 부분공간에 어떻게 투영되는지는 잘 알려져 있지 않다.
+
+둘째, \emph{$\Delta W$가 얼린 가중치의 양자화 오차를 흡수할 수 있다.} 이것은 이득이다. 적응이 압축 손상의 일부를 보상한다.
+
+셋째, \emph{배포 시 합치면 다시 양자화해야 한다.} $W_0^{(4\mathrm{bit})}+s_rBA$는 4비트가 아니므로, 합쳐서 다시 양자화하면 새 오차가 생기고 적응의 일부가 지워진다. 그래서 실무에서는 어댑터를 합치지 않고 따로 두거나, 합친 뒤 다시 양자화 인식 학습을 짧게 돌린다.
+
+\subsection{계수에 따른 학습 파라미터 수와 갱신 계수 상한 계산}\labsubsec{54.5.5}
+\begin{example}
+	$d=4096$인 트랜스포머의 질의$\cdot$값 사영에 계수 $r$의 저계수 적응을 붙인다. 층 24개에서 학습 파라미터 수를 $r$의 함수로 구하고, $r=8$일 때 전체 파라미터 대비 비율을 계산하라.
+\end{example}
+
+층당 두 행렬($W_q,W_v$)에 각각 $r(d+d)=2rd$ 파라미터가 붙으므로 층당 $4rd$, 24층이면 $96rd$다. $d=4096$, $r=8$이면
+\begin{equation*}
+	96\times8\times4096\approx3.1\times10^{6}
+\end{equation*}
+이다. 전체 파라미터는 $24\times12d^2\approx4.8\times10^{9}$이므로 비율이 $\mathbf{0.065\%}$다.
+
+표현 가능한 갱신의 계수 상한도 함께 적어 두자. $\mathrm{rank}(s_rBA)\leq r$이므로 $r=8$이면 $4096\times4096$ 행렬에 대해 계수 8까지만 표현할 수 있다. 자유도로 세면 $2rd-r^2$이고, 조밀 갱신의 $d^2$에 비해 $2r/d$ 배다. \textbf{$0.4$\%의 자유도로 얼마나 갈 수 있는가}가 이 방법의 전부이며, 그 답이 \refsubsec{54.5.1}의 스펙트럼 측정에 있다.
+
+\subsection{계수를 훑으며 전체 미세조정과의 격차 측정}\labsubsec{54.5.6}
+이 항의 실습은 사전학습 과제에서 학습한 망을 새 과제(입력을 90도 회전)로 적응시키며 계수를 훑는다. 결과 그림은 \reffig{54.5.6-fig1}에 있다.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.48\textwidth]{fig_54_5_6}
+	\caption{(a) 학습 파라미터 수에 따른 새 과제 성능, (b) 이전 과제의 보존, (c) 전체 미세조정 갱신의 특잇값, (d) 두 어댑터를 더했을 때}
+	\labfig{54.5.6-fig1}
+\end{figure*}
+
+(a)에서 $r=8$(학습 파라미터 6736개)이 전체 미세조정(51466개)과 정확히 같은 $0.9320$에 닿는다. \textbf{$7.6$배 적은 파라미터로 같은 성능}이다. $r=1$(842개)도 $0.8514$로 적응 전 $0.098$에서 크게 올라간다.
+
+(b)에서 이전 과제의 정확도는 저계수 적응 $0.310$($r=8$), 전체 미세조정 $0.370$이다. 이 설정에서는 저계수 적응이 이전 과제를 \emph{더} 지웠다. 파괴적 망각을 덜 일으킨다는 통념이 여기서는 성립하지 않았다.
+
+(c)가 저계수 가설의 직접 증거다. 상위 특잇값 하나가 에너지의 $52$--$76$\%를 담고, 90\%에 필요한 계수가 층에 따라 4--8개다. \refsubsec{54.5.1}이 인용한 두 층이 6개와 8개, 출력층이 4개다.
+
+(d)에서 두 어댑터를 그냥 더하면 각자의 성능이 무너진다. 회전 $0.932\to0.635$, 반전 $0.960\to0.373$이다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH54/54_5_6_lora_rank.ipynb}에 공개되어 있다.}.
+
+\subsection{특징 왜곡을 줄이는지는 별도 검증이 필요한 열린 문제}\labsubsec{54.5.7}
+저계수 적응이 사전학습 표현을 덜 망가뜨린다는 주장이 널리 있다. 그럴듯한 논거도 있다. 갱신이 저계수이므로 표현 공간의 대부분이 건드려지지 않는다는 것이다.
+
+그런데 \reffig{54.5.6-fig1}(b)는 그 주장을 지지하지 않았다. 그리고 애초에 두 진술을 구분해야 한다.
+
+\emph{진술 1.} 적응 뒤에도 이전 과제의 성능이 유지된다.
+
+\emph{진술 2.} 적응이 내부 표현을 덜 왜곡한다.
+
+24장의 특징 왜곡 이론(\refsubsec{24.2.1})이 다루는 것은 진술 2이고, 그것은 분포 밖 성능과 이어진다. 진술 1은 진술 2의 필요조건도 충분조건도 아니다. 마지막 층만 크게 바뀌어도 진술 1이 깨질 수 있고, 표현이 크게 바뀌어도 판독기가 따라가면 진술 1이 유지될 수 있다.
+
+그러므로 정확한 진술은 이렇다. \textbf{저계수 적응이 특징 왜곡을 줄이는지는 열린 문제이며, 판정하려면 표현 수준의 도구(\refsubsec{24.2.5}의 층별 유사도 비교)로 재야 한다.} 성능 유지로 대신 답할 수 없다.
+
+\subsection{여러 저계수 갱신을 합칠 때의 간섭}\labsubsec{54.5.8}
+\reffig{54.5.6-fig1}(d)의 결과를 정확히 읽자. 두 갱신 $\Delta W_1=s B_1A_1$과 $\Delta W_2=sB_2A_2$를 더하면 계수가 $2r$인 갱신이 된다. 각각을 따로 적용했을 때의 함수가 유지되지 않는 이유는 단순하다. \textbf{$f(W_0+\Delta W_1+\Delta W_2)$는 $f(W_0+\Delta W_1)$과 $f(W_0+\Delta W_2)$의 어떤 조합도 아니다.} 신경망이 가중치에 대해 비선형이기 때문이다.
+
+간섭의 크기를 정하는 것은 두 갱신의 \emph{행 공간과 열 공간이 얼마나 겹치는가}다. $A_1$과 $A_2$의 행 공간이 직교하면 간섭이 작고, 겹치면 크다. 무작위 초기화에서 두 부분공간은 고차원에서 거의 직교하지만, 학습이 진행되면 둘 다 과제에 유용한 방향으로 움직이므로 겹치기 시작한다.
+
+실무 처방이 몇 가지 제안되어 있다. 어댑터를 \emph{합치지 않고} 입력에 따라 하나를 고르는 라우팅, 학습 시 서로의 부분공간에 직교 제약을 거는 방법, 그리고 여러 어댑터를 함께 두고 다시 짧게 학습하는 방법이다. 어느 쪽이든 \textbf{``어댑터는 더하면 된다''는 가정은 검증해야 할 주장}이고, 검증은 \reffig{54.5.6-fig1}(d)처럼 각자의 과제에서 각각 재는 것으로 충분하다.
+
+\clearpage
+\section{KV 캐시와 추론 최적화}\labsec{54.6}
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item KV 캐시는 무엇의 상한을 정하는가?
+	\item 축소 기법에는 어떤 것들이 있는가?
+	\item 축출의 부작용은 왜 짧은 평가에서 보이지 않는가?
+\end{enumerate}
+
+\subsection{KV 캐시 크기 계산과 서빙 배치 크기의 상한}\labsubsec{54.6.1}
+자기회귀 생성에서 각 걸음은 이전 모든 토큰의 키와 값을 필요로 한다. 다시 계산하면 $O(n_{\mathrm{ctx}}^2)$이므로 저장한다. 크기는
+\begin{equation}
+	M_{\mathrm{KV}}=2\,n_l\,n_{\mathrm{ctx}}\,h_{kv}\,d_h\,\tfrac{b}{8}\,B
+	\labeq{54.6.1-kv}
+\end{equation}
+이다. 앞의 2는 키와 값, $h_{kv}$는 키$\cdot$값 헤드 수, $d_h$는 헤드당 차원, $b$는 원소당 비트 수(그래서 $b/8$이 바이트), $B$는 동시에 처리하는 시퀀스 수다. 표준 다중 헤드 어텐션이면 $h_{kv}d_h=d_{\mathrm{model}}$이므로 \refeq{13.12.3-kv}과 같은 식이다.
+
+숫자를 넣어 보자. $n_l=24$, $d=1024$, $n_{\mathrm{ctx}}=4096$, fp16($b=16$)이면 시퀀스 하나에 $2\times24\times4096\times1024\times2\approx0.4$GB다. 80GB 장치에서 가중치와 활성에 20GB를 쓰고 남은 60GB를 캐시에 준다면 \textbf{동시 시퀀스가 150개}가 상한이다.
+
+\refeq{54.6.1-kv}에서 읽을 것은 세 비례 관계다. 캐시는 $n_{\mathrm{ctx}}$에 선형, $B$에 선형, $n_l h_{kv}d_h$에 선형이다. 그리고 \refsec{54.8}에서 볼 대로 $B$가 처리량을 정하므로, \textbf{KV 캐시가 곧 서빙 처리량의 상한}이다. 이것이 이 절의 모든 기법이 존재하는 이유다.\index{KV 캐시}
+
+\subsection{캐시 축소 기법의 네 갈래}\labsubsec{54.6.2}
+\refeq{54.6.1-kv}의 각 인자를 하나씩 겨냥한다.
+
+\emph{헤드 수를 줄인다.} 다중 질의 어텐션은 키와 값을 모든 헤드가 공유하고\sidecite{shazeer2019fast}, 그룹 질의 어텐션은 몇 개 그룹으로 나눠 공유한다\sidecite{ainslie2023gqa}. 캐시가 헤드 수분의 1 또는 그룹 수분의 1이 된다. 품질 손실이 작아 사실상 표준이 되었다.
+
+\emph{비트 수를 줄인다.} 키와 값을 4비트나 8비트로 양자화한다. \refsec{54.1}의 도구가 그대로 적용되고, \refsubsec{54.6.6}의 실측에서 4비트까지 무손실이었다.
+
+\emph{토큰을 버린다.} 축출\mycmt{eviction}은 오래되었거나 어텐션을 덜 받은 토큰의 키와 값을 지운다. 가장 공격적이고 가장 위험하다.
+
+\emph{다시 계산한다.} 캐시를 두지 않고 필요할 때 재계산한다. 53장의 활성 재계산과 같은 교환이며, 메모리를 계산으로 사는 것이다.
+
+앞의 둘은 모든 토큰을 남기고 표현을 줄이며, 셋째는 토큰을 버린다. \textbf{이 구분이 \refsubsec{54.6.6}의 결과를 가른다.}
+
+\begin{marginfigure}
+	\begin{tikzpicture}[scale=0.7]
+		\foreach \i in {0,...,9} {
+			\pgfmathsetmacro\keepr{ifthenelse(\i<2 || \i>6, 1, 0)}
+			\node[box, fill=okSky!16, minimum width=0.34cm, minimum height=0.34cm,
+				inner sep=0pt] at ({\i*0.44+0.2},{2.3}) {};
+		}
+		\node[slab, anchor=east] at ({-0.05},{2.3}) {\scriptsize 전체};
+		\foreach \i in {0,...,9} {
+			\ifnum\i>6
+				\node[box, fill=okGreen!30, minimum width=0.34cm, minimum height=0.34cm,
+					inner sep=0pt] at ({\i*0.44+0.2},{1.4}) {};
+			\else
+				\node[box, fill=black!6, draw=black!25, minimum width=0.34cm,
+					minimum height=0.34cm, inner sep=0pt] at ({\i*0.44+0.2},{1.4}) {};
+			\fi
+		}
+		\node[slab, anchor=east] at ({-0.05},{1.4}) {\scriptsize 최근 창};
+		\foreach \i in {0,...,9} {
+			\ifnum\i>6
+				\node[box, fill=okGreen!30, minimum width=0.34cm, minimum height=0.34cm,
+					inner sep=0pt] at ({\i*0.44+0.2},{0.5}) {};
+			\else
+				\ifnum\i<2
+					\node[box, fill=okVerm!35, minimum width=0.34cm,
+						minimum height=0.34cm, inner sep=0pt] at ({\i*0.44+0.2},{0.5}) {};
+				\else
+					\node[box, fill=black!6, draw=black!25, minimum width=0.34cm,
+						minimum height=0.34cm, inner sep=0pt] at ({\i*0.44+0.2},{0.5}) {};
+				\fi
+			\fi
+		}
+		\node[slab, anchor=east] at ({-0.05},{0.5}) {\scriptsize 창$+$싱크};
+		\node[slab, okVerm, align=center] at ({2.1},{-0.25})
+			{\scriptsize 남기는 개수는 같다 --- 결과는 0.39 대 0.89};
+	\end{tikzpicture}
+	\caption{두 축출 정책은 \emph{같은 수}의 토큰을 남긴다. 맨 앞 두 개를 예외로 두느냐가 유일한 차이이고, 그것이 회상 정확도를 절반으로 가른다.}
+	\labfig{54.6.2-evict}
+\end{marginfigure}
+
+\reffig{54.6.2-evict}이 축출 정책 둘을 나란히 놓은 것이고, \refalg{54.6-evict}이 그것을 절차로 적은 것이다.
+
+\begin{algorithm}[h]
+	\caption{축출 정책이 붙은 KV 캐시 디코드}\labalg{54.6-evict}
+	\KwIn{창 크기 $W$, 보존할 앞 토큰 수 $S$, 캐시 비트 $b$}
+	\KwOut{생성된 토큰들}
+	$\mathcal K\leftarrow\emptyset$ \tcp*[r]{(위치, 키, 값) 의 목록}
+	\For{$t\leftarrow1,2,\dots$}{
+		$(k_t,v_t)\leftarrow$ 현재 토큰의 키$\cdot$값;\quad $(k_t,v_t)\leftarrow Q_b(k_t,v_t)$
+		\tcp*[r]{양자화는 버리지 않는다}
+		$\mathcal K\leftarrow\mathcal K\cup\{(t,k_t,v_t)\}$\;
+		\If{$|\mathcal K|>W+S$}{
+			$\mathcal K\leftarrow\{(i,\cdot,\cdot)\in\mathcal K:\ i<S\ \textbf{또는}\ i>t-W\}$
+			\tcp*[r]{맨 앞 $S$ 개는 예외}
+		}
+		$y_t\leftarrow\mathrm{Attn}(q_t,\mathcal K)$;\quad 다음 토큰 추출\;
+	}
+	\Return 생성된 토큰들 \tcp*[r]{$S=0$ 이면 \reffig{54.6.6-fig1}(a)의 붕괴}
+\end{algorithm}
+
+\subsection{페이지드 어텐션과 단편화 감소}\labsubsec{54.6.3}
+\refeq{54.6.1-kv}은 $n_{\mathrm{ctx}}$를 안다고 가정하는데, 서빙에서는 각 요청이 얼마나 길게 생성할지 미리 모른다. 그래서 최대 길이만큼 미리 잡아 두는 구현이 흔했고, 실제 생성이 짧으면 그 차이가 통째로 낭비된다.
+
+\textbf{페이지드 어텐션}\mycmt{paged attention}은 운영체제의 가상 메모리를 흉내 낸다\sidecite{kwon2023efficient}. 캐시를 고정 크기 블록으로 쪼개고 논리적 위치를 물리 블록에 매핑한다. 시퀀스가 자라면 블록을 하나씩 할당하므로 미리 잡을 필요가 없고, 내부 단편화가 블록 하나 미만으로 제한된다.\index{페이지드 어텐션}
+
+부수 효과가 하나 더 있는데 이것이 오히려 크다. \emph{블록을 공유할 수 있다.} 같은 접두사를 가진 요청들이 그 부분의 물리 블록을 공유하면 메모리도 계산도 아낀다. 다음 항이 그 이야기다.
+
+\begin{lstlisting}[caption={블록 단위 KV 캐시. 접두사를 공유하고 참조 횟수로 회수한다}, language=Python, style=kaolstplain, captionpos=t]
+BLOCK = 16          # tokens per physical block
+
+class PagedCache:
+    def __init__(self, n_blocks):
+        self.free = list(range(n_blocks))
+        self.refs = [0] * n_blocks
+        self.tables = {}                # request id -> list of block ids
+
+    def allocate(self, rid, n_tokens):
+        need = -(-n_tokens // BLOCK)    # ceil division
+        if need > len(self.free):
+            return False                # caller must evict or queue
+        blocks = [self.free.pop() for _ in range(need)]
+        for b in blocks:
+            self.refs[b] += 1
+        self.tables[rid] = blocks
+        return True
+
+    def share_prefix(self, rid, src_rid, n_shared_blocks):
+        # two requests with the same prefix point at the same physical blocks
+        src = self.tables[src_rid][:n_shared_blocks]
+        for b in src:
+            self.refs[b] += 1
+        self.tables[rid] = list(src)
+
+    def release(self, rid):
+        for b in self.tables.pop(rid):
+            self.refs[b] -= 1
+            if self.refs[b] == 0:       # only the last owner frees it
+                self.free.append(b)
+\end{lstlisting}
+
+\subsection{접두사 캐시 재사용과 적중률의 처리량 영향}\labsubsec{54.6.4}
+실제 트래픽에서 요청들은 접두사를 공유하는 경우가 많다. 같은 시스템 프롬프트, 같은 few-shot 예시, 같은 문서에 대한 여러 질문이 그렇다.
+
+접두사 캐시를 재사용하면 그 부분의 프리필을 건너뛴다. 적중률 $h$이고 공유 접두사가 전체의 $\phi$ 비율이면 프리필 시간이 대략 $(1-h\phi)$ 배가 된다. $\phi=0.8$, $h=0.9$면 프리필이 $28$\%로 준다. \refsec{54.8}에서 볼 대로 프리필은 첫 토큰까지의 시간(TTFT)을 정하므로, 사용자가 체감하는 지연이 그만큼 줄어든다.
+
+주의할 점이 둘 있다. 첫째, 적중률은 \emph{트래픽 패턴의 함수}라 벤치마크와 실제가 크게 다를 수 있다(\refsubsec{54.8.7}). 둘째, 공유 블록의 수명 관리가 필요하다. 참조 계수를 두고 마지막 요청이 끝나야 해제하는 방식이 표준이며, 이것 역시 가상 메모리의 기법 그대로다.
+
+\subsection{문맥 길이와 배치 크기에서 서빙 한계 추정}\labsubsec{54.6.5}
+\begin{example}
+	$n_l=32$, $d=4096$, 헤드 32개, fp16인 모델을 80GB 장치에 서빙한다. 가중치가 14GB, 활성과 작업 버퍼가 6GB일 때 문맥 4096에서 동시에 처리할 수 있는 시퀀스 수를 구하라. 그룹 질의 어텐션(그룹 8개)을 쓰면 어떻게 달라지는가.
+\end{example}
+
+캐시에 쓸 수 있는 메모리가 $80-14-6=60$GB다. 시퀀스 하나의 캐시는 \refeq{54.6.1-kv}에서
+\begin{equation*}
+	2\times32\times4096\times4096\times2\ \text{바이트}=2.15\ \text{GB}
+\end{equation*}
+이므로 $60/2.15\approx\mathbf{27}$개다.
+
+그룹 질의 어텐션에서 $h_{kv}=8$이면 \refeq{54.6.1-kv}의 $h_{kv}d_h$가 $8\times128=1024$로 $d_{\mathrm{model}}$의 $1/4$이므로 시퀀스당 $0.54$GB, 따라서 \textbf{111개}가 된다. 네 배다.
+
+여기서 실무 판단이 갈린다. 동시 시퀀스 27개와 111개는 처리량에서 네 배 차이이고, 그것은 서빙 비용의 네 배 차이다. \textbf{그룹 질의 어텐션이 품질 손실을 조금 감수하고도 표준이 된 이유가 이 한 계산}이며, 학습 단계의 결정(어텐션 구조)이 배포 단계의 비용을 정한다는 사례다.
+
+\subsection{캐시 압축률에 따른 긴 문맥 과제의 품질 저하}\labsubsec{54.6.6}
+이 항의 실습은 회상 과제를 완벽히 푸는 모델의 캐시를 줄이고, \textbf{회상 정확도와 짧은 구간의 perplexity를 함께} 잰다. 결과 그림은 \reffig{54.6.6-fig1}에 있다.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.48\textwidth]{fig_54_6_6}
+	\caption{(a) 세 축출 정책의 회상 정확도, (b) 세 지표의 반응, (c) 캐시 양자화, (d) 앞 토큰 두 개를 살렸을 때의 이득}
+	\labfig{54.6.6-fig1}
+\end{figure*}
+
+(a)의 세 곡선은 \textbf{같은 수의 토큰을 남긴다.} 다른 것은 어느 것을 남기느냐뿐이다. 그리고 결과가 갈린다. 캐시의 94\%를 남기고 \emph{한 토큰만} 버렸을 때 최근 창 정책은 회상이 $1.000$에서 $\mathbf{0.56}$으로 떨어졌고, 맨 앞 두 개를 함께 살린 정책은 $1.000$을 유지했다. 78\%를 남겼을 때는 $0.39$ 대 $0.89$다.
+
+(b)가 \refsubsec{54.6.7}의 실물이다. 캐시를 줄이는 동안 \textbf{앞 여섯 토큰에서 잰 perplexity는 $4.901$에서 $4.902$로 사실상 움직이지 않는다.} 같은 구간에서 회상은 $1.00$에서 $0.04$로 무너졌다.
+
+(c)에서 캐시 양자화는 훨씬 관대하다. 4비트까지 회상이 $1.000$이고, 3비트 $0.998$, 2비트에서야 $0.723$이다. 모든 토큰을 남기되 정밀도를 낮추는 것과 토큰을 통째로 버리는 것의 차이다.
+
+(d)가 (a)의 차이를 직접 그린 것이다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH54/54_6_6_kv_cache.ipynb}에 공개되어 있다.}.
+
+\subsection{짧은 평가에서는 보이지 않는 축출의 품질 저하}\labsubsec{54.6.7}
+\reffig{54.6.6-fig1}(b)의 이유는 \refsubsec{54.1.7}과 같은 종류이면서 조금 다르다. 양자화에서는 손상이 \emph{몇 개의 위치}에 몰려 평균에 희석되었다. 축출에서는 손상이 \emph{창 밖의 구간}에만 생긴다. 짧은 평가는 그 구간에 도달하지 않는다.
+
+그래서 평가 설계의 규칙이 나온다.
+
+\begin{quote}
+	\textbf{캐시 압축은 압축이 겨냥한 길이보다 긴 문맥에서 평가해야 한다.} 창 크기 $W$로 축출하는 방법을 길이 $W$ 이하의 벤치마크로 평가하면 손상이 정의상 0이다.
+\end{quote}
+
+구체적인 평가 항목 셋을 적어 둔다. \emph{회상}(문맥 앞부분의 사실을 묻는다), \emph{긴 의존}(앞뒤를 연결해야 답할 수 있다), \emph{일관성}(긴 생성에서 앞서 말한 것과 모순되지 않는다)이다. 셋 다 짧은 문맥에서는 측정 자체가 성립하지 않는다.
+
+\subsection{특정 토큰을 축출할 때 생성이 붕괴하는 것}\labsubsec{54.6.8}
+\reffig{54.6.6-fig1}(a)의 가장 놀라운 숫자는 한 토큰이다. \textbf{18개 가운데 하나를 버렸는데 회상이 절반으로 떨어졌다.} 그리고 그 하나를 살리는 것만으로 완전히 회복된다.
+
+언어 모델에서도 같은 방향의 현상이 보고된다. 스트리밍 추론에서 최근 창만 남기면 생성이 무너지는데, 맨 앞 몇 토큰을 함께 남기면 회복된다\sidecite{xiao2024efficient}. 그 몇 토큰이 \refsubsec{13.9.6}에서 본 \textbf{어텐션 싱크}다. 소프트맥스가 합을 1로 강제하므로 모델은 ``아무 데도 주목하지 않음''을 표현할 자리가 필요하고, 그 배수구를 없애면 어텐션 분포가 통째로 뒤틀린다.
+
+이것이 이 책이 좋아하는 종류의 연결이다. \textbf{3부에서 관찰한 현상이 9부에서 설계 제약이 된다.} 13장에서 어텐션 싱크는 ``가중치 시각화를 설명으로 읽으면 안 되는 이유''였는데, 여기서는 ``축출 정책이 지켜야 할 제약''이 된다. 같은 사실이 두 부에서 다른 일을 한다.
+
+실무 규칙으로 적으면 이렇다. \textbf{축출 정책을 ``오래된 것부터''로 정하지 마라.} 무엇이 쓸모 있는지를 재야 하고, 최소한 문맥의 맨 앞 몇 토큰은 예외로 두어야 한다.
+
+\subsection{그룹 질의 어텐션과 캐시 양자화가 바꾸는 서빙 상한}\labsubsec{54.6.9}
+\begin{exercise}\labexercise{54.6.9}
+	$n_l=40$, $d_{\mathrm{model}}=5120$, 질의 헤드 $40$개, fp16인 모델을 $80$ GB 장치에 서빙한다. 가중치가 $26$ GB, 활성과 작업 버퍼가 $6$ GB다. \refsubsec{54.6.5}의 예제와 모델이 다르다.
+	\begin{enumerate}
+		\item 캐시에 쓸 수 있는 메모리를 구하고 \refeq{54.6.1-kv}로 문맥 $T=8192$에서 시퀀스 하나의 캐시 크기를 계산해 동시 시퀀스 수의 상한을 구하라. 같은 계산을 $T=2048$에서 다시 해 상한이 몇 배가 되는지 적으라.
+		\item 그룹 질의 어텐션에서 키$\cdot$값 헤드를 $8$개, $4$개, $1$개로 줄일 때의 상한을 각각 구하라. \refsubsec{54.6.2}의 네 갈래 가운데 이것이 \refeq{54.6.1-kv}의 어느 인자를 겨냥한 것인지 지목하고, 헤드를 $1$개까지 줄이는 것이 왜 무료가 아닌지 한 문장으로 적으라.
+		\item 2번의 그룹 $8$개 설정에 캐시 $4$비트 양자화를 얹으면 상한이 얼마가 되는지 계산하라. \refsubsec{54.6.2}의 분류에서 이 둘이 같은 편(모든 토큰을 남기고 표현만 줄이는 쪽)임을 확인하고, 그 사실이 \refsubsec{54.6.6}의 실측에서 어떤 결과로 나타났는지 적으라.
+		\item 축출로 토큰의 $75\%$를 버려 3번과 같은 메모리 절감을 얻는다면 상한이 같아짐을 확인하라. 메모리 장부가 동률인데도 품질에서 갈리는 이유를 \refsubsec{54.6.8}의 한 토큰 실험으로 설명하고, 축출 정책이 반드시 지켜야 할 예외를 적으라.
+		\item \refsubsec{54.6.4}의 접두사 재사용에서 공유 접두사가 전체의 $\phi=0.6$이고 적중률이 $h=0.75$일 때 프리필 시간이 몇 배가 되는지 계산하라. 이 이득이 \refeq{54.6.1-kv}의 상한을 바꾸는지 판정하고, 바꾸지 않는다면 그 이득이 \refsec{54.8}의 어느 지표에 청구되는지 적으라.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{추측 디코딩과 서빙 시스템}\labsec{54.7}
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 추측 디코딩은 왜 빨라지는가?
+	\item 이득이 사라지는 조건은 무엇인가?
+	\item 총 예산에는 무엇을 함께 넣어야 하는가?
+\end{enumerate}
+
+\subsection{메모리 대역폭 병목에서 남는 계산을 쓴다는 시스템 관점}\labsubsec{54.7.1}
+추측 디코딩\mycmt{speculative decoding}\index{추측 디코딩}의 알고리즘은 32장에서 다뤘다. 작은 초안 모델이 $\gamma$개를 제안하고 큰 모델이 한 번에 검증하며, 수용-거부 규칙이 \emph{원래 분포를 정확히 보존}한다\sidecite{leviathan2023fast}. 여기서는 알고리즘이 아니라 \emph{왜 빨라지는가}를 묻는다.
+
+답은 \refsec{53.3}의 언어로 한 문장이다. \textbf{자기회귀 디코딩은 대역폭 병목이므로 계산 자원이 놀고 있고, 추측 디코딩은 그 노는 자원을 쓴다.}
+
+정확히 적으면 이렇다. 배치 1의 디코드 한 걸음은 전체 가중치를 읽어 와 벡터 하나와 곱한다. 연산 강도가 $O(1)$ 규모로 매우 낮다(\refsubsec{53.3.2}의 행렬-벡터 곱). 토큰을 $k$개 함께 넣으면 FLOPs가 $k$배가 되는데 읽어 오는 가중치는 그대로이므로, \emph{시간이 거의 변하지 않는다}. 그러면 $\gamma+1$개를 함께 검증하는 것이 사실상 공짜다.
+
+\refsubsec{54.7.5}의 실측에서 배치 4일 때 $T(k=8)/T(k=1)$이 $0.75$였다. 여덟 토큰을 함께 넣어도 한 토큰보다 느리지 않았다는 뜻이다. 계산 병목이라면 $8.00$이어야 하는 값이다. 이 비 하나가 추측 디코딩의 이득 조건을 요약한다.
+
+\subsection{초안 생성의 네 가지 선택지}\labsubsec{54.7.2}
+초안을 어디서 얻느냐로 방법이 갈린다.
+
+\emph{작은 모델.} 같은 어휘를 쓰는 훨씬 작은 모델을 따로 둔다. 구현이 단순하고 채택률이 높지만 \emph{메모리를 따로 쓴다}(\refsubsec{54.7.7}).
+
+\emph{자기 추측.} 모델 자신의 앞쪽 층만 돌려 초안을 만든다. 별도 모델이 필요 없고 메모리가 늘지 않는다.
+
+\emph{다중 헤드.} 모델에 여러 개의 예측 헤드를 붙여 다음 몇 토큰을 한 번에 낸다\sidecite{cai2024medusa}. 헤드가 작아 비용이 거의 없고, 대신 헤드를 학습시켜야 한다.
+
+\emph{$n$-그램 조회.} 문맥에 이미 나온 패턴을 그대로 제안한다. 학습도 모델도 필요 없고, 반복이 많은 텍스트(코드, 편집, 요약)에서 채택률이 높다.
+
+넷을 가르는 축은 둘이다. \emph{초안 비용}과 \emph{채택률}이다. 다음 항의 공식에서 두 양이 정확히 어디에 들어가는지 보인다.
+
+어느 초안을 쓰든 주기의 골격은 같다. \refalg{54.7-spec}이 그것이며, 32장에서 증명한 분포 보존이 수용--거부 규칙의 두 줄에 들어 있다.
+
+\begin{algorithm}[h]
+	\caption{추측 디코딩 한 주기 --- 분포를 보존하는 수용--거부}\labalg{54.7-spec}
+	\KwIn{대상 $p$, 초안 $q$, 제안 길이 $\gamma$, 문맥 $c$}
+	\KwOut{확정된 토큰들}
+	\For{$i\leftarrow1$ \KwTo $\gamma$}{
+		$\tilde x_i\sim q(\cdot\mid c,\tilde x_{<i})$ \tcp*[r]{초안 $\gamma$ 걸음}
+	}
+	$p(\cdot\mid c,\tilde x_{<i})$ 를 $i=1..\gamma+1$ 에 대해 \textbf{한 번의 통과}로 계산
+	\tcp*[r]{여기가 공짜인지가 전부}
+	\For{$i\leftarrow1$ \KwTo $\gamma$}{
+		$u\sim\mathrm{Unif}(0,1)$\;
+		\lIf{$u\leq\min\bigl(1,\ p(\tilde x_i)/q(\tilde x_i)\bigr)$}{$\tilde x_i$ 를 채택}
+		\Else{
+			$x_i\sim\mathrm{norm}\bigl(\max(0,\,p-q)\bigr)$ 로 대체하고 \textbf{break}
+			\tcp*[r]{분포 보존의 핵심}
+		}
+	}
+	\lIf{전부 채택}{$p(\cdot\mid c,\tilde x_{\leq\gamma})$ 에서 한 개 더 뽑는다}
+	\Return 확정된 토큰들 \tcp*[r]{기댓값은 \refeq{54.7.4-en}}
+\end{algorithm}
+
+
+
+\subsection{연속 배칭의 원리와 처리량 개선}\labsubsec{54.7.3}
+전통적인 배칭은 배치 안의 모든 요청이 끝날 때까지 기다린다. 생성 길이가 제각각이면 짧은 요청이 긴 요청을 기다리며 장치가 논다.
+
+\textbf{연속 배칭}\mycmt{continuous batching}은 걸음 단위로 배치를 재구성한다\sidecite{yu2022orca}. 끝난 요청을 빼고 대기 중인 요청을 그 자리에 넣는다. 장치 점유율이 올라가고, 대기 시간이 요청 단위가 아니라 걸음 단위로 짧아진다.
+
+구현이 가능한 이유가 \refsubsec{54.6.3}의 페이지드 어텐션이다. 요청마다 캐시 블록이 독립이므로 배치 구성이 바뀌어도 캐시를 옮길 필요가 없다. \textbf{메모리 관리 기법이 스케줄링 기법을 가능하게 한 것}이며, 두 아이디어가 함께 표준이 된 이유다.
+
+한 가지 상호작용을 적어 둔다. 연속 배칭은 배치를 크게 유지하려 하고, 큰 배치는 다음 항이 보여 주듯 추측 디코딩의 이득을 없앤다. \textbf{두 최적화가 서로를 상쇄한다.}
+
+\refalg{54.8-cb}이 그 스케줄러다. 여기에 \refsubsec{54.8.2}의 목표선을 조건으로 넣어 두면, 배치를 무한정 키우지 않고 목표 안에서만 채우게 된다.
+
+\begin{algorithm}[h]
+	\caption{연속 배칭 --- 걸음마다 배치를 다시 짠다}\labalg{54.8-cb}
+	\KwIn{대기열 $Q$, 캐시 예산 $C$, 목표 TPOT $\tau$}
+	\KwOut{생성 스트림}
+	실행 집합 $R\leftarrow\emptyset$\;
+	\While{$Q\neq\emptyset$ \textbf{또는} $R\neq\emptyset$}{
+		\While{$Q\neq\emptyset$ \textbf{그리고} 캐시 여유 $\geq$ 새 요청의 블록 수
+			\textbf{그리고} $T_d(|R|+1)\leq\tau$}{
+			$r\leftarrow Q$ 에서 꺼내 프리필;\quad $R\leftarrow R\cup\{r\}$
+			\tcp*[r]{목표선을 넘지 않는 선까지만}
+		}
+		$R$ 전체에 대해 디코드 한 걸음\;
+		\ForEach{$r\in R$ 가운데 종료 조건을 만족한 것}{
+			$r$ 의 캐시 블록을 반납;\quad $R\leftarrow R\setminus\{r\}$
+			\tcp*[r]{빈자리는 다음 걸음에 채워진다}
+		}
+	}
+\end{algorithm}
+
+\subsection{연산 강도로 이득 조건 유도하기}\labsubsec{54.7.4}
+초안이 $\gamma$개를 제안하고 각 토큰이 확률 $\alpha$로 채택된다면, 한 주기에 확정되는 토큰 수의 기댓값은 기하급수의 합이다.
+\begin{equation}
+	\bbE[n]=\sum_{k=0}^{\gamma}\alpha^{k}=\frac{1-\alpha^{\gamma+1}}{1-\alpha}.
+	\labeq{54.7.4-en}
+\end{equation}
+한 주기의 비용은 초안 $\gamma$걸음과 검증 한 번이므로 속도 향상이
+\begin{equation}
+	S=\frac{\bbE[n]\cdot T_{\mathrm{tgt}}(1)}
+	{\gamma\,T_{\mathrm{dft}}(1)+T_{\mathrm{tgt}}(\gamma+1)}
+	\labeq{54.7.4-speed}
+\end{equation}
+이다.
+
+\refeq{54.7.4-speed}의 분모에 이 절의 전부가 들어 있다. $T_{\mathrm{tgt}}(\gamma+1)$이 $T_{\mathrm{tgt}}(1)$과 같으면(대역폭 병목) 분모가 작고 이득이 크다. $(\gamma+1)$배면(계산 병목) 분모가 분자와 함께 자라 $S$가 1 근처로, 초안 비용까지 더하면 1 아래로 내려간다.
+
+\begin{example}
+	$\alpha=0.8$, $\gamma=4$, 초안이 대상의 $0.2$배 시간이라 하자. 대역폭 병목($T_{\mathrm{tgt}}(5)=T_{\mathrm{tgt}}(1)$)과 계산 병목($T_{\mathrm{tgt}}(5)=5T_{\mathrm{tgt}}(1)$)에서 각각 $S$를 구하라.
+\end{example}
+
+$\bbE[n]=(1-0.8^5)/0.2=3.36$이다. $T_{\mathrm{tgt}}(1)=1$로 규격화하면 대역폭 병목에서
+\begin{equation*}
+	S=\frac{3.36}{4\times0.2+1}=\frac{3.36}{1.8}=1.87,
+\end{equation*}
+계산 병목에서
+\begin{equation*}
+	S=\frac{3.36}{4\times0.2+5}=\frac{3.36}{5.8}=0.58
+\end{equation*}
+이다. \textbf{같은 알고리즘, 같은 채택률인데 $1.87$배와 $0.58$배로 갈린다.} 무엇이 달라졌는가. 하드웨어의 상태뿐이다.
+
+\subsection{배치 크기를 늘릴 때 이득이 사라지는 것 확인}\labsubsec{54.7.5}
+이 항의 실습은 \refeq{54.7.4-speed}의 분모를 직접 잰다. 결과 그림은 \reffig{54.7.5-fig1}에 있다.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.48\textwidth]{fig_54_7_5}
+	\caption{(a) 배치와 토큰 수에 따른 순전파 시간, (b) $T(k{=}8)/T(k{=}1)$, (c) 채택률별 속도 향상, (d) 최적 감마와 그때의 이득}
+	\labfig{54.7.5-fig1}
+\end{figure*}
+
+(a)에서 배치 2--16의 네 곡선이 한 덩어리다. 토큰을 하나 넣든 여덟 개를 넣든 시간이 $10$--$14$ms로 비슷하다는 뜻이다. 유일한 예외가 배치 1의 $k{=}1$($3.6$ms)인데, 한 토큰짜리 전진은 모든 곱이 행렬--벡터 곱이라 이 기계에서 유독 빠른 경로를 탄다.
+
+(b)가 이 절의 핵심 숫자다. $T(k{=}8)/T(k{=}1)$이 배치 2--4에서 $\mathbf{0.75}$--$0.88$로 대역폭 병목의 값 $1.00$ 아래이고(여덟 토큰의 검증이 사실상 공짜다), 배치 128에서 $\mathbf{5.27}$로 계산 병목의 값 $8.00$을 향해 올라간다. \textbf{배치를 키우는 것이 곧 병목을 옮기는 것}이고, 병목이 옮겨 가면 검증의 할인이 사라진다.
+
+(c)에서 배치 4를 지나면 어떤 채택률에서도 배치를 키울수록 이득이 줄어든다. 배치 1이 배치 2--4보다 오히려 나쁜 것은 (a)의 빠른 경로 때문이다. 기준선인 한 걸음이 싸지면 검증의 할인도 함께 사라진다. (d)에서 최적 감마도 대체로 함께 줄어 배치 64에서 3, 128에서 2가 되고, \textbf{배치 128에서는 최적 감마를 골라도 속도 향상이 $0.94$배로 1 아래}가 된다. 초안 비용은 남고 검증의 할인은 사라진 상태다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH54/54_7_5_speculative.ipynb}에 공개되어 있다.}.
+
+\subsection{조건을 명시하지 않은 속도 주장의 경계}\labsubsec{54.7.6}
+\reffig{54.7.5-fig1}이 이 책의 마지막 사례다. 같은 알고리즘이 배치 4에서 $4.54$배, 배치 16에서 $2.32$배, 배치 128에서 $0.94$배다. 어느 숫자를 보고할 것인가.
+
+셋 다 참이다. 그러므로 세 문장이 전부 정직하려면 조건이 붙어야 한다.
+
+\begin{quote}
+	\textbf{``추측 디코딩으로 $n$배 빨라졌다''에 반드시 붙어야 하는 것: 배치 크기, 채택률, 초안 모델의 비용, 그리고 하드웨어.} 넷 가운데 하나라도 빠지면 그 숫자는 재현될 수 없다.
+\end{quote}
+
+이 책이 이 규율을 처음 세운 것은 3부의 ``이론 복잡도는 속도의 대리 지표일 뿐이다''였고, 53장에서 루프라인으로 근거를 댔으며, 여기서 마지막으로 적용한다. 형태는 매번 같다. \emph{기법의 이득이 하드웨어 상태에 대해 조건부이고, 그 상태는 우리가 고르는 다른 손잡이(배치, 문맥, 정밀도)가 정한다.}
+
+실무 처방도 명확하다. 서빙 시스템에서 추측 디코딩은 \textbf{켜고 끄는 스위치가 아니라 부하에 따라 조절하는 손잡이}여야 한다. 요청이 적어 배치가 작을 때 켜고, 부하가 몰려 배치가 커지면 감마를 줄이거나 끈다. \refsubsec{54.7.3}의 연속 배칭과 함께 쓰면 배치 크기가 실시간으로 변하므로, 감마도 함께 변해야 한다.
+
+\subsection{초안 모델도 메모리를 쓴다는 점}\labsubsec{54.7.7}
+\refeq{54.7.4-speed}은 시간만 센다. 메모리 장부는 따로다.
+
+초안 모델을 따로 두면 (i) 그 가중치, (ii) 그 KV 캐시가 추가된다. 둘째가 특히 아프다. \refeq{54.6.1-kv}에 따라 초안의 캐시도 문맥과 배치에 비례해 자라고, 그 메모리는 \refsubsec{54.6.1}에서 본 대로 \emph{동시 시퀀스 수를 직접 깎는다}.
+
+정량화하면 이렇다. 초안이 대상의 $1/10$ 크기이고 층 수도 $1/10$이면 캐시도 대략 $1/10$이다. 캐시가 지배적인 서빙에서 동시 시퀀스가 $10$\% 줄고, 처리량도 그만큼 준다. \textbf{추측 디코딩이 지연을 사고 처리량을 판다}는 뜻이며, 그것이 배치가 작을 때만 이득인 이유의 또 다른 얼굴이다.
+
+그래서 자기 추측과 다중 헤드 방식이 매력적이다. 별도 캐시가 필요 없거나 아주 작기 때문이다. \textbf{선택지를 비교할 때는 속도 향상만이 아니라 메모리 장부를 함께 적어야 한다.}
+
+\subsection{채택률과 감마를 훑는 속도 향상과 메모리 장부}\labsubsec{54.7.8}
+\begin{exercise}\labexercise{54.7.8}
+	\refeq{54.7.4-en}과 \refeq{54.7.4-speed}을 $\alpha=0.7$, 초안 비용 $T_{\mathrm{dft}}(1)=0.15\,T_{\mathrm{tgt}}(1)$에서 훑는다. \refsubsec{54.7.4}의 예제와 채택률도 초안 비용도 다르다.
+	\begin{enumerate}
+		\item $\gamma\in\{2,4,6,8\}$에서 $\bbE[n]$을 계산하고 $\gamma\to\infty$의 극한을 적으라. 그 상한이 $\alpha$만의 식임을 확인하고, $\gamma$를 키워 얻는 이득이 왜 포화하는지 설명하라.
+		\item 대역폭 병목($T_{\mathrm{tgt}}(\gamma+1)=T_{\mathrm{tgt}}(1)$)에서 네 $\gamma$의 $S$를 계산해 그중 최적을 고르라. 최적점이 존재하는 이유를 분자의 포화와 분모의 선형 증가로 설명하라.
+		\item 계산 병목($T_{\mathrm{tgt}}(\gamma+1)=(\gamma+1)T_{\mathrm{tgt}}(1)$)에서 같은 네 $\gamma$의 $S$를 계산해 모두 $1$ 아래임을 확인하라. $\gamma=4$로 고정했을 때 $S>1$을 만드는 $\alpha$가 존재하는지, $\bbE[n]\leq\gamma+1$이라는 사실을 써서 판정하라.
+		\item \refsubsec{54.7.5}이 잰 $T(k{=}8)/T(k{=}1)$의 두 값(배치 $4$에서 $0.75$, 배치 $128$에서 $5.27$)을 \refeq{54.7.4-speed}의 분모에 직접 넣어 $\gamma=7$의 $S$를 각각 계산하라. 두 값의 차이를 만든 것이 알고리즘인지 하드웨어 상태인지 답하고, \refsubsec{54.7.6}이 요구하는 네 가지 조건을 나열하라.
+		\item 초안 모델이 대상의 $1/10$ 크기이고 층 수도 $1/10$일 때 \refeq{54.6.1-kv}로 추가 캐시를 어림하고 동시 시퀀스 수가 몇 \% 줄어드는지 적으라. \refsubsec{54.7.7}의 ``지연을 사고 처리량을 판다''를 그 백분율과 2번의 $S$로 다시 진술하고, 자기 추측 방식이 이 장부에서 유리한 이유를 적으라.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{배치$\cdot$스루풋$\cdot$지연의 균형}\labsec{54.8}
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 프리필과 디코드는 연산 강도가 왜 다른가?
+	\item 목표 지연에서 최대 처리량은 어떻게 구하는가?
+	\item 사용자 경험을 정하는 것은 어떤 지연인가?
+\end{enumerate}
+
+\subsection{세 지표의 정의와 프리필$\cdot$디코드의 서로 다른 연산 강도}\labsubsec{54.8.1}
+서빙의 지표 셋을 정의한다.
+
+\emph{TTFT}(첫 토큰까지의 시간)는 요청이 도착해 첫 토큰이 나올 때까지다. 대기 시간과 프리필 시간의 합이다.
+
+\emph{TPOT}(토큰 사이 시간)는 디코드 한 걸음의 시간이다. 사용자가 느끼는 ``생성 속도''가 이것이다.
+
+\emph{처리량}은 초당 생성 토큰 수이며, 배치 $B$에서 $B/\mathrm{TPOT}$이다.
+
+두 단계의 성격이 다르다. \emph{프리필}은 프롬프트 토큰 $n_p$개를 한 번에 흘리므로 토큰이 $Bn_p$개이고 행렬곱이 크다. 계산 병목이다. \emph{디코드}는 걸음마다 토큰 하나이므로 행렬이 $B\times d$로 얇고, 가중치를 읽어 오는 시간이 지배한다. 대역폭 병목이다.
+
+\refsubsec{54.8.5}의 실측에서 토큰당 시간이 배치 1일 때 프리필 $693\,\mu$s, 디코드 $3118\,\mu$s로 \textbf{디코드가 $4.5$배 비쌌고}, 배치 128에서는 그 비가 $1.2$배로 줄었다. 배치가 디코드의 강도를 올려 준 것이다.
+
+\subsection{서비스 수준 목표와 그에 따른 배치 정책}\labsubsec{54.8.2}
+서비스 수준 목표\mycmt{service level objective}는 대개 두 개다. TTFT의 상한과 TPOT의 상한이며, 둘 다 \emph{백분위}로 적는다(``p99 TPOT $\leq50$ms'').
+
+목표가 배치 정책을 정한다. 배치를 키우면 처리량이 오르지만 TPOT도 오르므로, \textbf{목표선 아래에서 가장 큰 배치}가 답이다. \refsubsec{54.8.5}의 측정에서 TPOT 목표 $7$ms면 배치 2($333$ tok/s), $12$ms면 배치 8($754$ tok/s), $25$ms면 배치 64($3163$ tok/s)였다. \textbf{목표를 $3.6$배($7\to25$ms) 완화했더니 처리량이 $9.5$배가 되었다.}
+
+TTFT에는 다른 손잡이가 붙는다. 프리필을 잘게 쪼개 디코드 사이에 끼워 넣으면(청크 프리필) 진행 중인 요청의 TPOT를 덜 방해하면서 새 요청의 TTFT를 줄일 수 있다. \refsubsec{54.6.4}의 접두사 캐시도 TTFT만 겨냥한 기법이다.
+
+\subsection{두 단계의 병목이 달라 자원을 나누는 논리}\labsubsec{54.8.3}
+같은 장치에서 프리필과 디코드를 함께 돌리면 서로를 방해한다. 프리필이 도는 동안 디코드가 멈추므로 TPOT가 튀고, 그 튐이 \refsubsec{54.8.6}의 꼬리를 만든다.
+
+\textbf{프리필--디코드 분리}는 두 단계를 다른 장치 그룹에 맡긴다. 논리는 \refsubsec{54.8.1}의 병목 차이다. 프리필 그룹은 계산 병목이므로 연산 성능이 높은 장치가 유리하고, 디코드 그룹은 대역폭 병목이므로 메모리 대역폭과 용량이 중요하다. 두 그룹의 비율을 트래픽에 맞춰 조절할 수도 있다.
+
+대가는 \emph{KV 캐시를 옮겨야 한다}는 것이다. 프리필이 만든 캐시를 디코드 장치로 전송해야 하고, 그 크기가 \refeq{54.6.1-kv}이다. 문맥 4096, $n_l=32$, $d=4096$, fp16이면 요청 하나에 $2.15$GB다. 노드 간 25GB/s면 $86$ms이며, TTFT 예산의 상당 부분이다. \textbf{분리의 이득과 전송 비용을 저울에 함께 올려야} 하고, 그 저울은 53장의 통신 회계와 같은 저울이다.
+
+\begin{marginfigure}
+	\begin{tikzpicture}[scale=0.78]
+		\draw[axis] ({0},{0}) -- ({3.9},{0}) node[right, slab] {\scriptsize TPOT};
+		\draw[axis] ({0},{0}) -- ({0},{2.9});
+		\node[slab, rotate=90] at ({-0.38},{1.5}) {\scriptsize 처리량};
+		\draw[okBlue, line width=1.3pt, smooth] plot[domain=0.35:3.6, samples=40]
+			(\x, {2.5*(1-exp(-1.1*\x))});
+		\foreach \x/\b in {0.5/1, 0.95/8, 1.7/32, 3.0/128} {
+			\node[pt, okBlue, scale=0.75] at ({\x},{2.5*(1-exp(-1.1*\x))}) {};
+			\node[slab, okBlue] at ({\x},{2.5*(1-exp(-1.1*\x))+0.28}) {\scriptsize B=\b};
+		}
+		\draw[gap, okVerm] ({2.1},{0}) -- ({2.1},{2.6});
+		\node[slab, okVerm, align=center] at ({2.85},{0.55})
+			{\scriptsize 목표선\\ \scriptsize 밖};
+		\node[slab, okGreen] at ({1.0},{0.35}) {\scriptsize 허용 구간};
+	\end{tikzpicture}
+	\caption{처리량--지연 파레토. 목표선을 세로로 그으면 그 왼쪽에서 가장 높은 점이 답이다. 목표를 정하지 않으면 ``최적 배치''는 정의되지 않는다.}
+	\labfig{54.8.3-pareto}
+\end{marginfigure}
+
+\reffig{54.8.3-pareto}이 그 판단의 그림이다. 곡선이 오목하므로 목표를 조금 완화할 때 얻는 처리량이 왼쪽 구간에서 특히 크다.
+
+\subsection{목표 지연에서 최대 처리량 계산하기}\labsubsec{54.8.4}
+\begin{example}
+	평균 프롬프트 512토큰, 평균 생성 128토큰인 트래픽을 서빙한다. 측정된 프리필이 배치당 $T_p(B)$, 디코드 한 걸음이 $T_d(B)$일 때 초당 처리 가능한 요청 수를 리틀의 법칙으로 구하라.
+\end{example}
+
+리틀의 법칙은 $L=\lambda W$다\sidecite{little1961proof}. 계에 머무는 평균 개수 $L$이 동시 처리 중인 요청 수 $B$이고, 체류 시간 $W$가 프리필 한 번과 디코드 $N_{\mathrm{gen}}$번이므로
+\begin{equation}
+	W=T_p(B)+N_{\mathrm{gen}}\,T_d(B),
+	\qquad
+	\lambda=\frac{B}{W}
+	\labeq{54.8.4-little}
+\end{equation}
+이다. \refsubsec{54.8.5}의 측정값을 넣으면 배치 64에서 $W=0.212+128\times0.0201=2.78$초, 따라서 $\lambda=64/2.78=23$ req/s다.
+
+\refeq{54.8.4-little}에서 읽을 것은 $N_{\mathrm{gen}}$의 지배력이다. 생성이 128토큰이면 디코드 항이 프리필의 12배이므로, TPOT를 줄이는 최적화가 TTFT를 줄이는 것보다 처리량에 훨씬 크게 기여한다. \textbf{어느 항이 지배적인지를 먼저 재고 최적화 대상을 고르는 것}이 순서이며, 트래픽의 프롬프트/생성 길이 분포가 그 판단을 정한다.
+
+\subsection{배치 크기에 따른 처리량--지연 파레토 곡선}\labsubsec{54.8.5}
+이 항의 실습은 프리필과 디코드를 실측하고 파레토 곡선을 그린 뒤, 간단한 대기열로 꼬리 지연을 잰다. 결과 그림은 \reffig{54.8.5-fig1}에 있다.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.48\textwidth]{fig_54_8_5}
+	\caption{(a) 두 단계의 토큰당 시간, (b) 처리량--지연 파레토, (c) 배치에 따른 평균 지연과 p99, (d) 지연 분포}
+	\labfig{54.8.5-fig1}
+\end{figure*}
+
+(a)가 \refsubsec{54.8.3}의 근거다. 같은 모델의 같은 가중치인데 토큰 하나를 처리하는 비용이 두 단계에서 자릿수로 다르다. 그리고 배치를 키우면 디코드의 토큰당 비용이 $3118\,\mu$s에서 $241\,\mu$s로 13배 준다. 프리필은 $693$에서 $200\,\mu$s로 $3.5$배에 그친다. \textbf{배치가 도와주는 정도가 두 단계에서 다르다.}
+
+(b)에서 처리량이 배치 1의 $176$ tok/s에서 배치 128의 $4152$ tok/s로 24배 오르는 동안 TPOT는 $5.7$ms에서 $30.8$ms로 $5.4$배 오른다.
+
+(c)와 (d)가 \refsubsec{54.8.6}의 근거다. p99와 평균의 비가 배치 1에서 $4.56$, 배치 128에서 $1.42$였고, \emph{평균 지연 자체는 단조가 아니었다}\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH54/54_8_5_serving_pareto.ipynb}에 공개되어 있다.}.
+
+\subsection{평균 지연이 아니라 꼬리 지연이 경험을 정한다는 점}\labsubsec{54.8.6}
+\reffig{54.8.5-fig1}(c)에서 평균과 p99가 함께 움직이지 않았다. 이유는 두 효과가 반대로 작용하기 때문이다. 배치를 키우면 서비스 속도가 올라 대기열이 짧아지고, 동시에 배치가 차기를 기다리는 시간이 늘어난다.
+
+그런데 사용자가 느끼는 것은 평균이 아니다. 요청 100개 가운데 하나가 10초 걸리면 그 사용자는 서비스가 느리다고 판단한다. 그래서 목표는 백분위로 적어야 하고, 최적화의 대상도 백분위여야 한다.
+
+꼬리를 만드는 원인 목록을 적어 둔다. \emph{도착의 몰림}(포아송이 아니라 버스트), \emph{생성 길이의 이질성}(긴 요청 하나가 배치를 붙잡는다), \emph{프리필의 끼어듦}(진행 중인 디코드를 멈춘다), \emph{캐시 축출과 재계산}(메모리가 모자라면 요청을 내보냈다 다시 들인다), \emph{가비지 컬렉션과 스케줄러 지터}다. 앞의 셋은 \refsubsec{54.8.3}의 분리와 청크 프리필로 다룰 수 있고, 넷째는 \refsubsec{54.6.3}의 페이지드 관리가 겨냥한다.
+
+\subsection{벤치마크의 부하 패턴이 결론을 바꾼다는 점}\labsubsec{54.8.7}
+마지막으로, 이 절의 모든 수치가 \emph{부하 패턴에 조건부}라는 점을 적어 둔다.
+
+\reffig{54.8.5-fig1}(d)의 시뮬레이션은 포아송 도착을 가정했다. 실제 트래픽은 대개 그보다 몰려 오고, 몰림이 심할수록 꼬리가 두꺼워진다. 프롬프트와 생성 길이의 분포도 마찬가지다. 평균만 맞춘 합성 부하는 길이의 이질성이 만드는 꼬리를 재현하지 못한다.
+
+그리고 \refsubsec{54.6.4}의 접두사 적중률은 트래픽의 \emph{내용}에 의존한다. 같은 시스템 프롬프트를 쓰는 서비스와 매번 다른 문서를 다루는 서비스에서 적중률이 자릿수로 다르고, 그러면 TTFT가 자릿수로 다르다.
+
+그래서 이 장이, 그리고 이 부가 닫히는 자리에서 마지막 규율을 적는다.
+
+\begin{quote}
+	\textbf{서빙 벤치마크는 실제 트래픽의 세 분포(도착 시각, 길이, 내용)를 함께 재현해야 한다.} 평균만 맞춘 부하로 잰 처리량은 상한이지 예측이 아니다.
+\end{quote}
+
+이것으로 9부의 두 장을 닫는다. 53장이 학습을 끝내는 공학이었고 이 장이 그것을 배포하는 공학이었다. 두 장을 관통한 것은 하나의 태도다. \emph{모든 이득은 조건부이고, 조건은 하드웨어와 부하가 정하며, 그 조건은 자기 설정에서 측정해야 한다.} 이 책이 1장부터 반복해 온 ``측정이 서사를 이긴다''는 규율이 시스템에서는 가장 값싸게 지켜진다. 여기서는 재는 것이 어렵지 않기 때문이다. 어려운 것은 재기로 마음먹는 일뿐이다.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{fig_54_hopper.jpg}
+	\caption{그레이스 호퍼}
+\end{marginfigure}
+
+\begin{kaobox}[title=30센티미터짜리 나노초]
+	그레이스 호퍼\mycmt{Grace Hopper}(1906-1992)는 강연 때마다 30센티미터 남짓한 전선 토막을 청중에게 나눠 주었다. 빛이 1나노초 동안 가는 거리, 11.8인치다. 위성으로 메시지를 보내는 데 왜 그리 오래 걸리느냐는 물음에 답하기 위해 만들기 시작했다고 그녀는 말했다. 마이크로초를 설명할 때는 300미터짜리 전선 뭉치를 꺼냈다. 프로세서가 아무리 빨라져도 신호는 이 길이를 건너야 한다. 연산은 싸고 데이터의 이동은 비싸다는 이 장의 전제를 이보다 손에 잡히게 만든 교보재는 없고, 추론 서버가 지연과 스루풋 사이에서 줄타기를 하며 KV 캐시로 대역폭을 아끼는 이유가 전부 이 전선 토막 안에 들어 있다.
+	
+	호퍼는 예일에서 수학 박사를 받고 배서 대학에서 가르치다가, 전쟁이 나자 서른일곱의 나이로 해군에 자원해 하버드의 마크 I을 프로그래밍하는 부대에 배치되었다. 1952년에는 프로그램으로 프로그램을 번역한다는 발상을 구현해 최초의 컴파일러로 불리는 A-0을 만들었고, 영어에 가까운 문장으로 쓰는 사무용 언어 코볼이 그 연장선에서 나왔다. 1947년 마크 II가 오작동했을 때 팀이 릴레이에서 나방 한 마리를 꺼내 일지에 테이프로 붙이고 ``벌레가 실제로 발견된 첫 사례''라고 적은 일화도 유명하다. 벌레\mycmt{bug}라는 말은 이미 공학자들의 은어였지만, 이 일지 덕분에 컴퓨터의 것이 되었다.
+	
+	그녀는 ``허락을 구하기보다 용서를 구하는 편이 쉽다''는 말을 좌우명처럼 되풀이했다. 1986년 일흔아홉의 나이로 퇴역할 때 그녀는 미 해군에서 가장 나이 많은 현역 장교였고 계급은 제독이었다. 퇴역식은 해군에서 가장 오래된 군함, 컨스티튜션호 함상에서 열렸다.
+\end{kaobox}

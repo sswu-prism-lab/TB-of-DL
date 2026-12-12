@@ -1,0 +1,971 @@
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{합성곱}\labch{CH11}
+
+%% part-부, chapter-장, section-절, subsection-항
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}구}{조를} 고른다는 것은 데이터를 보기 전에 무언가를 미리 믿는 것이고, 각 장은 하나의 구조가 무엇을 믿는지, 그 믿음이 어떤 계산으로 구현되는지, 그리고 \emph{그 믿음이 틀리는 자리}는 어디인지를 다룬다. 첫 번째 구조는 합성곱\mycmt{convolution}이다. 합성곱이 주장하는 사전 지식은 한 문장으로 적을 수 있다. \textbf{같은 특징은 어디에서든 유용하다.} 왼쪽 위 모서리에서 유용한 가장자리 검출기는 오른쪽 아래에서도 유용하다는 것이며, 이 장의 전반부는 이 믿음을 지역성, 가중치 공유, 평행이동 등변이라는 세 개의 수학적 성질로 옮기는 과정이고, 후반부는 이 믿음이 정확히 어디까지 참인지를 검사하는 과정이다\footnote{이 장은 부록 A(선형대수)와 부록 D(미분)를 전제하며, \refsubsec{5.3.2}의 VJP와 \refsec{CH01-SEC4-hypothesis-space-and-inductive-bias}의 귀납 편향 논의를 자주 회수한다.}.
+
+시작하기 전에 용어 하나를 정리해 둔다. 이 책에서 \emph{커널}이라는 단어는 이미 두 가지 뜻으로 예약되어 있다. 하나는 커널 방법의 커널 함수 $\kappa(x,x')$이고, 다른 하나가 이 장의 합성곱 커널, 즉 학습되는 필터\mycmt{filter}이다\footnote{선형대수의 $\ker(A)$는 이 책에서 커널이라 부르지 않고 영공간으로 확정하였다(부록 I). 커널 함수 $\kappa$와 합성곱 커널이 한 장에 함께 등장하는 곳은 이 장뿐이므로 구분은 여기서 한 번으로 끝낸다. 35장(NTK)의 커널은 커널 함수 $\kappa$ 쪽 계보이며 합성곱 커널과는 무관하다.}. 이 장에서 커널은 예외 없이 후자를 가리킨다.
+
+\section{지역성·가중치 공유·평행이동 등변}\labsec{11.1}
+이 절은 합성곱을 세 번 정의한다. 처음에는 신호처리의 연산으로, 다음에는 등변성을 갖는 사상으로, 마지막에는 제약이 걸린 선형층으로 정의한다. 세 정의는 같은 대상을 가리키지만 서로 다른 것을 보여 준다. 첫째 정의는 계산 절차를, 둘째 정의는 그 절차가 보존하는 대칭을, 셋째 정의는 그 절차가 완전연결층에서 무엇을 \emph{버렸는지}를 보여 준다. 구조를 고르는 것은 무엇을 버릴지 고르는 것이라는 3부의 관점이 여기서 처음 구체화된다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 딥러닝에서 말하는 합성곱은 신호처리의 합성곱과 같은 연산인가?
+	\item 합성곱을 선형층으로 다시 쓰면 어떤 구조가 드러나는가?
+	\item 가중치 공유는 어떤 가정 위에 서 있는가?
+\end{enumerate}
+
+\subsection{이산 합성곱의 정의와 상호상관이라는 사실}\labsubsec{11.1.1}
+1차원 이산 신호에서 시작하자. 신호와 커널을 각각 $x:\bbZ\mapsto\bbR$, $w:\bbZ\mapsto\bbR$의 함수로 보되, $w$는 유한한 구간 $\{0,1,...,k-1\}$ 밖에서 $0$이라 하자. $k$를 커널 크기\mycmt{kernel size}라 한다.
+
+\begin{definition}[이산 합성곱]
+	두 신호 $x$, $w$에 대해
+	\begin{equation*}
+		(x*w)[i]\triangleq\sum_{j}x[i-j] w[j]
+	\end{equation*}
+	를 이산 합성곱\mycmt{discrete convolution}이라 한다. 합은 $w$가 $0$이 아닌 유한 구간 위에서만 취해진다.
+\end{definition}\index{이산 합성곱}
+
+\begin{definition}[상호상관]
+	같은 두 신호에 대해
+	\begin{equation*}
+		(x\star w)[i]\triangleq\sum_{j}x[i+j] w[j]
+	\end{equation*}
+	를 상호상관\mycmt{cross-correlation}이라 한다.
+\end{definition}\index{상호상관}
+
+두 연산의 차이는 인덱스의 부호 하나, 즉 커널을 뒤집는지 여부뿐이다. $(x*w)[i]=(x\star\tilde{w})[i],\ \tilde{w}[j]\triangleq w[-j]$이다. 그리고 첫 페이지에서 밝혀 둘 사실은 이것이다. \textbf{딥러닝 프레임워크가 합성곱이라 부르며 구현하는 연산은 거의 전부 상호상관이며, 커널을 뒤집지 않는다.}\footnote{\texttt{PyTorch}의 \texttt{Conv1d}/\texttt{Conv2d}, \texttt{TensorFlow}의 \texttt{conv2d} 모두 상호상관을 계산한다. 문서에도 명시되어 있다.} 신호처리를 배운 독자가 반드시 걸리는 지점이므로 먼저 짚는다.
+
+왜 아무도 문제 삼지 않는가. 커널이 \emph{학습되는} 파라미터이기 때문이다. \marginnote{다만 신호처리의 정리를 가져다 쓸 때는 주의해야 한다. 예컨대 합성곱 정리(푸리에 변환 아래에서 합성곱은 곱이 된다)는 $*$에 대한 진술이고, $\star$에 대해서는 커널의 켤레 반전이 붙는다.} 뒤집힌 커널 $\tilde{w}$로 표현할 수 있는 함수의 집합과 $w$로 표현할 수 있는 함수의 집합은 정확히 같으므로, 경사하강은 어느 쪽 관례에서든 같은 최적해 집합을 향한다. 학습이 커널 뒤집기를 흡수하는 것이다. 반대로, 합성곱이 결합법칙 $(x*w_1)*w_2=x*(w_1*w_2)$을 만족하는 것과 달리 상호상관은 결합법칙이 성립하지 않는다는 차이는 남는다. 두 층을 겹친 것이 하나의 층과 같은가 하는 \refsubsec{11.2.1}의 논의에서 이 차이가 잠깐 등장하지만, 그 자리에서도 결론을 바꾸지는 않는다.
+
+\begin{marginlisting}
+	\caption{상호상관의 소박한 구현. 프레임워크의 `합성곱'이 계산하는 것이 정확히 이것이다.}
+	\begin{lstlisting}[language=Python, style=kaolstplain]
+def xcorr(x, w):
+    k, n = len(w), len(x)
+    y = [0.]*(n-k+1)
+    for i in range(n-k+1):
+        for j in range(k):
+            y[i] += x[i+j]*w[j]
+    return y
+	\end{lstlisting}
+\end{marginlisting}
+
+실제 신경망의 입력은 채널\mycmt{channel}을 갖는다. 입력이 $C_\text{in}$개의 채널을 갖는 2차원 격자라면, 하나의 출력 채널 $c'$는
+\begin{equation}
+	y[c',i_1,i_2]=b[c']+\sum_{c=1}^{C_\text{in}}\sum_{j_1=0}^{k-1}\sum_{j_2=0}^{k-1}x[c, i_1+j_1, i_2+j_2] w[c',c,j_1,j_2]
+	\labeq{11.1.1-conv2d}
+\end{equation}
+로 계산된다. \refeq{11.1.1-conv2d}를 읽는 법은 이렇다. 공간 축($j_1,j_2$)에 대해서는 크기 $k$의 창을 밀며 상호상관을 취하고, 채널 축($c$)에 대해서는 창 안의 모든 채널을 \emph{완전연결}로 섞는다. 즉 합성곱층은 공간에 대해서만 합성곱이고 채널에 대해서는 보통의 선형층이다. 이 관찰은 \refsec{11.4}에서 공간 혼합과 채널 혼합의 분리라는 관점으로 승격된다.
+
+\begin{figure}[!htb]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize]
+		% ---- (위) 1차원: 창을 미는 내적 ----
+		\node[tag, anchor=west] at (-0.2,1.55) {1차원};
+		\foreach \i in {0,...,8}{
+			\draw[black!50] (\i*0.72,0) rectangle ++(0.72,0.72);
+			\node[slab] at (\i*0.72+0.36,0.36) {$x_{\i}$};
+		}
+		% 창 (i=2..4)
+		\draw[okOrange, line width=1.4pt] (2*0.72,0) rectangle ++(3*0.72,0.72);
+		\node[slab, okOrange, anchor=south] at (2*0.72+1.08,0.78) {$w_0\ w_1\ w_2$};
+		\draw[gap] (5.3,1.28) -- (6.3,1.28) node[slab, anchor=west, okVerm]{창이 한 칸씩 민다};
+		% 출력
+		\foreach \i in {0,...,6}{
+			\draw[black!50] (\i*0.72+0.72,-1.5) rectangle ++(0.72,0.72);
+			\node[slab] at (\i*0.72+1.08,-1.14) {$y_{\i}$};
+		}
+		\draw[flow] (2*0.72+1.08,-0.05) -- (2*0.72+1.08,-0.73);
+		\node[slab, anchor=west] at (5.9,-1.14) {$y_i=\sum_j x_{i+j} w_j$};
+		% ---- (아래) 2차원: 같은 창이 격자 위를 민다 ----
+		\begin{scope}[yshift=-5.6cm]
+			\node[tag, anchor=west] at (-0.2,2.9) {2차원};
+			\foreach \i in {0,...,4}
+				\foreach \j in {0,...,4}
+					\draw[black!45] (\i*0.5,\j*0.5) rectangle ++(0.5,0.5);
+			\fill[okOrange, opacity=0.25] (0.5,1.0) rectangle ++(1.5,1.5);
+			\draw[okOrange, line width=1.4pt] (0.5,1.0) rectangle ++(1.5,1.5);
+			\node[slab, anchor=north] at (1.25,-0.15) {입력 $5\times5$};
+			\node[slab, okOrange, anchor=south] at (1.45,2.5) {커널 $3\times3$};
+			% 커널 가중치 (공유)
+			\begin{scope}[xshift=3.6cm, yshift=0.75cm]
+				\foreach \i in {0,...,2}
+					\foreach \j in {0,...,2}
+						\draw[okOrange!80] (\i*0.5,\j*0.5) rectangle ++(0.5,0.5);
+				\node[slab, anchor=north] at (0.75,-0.15) {같은 $w$를 공유};
+			\end{scope}
+			\draw[flow] (2.15,1.75) -- (3.5,1.75);
+			\draw[flow] (5.25,1.75) -- (6.6,1.75);
+			% 출력
+			\begin{scope}[xshift=6.7cm, yshift=0.5cm]
+				\foreach \i in {0,...,2}
+					\foreach \j in {0,...,2}
+						\draw[black!45] (\i*0.5,\j*0.5) rectangle ++(0.5,0.5);
+				\fill[okSky, opacity=0.45] (0,0.5) rectangle ++(0.5,0.5);
+				\node[slab, anchor=north] at (0.75,-0.15) {출력 $3\times3$};
+			\end{scope}
+		\end{scope}
+	\end{tikzpicture}
+	\caption{미끄러지는 창으로 본 합성곱(상호상관). 위: 1차원에서 창 안의 내적 $\sum_j x_{i+j}w_j$가 출력 한 칸이 된다. 아래: 2차원에서 같은 $3\times3$ 커널이 격자 전체를 밀며, 모든 위치가 \emph{같은} 가중치를 공유하므로 파라미터는 $k^2$개뿐이다. 창이 닿는 범위가 \refsec{11.2}의 수용장이다.}
+	\labfig{11.1.1-slide}
+\end{figure}
+
+\subsection{평행이동 등변성의 증명}\labsubsec{11.1.2}
+합성곱이 보존하는 대칭을 정확히 적자. 평행이동 연산자를 정의한다.
+
+\begin{definition}[평행이동 연산자]
+	정수 $v$에 대해 $(T_v x)[i]\triangleq x[i-v]$를 평행이동\mycmt{translation} 연산자라 한다.
+\end{definition}\index{평행이동 연산자}
+
+$T_v$는 신호를 오른쪽으로 $v$만큼 민다. 다음 정리가 이 절의 중심이다.
+
+\begin{theorem}[평행이동 등변성]\labthm{11.1.2-equivariance}
+	$\bbZ$ 전체에서 정의된 신호 $x$와 임의의 커널 $w$, 임의의 $v\in\bbZ$에 대해
+	\begin{equation*}
+		(T_v x)\star w = T_v(x\star w).
+	\end{equation*}
+	즉, 입력을 밀고 상호상관을 취한 것은 상호상관을 취하고 출력을 민 것과 같다.
+\end{theorem}\index{평행이동 등변성}
+
+\begin{proof}
+	정의를 대입해 직접 계산한다.
+	\begin{align*}
+		((T_v x)\star w)[i]&=\sum_j (T_vx)[i+j] w[j]=\sum_j x[i+j-v] w[j]\\
+		&=(x\star w)[i-v]=(T_v(x\star w))[i].
+	\end{align*}
+	둘째 등호는 $T_v$의 정의, 셋째 등호는 $\star$의 정의에서 $i$ 자리에 $i-v$를 넣은 것이다.
+\end{proof}
+
+증명은 두 줄이지만 가정을 놓치면 안 된다. 신호가 $\bbZ$ 전체에서 정의되어 있어야, 즉 \emph{경계가 없어야} 셋째 등호가 성립한다. 유한한 신호에서는 순환 경계(신호를 주기적으로 이어 붙이는 것)를 쓰면 순환 평행이동에 대해 등변이 정확히 성립하고, 그 외의 경계 처리에서는 성립하지 않는다. 이 조건이 깨질 때 무슨 일이 생기는지가 \refsubsec{11.1.6}과 \refsec{11.7}의 주제이다.\marginnote{등변\mycmt{equivariance}과 불변\mycmt{invariance}의 구분, 즉 $f(T_vx)=T_vf(x)$와 $f(T_vx)=f(x)$의 구분은 \refsec{18.2}에서 일반 군에 대해 정식으로 다룬다. 여기서는 합성곱이 주는 것이 \emph{불변이 아니라 등변}이라는 것만 기억하면 된다.}
+
+등변성이 왜 유용한 성질인지도 적어 두자. 등변인 층은 ``어디에 있는가''라는 정보를 파괴하지 않은 채 ``무엇이 있는가''를 계산한다. 물체가 이동하면 특징 지도\mycmt{feature map}도 정확히 그만큼 이동할 뿐 다른 값으로 바뀌지 않으므로, 이동된 입력을 처리하는 법을 위치마다 따로 배울 필요가 없다. 학습해야 할 것이 줄어드는 것이며, 그 절약의 크기를 다음 항에서 파라미터 수로 센다.
+
+\subsection{가중치 공유와 희소 연결이 만드는 토플리츠 구조}\labsubsec{11.1.3}
+이제 셋째 정의이다. 유한한 1차원 신호 $x\in\bbR^n$에 크기 $k$의 커널을 적용하면(패딩 없음), 출력은 $y\in\bbR^{n-k+1}$이고 각 성분은 \refeq{11.1.1-conv2d}의 1차원판이다. 이 사상은 $x$에 대해 선형이므로 행렬 $A\in\bbR^{(n-k+1)\times n}$로 쓸 수 있으며, 그 행렬은
+\begin{equation}
+	A=\begin{pmatrix}
+		w_0 & w_1 & \cdots & w_{k-1} & 0 & \cdots & 0\\
+		0 & w_0 & w_1 & \cdots & w_{k-1} & \ddots & \vdots\\
+		\vdots & \ddots & \ddots & \ddots &  & \ddots & 0\\
+		0 & \cdots & 0 & w_0 & w_1 & \cdots & w_{k-1}
+	\end{pmatrix}
+	\labeq{11.1.3-toeplitz}
+\end{equation}
+의 꼴을 갖는다. 대각선을 따라 같은 값이 반복되는 행렬, 즉 $A_{ij}$가 $j-i$에만 의존하는 행렬을 토플리츠\mycmt{Toeplitz} 행렬이라 한다.\index{토플리츠 행렬}
+
+\refeq{11.1.3-toeplitz}는 합성곱층이 선형층에 두 개의 제약을 건 것임을 보여 준다.
+\begin{enumerate}
+	\item \textbf{희소 연결\mycmt{\textnormal{sparse connectivity}}:} $|j-i|$가 커널 폭을 벗어나면 $A_{ij}=0$. 각 출력은 자기 근처의 입력만 본다 (지역성).
+	\item \textbf{가중치 공유\mycmt{\textnormal{weight sharing}}:} $0$이 아닌 성분은 $k$개의 값 $w_0,...,w_{k-1}$의 반복이다. 모든 위치가 같은 검출기를 쓴다.
+\end{enumerate}
+
+파라미터 수를 비교하면 제약의 크기가 드러난다. 완전연결층 $\bbR^n\rightarrow\bbR^n$은 $n^2$개의 자유 파라미터를 갖지만 합성곱층은 $k$개이며, $k$는 $n$과 무관하다. 채널이 있는 2차원의 경우, 완전연결은 $(C_\text{in}HW)(C_\text{out}HW)$개, 합성곱은 $C_\text{in}C_\text{out}k^2$개이다. $224\times224$ RGB 이미지에서 채널 $64$개를 만드는 $3\times3$ 합성곱이라면 약 $1{,}700$개 대 약 $4.8\times10^{11}$개의 비교가 된다.\marginnote{파라미터가 줄어드는 것이 언제나 이득은 아니라는 것이 \refsubsec{11.1.7}의 주제이다. 지금은 크기만 확인해 둔다.} \refsubsec{1.4.1}의 언어로 말하면, 합성곱은 가설 공간 $\calH$를 평행이동 등변인 선형 사상들로 잘라낸 것이다. 실제로 그 역도 참에 가깝다. 경계를 무시하면, 평행이동 등변인 선형 사상은 반드시 어떤 커널과의 합성곱이다.
+
+\begin{proposition}\labprop{11.1.3-conv-characterization}
+	순환 경계를 갖는 유한 신호 공간 $\bbR^n$ 위의 선형 사상 $A$가 모든 순환 평행이동과 교환하면($AT_v=T_vA,\ \forall v$), $A$는 어떤 커널 $w$와의 순환 상호상관이다.
+\end{proposition}
+\begin{proof}
+	표준 기저 $e_0$에 대해 $u\triangleq Ae_0$로 두자. 임의의 기저 벡터는 $e_v=T_ve_0$이므로 $Ae_v=AT_ve_0=T_vAe_0=T_vu$이다. 즉 $A$의 $v$번째 열은 $u$를 $v$만큼 민 것이고, 이것이 정확히 순환 토플리츠(순환\mycmt{circulant}) 행렬이다. 여기서 한 걸음이 더 필요하다. 성분으로 쓰면 $A_{iv}=u_{i-v}$이므로 $(Ax)[i]=\sum_v u_{i-v} x[v]$, 곧 $u$와의 순환 \emph{합성곱}이다. 뒤집은 커널 $\tilde{u}[j]\triangleq u[-j]$를 두면 $(Ax)[i]=\sum_j x[i+j] \tilde{u}[j]$가 되어 순환 상호상관이 된다. 곧 명제가 말하는 커널 $w$는 $u$ 자신이 아니라 그것을 뒤집은 $\tilde{u}$이다.
+\end{proof}
+
+즉, 지역성을 잠시 접어 두면 \emph{가중치 공유는 평행이동 등변성과 동치}이다. 구조적 제약(행렬의 모양)과 대칭적 제약(교환 관계)이 같은 것의 두 표현이라는 이 사실은 \refch{CH18}에서 일반 군으로 확장되며, 그때 합성곱은 특수 사례로 회수된다.
+
+\subsection{1차원 합성곱을 행렬로 쓰고 자유도 세기}\labsubsec{11.1.4}
+직접 예제를 통해 확인하자.
+
+\begin{example}
+	$n=5$, $k=3$, 패딩 없음인 경우를 명시적으로 쓰면 $A\in\bbR^{3\times5}$이고
+	\begin{equation*}
+		\begin{pmatrix} y_1\\y_2\\y_3 \end{pmatrix}
+		=\begin{pmatrix}
+			w_0 & w_1 & w_2 & 0 & 0\\
+			0 & w_0 & w_1 & w_2 & 0\\
+			0 & 0 & w_0 & w_1 & w_2
+		\end{pmatrix}
+		\begin{pmatrix} x_1\\x_2\\x_3\\x_4\\x_5 \end{pmatrix}.
+	\end{equation*}
+	행렬의 성분은 $15$개, $0$이 아닌 성분은 $9$개, 자유 파라미터는 $3$개이다. 행렬의 계수\mycmt{rank}는 $w\neq0$인 한 언제나 $3$, 즉 완전 행계수이다. $w_j$들 중 $0$이 아닌 첫 성분을 $w_{j_0}$라 하면, 각 행에서 그 성분이 나타나는 열의 위치가 행마다 하나씩 오른쪽으로 밀리므로, 행들을 그 열 순서로 늘어놓으면 사다리꼴 구조가 되어 선형 독립이기 때문이다.
+\end{example}
+
+자유도와 계수가 다른 종류의 양이라는 점에 주목하자. 자유도 $3$은 이 행렬이 살 수 있는 다양체의 차원, 즉 \emph{가설 공간의 크기}이고, 계수 $3$은 하나의 행렬이 입력 공간을 얼마나 살려 보내는가, 즉 \emph{한 모델의 성질}이다. 가설 공간을 줄이는 것과 표현을 뭉개는 것은 다른 일이다.
+
+\begin{exercise}
+	위 예에서 순환 패딩을 쓰면 $A$는 $5\times5$ 순환 행렬이 된다. (i) 이 행렬을 명시적으로 쓰라. (ii) 순환 행렬은 이산 푸리에 기저로 대각화되며 고윳값이 커널의 이산 푸리에 변환\mycmt{discrete Fourier transform; DFT} 값이라는 사실을 받아들일 때, $A$가 가역이 아닐 커널의 조건을 말하라.
+	\labexercise{11.1.4-circulant}
+\end{exercise}
+\refexercise{11.1.4-circulant}의 (ii)는 커널의 주파수 응답에 $0$이 있는가라는 질문이고, 합성곱이 정보를 지울 수 있는 방향을 정확히 짚는다. 이 관점은 \refsec{11.3}에서 다운샘플링이 지우는 정보를 셀 때 다시 쓰인다.
+
+\subsection{동일 파라미터 예산에서의 표본 효율 비교}\labsubsec{11.1.5}
+\refsubsec{1.4.4}에서 우리는 무작위 특징 위의 릿지 회귀로 구조의 효과를 분리해 보았다. 이번에는 같은 과제를 실제로 \emph{학습되는} 망으로 반복하되, 이 절의 주제에 맞게 통제 변수를 바꾼다. 완전연결망과 합성곱망의 \textbf{파라미터 수를 같게} 맞추고, 같은 데이터, 같은 손실, 같은 최적화기에서 표본 수 $n$만 훑는 것이다. $10\times10$ 이미지의 무작위 위치에 가로 또는 세로 막대 무늬가 무작위 부호로 찍히는 \refsubsec{1.4.4}의 과제를 그대로 쓴다. 과제의 국소성과 위치 무작위성이 합성곱의 두 제약과 정확히 짝을 이루기 때문이다.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.47\textwidth]{fig_11_1_5}
+	\caption{(a) 과제의 표본 예시, (b) 동일 파라미터 예산에서 세 구조의 표본 효율, (c) 목표 정확도 도달에 필요한 표본 수, (d) 화소 순열을 적용한 대조 실험}
+	\labfig{11.1.5-fig1}
+\end{figure*}
+
+\reffig{11.1.5-fig1}의 (b)에서 세 곡선의 순서는 \refsubsec{1.4.4}과 같다. 합성곱망은 수백 개의 표본으로 목표 정확도에 도달하고, 같은 파라미터 수의 완전연결망은 수천 개를 요구하며, 선형 모델은 우연 수준을 벗어나지 못한다. (c)는 같은 결과를 목표 정확도에 도달하는 데 필요한 표본 수로 다시 읽은 것이다. 이 간격이 가중치 공유가 산 것, 즉 ``위치마다 따로 배우지 않아도 된다''는 절약의 실측값이다. (d)의 화소 순열 대조는 이번에도 결정적이다. 순열은 가역이라 베이즈 위험을 바꾸지 않는데 합성곱망의 이점만 사라진다. 이 장 전체에서 반복될 결론을 한 번 더 적는다. \textbf{구조의 이점은 모델의 성질이 아니라 모델과 문제의 관계이다}\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH11/11_1_5_sample_efficiency.ipynb}에 공개되어 있다.}.
+
+\subsection{패딩과 경계 처리가 등변성을 깨는 지점}\labsubsec{11.1.6}
+\refthm{11.1.2-equivariance}은 경계가 없다는 가정 위에 서 있었다. 실제 신호는 유한하므로 경계를 처리해야 하고, 선택지마다 다른 것을 포기한다.
+
+\begin{center}
+	\begin{tabular}{llll}
+		\toprule
+		\bfseries 방식 & \bfseries 출력 크기 & \bfseries 등변성 & \bfseries 대가\\
+		\midrule
+		패딩 없음(valid) & $n-k+1$ & 내부에서만 성립 & 층마다 신호가 줄어듦\\
+		제로 패딩(same) & $n$ & 경계 근처에서 깨짐 & 경계에 인공 신호 주입\\
+		순환 패딩 & $n$ & 순환 이동에 대해 정확 & 양 끝을 이어 붙이는 왜곡\\
+		반사 패딩 & $n$ & 깨짐 & 경계 통계의 왜곡이 완만\\
+		\bottomrule
+	\end{tabular}
+\end{center}
+
+가장 널리 쓰이는 제로 패딩을 보자. 경계 근처의 출력은 진짜 신호와 인공적인 $0$을 함께 본다. 물체가 경계 쪽으로 이동하면 창 안에 들어오는 $0$의 개수가 달라지므로, 출력은 이동된 복사본이 아니라 \emph{다른 값}이 된다. 등변성이 경계 폭 $\lfloor k/2\rfloor$ 만큼의 띠에서 깨지는 것이다. 층을 쌓으면 이 띠는 수용장 크기만큼 넓어지고(\refsec{11.2}), 깊은 망에서는 특징 지도의 상당 부분이 경계의 영향권에 들어간다. 더 흥미로운 일은 이 결함이 \emph{정보}가 되기도 한다는 것인데, 경계까지의 거리가 곧 절대 위치의 단서이기 때문이다. 망이 실제로 이 단서를 쓴다는 증거는 \refsubsec{11.7.5}에서 제시한다.
+
+\subsection{가중치 공유 가정이 틀리는 데이터와 그 대안}\labsubsec{11.1.7}
+마지막으로 이 절이 세운 구조가 서 있는 자리를 확인한다. 가중치 공유는 수학적 필연이 아니라 \textbf{데이터에 대한 통계적 가정}이다. ``특징의 유용성이 위치와 무관하다''는 가정이며, 다음과 같은 데이터에서 깨진다.
+
+\begin{itemize}
+	\item \textbf{정렬된 이미지:} 얼굴 검증처럼 눈, 코, 입의 위치가 표준화된 데이터에서는 위치마다 유용한 특징이 다르다. 초기 얼굴 인식 시스템이 가중치를 공유하지 않는 지역 연결\mycmt{locally connected} 층을 채택한 이유가 정확히 이것이다\sidecite{taigman2014deepface}.
+	\item \textbf{스펙트로그램의 주파수 축:} 시간 축은 평행이동이 의미를 보존하지만, 주파수 축에서 $200$Hz 부근의 패턴과 $4$kHz 부근의 패턴은 같은 것이 아니다. 두 축 중 한 축에만 공유가 정당하다.
+	\item \textbf{좌표가 의미를 갖는 격자:} 기후 격자의 위도, 체스판의 랭크처럼 절대 좌표 자체가 물리적 의미를 갖는 데이터에서는 이동이 대칭이 아니다.
+\end{itemize}
+
+지역 연결 층은 \refeq{11.1.3-toeplitz}에서 희소 연결만 남기고 가중치 공유를 푼 것이다. 위치별로 다른 커널을 배울 수 있는 대신 파라미터가 위치 수에 비례해 늘어나므로, 공유가 주던 표본 효율(\refsubsec{11.1.5})을 포기하는 선택이다.\marginnote{가정을 완전히 풀지 않고 완화하는 중간 지대도 있다. 위치 정보를 채널로 넣어 주거나(CoordConv 류), 축마다 공유 여부를 달리하는 것이다. 어느 쪽이든 ``무엇을 미리 믿는가''를 다시 정하는 일이다.} 어느 쪽이 옳은지는 데이터가 정한다. \refsubsec{1.4.4}과 \refsubsec{11.1.5}의 순열 실험은 이 판정을 실험으로 내리는 절차의 원형이다.
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{수용장의 성장과 팽창 합성곱}\labsec{11.2}
+합성곱층 하나는 크기 $k$의 창밖에 보지 못한다. 그런데 우리가 풀고 싶은 과제는 이미지 전체에 걸친 관계를 요구하곤 한다. 층을 쌓으면 한 출력이 볼 수 있는 입력의 범위, 즉 수용장\mycmt{receptive field}\index{수용장}이 넓어진다는 것이 표준적인 답이다. 이 절은 그 답을 셋으로 쪼갠다. 이론적 수용장은 얼마나 빨리 자라는가(느리게), 그것을 빠르게 키우는 장치는 무엇인가(팽창), 그리고 이론적 수용장은 실제로 쓰이는가(아니다).
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 이론적 수용장은 커널 크기$\cdot$스트라이드$\cdot$깊이에 어떻게 의존하는가?
+	\item 유효 수용장이 이론적 수용장보다 작은 이유는 무엇인가?
+	\item 수용장이 넓다는 것은 그 정보를 실제로 쓴다는 뜻인가?
+\end{enumerate}
+
+\subsection{이론적 수용장의 재귀 공식}\labsubsec{11.2.1}
+$l$번째 층이 커널 크기 $k_l$, 스트라이드\mycmt{stride} $s_l$을 갖는다고 하자. 스트라이드는 창을 몇 칸씩 건너뛰며 미는지를 뜻하며, \refsec{11.3}에서 본격적으로 다룬다. $r_l$을 $l$층 출력의 뉴런 하나가 볼 수 있는 입력 구간의 길이(이론적 수용장), $J_l$을 $l$층 출력에서 이웃한 두 뉴런이 입력에서 떨어져 있는 간격(누적 스트라이드)이라 하자.
+
+\begin{theorem}[수용장의 재귀 공식]\labthm{11.2.1-rf}
+	$r_0=1$, $J_0=1$로 두면, 모든 $l\geq1$에 대해
+	\begin{equation*}
+		J_l=J_{l-1} s_l,\  r_l=r_{l-1}+(k_l-1) J_{l-1}.
+	\end{equation*}
+	따라서 $r_L=1+\sum_{l=1}^{L}(k_l-1)\prod_{i=1}^{l-1}s_i$이다.
+\end{theorem}
+
+\begin{proof}
+	귀납법을 쓴다. $l-1$층 출력에서 이웃한 뉴런들이 입력 간격 $J_{l-1}$을 갖고 각각 길이 $r_{l-1}$의 구간을 본다고 하자($l=1$이면 자명하게 성립). $l$층의 뉴런 하나는 $l-1$층의 연속한 $k_l$개 뉴런을 본다. 그들이 보는 구간들의 왼쪽 끝은 $J_{l-1}$ 간격으로 $k_l$개 놓이므로, 합집합은 길이 $r_{l-1}+(k_l-1)J_{l-1}$의 구간이다. 이것이 $r_l$이다. 한편 $l$층에서 이웃한 두 뉴런은 $l-1$층에서 $s_l$칸 떨어진 창을 보므로 입력 간격은 $J_{l-1}s_l$이 되어 $J_l$의 식을 얻는다. 마지막 폐형식은 재귀를 풀어 얻는다.
+\end{proof}
+
+스트라이드가 모두 $1$이면 $r_L=1+\sum_l(k_l-1)$, 즉 \textbf{수용장은 깊이에 선형으로만 자란다}. $3\times3$ 커널만 쌓으면 층당 $2$씩이다. 픽셀 $1024$개짜리 신호의 양 끝을 한 뉴런이 보려면 $512$층이 필요하다는 뜻이고, 이것이 스트라이드, 풀링, 팽창, 그리고 궁극적으로는 어텐션(\refch{CH13})이 등장하는 이유이다. 식에서 $\prod s_i$의 위치도 눈여겨보자. 앞쪽 층에서 스트라이드로 해상도를 줄이면 그 뒤의 모든 층이 커널 크기를 곱절로 쓰는 효과를 얻는다. 해상도를 반씩 줄이는 표준 설계가 수용장 관점에서 지수적 이득을 주는 것이다.
+
+이 재귀식은 \refsubsec{11.1.1}에서 미뤄 둔 질문 하나에도 답한다. 비선형을 빼고 스트라이드를 $1$로 두면, 커널 $w_1$, $w_2$를 갖는 두 층을 겹친 것은 다시 하나의 층이다. 합성곱이 결합법칙 $(x*w_1)*w_2=x*(w_1*w_2)$을 만족하므로 유효 커널이 $w_1*w_2$로 확정되고, 그 지지집합의 크기가 정확히 $r_2=k_1+k_2-1$이기 때문이다. 상호상관에는 결합법칙이 없지만 $(x\star w_1)\star w_2=x\star(w_1*w_2)$가 성립하여 유효 커널은 여전히 $w_1*w_2$이고, 지지집합의 크기도 그대로다. 커널을 뒤집는지 여부가 수용장에 대해서는 아무것도 바꾸지 않는 것이다.
+
+\subsection{팽창 합성곱과 깊이에 대한 지수적 성장}\labsubsec{11.2.2}
+해상도를 줄이지 않고 수용장을 빨리 키우고 싶다면, 커널의 칸 사이를 벌리면 된다.
+
+\begin{definition}[팽창 합성곱]
+	팽창률\mycmt{dilation rate} $d\in\bbN$의 팽창 합성곱\mycmt{dilated convolution}은
+	\begin{equation*}
+		(x\star_d w)[i]\triangleq\sum_{j=0}^{k-1}x[i+d j] w[j]
+	\end{equation*}
+	로 정의된다. $d=1$이면 보통의 상호상관이다.
+\end{definition}\index{팽창 합성곱}
+
+팽창 합성곱은 커널 성분 사이에 $d-1$개의 구멍을 뚫은 것과 같아서, 유효 커널 크기가 $k_\text{eff}=k+(k-1)(d-1)$로 늘어난다. 파라미터 수와 계산량은 $k$ 그대로인 채로 말이다. \refthm{11.2.1-rf}에 $k_\text{eff}$를 대입하면, 팽창률을 층마다 $1,2,4,...,2^{L-1}$로 두 배씩 키울 때 수용장이
+\begin{equation*}
+	r_L=1+(k-1)\sum_{l=1}^{L}2^{l-1}=1+(k-1)(2^L-1)
+\end{equation*}
+로 \textbf{깊이에 지수적으로} 자란다\sidecite{yu2016multi}. 밀집 예측\mycmt{dense prediction} 과제, 즉 분할이나 음성 합성처럼 출력 해상도를 유지하면서 넓은 문맥이 필요한 자리에서 팽창이 표준 부품이 된 이유이다.
+
+\subsection{유효 수용장의 가우시안 형태}\labsubsec{11.2.3}
+그러나 이론적 수용장은 `$0$이 아닌 기여가 도달할 수 있는 범위'일 뿐, 기여의 크기를 말하지 않는다. 기여의 크기까지 보면 그림이 크게 달라진다.
+
+\begin{proposition}[유효 수용장의 형태]\labprop{11.2.3-erf}
+	비선형이 없고 커널이 상수인(모든 성분이 같은) $k=3$ 합성곱을 $L$층 쌓은 망에서, 출력 중앙 뉴런에 대한 입력 위치 $j$의 기여(기울기 $\partial y/\partial x_j$)는 $L$개의 균등분포를 합성곱한 것에 비례한다. 따라서 중심극한정리에 의해 $L$이 커지면 기여의 분포는 가우시안 형태에 접근하며, 그 표준편차는 $O(\sqrt{L})$로 자란다. 무작위 커널과 ReLU를 넣어도 기댓값 수준에서 같은 결론이 성립한다.
+\end{proposition}
+
+증명의 핵심만 스케치한다. 선형 망에서 $\partial y/\partial x_j$는 중앙에서 $j$까지 가는 모든 경로의 가중치 곱의 합이고, 각 층에서 한 걸음에 $\{-1,0,+1\}$ 중 하나를 밟는 걸음 수가 경로 수를 정한다. 즉 기여는 $L$걸음 무작위 행보가 변위 $j$에 도달할 확률에 비례하고, 이 분포는 $L\rightarrow\infty$에서 표준편차 $\Theta(\sqrt{L})$의 가우시안으로 수렴한다. 무작위 커널의 경우 기여의 기댓값이 같은 구조를 갖는다는 것을 보이면 된다. 완전한 논증은 참고문헌\sidecite{luo2016understanding}으로 이관한다.
+
+결론을 말로 옮기면 이렇다. \textbf{이론적 수용장은 $L$에 선형으로 자라지만, 기여가 실질적으로 집중된 유효 수용장\mycmt{effective receptive field}은 $\sqrt{L}$로만 자라며, 가장자리로 갈수록 기여는 지수적으로 작다.}\index{유효 수용장} 수용장의 명목상 크기와 실제로 신호가 흐르는 범위 사이에 체계적인 격차가 있는 것이다.
+
+\subsection{이론 수용장의 계산과 유효 수용장의 추정}\labsubsec{11.2.4}
+직접 예제를 통해 확인하자.
+\begin{example}
+	$3\times3$ 커널, 스트라이드 $1$인 층을 $L=8$개 쌓으면 \refthm{11.2.1-rf}에서 $r_8=1+8\times2=17$이다. 한편 \refprop{11.2.3-erf}의 무작위 행보 논증에서 한 층의 걸음은 $\{-1,0,1\}$ 균등이므로 분산이 $2/3$이고, $8$층이면 기여 분포의 표준편차는 $\sqrt{8\times2/3}\approx2.3$이다. $\pm2$ 표준편차 구간으로 세면 유효 폭은 $9$ 남짓, 이론값 $17$의 절반 근처에 그친다.
+\end{example}
+
+\begin{exercise}
+	팽창률 $1,2,4$를 차례로 쓴 $k=3$ 3층 망의 이론적 수용장을 구하라. 같은 수용장을 팽창 없이 얻으려면 몇 층이 필요한가.
+\end{exercise}
+
+\subsection{입력 기울기로 유효 수용장 실측하기}\labsubsec{11.2.5}
+유효 수용장은 정의상 기울기이므로, 역전파로 직접 잴 수 있다. 출력 특징 지도의 중앙 뉴런 하나에 대해 $\partial y_\text{center}/\partial x$를 계산해 입력 위에 그리면 된다. 이 실습에서는 깊이와 팽창률을 바꿔 가며 유효 수용장을 실측하고, \refprop{11.2.3-erf}의 가우시안 예측과 겹쳐 본다.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.47\textwidth]{fig_11_2_5}
+	\caption{(a) 깊이에 따른 입력 기울기의 분포와 가우시안 근사, (b) 이론 수용장과 유효 수용장($\pm2\sigma$)의 성장 비교, (c) 팽창 스케줄 $1,2,4$와 $2,2,2$의 기여 분포, (d) 학습 전후의 유효 수용장 변화}
+	\labfig{11.2.5-fig1}
+\end{figure*}
+
+\reffig{11.2.5-fig1}의 (a)에서 기여 분포는 깊이가 늘수록 종 모양에 가까워지고, (b)에서 이론 수용장(선형)과 유효 수용장($\sqrt{L}$)의 격차가 깊이와 함께 벌어진다. (c)는 다음 항의 예고이다. 같은 유효 커널 크기라도 팽창 스케줄 $2,2,2$는 기여가 닿는 위치에 주기적인 구멍을 만든다. (d)는 학습이 유효 수용장을 과제가 요구하는 만큼 넓히거나 좁힌다는 관찰로, 유효 수용장이 구조만의 함수가 아니라 학습의 결과이기도 함을 보여 준다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH11/11_2_5_effective_receptive_field.ipynb}에 공개되어 있다.}.
+
+\subsection{격자 인공물과 팽창률을 서로소로 두는 관행}\labsubsec{11.2.6}
+팽창은 공짜가 아니다. 같은 팽창률 $d$를 반복해 쌓으면, 출력 뉴런 하나에 기여하는 입력 위치들이 전부 $d$의 배수 간격 위에 놓인다. 수식으로 보면, 팽창률 $d$의 층을 두 번 지난 기여 위치는 $d j_1+d j_2=d(j_1+j_2)$ 꼴, 즉 $d$로 나눈 나머지가 같은 위치들뿐이다. 이웃한 출력끼리는 서로 다른 나머지류\mycmt{residue class}의 입력만 보게 되어, 특징 지도에 체크무늬 모양의 결이 생긴다. 이를 격자 인공물\mycmt{gridding artifact}이라 한다.\index{격자 인공물}
+
+처방은 팽창률의 나머지류가 겹치지 않게 섞는 것이다. 연속한 층들의 팽창률 $d_1,...,d_m$에 대해, 한 뉴런이 닿는 위치 집합은 $\{\sum_l d_l j_l:0\leq j_l\leq k-1\}$이고, 이 집합이 어떤 구간을 빈틈없이 덮으려면 팽창률들이 공약수를 갖지 않아야 유리하다. 인접 팽창률을 서로소\mycmt{coprime}로 두거나 $1,2,3$처럼 최대공약수가 $1$인 조합을 쓰는 관행\sidecite{wang2018understanding}의 근거가 이것이다. 조건을 정확히 적으면, $k=3$일 때 층 $m$개가 덮을 수 있는 최대 연속 구간은 팽창률 배열에 따라 달라지며, $\gcd(d_1,...,d_m)=g>1$이면 나머지류 $g$개 중 하나만 닿으므로 결코 연속 구간을 덮지 못한다. 서로소는 필요조건의 방향이고, 충분조건은 배열 순서까지 요구한다.
+
+\subsection{수용장의 크기와 정보의 실제 사용}\labsubsec{11.2.7}
+이 절의 결론을 오해하지 않도록 경계를 긋는다. 유효 수용장이 넓다는 것조차 ``그 정보가 실제로 예측에 쓰인다''를 뜻하지 않는다. 기울기가 흐를 수 있다는 것과 유용한 정보가 그 경로로 전달된다는 것은 다른 주장이기 때문이다. 넓은 범위의 정보를 좁은 통로로 눌러 담다가 잃어버리는 현상은 구조를 불문하고 나타나며, 그래프 신경망에서는 과압축\mycmt{over-squashing}이라는 이름으로 정식화된다(\refsec{15.4}). 순환망이 겪는 같은 문제는 \refsec{12.3}에서 야코비안의 스펙트럼으로 진단한다. 수용장은 필요조건의 언어이지 충분조건의 언어가 아니다. ``이 모델은 문맥 길이가 얼마다''라는 흔한 문장을 들을 때마다 이 구분을 떠올리면 된다.
+
+\clearpage
+\section{스트라이드$\cdot$풀링$\cdot$다운샘플링이 버리는 것}\labsec{11.3}
+\refsec{11.2}에서 해상도를 줄이는 것이 수용장을 지수적으로 키우는 지름길임을 보았다. 이 절은 그 지름길의 요금표이다. 표본을 솎아 내는 모든 연산은 정보를 버리며, 무엇을 어떻게 버리는지는 신호처리가 이미 정확하게 답해 놓았다. 그 답을 가져와 세 가지 다운샘플링 연산, 즉 스트라이드 합성곱, 평균 풀링, 최대 풀링을 같은 저울에 올린다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 두 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 저역통과 없이 다운샘플링하면 무엇이 일어나는가?
+	\item 풀링이 불변성을 준다는 서술은 어디까지 정확한가?
+\end{enumerate}
+
+\subsection{표본화 정리와 앨리어싱의 발생 조건}\labsubsec{11.3.1}
+연속 신호를 이산화할 때 성립하는 고전적 결과에서 출발한다.
+
+\begin{theorem}[나이퀴스트--섀넌 표본화 정리]\labthm{11.3.1-nyquist}
+	연속 신호 $x(t)$가 대역 제한\mycmt{band-limited}되어 있어 최고 주파수가 $B$라면, 표본화 주파수 $f_s>2B$로 찍은 표본들로부터 $x$를 완전히 복원할 수 있다.
+\end{theorem}\index{나이퀴스트--섀넌 표본화 정리}
+
+증명은 이 책의 범위를 넘어서므로 원 논문\sidecite{shannon1949communication}으로 이관하고, 우리에게 필요한 것은 정리가 침묵하는 쪽, 즉 표본화가 충분하지 않을 때 무슨 일이 벌어지는가이다. \textbf{신호에 표본화 주파수의 절반을 넘는 성분이 있으면 복원이 불가능하며, 그 성분은 사라지는 것이 아니라 낮은 주파수로 \emph{둔갑한다}.} 이산 신호를 $s$배로 솎는 경우로 옮겨 적자. 각주파수 $\omega\in[-\pi,\pi]$ 성분 $e^{\mathrm{i}\omega n}$을 $s$배 다운샘플링하면 $e^{\mathrm{i}\omega sn}$이 되는데, $\omega s$가 $\pi$를 넘으면 이는 $[-\pi,\pi]$ 안의 다른 주파수 $\omega'$와 구별 불가능해진다. $s=2$일 때 스펙트럼으로 쓰면
+\begin{equation}
+	Y(\omega)=\frac{1}{2}\left[X \left(\frac{\omega}{2}\right)+X \left(\frac{\omega}{2}+\pi\right)\right]
+	\labeq{11.3.1-folding}
+\end{equation}
+이다. 둘째 항이 문제의 전부이다. 원래 $\pi/2$보다 높던 성분들이 낮은 대역 위로 \emph{접혀서} 더해진다. 이 현상을 앨리어싱\mycmt{aliasing}\index{앨리어싱}이라 한다. 접힘을 막으려면 솎기 전에 $\pi/s$ 이상을 지우는 저역통과 필터\mycmt{low-pass filter}를 먼저 걸어야 한다. 정보는 여전히 버려지지만, ``높은 성분이 사라지는 것''과 ``높은 성분이 낮은 성분을 오염시키는 것''은 전혀 다른 손실이다.
+
+\subsection{세 다운샘플링 연산의 신호처리적 비교}\labsubsec{11.3.2}
+신경망이 쓰는 세 연산을 이 관점에서 분해하자. 모두 `무언가를 계산한 뒤 $s$칸마다 하나만 남기기'로 쓸 수 있다.
+
+\begin{table*}
+	\caption{다운샘플링 연산들의 비교}
+	\begin{tabular}{llll}
+		\toprule
+		\bfseries 연산 & \bfseries 분해 & \bfseries 저역통과인가 & \bfseries 앨리어싱\\
+		\midrule
+		스트라이드 합성곱 & 합성곱 $\rightarrow$ 솎기 & 커널이 배우기 나름 & 커널이 저역통과가 아니면 발생\\
+		평균 풀링 & 상자 필터 $\rightarrow$ 솎기 & 근사적으로 그렇다 & 완화되나 완전하지 않음\\
+		최대 풀링 & $\max$ $\rightarrow$ 솎기 & 아니다 (비선형) & 강하게 발생\\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+평균 풀링만이 고전적 의미의 저역통과 필터(상자 필터)를 앞에 둔 다운샘플링이다. 상자 필터는 이상적인 저역통과가 아니어서 높은 주파수를 완전히 지우지 못하지만, 방향은 옳다. 최대 풀링은 비선형이라 주파수의 언어가 직접 적용되지 않으나, $\max$는 신호의 봉우리를 따라가는 연산이어서 오히려 고주파 성분을 \emph{만들어 내는} 쪽에 가깝다. 스트라이드 합성곱은 판단이 커널에 달렸는데, 학습이 저역통과 커널을 알아서 배워 준다는 보장은 없다.\marginnote{그래서 ``풀링 대신 스트라이드 합성곱을 쓰면 앨리어싱이 없다''는 서술도, ``평균 풀링이 최대 풀링보다 항상 낫다''는 서술도 성립하지 않는다. 저울은 하나, 솎기 전에 무엇이 지워지는가뿐이다.} 세 연산 모두에 공통 처방이 가능하다는 것이 \refsubsec{11.7.2}의 내용이다. 솎기 직전에 명시적인 저역통과(블러) 필터를 끼워 넣는 것이다.
+
+\subsection{2배 다운샘플링에서 주파수가 접히는 위치}\labsubsec{11.3.3}
+\begin{example}
+	각주파수 $\omega_0=3\pi/4$의 코사인 $x[n]=\cos(3\pi n/4)$를 $s=2$로 솎아 보자.
+	\begin{equation*}
+		y[n]=x[2n]=\cos \left(\frac{3\pi}{2}n\right)=\cos \left(2\pi n-\frac{3\pi}{2}n\right)=\cos \left(\frac{\pi}{2}n\right).
+	\end{equation*}
+	나이퀴스트 한계 $\pi/2$를 넘던 성분 $3\pi/4$가, 솎은 신호에서는 $\pi/2$의 멀쩡한 저주파 성분으로 나타난다. 관측자는 이것이 원래 $3\pi/4$였는지 $\pi/2$였는지 구별할 수 없다.
+\end{example}
+
+\begin{exercise}
+	$s=2$ 다운샘플링에서 일반 주파수 $\omega_0\in(\pi/2,\pi]$가 접혀 도착하는 주파수 $\omega'$를 구하라. 또, $s=3$일 때 접힘 규칙을 유도하라.
+\end{exercise}
+
+\subsection{1픽셀 이동에 대한 출력 일관성 측정}\labsubsec{11.3.4}
+앨리어싱의 실무적 증상은 \emph{이동 취약성}이다. \refthm{11.1.2-equivariance}의 등변성은 스트라이드가 만드는 부분 표본화 격자 때문에 깨진다. 입력을 $1$픽셀 밀면 출력 격자 위의 값들이 밀린 복사본이 아니라 다른 표본 집합이 되기 때문이다. 이 실습에서는 입력을 순환 이동시키며 다운샘플링 경로별로 출력이 얼마나 흔들리는지를 이동 일관성\mycmt{shift consistency} 지표로 잰다.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.47\textwidth]{fig_11_3_4}
+	\caption{(a) 고주파 성분이 강한 입력 신호와 $2$배 솎기 결과, (b) \refeq{11.3.1-folding}의 스펙트럼 접힘 확인, (c) 이동량에 따른 출력 변화(세 다운샘플링 비교), (d) 저역통과를 먼저 건 경우의 개선}
+	\labfig{11.3.4-fig1}
+\end{figure*}
+
+\reffig{11.3.4-fig1}의 (b)는 \refeq{11.3.1-folding}이 예측한 접힘을 스펙트럼에서 직접 확인한 것이다. (c)에서 최대 풀링 경로의 출력은 $1$픽셀 이동에 크게 출렁이고, 평균 풀링은 덜하며, (d)처럼 솎기 전 저역통과를 명시적으로 걸면 세 경로 모두에서 출렁임이 큰 폭으로 줄어든다. 같은 처방을 분류 정확도 수준에서 검증하는 것은 \refsubsec{11.7.4}의 몫이다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH11/11_3_4_shift_consistency.ipynb}에 공개되어 있다.}.
+
+\subsection{국소 불변을 얻고 위치 정보를 잃는 교환}\labsubsec{11.3.5}
+풀링을 옹호하는 표준 논거는 불변성이다. 창 안에서 특징이 한두 칸 움직여도 $\max$는 같은 값을 내므로, 풀링은 \emph{국소적} 이동에 대한 불변을 준다. 그러나 그 불변은 정확히 같은 크기의 정보 손실로 얻은 것이다. ``창 안 어디에 있었는가''를 지웠기 때문이다.
+
+이 교환이 손해가 되는지는 과제가 정한다. 이미지 단위 분류처럼 최종 출력이 위치와 무관한 과제에서는 좋은 거래이다. 반면 검출, 분할, 자세 추정처럼 \emph{출력 자체가 위치}인 과제에서는 잃어버린 위치를 되살려야 하고, 고해상도 층의 특징을 저해상도 경로에 이어 붙이는 스킵 연결\mycmt{skip connection}이 그 표준 처방이다\sidecite{ronneberger2015u}. 구조를 고르는 것은 무엇을 버릴지 고르는 것이라는 3부의 원리가 연산 하나 수준에서 재현되는 셈이다.\marginnote{정보를 어디까지 버려도 되는지는 손실이 정한다는 \refsec{2.12}의 관점과 같은 이야기이다. 불변은 공짜 성질이 아니라 지운 정보의 목록이다.}
+
+\subsection{풀링이 주는 불변성의 국소성과 근사성}\labsubsec{11.3.6}
+이 절의 결론을 오해가 남지 않게 적는다. ``풀링이 평행이동 불변성을 준다''는 흔한 서술은 두 군데서 부정확하다.
+
+첫째, \textbf{국소적이다}. 창 크기 $p$의 풀링이 흡수하는 이동은 많아야 $p-1$칸이며, 그보다 큰 이동은 다른 창으로 특징을 넘겨 출력을 바꾼다. 층을 쌓으면 흡수 범위가 넓어지지만, 그것은 불변이 아니라 ``불변에 가까워짐''이다. 둘째, \textbf{근사적이다}. 창의 경계에 걸린 특징은 한 칸의 이동에도 창을 옮겨 타며, \refsubsec{11.3.1}의 앨리어싱은 스트라이드 격자와 이동의 정렬에 따라 값 자체를 바꾼다. 실제로 깊은 분류망이 $1$픽셀 이동에 예측 확률을 크게 바꾸는 사례는 반복적으로 보고되었다\sidecite{azulay2019deep}. 정확한 서술은 이것이다. \textbf{풀링은 국소적이고 근사적인 이동 허용치를 주며, 그 근사가 어디서 깨지는지는 \refsec{11.7}에서 원인별로 분해된다.}
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{\boldmath$1\times1$ 합성곱과 채널 혼합}\labsec{11.4}
+\refeq{11.1.1-conv2d}를 다시 보면 합성곱층은 두 가지 섞기를 동시에 한다. 공간 축에서는 창 안의 이웃을 섞고, 채널 축에서는 모든 채널을 섞는다. 이 절은 그중 공간 쪽 창을 $1\times1$로 닫아 버린 극단, 즉 채널만 섞는 층을 다룬다. 사소해 보이는 이 특수 사례가 현대 아키텍처의 계산 예산을 지배하는 부품이고, 공간 혼합과 채널 혼합을 \emph{분리해서 설계한다}는 관점의 출발점이다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 두 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 공간 혼합과 채널 혼합을 나누어 보면 무엇이 드러나는가?
+	\item 병목 구조는 어떤 계산에서 이득을 얻는가?
+\end{enumerate}
+
+\subsection{픽셀별 선형 변환으로서의 \boldmath$1\times1$ 합성곱}\labsubsec{11.4.1}
+$k=1$을 \refeq{11.1.1-conv2d}에 대입하면 공간 합이 사라지고
+\begin{equation*}
+	y[c',i_1,i_2]=b[c']+\sum_{c=1}^{C_\text{in}}W[c',c] x[c,i_1,i_2]
+\end{equation*}
+만 남는다. 즉 $1\times1$ 합성곱\index{1x1 합성곱@$1\times1$ 합성곱}은 \textbf{모든 공간 위치에 같은 행렬 $W\in\bbR^{C_\text{out}\times C_\text{in}}$를 적용하는 픽셀별 선형 변환}이다\sidecite{lin2014network}. 각 픽셀의 채널 벡터 $x[\cdot,i_1,i_2]\in\bbR^{C_\text{in}}$가 독립적으로 $W$를 통과한다고 읽으면 정확하다.
+
+합성곱층의 일을 \emph{공간 혼합}\mycmt{spatial mixing}(이웃 위치의 정보를 모으는 일)과 \emph{채널 혼합}\mycmt{channel mixing}(한 위치 안에서 특징을 재조합하는 일)으로 나누면, $k\times k$ 합성곱은 둘을 한 번에 하는 층이고 $1\times1$은 채널 혼합만 하는 층이다. 그렇다면 공간 혼합만 하는 층도 있는가. 있다. 채널마다 따로 공간 필터를 적용하는 깊이별\mycmt{depthwise} 합성곱이 그것이며 \refsec{11.5}의 주인공이다. 두 축을 분리하고 나면 아키텍처 설계는 ``두 혼합을 어떤 순서로, 어떤 비용으로 배치할 것인가''라는 조합 문제가 된다.
+
+\begin{figure}[!htb]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize]
+		% 입력 채널 더미 (C_in = 4)
+		\foreach \c/\op in {0/0.16, 1/0.28, 2/0.40, 3/0.55}{
+			\fill[okSky, opacity=\op] (\c*0.28,\c*0.22) rectangle ++(2.6,1.9);
+			\draw[black!40] (\c*0.28,\c*0.22) rectangle ++(2.6,1.9);
+		}
+		\node[slab, anchor=north] at (1.7,-0.25) {입력 $C_\text{in}{=}4$};
+		% 한 위치의 채널 기둥
+		\foreach \c in {0,1,2,3}
+			\fill[okVerm] (1.75+\c*0.28, 1.05+\c*0.22) circle (2.2pt);
+		\draw[okVerm, line width=0.9pt] (1.75,1.05) -- (1.75+3*0.28,1.05+3*0.22);
+		\node[slab, okVerm, anchor=south west] at (3.3,2.5) {한 위치의 채널 벡터 $x[\cdot,i_1,i_2]\in\bbR^{4}$};
+		% W
+		\node[box, fill=okOrange!18, minimum width=1.35cm, minimum height=1.0cm] (W) at (6.05,1.35) {$W$\\[-2pt]{\scriptsize $2\times4$}};
+		\draw[flow] (3.6,1.35) -- (W);
+		% 출력 채널 더미 (C_out = 2)
+		\begin{scope}[xshift=7.6cm]
+			\foreach \c/\op in {0/0.30, 1/0.50}{
+				\fill[okGreen, opacity=\op] (\c*0.28,\c*0.22) rectangle ++(2.6,1.9);
+				\draw[black!40] (\c*0.28,\c*0.22) rectangle ++(2.6,1.9);
+			}
+			\foreach \c in {0,1}
+				\fill[okVerm] (1.47+\c*0.28, 0.83+\c*0.22) circle (2.2pt);
+			\node[slab, anchor=north] at (1.5,-0.25) {출력 $C_\text{out}{=}2$};
+		\end{scope}
+		\draw[flow] (W) -- (7.5,1.35);
+		\node[slab, anchor=north] at (6.05,0.6) {모든 위치에 같은 $W$};
+	\end{tikzpicture}
+	\caption{$1\times1$ 합성곱은 픽셀별 선형 변환이다. 공간의 이웃은 전혀 보지 않고, 각 위치의 채널 벡터가 독립적으로 같은 행렬 $W\in\bbR^{C_\text{out}\times C_\text{in}}$를 통과한다. 공간 해상도는 그대로이고 채널 수만 바뀐다.}
+	\labfig{11.4.1-oneone}
+\end{figure}
+
+\subsection{병목 구조의 계산량 분석}\labsubsec{11.4.2}
+$1\times1$의 대표적 용도는 비싼 공간 혼합을 싼 채널에서 수행하게 하는 병목\mycmt{bottleneck} 구조이다\sidecite{he2016deep}. 채널 $C$의 특징 지도에 $k\times k$ 합성곱을 그대로 걸면 위치당 곱셈이 $k^2C^2$이다. 병목은 이를 세 층으로 바꾼다. $1\times1$로 채널을 $C\rightarrow C/r$로 줄이고, $k\times k$를 좁은 채널에서 수행한 뒤, $1\times1$로 $C/r\rightarrow C$ 복원한다. 위치당 곱셈 수를 직접 세면
+\begin{equation*}
+	\underbrace{C\cdot\frac{C}{r}}_{1\times1\ \text{축소}}+\underbrace{k^2\left(\frac{C}{r}\right)^{ 2}}_{k\times k}+\underbrace{\frac{C}{r}\cdot C}_{1\times1\ \text{복원}}
+	=C^2\left(\frac{2}{r}+\frac{k^2}{r^2}\right)
+\end{equation*}
+이고, 직접 $k^2C^2$와의 비는 $2/(k^2r)+1/r^2$이다. $k=3$, $r=4$면 약 $0.12$, 여덟 배 넘게 싸다. ResNet-50이 ResNet-34에서 깊이를 약 $1.5$배로 늘리면서도 계산량을 지킨 장치가 정확히 이 산수이다.\marginnote{병목이 강요하는 저차원 통과가 표현에 해가 되지 않는가는 정당한 질문이다. 잔차 연결(\refsec{9.2})이 우회로를 제공하기 때문에 병목이 정보를 강제로 지우는 통로가 되지 않는다는 것이 표준적인 답이다.}
+
+\subsection{파라미터 수와 연산량의 계산 연습}\labsubsec{11.4.3}
+숫자를 직접 계산해 보는 것이 이 절의 목적 중 절반이다. 파라미터 수와 곱셈--누산\mycmt{multiply--accumulate; MAC} 수를 세는 규칙은 두 줄이면 된다. $k\times k$ 합성곱층의 파라미터는 $C_\text{in}C_\text{out}k^2(+C_\text{out})$이고, MAC 수는 파라미터 수에 출력 공간 크기 $H_\text{out}W_\text{out}$을 곱한 것이다.
+
+\begin{example}
+	입력이 $56\times56\times256$일 때 두 설계를 비교하자. (i) $3\times3$, $256\rightarrow256$ 직접 합성곱은 파라미터 $256\times256\times9\approx5.9\times10^5$, MAC은 여기에 $56^2$을 곱해 약 $1.85\times10^9$이다. (ii) 병목 $1\times1$($256\rightarrow64$) $\rightarrow$ $3\times3$($64\rightarrow64$) $\rightarrow$ $1\times1$($64\rightarrow256$)은 파라미터 $256\cdot64+64\cdot64\cdot9+64\cdot256\approx6.9\times10^4$, MAC 약 $2.2\times10^8$으로 약 $8.4$배 절감된다.
+\end{example}
+
+\begin{exercise}
+	VGG의 한 단계처럼 $3\times3$ 합성곱 두 층($C\rightarrow C\rightarrow C$)을 쌓은 것과 $5\times5$ 한 층을 비교하라. 수용장, 파라미터 수, MAC 수를 각각 계산하고, 어느 축에서 이득이 나는지 표로 정리하라.
+	\labexercise{11.4.3-vgg}
+\end{exercise}
+\refexercise{11.4.3-vgg}의 결론, 즉 작은 커널을 겹치는 쪽이 같은 수용장을 더 적은 파라미터와 더 많은 비선형으로 얻는다는 것은 \refsubsec{11.9.1}에서 계보를 관통하는 원칙 중 하나로 회수된다. 이 손계산 학습 전체는 \refsec{13.12}에서 트랜스포머의 파라미터$\cdot$FLOPs$\cdot$KV 캐시 계산으로 확장된다.
+
+\subsection{병목 채널 수에 따른 계산량--성능 곡선}\labsubsec{11.4.4}
+병목 비율 $r$은 계산량을 $1/r^2$ 근처로 줄이지만 표현의 통로도 좁힌다. 어디까지 줄여도 되는가. 이 실습에서는 합성 과제에서 병목 채널 수를 훑으며 계산량--성능 곡선을 그린다. 과제는 채널 사이의 협동이 필요하도록, 여러 채널에 나뉘어 담긴 무늬 조각들을 조합해야 판별할 수 있게 설계한다.
+
+\begin{figure}[h]
+	\centering
+	\includegraphics[width=.98\textwidth]{fig_11_4_4}
+	\caption{(a) 병목 채널 수에 따른 정확도--계산량 곡선, (b) 같은 계산 예산에서 병목 깊은 망과 직접 얕은 망의 비교}
+	\labfig{11.4.4-fig1}
+\end{figure}
+
+\reffig{11.4.4-fig1}의 (a)에서 성능은 설계 기준 폭까지 완만히 오르다가 그 아래에서 뚜렷이 나빠진다. 주목할 것은 무너짐이 절벽이 아니라 완만하다는 사실이다. ReLU 이후의 특징은 선형 결합만이 아니므로, 좁은 병목도 정보 일부를 비선형적으로 우겨 넣을 수 있기 때문이다. 필요한 결합의 수라는 설계값은 절벽의 위치가 아니라 완만한 붕괴가 시작되는 자리로 나타난다. (b)는 모든 구성을 예산--성능 평면에 함께 놓은 것이다. $1\times1$과 $3\times3$의 인수분해는 직접 합성곱과 같은 정확도를 약 $70\%$의 예산으로 사고, 병목을 설계 기준 폭까지 좁히면 소폭의 정확도를 내주는 대신 예산이 $1/3$로 준다. 반면 아낀 계산을 깊이에 재투자한 두 블록 구성은 이 과제에서 이득이 없는데, 과제가 요구하는 변환 자체가 얕기 때문이다. 병목의 이득도, 재투자의 이득도 결국 과제의 함수라는 것, 즉 \emph{계산을 옮기는 일의 가치는 옮겨 간 자리가 실제로 쓰이는가에 달려 있다}는 것까지가 이 실험의 결론이다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH11/11_4_4_bottleneck.ipynb}에 공개되어 있다.}.
+
+\subsection{이름이 구조를 오해하게 만드는 사례}\labsubsec{11.4.5}
+$1\times1$ `합성곱'이라는 이름은 두 가지 오해를 부른다. 첫째, 공간을 본다는 오해이다. $1\times1$은 이웃을 전혀 보지 않으므로 지역성이라는 합성곱의 첫째 성질이 아예 없다. 남는 것은 가중치 공유, 즉 ``모든 위치에 같은 변환''뿐이다. 둘째, 특별한 연산이라는 오해이다. 구현 수준에서 $1\times1$ 합성곱은 특징 지도를 $(HW)\times C_\text{in}$ 행렬로 펼친 뒤의 행렬 곱 하나이며, 완전연결층과 같은 코드 경로를 탄다. 이름은 관례로 남았지만, 읽을 때는 `위치별로 공유되는 선형층'으로 번역해 읽는 편이 정확하다.\marginnote{같은 종류의 명명 문제를 \refsubsec{11.6.2}(역합성곱)에서 다시 만난다. 이름이 남긴 관성은 강하므로, 이 책은 이름을 바꾸자고 제안하는 대신 정확한 번역을 옆에 두는 쪽을 택한다.}
+
+\subsection{공간$\cdot$채널 분리 관점이 이어지는 계보}\labsubsec{11.4.6}
+공간 혼합과 채널 혼합의 분리는 이 장을 넘어 이어지는 설계 문법이 되었다. 그 계보를 예고해 둔다. 깊이별 분리 합성곱(\refsec{11.5})은 두 혼합을 명시적으로 두 층으로 분리한 것이다. MLP-Mixer\sidecite{tolstikhin2021mlp}는 합성곱과 어텐션을 모두 버리고, 패치 축과 채널 축에 번갈아 MLP를 적용하는 것만으로 두 혼합을 구현한다. ConvNeXt\sidecite{liu2022convnet}는 트랜스포머의 배치를 참조해 큰 커널 깊이별 합성곱(공간)과 $1\times1$(채널)로 블록을 재구성했다. 그리고 트랜스포머 블록 자체가 어텐션(토큰 간 혼합)과 MLP(채널 간 혼합)의 교대라는 사실은 \refsubsec{13.8.2}에서 정식화된다. 서로 다른 시대의 아키텍처들이 같은 이분법의 다른 좌표에 놓이는 셈이며, 새 아키텍처를 만났을 때 ``공간 혼합은 무엇이 하고 채널 혼합은 무엇이 하는가''를 먼저 묻는 것이 이 계보가 주는 독해법이다.
+
+\clearpage
+\section{분리 가능 합성곱과 계산 효율}\labsec{11.5}
+\refsec{11.4}에서 채널 혼합을 분리해 냈으니, 이제 반대쪽 조각을 마저 분리하자. 이 절의 주제는 표준 합성곱을 공간 전용과 채널 전용의 두 층으로 갈라서 계산량을 크게 줄이는 깊이별 분리 합성곱이며, 결론에는 이 부 전체에서 가장 실무적인 경고 하나가 놓인다. \textbf{연산량 숫자와 속도는 같은 것이 아니다.}
+
+이 절을 읽고 나면, 독자들은 아래와 같은 두 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 깊이별 분리 합성곱은 계산량을 얼마나 줄이는가?
+	\item 연산량이 줄면 실제로 빨라지는가?
+\end{enumerate}
+
+\subsection{깊이별 분리 합성곱의 계산량 감소 비율}\labsubsec{11.5.1}
+\begin{definition}[깊이별 분리 합성곱]
+	깊이별 분리 합성곱\mycmt{depthwise separable convolution}은 두 층의 합성이다.
+	\begin{enumerate}
+		\item \textbf{깊이별 합성곱}: 채널마다 독립적인 $k\times k$ 필터를 적용한다. 채널 혼합이 없다.
+		\item \textbf{점별 합성곱}\mycmt{pointwise convolution}: $1\times1$ 합성곱으로 채널을 혼합한다.
+	\end{enumerate}
+\end{definition}\index{깊이별 분리 합성곱}\index{점별 합성곱}\index{깊이별 합성곱}
+
+\begin{theorem}[계산량 감소 비율]\labthm{11.5.1-sep}
+	입력 채널 $C_\text{in}$, 출력 채널 $C_\text{out}$, 커널 $k\times k$, 출력 공간 크기 $H\times W$에 대해, 표준 합성곱 대비 깊이별 분리 합성곱의 MAC 비는
+	\begin{equation*}
+		\frac{HW C_\text{in}k^2+HW C_\text{in}C_\text{out}}{HW C_\text{in}C_\text{out}k^2}=\frac{1}{C_\text{out}}+\frac{1}{k^2}.
+	\end{equation*}
+\end{theorem}
+
+\begin{proof}
+	표준 합성곱의 위치당 MAC은 $C_\text{in}C_\text{out}k^2$이다(\refsubsec{11.4.3}의 규칙). 깊이별 단계는 채널마다 $k^2$이므로 위치당 $C_\text{in}k^2$, 점별 단계는 위치당 $C_\text{in}C_\text{out}$이다. 세 양에 공통 인자 $HW$를 곱해 비를 취하면 위 식이다.
+\end{proof}
+
+$k=3$, $C_\text{out}=256$이면 비는 $1/256+1/9\approx0.115$, 약 $8.7$배의 절감이다. $k^2$ 항이 지배하므로 절감률의 대부분은 ``공간 필터를 채널 쌍마다 따로 두지 않는다''에서 온다. 모바일 계열 아키텍처\sidecite{howard2017mobilenets, sandler2018mobilenetv2}와 Xception\sidecite{chollet2017xception}이 이 부품 위에 세워졌다.
+
+\subsection{공간 분리를 커널의 저계수 근사로 읽기}\labsubsec{11.5.2}
+분리에는 다른 축도 있다. $k\times k$ 커널을 $k\times1$ 다음 $1\times k$의 합성으로 바꾸는 공간 분리\mycmt{spatially separable}이다. 두 1차원 커널 $u,v\in\bbR^k$의 합성이 만드는 2차원 응답은 외적 $uv^\top$이므로, 공간 분리 합성곱은 \textbf{커널 행렬을 계수 $1$로 제한한 것}이다. 일반 커널 $W\in\bbR^{k\times k}$를 특잇값 분해 $W=\sum_i\sigma_iu_iv_i^\top$로 쓰면(부록 A.3), 계수 $1$ 근사는 첫 항만 남긴 최적 근사이고, 근사 오차는 버린 특잇값들의 제곱합이다. 가우시안 블러나 소벨\mycmt{Sobel} 필터처럼 정확히 계수 $1$인 고전 필터가 많다는 사실이 이 근사의 그럴듯함을, 학습된 커널이 대체로 계수 $1$이 아니라는 사실이 그 한계를 말해 준다.\marginnote{저계수 제약이라는 같은 문법이 \refsubsec{13.3.2}(다중 헤드의 헤드당 계수 제한)와 55장의 LoRA에서 반복된다. ``큰 행렬을 작은 행렬들의 곱으로''는 이 책에서 가장 자주 재등장하는 절약술이다.}
+
+\subsection{표준 합성곱과의 연산량$\cdot$파라미터 비교}\labsubsec{11.5.3}
+\begin{example}
+	MobileNet의 한 블록 규모인 $112\times112\times64\rightarrow112\times112\times128$, $k=3$을 손으로 채워 보자.
+	\begin{center}
+		\begin{tabular}{lll}
+			\toprule
+			& \bfseries 파라미터 & \bfseries MAC\\
+			\midrule
+			표준 $3\times3$ & $64\cdot128\cdot9\approx7.4\times10^4$ & $\times112^2\approx9.2\times10^8$\\
+			깊이별 $3\times3$ & $64\cdot9=576$ & $\approx7.2\times10^6$\\
+			점별 $1\times1$ & $64\cdot128\approx8.2\times10^3$ & $\approx1.0\times10^8$\\
+			\bfseries 분리 합계 & $\approx8.8\times10^3$ & $\approx1.1\times10^8$\\
+			\bottomrule
+		\end{tabular}
+	\end{center}
+	비는 파라미터, MAC 모두 \refthm{11.5.1-sep}이 주는 $1/128+1/9\approx0.119$와 일치한다.
+\end{example}
+
+\subsection{연산량 감소와 벽시계 시간 감소의 불일치}\labsubsec{11.5.4}
+그렇다면 $8.7$배의 MAC 절감은 $8.7$배의 속도가 되는가. 이 실습은 그 질문에 부정적인 실측을 들이댄다. 같은 하드웨어에서 표준 합성곱과 분리 합성곱의 MAC 수와 벽시계 시간\mycmt{wall-clock time}을 함께 재고, 채널 수와 공간 크기를 훑으며 두 비율이 어떻게 어긋나는지 본다.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.47\textwidth]{fig_11_5_4}
+	\caption{(a) 채널 수에 따른 MAC 감소비와 실측 시간 감소비, (b) 연산 강도(FLOP/바이트) 비교, (c) 같은 MAC의 두 연산이 갖는 다른 실행 시간, (d) 배치$\cdot$해상도에 따른 격차의 변화}
+	\labfig{11.5.4-fig1}
+\end{figure*}
+
+\reffig{11.5.4-fig1}의 (a)의 결과는 못 미치는 정도가 아니다. MAC이 $1/9$ 수준으로 줄었는데 이 구현에서는 시간이 오히려 \emph{늘었다}. (b)가 원인을 요약한다. 깊이별 합성곱은 산술 연산당 읽고 써야 하는 메모리가 수십 배 많은, 즉 연산 강도\mycmt{arithmetic intensity}가 낮은 연산이라 계산기가 아니라 메모리 대역폭이 병목이 되고, 행렬 곱 라이브러리의 빽빽한 최적화도 받지 못하기 때문이다. 전용 커널을 갖춘 프레임워크에서는 시간 비가 $1$ 아래로 내려가지만, MAC 비만큼 내려가는 일은 없다. (c)의 요점이 이 절의 경고이다. \textbf{FLOP 수가 같아도 시간은 몇 배씩 다를 수 있다}\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH11/11_5_4_flops_walltime.ipynb}에 공개되어 있다.}.
+
+\subsection{연산량은 속도의 대리 지표일 뿐이다}\labsubsec{11.5.5}
+방금의 실측을 원리로 승격해 적는다. FLOPs는 산술 연산의 개수일 뿐, 실행 시간은 연산 개수와 메모리 접근, 병렬화 가능성, 하드웨어 활용률이 함께 정한다. 메모리가 병목인 연산에서는 FLOPs를 아무리 줄여도 빨라지지 않으며, 거꾸로 FLOPs를 늘리고도 빨라지는 재배치가 존재한다(\refsubsec{13.7.3}의 FlashAttention이 대표 사례이다). 이 관찰의 이론적 틀, 즉 연산 강도와 루프라인\mycmt{roofline} 모델은 \refsec{53.3}에서 정식으로 세운다. 3부에서는 같은 경고가 네 번 반복된다는 사실만 지도로 남겨 둔다. 여기와 \refsubsec{13.7.8}, \refsubsec{14.5.7}, \refsubsec{17.6.7}이 그 자리들이고, 네 번 반복되는 이유는 그만큼 자주 틀리는 추론이기 때문이다.\marginnote{논문의 표에서 FLOPs 열만 보고 ``더 빠른 모델''이라고 읽는 것이 이 추론의 전형이다. 벤치마크는 반드시 대상 하드웨어의 실측 시간으로 해야 한다.}
+
+\subsection{분리가 잃는 채널 간 공간 상호작용}\labsubsec{11.5.6}
+마지막으로 분리의 대가를 명시한다. 표준 합성곱의 가설 공간에서 깊이별 분리 합성곱의 가설 공간은 진부분집합이다. 표준 $k\times k$ 층은 ``채널 $c$의 왼쪽 값과 채널 $c'$의 오른쪽 값을 한 가중합으로 묶어라'' 같은, \emph{공간 오프셋과 채널 쌍이 얽힌} 특징을 한 층에서 만들 수 있다. 분리 구조에서 공간 필터는 채널 안에 갇히고 채널 혼합은 공간을 보지 못하므로, 그런 특징은 한 층으로는 표현되지 않는다. 층을 쌓으면 근사할 수 있으나 그것은 깊이로 갚는 것이다. 실무의 표준 절충은 분리로 아낀 예산을 채널 폭이나 깊이에 재투자하는 것이며, 그 재투자가 이득이 되는지는 \refsubsec{11.5.5}의 경고대로 FLOPs가 아니라 실측으로 판정해야 한다.
+
+\clearpage
+\section{전치 합성곱과 업샘플링}\labsec{11.6}
+지금까지의 연산은 해상도를 지키거나 줄였다. 분할의 복호기, 초해상도, 생성 모델처럼 \emph{키워야} 하는 자리도 있다. 이 절은 가장 널리 쓰인 업샘플링 연산인 전치 합성곱을 다룬다. 이 연산은 이 책의 서사에서 특별한 위치에 있는데, 새로 발명된 것이 아니라 \refch{CH05}에서 이미 만난 연산, 즉 합성곱의 역전파가 순전파 자리로 승격된 것이기 때문이다. 그리고 그 구조에 내재한 결함 하나가 생성 이미지의 품질 문제로 이어진 역사가 있어, 구조적 선택이 학습 결과에 남기는 지문을 관찰하기에 좋은 표본이다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 두 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 전치 합성곱은 합성곱의 역연산인가?
+	\item 체커보드 인공물은 어떤 조건에서 생기는가?
+\end{enumerate}
+
+\subsection{역전파 연산이 순전파 연산으로 승격된 것}\labsubsec{11.6.1}
+\refsubsec{11.1.3}에서 합성곱을 행렬 $A$로 썼다. 스트라이드 $s$의 합성곱 $y=Ax$는 해상도를 $1/s$로 줄인다. \refsubsec{5.3.2}에서 보았듯 이 층의 VJP는 $A^\top$를 곱하는 것이고, $A^\top$는 낮은 해상도의 기울기를 높은 해상도로 되돌린다. 전치 합성곱\mycmt{transposed convolution}\index{전치 합성곱}은 정확히 이 $A^\top$를 순전파 연산으로 채용한 것이다.
+
+\begin{definition}[전치 합성곱]
+	커널 $w$, 스트라이드 $s$의 합성곱이 행렬 $A$로 표현될 때, 사상 $z\mapsto A^\top z$를 같은 커널과 스트라이드의 전치 합성곱이라 한다. 성분으로 쓰면, 입력 $z$의 각 성분 $z[i]$가 출력의 위치 $si,si+1,...,si+k-1$에 $w$의 성분을 곱해 \emph{뿌려지고}, 겹치는 자리는 더해진다.
+	\begin{equation*}
+		y[o]=\sum_{\substack{i, j: o=si+j\\ 0\leq j\leq k-1}}z[i] w[j].
+	\end{equation*}
+\end{definition}\index{전치 합성곱}
+
+\begin{lstlisting}[language=Python, style=kaolstplain, caption={전치 합성곱의 뿌리기 구현. 겹치는 자리는 더해지며, 출력 위치별 겹침 횟수의 불균등이 \refsubsec{11.6.3}의 주제가 된다.}, captionpos=t]
+def tconv1d(z, w, s):
+    k, n = len(w), len(z)
+    y = [0.]*(s*(n-1)+k)
+    # for each input entry
+    for i in range(n):      	  
+    	# stamp the kernel
+        for j in range(k):    
+            y[s*i+j] += z[i]*w[j]
+    return y
+\end{lstlisting}
+
+합성곱이 창을 밀며 \emph{모으는}\mycmt{gather} 연산이라면 전치 합성곱은 밀며 \emph{뿌리는}\mycmt{scatter} 연산이다. 하나의 저해상도 값이 $k$개의 고해상도 위치에 도장처럼 찍히고, 도장들이 $s$칸 간격으로 겹치며 더해진다. 이 그림을 머리에 넣어 두면 다음 항들의 결함 분석이 자명해진다.
+
+\subsection{역합성곱이라는 이름이 틀린 이유}\labsubsec{11.6.2}
+전치 합성곱은 오랫동안 역합성곱\mycmt{deconvolution}이라는 이름으로 불렸고 지금도 코드와 논문에 흔적이 남아 있다. 이 이름은 두 번 틀렸다.
+
+첫째, \textbf{역연산이 아니다}. $A^\top$는 $A^{-1}$이 아니다. 애초에 $A$는 해상도를 줄이는 사상이라 단사가 아니고 역이 존재하지 않는다. $A^\top A$는 항등이 아니며, 합성곱으로 잃은 정보를 전치 합성곱이 복원해 주지 않는다. 전치가 역과 일치하는 것은 $A$의 행들이 정규직교일 때뿐인데, 학습된 커널이 그 조건을 만족할 이유가 없다. 둘째, \textbf{신호처리의 deconvolution과 무관하다}. 신호처리에서 deconvolution은 블러 $b$가 섞인 관측 $y=x*b+\epsilon$에서 원신호 $x$를 \emph{추정}하는 역문제\mycmt{inverse problem}를 가리킨다. 이름이 같아 두 분야의 독자가 서로 다른 것을 상상하게 되므로, 이 책은 전치 합성곱으로 통일한다.\marginnote{\refsubsec{11.4.5}에 이어 이름이 구조를 오해하게 만드는 두 번째 사례이다. 연산의 정체는 이름이 아니라 행렬로 확인하는 습관이 안전하다.}
+
+\subsection{기여 횟수의 불균등에서 오는 체커보드 인공물}\labsubsec{11.6.3}
+전치 합성곱으로 만든 이미지에는 체크무늬 격자가 어른거리는 일이 잦다\sidecite{odena2016deconvolution}. 이 체커보드 인공물\mycmt{checkerboard artifact}\index{체커보드 인공물}의 일차적 원인은 학습 실패가 아니라 산수이다. 출력 위치마다 도장이 겹치는 횟수가 다르기 때문이다.
+
+\begin{theorem}[기여 횟수의 주기성]\labthm{11.6.3-checker}
+	1차원 전치 합성곱(커널 $k$, 스트라이드 $s$)에서 경계에서 충분히 먼 출력 위치 $o$가 받는 기여 횟수는
+	\begin{align*}
+		N(o)&=\#\{j:0\leq j\leq k-1,\ j\equiv o\ (\mathrm{mod}\ s)\}\\
+		&=\left\lfloor\frac{k-1-(o\bmod s)}{s}\right\rfloor+1
+	\end{align*}
+	이며, $o\bmod s$에만 의존하는 주기 $s$의 함수이다. $N(o)$가 모든 $o$에서 같을 필요충분조건은 $s\mid k$이다.
+\end{theorem}
+\begin{proof}
+	출력 $o$에 기여하는 입력은 $o=si+j$, $0\leq j\leq k-1$을 만족하는 $i$들이다. 경계를 무시하면 $i$는 $j$로 결정되므로 기여 횟수는 조건을 만족하는 $j$의 개수, 즉 $\{0,...,k-1\}$ 안에서 $o$와 $s$로 나눈 나머지가 같은 정수의 개수이다. 나머지 $\rho=o\bmod s$에 대해 그런 $j$는 $\rho,\rho+s,\rho+2s,...$이므로 개수는 $\lfloor(k-1-\rho)/s\rfloor+1$이다. 이 값이 $\rho$에 무관하려면 $k$가 $s$의 배수이면 충분하고($\lfloor(k-1-\rho)/s\rfloor=k/s-1,\ \forall\rho$), 역으로 $s\nmid k$이면 $\rho=0$과 $\rho=s-1$에서 값이 달라진다.
+\end{proof}
+
+$s\nmid k$이면 출력의 밝기 기대치 자체가 주기 $s$로 출렁이는 격자를 갖고 태어나는 것이다. 2차원에서는 두 축의 불균등이 곱해져 $s\times s$ 주기의 체크무늬가 된다. 커널이 학습으로 불균등을 상쇄하는 것이 원리적으로 가능하지만, 그러려면 커널 성분들이 정교하게 맞물려야 하고 경사하강이 그 좁은 다양체를 안정적으로 유지할 이유가 없다. 구조가 만든 편향은 학습이 지우는 것이 아니라 학습 위에 겹쳐진다.
+
+\begin{figure}[h]
+	\centering
+	\begin{tikzpicture}[scale=0.62]
+		% input row (coarse)
+		\foreach \i in {0,...,4} {
+			\node[draw, line width=0.7pt, minimum size=0.5cm, fill=okSky!25] (z\i) at (2*\i, 3.2) {\footnotesize $z_{\i}$};
+		}
+		% output row (fine)
+		\foreach \o in {0,...,10} {
+			\node[draw, line width=0.7pt, minimum size=0.44cm] (y\o) at (\o, 0) {};
+		}
+		% arrows: each input i writes to outputs 2i,2i+1,2i+2 (k=3, s=2)
+		\foreach \i in {0,...,4} {
+			\pgfmathtruncatemacro{\a}{2*\i}
+			\pgfmathtruncatemacro{\b}{2*\i+1}
+			\pgfmathtruncatemacro{\c}{2*\i+2}
+			\draw[flow, black!50, line width=0.5pt] (z\i.south) -- (y\a.north);
+			\draw[flow, okBlue, line width=0.5pt] (z\i.south) -- (y\b.north);
+			\draw[flow, black!50, line width=0.5pt] (z\i.south) -- (y\c.north);
+		}
+		% counts
+		\foreach \o/\n in {0/1,1/1,2/2,3/1,4/2,5/1,6/2,7/1,8/2,9/1,10/1} {
+			\node[slab] at (\o, -0.75) {$\n$};
+		}
+		\node[slab, anchor=west] at (-0.5, -1.5) {기여 횟수: 내부에서 $2,1,2,1,...$, 즉 $s\nmid k$이므로 불균등 ($k=3$, $s=2$)};
+	\end{tikzpicture}
+	\caption{전치 합성곱의 뿌리기 구조. 위가 입력, 아래가 출력이며 각 입력은 연속한 $k=3$칸에 찍힌다. 스트라이드 $2$가 커널 $3$을 나누지 못하므로 겹침 횟수가 위치에 따라 $1$과 $2$를 오간다.}
+	\labfig{11.6.3-fig1}
+\end{figure}
+
+\subsection{커널 크기와 스트라이드에 따른 기여 횟수 세기}\labsubsec{11.6.4}
+\begin{example}
+	$k=3$, $s=2$에서 \refthm{11.6.3-checker}를 직접 세자. $\rho=0$이면 $j\in\{0,2\}$로 $2$회, $\rho=1$이면 $j\in\{1\}$로 $1$회이다. 내부 출력의 기여 횟수는 $2,1,2,1,...$로 진동한다(\reffig{11.6.3-fig1}). $k=4$, $s=2$이면 $\rho=0$: $j\in\{0,2\}$, $\rho=1$: $j\in\{1,3\}$로 모두 $2$회, 균등하다.
+\end{example}
+
+\begin{exercise}
+	(i) $k=5$, $s=3$의 기여 횟수 패턴을 구하라. (ii) 2차원 $k\times k$, 스트라이드 $s\times s$에서 기여 횟수의 최댓값과 최솟값의 비를 $k,s$로 표현하라. (iii) $s\mid k$가 성립해도 체커보드가 완전히 사라지지 않을 수 있는 이유를 한 문장으로 쓰라(힌트: 경사하강은 출력이 아니라 손실의 기울기를 뿌린다).
+\end{exercise}
+
+\subsection{전치 합성곱과 업샘플 후 합성곱의 결과 비교}\labsubsec{11.6.5}
+체커보드의 표준 처방은 뿌리기와 겹침을 분리하는 것이다. 최근접 또는 이중선형 보간으로 먼저 해상도를 올린 뒤 스트라이드 $1$의 보통 합성곱을 거는 업샘플 후 합성곱\mycmt{upsample--convolution}이 그것이다\sidecite{odena2016deconvolution}. 이 실습에서는 무작위 초기화 상태와 간단한 초해상도 과제 학습 후의 두 시점에서, 전치 합성곱 경로와 업샘플 후 합성곱 경로의 출력을 공간 영역과 주파수 영역에서 비교한다.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.47\textwidth]{fig_11_6_5}
+	\caption{(a) \refthm{11.6.3-checker}의 기여 횟수 지도, (b) 상수 입력에 대한 두 경로의 출력, (c) 픽셀별 표준편차와 이론 $\sqrt{N(o)}$의 대조, (d) 학습 곡선과 잔차의 나이퀴스트 대역 비중}
+	\labfig{11.6.5-fig1}
+\end{figure*}
+
+\reffig{11.6.5-fig1}의 (b)는 정보가 전혀 없는 상수 입력을 넣은 결과이다. 전치 합성곱 경로는 학습 전부터 스트라이드 주기의 무늬를 찍고, 업샘플 후 합성곱 경로의 내부는 정확히 상수이다. 무늬가 데이터가 아니라 구조에서 왔다는 가장 직접적인 증거이다. (c)는 \refthm{11.6.3-checker}의 정량 검증으로, 무작위 입력에 대한 출력의 픽셀별 표준편차가 이론 곡선 $\sqrt{N(o)}$와 겹쳐진다. 학습을 시키면 (d)처럼 두 경로 모두 손실이 내려가지만, 시험 잔차를 주파수로 분해했을 때 나이퀴스트 대역이 차지하는 비중은 전치 경로가 끝까지 두 배 이상 높다. 구조가 만든 결함은 학습으로 완화될 뿐 제거되지 않는다는 \refsubsec{11.6.3}의 논평이 실측으로 확인되는 것이다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH11/11_6_5_checkerboard.ipynb}에 공개되어 있다.}.
+
+\subsection{판별자가 곧바로 잡아내는 구조적 결함}\labsubsec{11.6.6}
+이 결함이 진짜 문제가 되는 자리는 생성 모델이다. 적대적 학습(\refch{CH28})에서 판별자는 진짜와 가짜를 가르는 \emph{어떤} 통계든 이용할 수 있는데, 생성기가 전치 합성곱을 쓰면 표본화 격자 주기의 스펙트럼 봉우리라는, 자연 이미지에 없는 지문을 모든 출력에 찍어 준다. 판별자가 이 지문 하나로 가짜를 판별하기 시작하면 생성기에 흐르는 기울기는 이미지의 의미가 아니라 인공물 지우기에 집중되고, 학습 동역학 전체가 왜곡된다. 구조 선택 하나가 목적함수의 균형을 바꾸는 사례이며, 실제로 생성 이미지 탐지 연구는 이 주파수 지문을 오랫동안 탐지 단서로 썼다. 같은 이유로 확산 모델의 복호기 설계(\refch{CH30})에서도 업샘플링 방식은 성능 잡음이 아니라 일급 설계 변수로 다뤄진다.
+
+\subsection{대안 업샘플링 기법과 각각의 부작용}\labsubsec{11.6.7}
+업샘플링의 선택지를 부작용과 함께 정리하고 절을 닫는다.
+
+\begin{table*}
+	\caption{업샘플링 기법들의 비교}
+	\begin{tabular}{lll}
+		\toprule
+		\bfseries 기법 & \bfseries 원리 & \bfseries 대표적 부작용\\
+		\midrule
+		전치 합성곱 & $A^\top$ 뿌리기 & 체커보드 (\refthm{11.6.3-checker})\\
+		최근접 업샘플+합성곱 & 복제 후 정련 & 각진 경계, 고주파 표현력 제한\\
+		이중선형 업샘플+합성곱 & 보간 후 정련 & 흐릿함 (저역통과가 먼저 걸림)\\
+		픽셀셔플 & 채널 $s^2$개를 공간으로 재배열 & 초기화 민감, 채널 간 위상 정렬 필요\\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+픽셀셔플\mycmt{pixel shuffle; sub-pixel convolution}\sidecite{shi2016real}은 채널 차원에 만들어 둔 $s^2$개의 값을 $s\times s$ 공간 블록으로 펼치는 재배열이라 겹침 자체가 없지만, 서로 다른 채널이 서로 다른 부분격자를 책임지므로 초기화 시점에 채널들이 정렬되어 있지 않으면 자기만의 체커보드를 만든다. 초기화로 부분격자들을 같게 맞추는 처방(ICNR)이 따로 필요한 이유이다. 어느 기법에도 공짜는 없고, 선택 기준은 과제가 고주파를 얼마나 요구하는가와 인공물에 얼마나 민감한가이다.
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{평행이동 등변은 어디까지 참인가}\labsec{11.7}
+이 장은 \refthm{11.1.2-equivariance}에서 시작했다. 그 정리의 가정들이 실제 망에서 하나씩 깨지는 것을 이제껏 곳곳에서 보았다. 이 절은 그 조각들을 한자리에 모아 원인별로 분해하고, 각 원인에 맞는 처방과 처방의 한계를 정리한다. ``CNN은 평행이동에 강건하다''라는 문장을 정확한 문장들로 교체하는 절이다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 등변성이 깨지는 원인은 몇 가지로 나뉘는가?
+	\item 비선형은 신호의 주파수 성분에 무엇을 하는가?
+	\item 증강으로 얻은 등변과 구조로 강제한 등변은 같은 것인가?
+\end{enumerate}
+
+\subsection{등변성을 깨뜨리는 세 원인의 분리}\labsubsec{11.7.1}
+깊은 분류망이 입력의 $1$픽셀 이동에 예측을 바꾸는 현상\sidecite{azulay2019deep}은 하나의 원인이 아니라 세 개의 독립적인 원인이 겹친 결과이다. 진단과 처방이 다르므로 반드시 분리해서 다뤄야 한다.
+
+\begin{enumerate}
+	\item \textbf{다운샘플링의 앨리어싱} (\refsec{11.3}). 스트라이드 $s$의 솎기는 등변성을 ``$s$의 배수만큼의 이동''에 대한 것으로 약화시키고, 저역통과 없는 솎기는 그 약화된 성질마저 앨리어싱으로 오염시킨다. 깊은 망은 솎기를 다섯 번쯤 겹치므로 남는 정확한 등변은 $2^5=32$픽셀 배수 이동에 대한 것뿐이다.
+	\item \textbf{패딩의 경계 효과} (\refsubsec{11.1.6}). 제로 패딩은 경계 근처의 계산을 위치 의존적으로 만든다. 수용장이 넓어질수록 ``경계 근처''가 특징 지도의 대부분이 된다.
+	\item \textbf{비선형이 만드는 고주파}. 활성 함수는 점별 연산이라 그 자체로는 등변이지만, 신호의 주파수 성분을 위로 퍼뜨려 다음 층의 솎기가 접을 재료를 만든다(\refsubsec{11.7.3}). 즉 비선형은 직접 깨뜨리지 않고 첫째 원인을 \emph{증폭}한다.
+	\end{enumerate}
+
+세 원인의 상호작용이 문제를 어렵게 만든다. 층 하나의 앨리어싱을 막아도 다음 비선형이 대역을 다시 넓히므로, 처방은 솎기가 있는 \emph{모든} 자리에 반복 적용되어야 한다.
+
+\subsection{저역통과 필터로 등변성을 부분 복원하기}\labsubsec{11.7.2}
+첫째 원인의 처방은 \refsubsec{11.3.1}이 이미 주었다. 솎기 전에 저역통과를 걸어라. 문제는 최대 풀링처럼 비선형과 솎기가 붙어 있는 연산인데, 분해가 답이다. 창 $p$, 스트라이드 $s$의 최대 풀링은 ``스트라이드 $1$의 조밀한 $\max$'' 다음 ``$s$배 솎기''와 정확히 같다. 이렇게 갈라놓으면 두 단계 사이에 블러 필터를 끼울 자리가 생긴다.
+\begin{align*}
+	\operatorname{MaxPool}_{p,s}=&\operatorname{Subsample}_s\circ\operatorname{MaxPool}_{p,1}\\
+	&\longrightarrow  
+	\operatorname{Subsample}_s\circ\operatorname{Blur}\circ\operatorname{MaxPool}_{p,1}.
+\end{align*}
+\begin{marginlisting}
+	\caption{안티앨리어싱 다운샘플링의 뼈대.}
+	\begin{lstlisting}[language=Python, style=kaolstplain]
+# stride 1
+a = dense_max(a, k=2) 
+# [1,2,1]/4
+a = blur(a)         
+# subsample  
+a = a[::2]            
+	\end{lstlisting}
+\end{marginlisting}
+
+같은 요령이 스트라이드 합성곱(합성곱을 스트라이드 $1$로 두고 블러 후 솎기)과 평균 풀링(상자 필터를 더 나은 블러로 교체)에도 적용된다. 이 안티앨리어싱\mycmt{anti-aliasing} 처방은 이동 일관성을 크게 올리면서 분류 정확도도 함께 올린다는 것이 실측 결과이다\sidecite{zhang2019making}. 다만 \emph{부분} 복원임을 명심해야 한다. 블러는 이상적 저역통과가 아니고, 경계 효과는 그대로 남으며, 정수 격자 위의 신호라는 근본 제약 안에서 비정수 이동은 애초에 정의조차 보간에 의존한다.
+
+\subsection{비선형이 고조파를 만드는 것의 확인}\labsubsec{11.7.3}
+셋째 원인을 손으로 확인하자. 가장 단순한 사례로 순수한 사인파에 ReLU를 걸어 본다.
+
+\begin{example}
+	$x(t)=\sin t$에 대해 $\relu(\sin t)$는 반파 정류\mycmt{half-wave rectification}된 사인파이고, 그 푸리에 급수는
+	\begin{equation*}
+		\relu(\sin t)=\frac{1}{\pi}+\frac{1}{2}\sin t-\frac{2}{\pi}\sum_{m=1}^{\infty}\frac{\cos(2mt)}{4m^2-1}
+	\end{equation*}
+	이다. 주파수 $1$짜리 입력이 직류 성분과 함께 주파수 $2,4,6,...$의 고조파\mycmt{harmonics}를 얻었다. 계수는 $O(1/m^2)$로 감쇠하지만 $0$이 아니다.
+\end{example}
+
+\begin{exercise}
+	위 급수를 유도하라. 또한 $\relu(\sin t)=\frac{1}{2}\sin t+\frac{1}{2}|\sin t|$로 분해하면 고조파가 전부 $|\sin t|$에서 나옴을 보이고, 제곱 비선형 $x^2$의 경우와 비교하라.
+\end{exercise}
+
+일반화하면 이렇다. 조각별 선형 활성은 신호가 $0$을 지나는 위치에 꺾임을 만들고, 꺾임은 국소화된 사건이므로 스펙트럼을 넓게 퍼뜨린다. \textbf{비선형은 원리적으로 대역폭을 넓히는 연산}이며, 이것이 없다면 애초에 심층망이 필요 없다는 점에서 제거할 수도 없다. 대역 제한을 유지하면서 비선형성을 얻으려는 설계(연속 영역에서 필터링하는 활성 등)가 존재하지만 비용이 커서, 표준 관행은 \refsubsec{11.7.2}의 처방으로 증상을 관리하는 쪽이다.
+
+\subsection{입력 이동에 따른 예측 변화율의 측정}\labsubsec{11.7.4}
+이제 세 원인이 겹친 총량을 분류 수준에서 측정한다. 이 실습에서는 작은 분류망을 학습시킨 뒤 시험 입력을 $0$에서 $8$픽셀까지 순환 이동시키며, 예측 클래스가 바뀌는 표본의 비율(이동 취약률)과 출력 확률의 변동을 잰다. 같은 측정을  안티앨리어싱 삽입 전후, 그리고 이동 증강으로 학습한 모델에 대해 반복한다.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.47\textwidth]{fig_11_7_4}
+	\caption{(a) 이동량에 따른 예측 변화율(기본 vs 블러 삽입 vs 이동 증강), (b) 한 표본의 이동에 따른 클래스 확률 궤적, (c) 이동 취약률의 분해(내부 이동 vs 경계 진입), (d) 학습 분포 밖 크기의 이동에 대한 증강 모델의 거동}
+	\labfig{11.7.4-fig1}
+\end{figure*}
+
+\reffig{11.7.4-fig1}의 (a)에서 기본 망은 $1$픽셀 이동만으로 표본의 $13\%$에서 예측이 바뀌고, 블러 삽입은 이 비율을 절반 근처로 줄인다. 이동량이 커지면 세 곡선 모두 포화하며 한데 모이는데, 처방들이 고치는 것은 작은 이동의 취약성이지 큰 이동에 대한 불변이 아니라는 뜻이다. (b)의 확률 궤적은 결정 경계 근처의 표본에서 다운샘플링 격자와 맞물린 들쭉날쭉함을 보여 준다. 앨리어싱의 지문이다. (c)는 취약 사례를 무늬가 경계에 접한 경우와 아닌 경우로 갈라, 경계 효과가 작은 이동에서 별도의 원인으로 기여함을 확인한다. (d)가 다음 항들의 예고이다. 이동 증강으로 학습한 모델의 이득은 증강 범위 안에서 가장 크고, 범위를 넘기면 기본 모델과 구분되지 않는 수준으로 되돌아간다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH11/11_7_4_shift_robustness.ipynb}에 공개되어 있다.}.
+
+\subsection{제로 패딩이 누출하는 절대 위치 정보}\labsubsec{11.7.5}
+둘째 원인, 경계에는 더 놀라운 면이 있다. 등변성이 깨진다는 것은 위치에 따라 계산이 달라진다는 뜻이고, 뒤집어 말하면 \textbf{망이 절대 위치를 계산할 수 있게 된다}는 뜻이다. 실제로 그렇다. 이미지의 내용과 무관하게 각 픽셀의 절대 좌표를 예측하도록 CNN의 특징을 읽어 보면, 제로 패딩이 있는 망의 특징에서 좌표가 상당한 정확도로 복원된다\sidecite{islam2020much}. 인과 경로는 경계이다. 패딩이 만드는 $0$의 띠가 경계로부터의 거리를 특징에 새겨 주고, 수용장이 이미지 크기에 도달하면 모든 위치가 어떤 경계든 감지할 수 있게 된다. 심지어 층 하나로도 패딩 방식에 따라 절대 위치를 이용하는 분류기가 학습됨이 통제 실험으로 확인되었다\sidecite{kayhan2020translation}.
+
+이것은 결함이기도 하고 능력이기도 하다. ``하늘은 위, 도로는 아래''처럼 절대 위치가 유효한 단서인 데이터에서는 성능을 돕는다. 그러나 그 도움은 촬영 구도가 학습 분포와 같을 때까지만이며, ``CNN이라서 위치와 무관하게 일반화한다''는 기대와 달리 위치 편향이 몰래 학습될 수 있다는 뜻이다. 등변이라는 서술의 한계를 보여 주는 가장 구체적인 사례로 이 절의 목록에 추가된다.
+
+\subsection{근사 등변과 구조적 등변의 차이}\labsubsec{11.7.6}
+마지막 질문이 남았다. 어차피 완벽하지 않다면, 구조로 등변을 강제하는 대신 데이터 증강\mycmt{data augmentation}으로 배우게 하면 되지 않는가. 이동시킨 복사본을 학습 데이터에 섞는 것(\refsec{10.4})은 실제로 표준 관행이고 효과도 있다. 그러나 두 접근이 주는 보장의 \emph{종류}가 다르다.
+
+구조적 등변은 항등식이다. \refthm{11.1.2-equivariance}이 성립하는 범위에서는 학습이 어떻게 되었든, 입력이 무엇이든 성립한다. 증강으로 얻는 등변은 통계적 성질이다. 증강 분포 안의 변환에 대해, 학습 데이터와 닮은 입력에 대해, 낮아진 위험이라는 형태로만 성립한다. \reffig{11.7.4-fig1}의 (d)가 보여 준 것처럼 증강 범위를 벗어나는 순간 보장은 사라지며, 어떤 입력에서 성립하는지 점검할 방법도 항등식 검사가 아니라 표본 평가뿐이다.\marginnote{비용의 방향도 반대이다. 구조적 등변은 설계 시점에 지불하고(가설 공간 축소, \refsubsec{11.1.7}의 위험 포함), 증강은 학습 시점에 지불한다(데이터와 계산의 증가). \refsec{18.3}에서 이 비교가 일반 군 대칭으로 확장된다.}
+
+정리하면, 이 절의 제목에 대한 답은 이렇다. CNN의 평행이동 등변은 \emph{경계에서 충분히 멀고, 솎기 격자가 허용하며, 앨리어싱이 관리되는 범위에서} 참이다. 그 범위 밖에서 등변처럼 보이는 거동은 구조가 아니라 학습 분포가 준 것이며, 분포가 바뀌면 함께 사라진다.
+
+\clearpage
+\section{합성곱을 어텐션의 특수 경우로 보기}\labsec{11.8}
+3부의 다음 두 장은 순환(\refch{CH12})과 어텐션(\refch{CH13})이다. 이 절은 그 예고편으로, 아직 정의하지 않은 어텐션을 최소한의 형태로만 빌려 와 합성곱과의 형식적 관계를 미리 확정해 둔다. 결론은 두 방향 모두 정확하게 말할 수 있다. 어텐션은 합성곱을 표현할 수 있고, 합성곱은 어텐션의 특수 경우이다. 그러나 표현할 수 있다는 것과 학습으로 도달한다는 것이 다르다는 \refsubsec{1.7.6}의 구분이 여기서 세 번째로, 그리고 가장 실무적인 모습으로 되돌아온다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 어떤 조건에서 어텐션은 합성곱이 되는가?
+	\item 합성곱이 만들 수 없는 가중치는 무엇인가?
+	\item 표현할 수 있다는 것은 학습으로 도달한다는 뜻인가?
+\end{enumerate}
+
+\subsection{상대 위치만의 함수로 고정된 어텐션}\labsubsec{11.8.1}
+어텐션의 최소 형태만 가져오자. 위치 $i$마다 벡터 $x_i\in\bbR^d$가 놓인 열이 있고, 출력은 값들의 가중 평균
+\begin{equation}
+	y_i=\sum_{j}a_{ij} W_Vx_j,\  \sum_j a_{ij}=1
+	\labeq{11.8.1-attn}
+\end{equation}
+이다. 가중치 $a_{ij}$가 내용 $x$에서 계산된다는 것이 어텐션의 정체성이지만(정확한 정의는 \refsec{13.1}), 지금은 $a_{ij}$를 자유로운 파라미터로 두고 특수화한다.
+
+\begin{proposition}[고정된 상대 위치 가중치는 합성곱이다]\labprop{11.8.1-attn-conv}
+	\refeq{11.8.1-attn}에서 가중치가 내용과 무관하게 상대 위치만의 함수로 고정되어 있다고 하자. 즉 $a_{ij}=\alpha_{j-i}$이고 $\alpha$는 유한 구간 밖에서 $0$이다. 그러면
+	\begin{equation*}
+		y_i=\sum_{j}\alpha_{j-i} W_Vx_j=\sum_{u}\alpha_u (W_Vx_{i+u})
+	\end{equation*}
+	이며, 이는 각 성분에 $W_V$를 적용한 신호에 대한 커널 $\alpha$의 상호상관, 즉 합성곱층이다.
+\end{proposition}
+
+증명은 인덱스 치환 $u=j-i$ 한 줄이 전부이므로 본문에 적은 것으로 갈음한다. 다만 어떤 합성곱이 나오는지는 정확히 적어야 한다. 오프셋마다의 채널 혼합이 스칼라 $\alpha_u$와 공통 행렬 $W_V$의 곱으로 묶여 있으므로, 헤드 하나가 주는 것은 임의의 커널이 아니라 이렇게 \emph{제한된} 합성곱이며, 임의의 합성곱에는 \refsubsec{11.8.2}의 다중 헤드가 필요하다. 그래서 방향을 뒤집으면, \textbf{제한된 합성곱은 어텐션 가중치를 ``내용을 보지 말 것, 상대 위치만 볼 것''으로 제약한 특수 경우}이다. \refsubsec{11.1.3}에서 합성곱을 완전연결층의 제약으로 읽었던 것과 정확히 같은 문법이며, 이번에는 제약의 대상이 가중치 행렬이 아니라 \emph{가중치를 만드는 규칙}이라는 점만 다르다.
+
+\subsection{다중 헤드 어텐션이 합성곱을 표현하는 조건}\labsubsec{11.8.2}
+실제 어텐션은 $a_{ij}$를 자유 파라미터로 두지 않고 내용에서 계산하므로, \refprop{11.8.1-attn-conv}만으로는 ``진짜 어텐션층이 합성곱을 표현할 수 있는가''에 답이 되지 않는다. 답은 그렇다이며, 조건까지 정확히 알려져 있다.
+
+\begin{theorem}[진술; 다중 헤드 자기 어텐션의 합성곱 표현]\labthm{11.8.2-heads}
+	상대 위치 부호화를 쓰는 다중 헤드 자기 어텐션층은, 헤드 수가 $k^2$ 이상이고 각 헤드의 차원이 출력 차원 이상이면 임의의 $k\times k$ 합성곱층을 정확히 표현할 수 있다\sidecite{cordonnier2020relationship}.
+\end{theorem}
+
+구성의 아이디어는 이렇다. 헤드 하나가 상대 오프셋 하나를 맡는다. 위치 부호화를 이용해 헤드 $h$의 어텐션 분포를 ``오프셋 $\Delta_h$ 위치에 질량을 모으는'' 분포로 만들 수 있고(소프트맥스의 온도를 낮춰 원하는 위치로 질량을 몰 수 있다), 그러면 각 헤드는 $x_{i+\Delta_h}$를 읽어 오는 조회 연산이 된다. $k^2$개의 헤드가 $k\times k$ 창의 각 칸을 하나씩 읽어 오면, 헤드 출력들을 합치는 출력 사영이 커널 가중치의 역할을 맡아 합성곱이 완성된다. 세부, 특히 소프트맥스의 근사를 정확한 표현으로 끌어올리는 부분은 원 논문으로 이관한다. 실험적으로도 이미지에 학습된 어텐션의 초기 층이 실제로 이런 국소 조회 패턴을 배우는 사례가 관찰되었다는 것까지가 이 정리의 서사이다.
+
+\subsection{내용 의존 가중치를 만들 수 없다는 제약}\labsubsec{11.8.3}
+반대 방향은 포함이 아니라 배제이다. 합성곱의 가중치는 학습이 끝나면 상수이고, 추론 시 입력이 무엇이든 같은 커널이 적용된다. 형식적으로, 합성곱은 $y_i=\sum_u\alpha_u W_Vx_{i+u}$에서 $(\alpha,W_V)$가 $x$와 무관한 사상들의 집합이고, 어텐션은 $a_{ij}=a_{ij}(x)$인 사상들을 포함한다. 다음이 무엇을 잃는지를 보여 주는 최소 사례이다.
+
+\begin{example}
+	열 안에서 ``기준 토큰과 같은 값을 갖는 위치의 내용을 모아라''라는 과제를 생각하자. 모아야 할 위치가 입력마다 다르므로, 어떤 고정 커널 $\alpha$도 이 사상을 한 층으로 구현하지 못한다. 어텐션은 $a_{ij}(x)$가 내용 일치를 재도록 두면 한 층으로 구현한다.
+\end{example}
+
+합성곱이 이런 과제를 아예 못 푸는 것은 아니다. 깊이를 쌓으면 수용장 안의 임의 관계를 근사할 수 있다(\refsec{1.7}). 잃는 것은 표현 가능성이 아니라 \emph{한 층으로 되는 일의 목록}이고, 그 목록의 차이가 깊이 요구량과 표본 효율의 차이로 나타난다. ``무엇이 중요한지는 내용이 정한다''는 어텐션의 사전 지식과 ``무엇이 중요한지는 상대 위치가 정한다''는 합성곱의 사전 지식이 갈라지는 지점이 정확히 여기이다.
+
+\subsection{학습된 어텐션이 국소 패턴에 수렴하는지의 관찰}\labsubsec{11.8.4}
+\refthm{11.8.2-heads}은 표현 가능성의 진술이다. 그렇다면 실제 학습은 그 표현을 찾는가. 이 실습에서는 1차원 신호 열 위에 상대 위치 편향을 갖는 단층 다중 헤드 어텐션을 세우고, 국소 결합이 필수인 과제를 준다. 신호의 무작위 위치에 패턴 $s\cdot(+1,-1)$을 심고 $s$의 부호를 맞히게 하는 것인데, 이 패턴은 합이 $0$이라 전역 평균에 신호가 없고, $s$를 뒤집어도 값의 다중집합이 그대로라 위치를 무시한 점별 통계로도 풀 수 없다. 답은 오직 어느 값이 어느 값의 오른쪽에 있는가, 즉 이웃의 순서에만 있다. 값 벡터는 신호 그대로 두어($v_j=x_j$) 각 헤드가 하는 일이 ``어느 상대 위치를 읽어 오는가''로 온전히 드러나게 했다. \refthm{11.8.2-heads}의 구성(헤드 하나가 오프셋 하나를 맡는 조회)이 학습으로 나타나는지를 보기 위한 설계이다.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.47\textwidth]{fig_11_8_4}
+	\caption{(a) 학습 전후의 헤드별 어텐션 질량 분포(상대 위치 좌표), (b) 헤드별 평균 $|j-i|$의 학습 궤적, (c) 국소성 지표와 시험 정확도의 동행, (d) 데이터양에 따른 최대 헤드의 국소 질량과 정확도}
+	\labfig{11.8.4-fig1}
+\end{figure*}
+
+\reffig{11.8.4-fig1}의 (a)에서 균등하게 시작한 어텐션 가운데 한 헤드가 오프셋 $+1$에 질량의 절반 이상을 싣는 사실상의 조회 연산으로 수렴한다. \refprop{11.8.1-attn-conv}의 특수화, 즉 고정된 상대 위치 가중치가 학습으로 형성되는 것이며 \refthm{11.8.2-heads} 구성의 축소판이다. (b)는 균형을 잡는 관찰이다. 모든 헤드가 그렇게 되지는 않고 궤적이 갈라지며 일부는 넓게 남는다. 표현 정리는 도달점을 보장하지 않는다. (c)에서 국소성 지표(어텐션 질량의 평균 상대 거리)가 감소하는 구간에서 정확도가 함께 오른다. 이 과제에서 국소화는 장식이 아니라 해법인 것이다. 마지막으로 (d)에서 데이터가 적을수록 가장 국소화된 헤드조차 덜 국소적이고 정확도도 낮다. 내용 의존의 자유도를 상대 위치 규칙으로 접어 넣는 비용을 데이터가 지불한다는 것, 이것이 다음 항의 주제이다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH11/11_8_4_attention_locality.ipynb}에 공개되어 있다.}.
+
+\subsection{표현 가능성과 학습 가능성의 세 번째 대면}\labsubsec{11.8.5}
+\refthm{11.8.2-heads}과 \refsubsec{11.8.4}을 나란히 놓으면 이 책이 세 번째로 같은 벽에 부딪히는 것을 보게 된다. \refsubsec{1.7.6}은 표현 가능한 함수를 경사하강이 찾지 못하는 사례를, \refsubsec{1.8.3}은 그것을 실측으로 보였고, 여기서는 그 간극이 아키텍처 선택의 문제로 나타난다. 어텐션은 합성곱을 표현할 수 있으므로 가설 공간의 포함 관계로는 어텐션 쪽이 크다. 그러나 \textbf{포함 관계는 표본 효율에 대해 아무것도 약속하지 않는다}. 더 큰 공간에서 옳은 부분공간을 찾는 비용은 데이터가 지불하며, 데이터가 부족하면 그 비용을 낼 수 없다.
+
+비전 트랜스포머의 초기 역사가 이 논리의 대규모 실증이다. ViT는 대규모 사전학습에서는 동급 CNN을 능가하지만, 중간 규모 데이터에서 처음부터 학습하면 동급 CNN에 뒤진다는 것이 원 논문 스스로의 보고였고\sidecite{dosovitskiy2021image}, 강한 증강과 증류로 그 격차를 데이터 없이 좁히는 후속 처방\sidecite{touvron2021training}은 부족한 귀납 편향을 학습 신호로 보충하는 기법으로 읽을 수 있다. 어느 쪽이 이기는가는 고정된 사실이 아니라 데이터양의 함수라는 것, 그것이 다음 항의 스펙트럼이다.
+
+\subsection{데이터양을 축으로 한 귀납 편향 스펙트럼}\labsubsec{11.8.6}
+이 장의 결론을 그림 하나로 정리한다. 가중치를 만드는 규칙에 건 제약의 세기를 축으로 삼으면, 합성곱, 지역 어텐션(창 안에서만 내용 의존), 전역 어텐션이 한 스펙트럼 위에 놓인다.
+
+\begin{figure*}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=1]
+		% axis
+		\draw[axis, line width=1pt] (-0.5,0) -- (13.2,0);
+		\node[slab, anchor=west] at (13.25,0) {제약 약함};
+		\node[slab, anchor=east] at (-0.55,0) {제약 강함};
+		% boxes
+		\node[box, fill=okSky!22, minimum width=3.2cm, minimum height=1.05cm] (c) at (1.6,1.15) {합성곱\\ \footnotesize 상대 위치가 가중치를 결정};
+		\node[box, fill=okGreen!18, minimum width=3.6cm, minimum height=1.05cm] (l) at (6.3,1.15) {지역 어텐션\\ \footnotesize 창 안에서 내용이 결정};
+		\node[box, fill=okPurple!18, minimum width=3.6cm, minimum height=1.05cm] (g) at (11.1,1.15) {전역 어텐션\\ \footnotesize 전체에서 내용이 결정};
+		\foreach \n in {c,l,g} \draw[faint] (\n.south) -- (\n.south|-0,0);
+		% lower annotations
+		\node[slab, okBlue, anchor=west] at (-0.2,-0.45) {적은 데이터에서 유리};
+		\node[slab, okVerm, anchor=east] at (13.0,-0.45) {많은 데이터에서 유리};
+		\draw[flow, okBlue] (4.2,-0.75) -- (1.2,-0.75);
+		\draw[flow, okVerm] (8.6,-0.75) -- (11.6,-0.75);
+		\node[slab, black!60, anchor=north, text width=12.6cm, align=center] at (6.4,-1.35) {가설 공간은 오른쪽으로 갈수록 커진다. 최적 지점은 구조의 성질이 아니라 데이터양이 정한다.};
+	\end{tikzpicture}
+	\caption{귀납 편향의 스펙트럼. 왼쪽 끝이 \refprop{11.8.1-attn-conv}의 제약이고, 오른쪽으로 갈수록 제약이 풀리며 가설 공간이 커진다.}
+	\labfig{11.8.6-fig1}
+\end{figure*}
+
+왼쪽으로 갈수록 옳은 답이 가설 공간에 미리 새겨져 있어 표본 효율이 높고, 그 새김이 문제와 어긋나면 회복 불가능하다. 오른쪽으로 갈수록 무엇이든 배울 수 있고, 배우는 비용을 데이터로 낸다. 따라서 \textbf{``어텐션이 합성곱보다 낫다''거나 그 역은 성립하는 명제가 아니고, ``이 데이터양에서 어느 지점이 최적인가''만이 답이 있는 질문이다}. 데이터가 늘면 최적 지점이 오른쪽으로 이동한다는 이 관찰은 \refsubsec{18.6.6}에서 등변 구조 일반에 대해, 그리고 6부의 스케일링 논의에서 다시 만난다. 3부 전체를 관통하는 원리이므로 여기 한 번 적어 둔다. \textbf{귀납 편향의 가치는 데이터양의 함수이다.}
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{CNN 설계 계보와 그 안의 원칙}\labsec{11.9}
+장을 닫기 전에, 지금까지의 부품들이 실제 아키텍처사에서 어떻게 조립되었는지를 본다. 목적은 연대기가 아니다. 모델 이름과 벤치마크 수치는 빠르게 낡지만, 여러 세대에 걸쳐 \emph{반복해서 옳았던 선택}은 설계 원칙으로 남는다. 이 절은 그 원칙들을 추출하고, 마지막에 이 부에서 가장 중요한 방법론적 교훈, 즉 아키텍처 비교라는 실험 자체가 얼마나 틀리기 쉬운가로 끝난다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 두 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 아키텍처 계보에서 반복해 옳았던 원칙은 무엇인가?
+	\item 보고된 아키텍처 개선은 실제로 무엇의 개선이었는가?
+\end{enumerate}
+
+\subsection{카탈로그가 아니라 반복된 원칙으로 읽는 계보}\labsubsec{11.9.1}
+다섯 개의 이정표만 세운다. AlexNet\sidecite{krizhevsky2012imagenet}은 GPU 학습, ReLU, 드롭아웃을 묶어 심층 합성곱망이 대규모 분류에서 압도적일 수 있음을 보였다. VGG\sidecite{simonyan2015very}는 부품을 $3\times3$ 하나로 통일하고 깊이만 늘려도 충분함을, ResNet\sidecite{he2016deep}은 잔차 연결로 그 깊이의 한계를 열어젖힘을, EfficientNet\sidecite{tan2019efficientnet}은 깊이$\cdot$너비$\cdot$해상도의 균형 스케일링을, ConvNeXt\sidecite{liu2022convnet}는 트랜스포머 시대의 학습 레시피와 설계 문법을 CNN에 이식해도 경쟁력이 유지됨을 보였다.\marginnote{계보의 뿌리에는 고양이 시각피질의 국소 수용장 관찰\cite{hubel1962receptive}, 그것을 계산 모델로 옮긴 네오코그니트론\cite{fukushima1980neocognitron}, 그리고 역전파로 커널을 학습한 최초의 실용 CNN\cite{lecun1989backpropagation, lecun1998gradient}이 있다.}
+
+이 다섯 세대를 관통해 반복된 원칙을 추리면 다음 목록이 된다.
+
+\begin{itemize}
+	\item \textbf{작은 커널을 깊게 쌓는다:} 같은 수용장을 더 적은 파라미터와 더 많은 비선형으로 얻는다(\refexercise{11.4.3-vgg}). 큰 커널의 재도입(ConvNeXt의 $7\times7$)조차 깊이별 분리라는 절약 장치 위에서였다.
+	\item \textbf{해상도를 반으로 줄일 때 채널을 두 배로 늘린다:} 단계마다 위치당 계산량이 대략 보존되고, 공간 정보가 채널 정보로 점진적으로 교환된다.
+	\item \textbf{병목으로 계산을 재배치한다:} 아낀 계산은 깊이에 재투자된다(\refsec{11.4}).
+	\item \textbf{정규화와 잔차로 최적화 가능성을 확보한다:} 구조의 표현력보다 기울기가 흐르는 길이 먼저다(\refch{CH08}, \refch{CH09}).
+	\item \textbf{강한 증강과 정칙화가 구조 개선만큼 기여한다:} 이 항목이 다음 항들의 복선이다.
+\end{itemize}
+
+\subsection{깊이$\cdot$너비$\cdot$해상도의 복합 스케일링}\labsubsec{11.9.2}
+예산이 늘었을 때 어디에 쓸 것인가는 계보 전체를 관통한 질문이었다. 깊이 $L$, 너비(채널) $C$, 입력 해상도 $R$에 대해 표준 CNN의 계산량은 대략
+\begin{equation*}
+	F(L,C,R)\propto L C^2R^2
+\end{equation*}
+이다(\refsubsec{11.4.3}의 세기 규칙에서 층 수는 선형, 채널은 제곱, 공간은 제곱). 정확도를 $A(L,C,R)$이라 하면 스케일링 설계는 제약 최적화
+\begin{equation*}
+	\max_{L,C,R}\ A(L,C,R)\quad\text{s.t.}\quad F(L,C,R)\leq F_0
+\end{equation*}
+이다. 세 축이 모두 수확 체감을 보인다는 것이 경험적 관찰이므로, 한 축만 키우는 해는 최적일 수 없다. 라그랑주 조건으로 말하면 최적점에서는 \emph{계산 단위당 한계 정확도 이득이 세 축에서 같아야} 하며, 이것이 세 축을 동시에 키워야 하는 이유이다. EfficientNet의 복합 스케일링\sidecite{tan2019efficientnet}은 이 논리를 $L\propto\alpha^\phi$, $C\propto\beta^\phi$, $R\propto\gamma^\phi$의 멱형 규칙으로 구현한 것이다. 예산 지수 $\phi$를 하나 올릴 때 계산이 두 배가 되도록 $\alpha\beta^2\gamma^2\approx2$의 제약을 걸고, 작은 격자 탐색으로 $(\alpha,\beta,\gamma)$를 정한 뒤 $\phi$만 늘려 모델 가족을 만든다.\marginnote{균형의 정확한 비율은 과제와 데이터에 의존하는 경험적 양이다. 원칙으로 남는 것은 비율의 값이 아니라 ``세 축을 함께, 일정한 비율로''라는 형태이다.}
+
+\subsection{주어진 연산 예산에서 세 축 배분하기}\labsubsec{11.9.3}
+\begin{exercise}
+	기준 모델이 $(L_0,C_0,R_0)$에서 계산량 $F_0$를 쓴다. (i) 예산이 $8F_0$로 늘 때, 깊이에만 쓰는 배분과 $\alpha=1.2$, $\beta=1.1$, $\gamma=1.15$의 복합 스케일링($\phi=3$)이 각각 $(L,C,R)$을 어떻게 바꾸는지 계산하라. (ii) $\alpha\beta^2\gamma^2$를 계산해 예산 제약이 근사적으로 지켜지는지 확인하라. (iii) 해상도만 $2\sqrt{2}$배로 키우는 배분은 왜 대개 최악인가. 수용장(\refthm{11.2.1-rf})의 관점에서 한 문장으로 답하라.
+\end{exercise}
+
+\subsection{학습 레시피를 통제한 아키텍처 재비교}\labsubsec{11.9.4}
+이 실습은 이 절의, 어쩌면 이 부의 방법론적 핵심을 작은 규모로 재현한다. 서로 다른 구조를 비교할 때 학습 레시피(학습률 스케줄, 에폭 수, 증강, 정칙화)를 통제하지 않으면 무엇을 재는 것인지 알 수 없다는 것이다. 합성 데이터 위에서 (i) 동일 계산 예산의 서로 다른 배분(깊이 위주, 너비 위주, 균형)을 같은 레시피로 비교하고, (ii) 구식 구조에 신식 레시피를, 신식 구조에 구식 레시피를 주는 교차 비교를 수행한다.
+
+\begin{figure}[!htbp]
+	\centering
+	\includegraphics[width=\textwidth]{fig_11_9_4}
+	\caption{(a) 동일 예산에서 깊이$\cdot$너비$\cdot$균형 배분의 성능, (b) 구조 $\times$ 레시피 교차 비교 행렬, (c) 레시피를 통제하기 전후의 구조 간 순위 변화, (d) 배분별 학습 곡선}
+	\labfig{11.9.4-fig1}
+\end{figure}
+
+\reffig{11.9.4-fig1}의 (a)에서 같은 예산이라도 한 축에 몰아주는 배분이 손해를 보고, (b)와 (c)는 더 중요한 것을 보여 준다. 교차 비교에서 레시피의 기여가 구조 간 격차보다 크고, 잔차 연결의 효과조차 레시피에 조건부이다. 최적화가 어려운 구식 레시피에서는 크게 돕지만 신식 레시피에서는 소폭 밑돈다. 그 결과 (c)처럼 구조와 레시피가 함께 바뀐 비교는 ``잔차 덕에 크게 개선''으로 읽히는데, 레시피를 고정하면 순위가 뒤집힌다. 손바닥 크기의 실험조차 이렇다면, 수백 배 큰 실험에서 레시피가 뒤섞인 비교가 얼마나 믿을 만한지는 자명하다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH11/11_9_4_budget_recipe.ipynb}에 공개되어 있다.}.
+
+\subsection{아키텍처 개선과 학습 레시피 개선의 혼동}\labsubsec{11.9.5}
+방금의 관찰은 실제로 대규모로 일어났다. 2015년의 ResNet-50을 2021년의 레시피(더 긴 학습, 현대적 증강과 정칙화, 개선된 스케줄)로 다시 학습시키자 ImageNet 정확도가 원 보고보다 몇 퍼센트포인트 오르며, 그 사이 연도의 여러 `아키텍처 개선'이 주장했던 이득의 상당 부분을 레시피만으로 회수했다는 재평가가 대표적이다\sidecite{wightman2021resnet}. ConvNeXt의 설계 과정 자체도 이 사실의 방증인데, 트랜스포머가 CNN을 앞선다고 알려졌던 격차의 큰 몫이 구조가 아니라 학습 방법의 세대 차이였음을 단계별 절제 실험으로 보여 주기 때문이다\sidecite{liu2022convnet}.
+
+교훈을 일반형으로 적는다. \textbf{두 시스템을 비교하는 실험에서, 관심 변수 이외의 것이 함께 바뀌었다면 그 실험은 관심 변수에 대해 아무것도 말해 주지 않는다.} 새 구조는 대개 새 레시피와 함께 발표되므로, 문헌의 아키텍처 비교는 기본적으로 이 교란에 노출되어 있다. 같은 문제를 하이퍼파라미터 탐색 예산의 관점에서 다루는 것이 \refsubsec{4.5.5}이고, 평가 일반의 문제로 확장하는 것이 \refch{CH56}이다. 이 장의 부품 수준 결과들(예컨대 \refsubsec{11.5.5}의 FLOPs 경고)과 함께, 이 교훈이 3부에서 가져가야 할 가장 값진 것이라 해도 지나치지 않다.
+
+\subsection{원칙은 본문에, 수치는 노트북에}\labsubsec{11.9.6}
+이 절이 특정 모델의 ImageNet 수치를 본문에 적지 않은 것은 의도적이다. 절대 수치는 데이터셋, 레시피, 하드웨어에 결박된 값이라 책의 수명보다 빨리 낡고, 방금 본 것처럼 비교의 전제 자체가 자주 무너진다. 본문이 담을 가치가 있는 것은 반복 검증된 원칙과 그 원칙이 성립하는 조건이며, 구체 수치와 재현 절차는 버전이 관리되는 노트북에 두는 것이 옳다. 이 책 전체가 같은 규약을 따른다. 수치가 필요한 독자는 각 절의 실습 노트북에서 실행 시점의 값을 얻고, 본문은 그 수치가 왜 그렇게 나오는지를 설명하는 역할에 머문다.
+
+\clearpage
+이 장은 합성곱이라는 하나의 구조를 정의에서 계보까지 훑었다. 다음 장은 축을 공간에서 시간으로 돌린다. ``같은 특징이 어디에서든 유용하다''는 믿음이 시간 축에서는 ``같은 갱신 규칙이 언제든 유용하다''로 번역되며, 그 번역이 만드는 구조가 순환 신경망이다. 그리고 가중치를 \emph{공간을 따라} 공유할 때는 없던 문제, 즉 같은 행렬이 \emph{반복해서 곱해지는} 문제가 시간 축의 모든 것을 지배하게 된다.
+
+\vfill
+
+\begin{marginfigure}[-2.5cm]
+	\includegraphics{fig_11_hubel.jpg}
+	\includegraphics{fig_11_wiesel.png}
+	\caption{데이비드 허블(위)과 토르스텐 비셀(아래)}
+\end{marginfigure}
+
+\begin{kaobox}[title=고양이 시각 피질 실험]
+	1959년 데이비드 허블\mycmt{David Hubel}(1926-2013)과 토르스텐 비셀\mycmt{Torsten Wiesel}(1924-)은 고양이를 대상으로 신경 생리 실험을 하고 있었다. 허블과 비셀은 고양이의 시각 피질에 대한 연구를 진행중이었는데, 고양이 시야의 한 쪽에만 자극을 주었더니, 고양이 뇌의 전체 신경세포가 아닌 특정 신경세포만이 활성화되는 것을 발견했다. 또한, 고양이에게 주어지는 시각 자극의 양상(물체의 모양, 방향 등)에 따라서도 각각 담당하는 신경세포가 다르며, 어떤 신경세포의 경우에는 저수준 신경세포들이 활성화되었을 때 그것들의 신호를 조합한 복잡한 신호에만 활성화되는 것을 관찰했다.
+	
+	허블과 비셀은 이 실험을 통해 동물의 시각 피질 안의 신경세포들이 일정 범위 안의 자극에만 활성화되는 국소 수용장\mycmt{local receptive field}을 가진다는 것을 알았다. 또한, 이러한 국소 수용장들이 서로 상호작용하여 궁극적으로 전체 시각을 담당한다는 것을 발견했다. 허블과 비셀은 이 연구에 대한 공로로 1981년 노벨 생리의학상을 수상하였다.
+	
+	얀 르쿤\mycmt{Yann LeCun}(1960-)은 이러한 아이디어에 영향을 받아, 기존처럼 인접한 층들이 전부 연결되어 있는 신경망이 아닌 특정 국소 영역에 속하는 노드들끼리만 정보를 교환하는 신경망을 고안해냈다. 이것이 바로 컴퓨터 비전을 비롯하여 다양한 분야에서 널리 사용되는 CNN이다.
+\end{kaobox}

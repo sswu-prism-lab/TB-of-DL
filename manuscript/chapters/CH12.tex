@@ -1,0 +1,667 @@
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{순환과 상태}\labch{CH12}
+
+%% part-부, chapter-장, section-절, subsection-항
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}합}{성곱은} 공간 축을 따라 가중치를 공유했다. 이 장은 같은 원리를 시간 축에 적용한다. 시퀀스를 처리하는 규칙을 시각마다 따로 배우는 대신 \textbf{하나의 갱신 규칙을 모든 시각에 반복 적용}하는 것, 그것이 순환 신경망\mycmt{recurrent neural network; RNN}이다. 이 구조가 주장하는 사전 지식도 한 문장으로 적을 수 있다. \textbf{시퀀스를 요약하는 데 필요한 것은 고정된 크기의 상태와, 시각에 무관한 하나의 갱신 규칙뿐이다.} 그리고 이 주장에는 공간의 가중치 공유에 없던 대가가 따라온다. 공간에서는 같은 커널이 서로 다른 위치에 \emph{병렬로} 적용되지만, 시간에서는 같은 행렬이 하나의 상태에 \emph{반복해서} 곱해진다. 반복 곱이 만드는 지수적 소실과 폭발, 그것을 우회하는 게이팅, 그리고 반복 자체가 강제하는 순차성이 이 장의 전부이다\footnote{이 장은 \refsec{5.1}(연쇄법칙과 시간 전개), \refsec{7.6}(신호 전파의 스펙트럼 분석), \refsec{9.2}(잔차 연결)를 회수한다. 기호는 부록 I를 따르며, 이 장에서 $T$는 온도가 아니라 시퀀스 길이이다.}.
+
+이 장의 끝에서 우리는 순환의 근본 한계인 시퀀스 방향 병렬화 불가에 도달하고, 그 한계가 어텐션(\refch{CH13})의 등장을, 그리고 뜻밖에도 순환의 부활(\refch{CH14})까지를 어떻게 예비하는지 보게 된다.
+
+\section{상태 갱신식과 시간 전개}\labsec{12.1}
+순환은 식 하나로 정의된다. 이 절은 그 식을 세 방향에서 읽는다. 계산 절차로(전개하면 깊은 망이다), 대칭으로(시간 평행이동 등변이다), 그리고 구현으로(가변 길이가 만드는 함정들). \refch{CH11}에서 했던 것과 정확히 같은 순서이다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 시간 전개는 어떤 종류의 깊은 망을 만드는가?
+	\item 순환과 인과 합성곱은 무엇이 같고 무엇이 다른가?
+	\item 가변 길이 시퀀스에서 가장 자주 틀리는 구현 지점은 어디인가?
+\end{enumerate}
+
+\subsection{상태 갱신식과 가중치를 공유하는 깊이}\labsubsec{12.1.1}
+\begin{definition}[순환 신경망의 상태 갱신]\labdef{12.1.1-rnn}
+	입력 열 $x_1,...,x_T$ ($x_t\in\bbR^{d}$)에 대해, 상태 $h_t\in\bbR^{m}$를
+	\begin{equation}
+		h_t=\phi(W_hh_{t-1}+W_xx_t+b),\  t=1,...,T
+		\labeq{12.1.1-update}
+	\end{equation}
+	로 갱신하는 모델을 순환 신경망이라 한다. $W_h\in\bbR^{m\times m}$는 상태 전이, $W_x\in\bbR^{m\times d}$는 입력 사영, $\phi$는 성분별 활성 함수이며, 초기 상태 $h_0$는 별도로 정한다.
+\end{definition}\index{순환 신경망}\index{상태 갱신식}
+
+\refeq{12.1.1-update}에서 $t$가 어디에 \emph{없는지}를 보라. $W_h$, $W_x$, $b$ 어디에도 시각 첨자가 없다. 모든 시각이 같은 파라미터를 쓴다. 이 식을 $t=1$부터 $T$까지 풀어 쓰면
+\begin{equation*}
+	h_T=\phi(W_h \phi(W_h \phi(\cdots)+W_xx_{T-1}+b)+W_xx_T+b)
+\end{equation*}
+이고, 이것은 \textbf{깊이가 $T$인 순전파 신경망}이다. 층마다 외부 입력 $x_t$가 하나씩 주입되고, 모든 층이 가중치를 공유한다는 두 가지만 보통의 깊은 망과 다르다. 이 다시 쓰기를 시간 전개\mycmt{unrolling}\index{시간 전개}라 한다. 전개가 주는 통찰은 즉각적이다. 길이 $1000$짜리 시퀀스를 처리하는 순환망은 \emph{천 층짜리 망}이며, \refch{CH07}에서 본 깊은 망의 신호 전파 문제를 전부, 그것도 더 독한 형태로 물려받을 것이다. 왜 더 독한지가 \refsec{12.3}의 주제이다.
+
+\begin{figure*}[!htb]
+	\centering
+	\begin{tikzpicture}[scale=1]
+		% recurrent form (left)
+		\node[box, fill=okSky!22, minimum width=1.5cm, minimum height=0.9cm] (h) at (0,0) {$h$};
+		\node[box, fill=black!6, minimum width=1.2cm, minimum height=0.8cm] (x) at (0,-1.8) {$x_t$};
+		\draw[flow] (x) -- (h) node[slab, midway, anchor=west, xshift=2pt]{$W_x$};
+		\draw[flow, okBlue] (h.north) .. controls (0.9,1.15) and (-0.9,1.15) .. (h.north west)
+			node[slab, pos=0.25, anchor=south]{$W_h$};
+		\node[slab, anchor=north] at (0,-2.5) {순환 형태};
+		% equals
+		\node at (2.3,-0.7) {$=$};
+		% unrolled form (right)
+		\foreach \t/\xx in {1/5.6, 2/8.0, 3/10.4} {
+			\node[box, fill=okSky!22, minimum width=1.1cm, minimum height=0.85cm] (h\t) at (\xx,0) {$h_{\t}$};
+			\node[box, fill=black!6, minimum width=1.0cm, minimum height=0.75cm] (x\t) at (\xx,-1.8) {$x_{\t}$};
+			\draw[flow] (x\t) -- (h\t);
+		}
+		\node[box, fill=okSky!12, minimum width=1.1cm, minimum height=0.85cm] (h0) at (3.3,0) {};
+		\node at (3.3,0) {$h_0$};
+		\draw[flow, okBlue] (h0) -- (h1) node[slab, midway, anchor=south]{$W_h$};
+		\draw[flow, okBlue] (h1) -- (h2) node[slab, midway, anchor=south]{$W_h$};
+		\draw[flow, okBlue] (h2) -- (h3) node[slab, midway, anchor=south]{$W_h$};
+		\node[slab, anchor=west] at (11.2,0) {$\cdots$};
+		\node[slab, anchor=north] at (8.0,-2.5) {전개 형태: 가중치를 공유하는 깊이 $T$의 망};
+		\draw[gap] (6.6,0.85) .. controls (8.0,1.5) .. (9.4,0.85);
+		\node[slab, okVerm, anchor=south] at (8.0,1.42) {같은 $W_h$가 반복해서 곱해진다};
+	\end{tikzpicture}
+	\caption{순환 형태와 전개 형태는 같은 계산이다. 전개하면 깊이가 시퀀스 길이인 망이 되며, 모든 시간 화살표가 같은 행렬 $W_h$를 쓴다는 것이 이 장 전체의 화근이 된다.}
+	\labfig{12.1.1-fig1}
+\end{figure*}
+
+\subsection{시간 방향 평행이동 등변과 인과 합성곱의 비교}\labsubsec{12.1.2}
+\refthm{11.1.2-equivariance}의 시간판을 적자. 입력 열을 $v$시각 뒤로 민 것을 $(T_vx)_t=x_{t-v}$라 하고, 상태열 전체를 내는 사상을 $F:(x_1,x_2,...,x_T)\mapsto(h_1,h_2,...,h_T)$라 하자. 갱신 규칙이 시각에 무관하므로, 경계(초기 상태)를 무시하면 $F(T_vx)=T_vF(x)$가 성립한다. 증명은 \refthm{11.1.2-equivariance}과 같은 인덱스 치환이므로 반복하지 않는다. 대신 조건을 눈여겨보라. 공간에서 경계 조건이 등변을 깨뜨렸듯(\refsubsec{11.1.6}), 시간에서는 \emph{초기 상태 $h_0$가 경계}이다. $h_0$의 영향이 남아 있는 동안 등변은 근사일 뿐이며, 그 영향이 얼마나 오래 남는지 역시 \refsec{12.3}의 스펙트럼이 정한다.
+
+같은 대칭을 갖는 다른 구조와 비교하면 순환의 정체가 선명해진다. 인과 합성곱\mycmt{causal convolution}, 즉 미래를 보지 않도록 창을 과거로만 연 1차원 합성곱도 시간 평행이동에 등변이다. 차이는 수용장이다.
+
+\begin{table*}
+	\caption{인과 합성곱과 순환 구조의 비교}
+	\begin{tabular}{l|ll}
+		\toprule
+		& \bfseries 인과 합성곱 ($L$층, 커널 $k$) & \bfseries 순환\\
+		\midrule
+		시간 등변성 & 있음 & 있음 (경계 제외)\\
+		과거를 보는 범위 & 유한: $1+L(k-1)$ (\refthm{11.2.1-rf}) & \textbf{원리상 무한}\\
+		과거 정보의 저장소 & 중간 특징 지도 (길이에 비례) & 고정 크기 상태 $h_t$\\
+		시각당 계산 & 병렬 가능 & 순차 (\refsec{12.7})\\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+순환의 약속은 `고정 크기 상태로 무한한 과거를'이고, 합성곱의 약속은 `유한한 과거를 병렬로'이다. 두 약속 모두 절반만 참이라는 것, 즉 순환의 무한 수용장은 유효하게는 유한하고(\refsec{12.3}), 합성곱의 병렬성은 창 크기와의 교환이라는 것이 3부 중반의 서사이며, 두 약속을 동시에 좇는 시도가 \refch{CH14}의 상태공간 모델이다.
+
+\subsection{순환망의 튜링 완전성과 그 실효성}\labsubsec{12.1.3}
+순환망의 표현력에 대한 가장 강한 진술은 튜링 완전성이다. 유리수 가중치와 무한 정밀도 상태를 허용하면, 포화 선형\mycmt{saturated linear} 활성의 순환망이 임의의 튜링 기계를 모사할 수 있다\sidecite{siegelmann1995computational}. 증명은 상태 벡터의 소수 전개 자리에 테이프 내용을 부호화하는 구성이며 이 책의 범위를 넘으므로 문헌으로 이관한다.
+
+이 정리를 \refsec{1.7}의 보편 근사 정리와 같은 방식으로 다뤄야 한다. 즉, 무엇을 말해 주지 않는지를 함께 적어야 한다. 구성은 \textbf{무한 정밀도}에 의존한다. 상태 하나에 무한한 정보를 담는 부호화이므로, float32의 유한 정밀도에서는 성립하지 않고, 잡음이 조금만 있어도 무너진다. 실제로 유한 정밀도의 순환망은 유한 상태 기계 이상을 안정적으로 구현하지 못한다는 것이 실무적 결론에 가깝다. 표현 가능성의 정리가 도달 가능성을 약속하지 않는다는 \refsubsec{1.7.6}의 구분이 여기서도 반복되는 것이다.\marginnote{그럼에도 이 정리가 무의미하지는 않다. `상태를 가진 반복 계산'이라는 계산 모델의 형식적 힘을 확정해 주며, 유한한 어텐션 문맥과의 대비(\refsubsec{13.7.2})에서 다시 소환된다.}
+
+\subsection{3스텝 전개에서의 파라미터 공유 확인}\labsubsec{12.1.4}
+\begin{example}
+	$T=3$을 손으로 전개하자. $z_t\triangleq W_hh_{t-1}+W_xx_t+b$로 두면
+	\begin{align*}
+		h_1&=\phi(W_hh_0+W_xx_1+b)\\
+		h_2&=\phi(W_hh_1+W_xx_2+b)\\
+		h_3&=\phi(W_hh_2+W_xx_3+b).
+	\end{align*}
+	파라미터는 세 줄 모두에서 $(W_h,W_x,b)$ 한 벌뿐이다. 완전연결 3층 망이라면 $(W^{(1)},W^{(2)},W^{(3)})$ 세 벌이 있었을 자리다. 손실 $L(h_3)$의 $W_h$에 대한 기울기를 연쇄법칙으로 쓰면, $W_h$가 세 자리에 등장하므로 세 경로의 기여가 \emph{더해진다}.
+	\begin{equation*}
+		\frac{\partial L}{\partial W_h}
+		=\frac{\partial L}{\partial h_3}\left[
+		\frac{\partial h_3}{\partial W_h}\bigg|_{\text{직접}}
+		+\frac{\partial h_3}{\partial h_2}\frac{\partial h_2}{\partial W_h}\bigg|_{\text{직접}}
+		+\frac{\partial h_3}{\partial h_2}\frac{\partial h_2}{\partial h_1}\frac{\partial h_1}{\partial W_h}\bigg|_{\text{직접}}
+		\right].
+	\end{equation*}
+	같은 텐서가 여러 번 쓰이면 기울기가 누적된다는 \refsubsec{5.1.5}의 규칙이 시간 축에서 나타난 것이며, 이 합이 다음 절 BPTT의 뼈대이다.
+\end{example}
+
+\subsection{가변 길이 시퀀스의 패딩과 마스킹 구현}\labsubsec{12.1.5}
+실무에서 시퀀스는 길이가 제각각이고, 배치로 묶으려면 짧은 시퀀스를 패딩\mycmt{padding}으로 채워야 한다. 여기가 순환 구현에서 가장 자주 틀리는 지점이다. 패딩은 두 곳에서 별도로 처리되어야 한다. \textbf{상태 갱신}에서는 패딩 시각에 상태가 오염되지 않도록 이전 상태를 그대로 통과시켜야 하고, \textbf{손실}에서는 패딩 위치의 항을 합에서 제외해야 한다. 마스크 $m_t\in\{0,1\}$로 쓰면 갱신은 $h_t\leftarrow m_t \tilde{h}_t+(1-m_t) h_{t-1}$, 손실은 $L=\sum_t m_t \ell_t /\sum_t m_t$이다.
+
+\begin{marginlisting}[-3cm]
+	\caption{마스킹의 두 자리. 상태와 손실 중 하나만 처리하면 조용한 버그가 된다.}
+	\begin{lstlisting}[language=Python, style=kaolstplain]
+h = m[t]*h_new + (1-m[t])*h
+L = (m*losses).sum()/m.sum()
+	\end{lstlisting}
+\end{marginlisting}
+
+이 실습에서는 마스킹을 단계별로 빠뜨려 가며 무슨 일이 생기는지를 직접 본다. 과제는 가변 길이 시퀀스의 마지막 유효 토큰 부호를 맞히는 것으로, 마스킹이 옳아야만 풀리도록 설계한다.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.47\textwidth]{fig_12_1_5}
+	\caption{(a) 가변 길이 배치의 패딩과 마스크, (b) 마스킹 처리별 학습 곡선, (c) 손실 마스킹을 빠뜨린 경우의 손실--성능 괴리, (d) 상태 마스킹을 빠뜨린 경우의 길이별 정확도}
+	\labfig{12.1.5-fig1}
+\end{figure*}
+
+\reffig{12.1.5-fig1}의 (b, c)가 이 항의 요점이다. 손실 마스킹을 빠뜨리면 두 가지가 동시에 일어난다. 패딩 위치의 관례 레이블은 상수라 쉽게 맞혀지므로 \emph{보고되는} 손실은 유효 위치만의 진짜 손실보다 낮게 찍히고, 한편 상태가 얼어 있는 패딩 위치와 마지막 유효 위치가 같은 상태를 공유하는 탓에 같은 입력에 다른 답을 요구받는 충돌이 생겨 유효 위치의 성능이 끌려 내려간다. 나빠진 것은 가려지고 좋아 보이는 숫자만 남는, 전형적인 조용한 버그\mycmt{silent bug}이다. (d)의 상태 마스킹 누락은 반대 방향으로 병든다. 시각별 예측은 멀쩡한데 최종 상태에서 읽는 요약이 다치며, 짧은 시퀀스일수록 패딩 구간 동안 상태가 잡음에 씻겨 길이에 따라 성능이 계단식으로 갈린다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH12/12_1_5_padding_masking.ipynb}에 공개되어 있다.}.\marginnote{프레임워크의 \texttt{packed sequence}류 도구가 이 두 처리를 대신해 주지만, 도구를 쓰더라도 무엇이 처리되고 있는지는 알아야 한다. 도구가 가리는 실패는 \refsubsec{12.1.7}에서 마저 다룬다.}
+
+\subsection{초기 상태 선택이 짧은 시퀀스에 미치는 영향}\labsubsec{12.1.6}
+초기 상태 $h_0$는 사소해 보이는 설계 선택이지만, 세 가지 표준 선택이 서로 다른 주장을 담고 있다. $h_0=0$은 ``시작 전에는 아무 정보가 없다''는 주장이고, 학습 가능한 $h_0$는 ``모든 시퀀스가 공유하는 사전 문맥이 있다''는 주장이며, 무작위 $h_0$는 정칙화의 일종이다. 세 선택의 차이는 $h_0$의 영향이 살아 있는 초반 시각에서만 드러나므로, \textbf{시퀀스가 짧을수록 이 선택이 결과를 좌우한다}. 긴 시퀀스에서는 \refsec{12.3}의 소실이 $h_0$의 흔적을 지수적으로 지워 버려 무엇을 골랐든 차이가 사라진다. 경계 조건의 영향 범위가 스펙트럼으로 정해진다는, \refsubsec{12.1.2}에서 예고한 사실의 실무판이다.
+
+\subsection{마스킹 없는 패딩이 만드는 조용한 버그}\labsubsec{12.1.7}
+\refsubsec{12.1.5}의 관찰을 함정의 일반형으로 승격해 두자. \textbf{손실 값만 낮아지고 성능은 나빠지는 버그는 손실 곡선으로는 잡을 수 없다.} 패딩을 손실에 포함시키는 실수가 대표적이고, \refsubsec{13.5.5}의 마스크 누락(미래 유출)이 같은 병의 더 심한 형태이다. 진단법도 같은 틀에서 나온다. 손실이 재는 것과 우리가 원하는 것이 어긋날 수 있는 자리를 의심하고, 유효 위치만의 지표를 따로 재고, 무작위 레이블 같은 위생 검사로 ``좋아 보이는 숫자''의 출처를 확인하는 것이다. 패딩 비율이 큰 데이터셋(길이 분산이 큰 자연어 데이터가 전형적이다)일수록 이 함정의 피해가 커진다는 것도 실무 감각으로 기억해 둘 만하다.
+
+\clearpage
+\section{시간 역전파와 절단}\labsec{12.2}
+전개된 망이 보통의 깊은 망이라면, 기울기도 보통의 역전파로 계산될 것이다. 그 특수화에는 시간 역전파\mycmt{backpropagation through time; BPTT}라는 이름이 붙어 있다\sidecite{werbos1990backpropagation}. 이 절은 BPTT를 유도하고, 그 비용이 강제하는 타협인 절단을 다룬다. 절단은 무해한 근사가 아니라 \emph{무엇을 배울 수 있는지}를 바꾸는 구조적 선택이라는 것이 이 절의 결론이다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item BPTT의 기울기는 왜 시점별 기여의 합인가?
+	\item 절단 BPTT는 어떤 기울기를 버리며, 그 결과 무엇을 못 배우게 되는가?
+	\item 상태를 유지하는 것과 기울기를 흘리는 것은 왜 다른 문제인가?
+\end{enumerate}
+
+\subsection{시간 역전파의 유도와 메모리 비용}\labsubsec{12.2.1}
+손실이 각 시각의 손실 합 $L=\sum_{t=1}^{T}\ell_t(h_t)$라 하자. 목표는 $\partial L/\partial W_h$이다.
+
+\begin{theorem}[시간 역전파]\labthm{12.2.1-bptt}
+	\refeq{12.1.1-update}의 순환망에서, $z_t=W_hh_{t-1}+W_xx_t+b$, $D_t\triangleq\operatorname{diag}(\phi'(z_t))$로 두면
+	\begin{equation*}
+		\frac{\partial L}{\partial W_h}=\sum_{t=1}^{T}\delta_t h_{t-1}^\top,\ 
+		\delta_t\triangleq\frac{\partial L}{\partial z_t}
+		=D_t\left(\frac{\partial \ell_t}{\partial h_t}+W_h^\top\delta_{t+1}\right)
+	\end{equation*}
+	이며 $\delta_{T+1}\triangleq0$이다. 즉 오차 신호 $\delta_t$는 시간을 거슬러 재귀적으로 흐르고, 가중치 기울기는 모든 시각의 외적 기여의 합이다.
+\end{theorem}\index{시간 역전파}
+\begin{proof}
+	$W_h$는 모든 시각의 $z_t$에 등장하므로, \refsubsec{5.1.5}의 누적 규칙에 따라 $\partial L/\partial W_h=\sum_t(\partial L/\partial z_t)(\partial z_t/\partial W_h)=\sum_t\delta_t h_{t-1}^\top$이다. $\delta_t$의 재귀는 $z_t$가 $L$에 미치는 두 경로에서 나온다. 하나는 $h_t$를 거쳐 현재 손실 $\ell_t$로 가는 직접 경로, 다른 하나는 $h_t$가 $z_{t+1}$에 들어가 미래 전체로 가는 경로이다. $h_t=\phi(z_t)$이므로 $\partial h_t/\partial z_t=D_t$이고, $z_{t+1}=W_hh_t+\cdots$이므로 미래 경로의 기여는 $D_tW_h^\top\delta_{t+1}$이다. 두 경로를 더하면 재귀식이다.
+\end{proof}
+
+계산 비용을 적어 두자. 순전파와 역전파 모두 시간에 선형 $O(T)$의 연산이고, 역전파가 $D_t$를 만들려면 순전파의 중간값 $z_t$ (또는 $h_t$)를 \textbf{모든 시각에 대해 저장}해야 하므로 메모리도 $O(Tm)$이다. 길이 $10^5$의 시퀀스라면 상태 저장만으로 메모리가 터지는 규모이며, 여기서 두 갈래의 타협이 나온다. 저장 대신 재계산하는 기울기 체크포인팅(\refsec{5.6})과, 아예 먼 과거로 기울기를 흘리지 않는 다음 항의 절단이다.
+
+\begin{lstlisting}[language=Python, style=kaolstplain, caption={절단 시간 역전파의 뼈대(청크 방식). 창 안에서는 \refthm{12.2.1-bptt}의 재귀를 그대로 돌리고, 창 경계에서 상태는 넘기되 기울기는 끊는다.}, captionpos=t]
+h = h0
+# length-K windows
+for chunk in split(sequence, K):     
+	# keep state, cut gradient
+    h = detach(h)                    
+    loss = 0
+    # forward K steps
+    for x_t, y_t in chunk:           
+        h = phi(W_h @ h + W_x @ x_t + b)
+        loss += loss_fn(h, y_t)
+    # BPTT within the window
+    loss.backward()                  
+    update(W_h, W_x, b)
+\end{lstlisting}
+
+\subsection{절단이 만드는 기울기 편향}\labsubsec{12.2.2}
+절단 BPTT\mycmt{truncated BPTT}\index{절단 시간 역전파}는 시퀀스를 길이 $K$의 창으로 잘라, 창 안에서만 역전파하는 것이다\sidecite{williams1990efficient}. 메모리가 $O(Km)$으로 떨어지고 갱신도 자주 할 수 있게 되지만, 대가를 정확히 적어야 한다. 아래의 분석은 손실마다 길이 $K$의 창을 두는 형태, 곧 모든 $\ell_t$가 꼭 $K$스텝만 거슬러 가는 형태를 기준으로 삼는다. 위 리스팅처럼 시퀀스를 고정된 청크로 자르는 구현에서는 거슬러 가는 거리가 청크 안의 위치에 따라 $1$에서 $K$까지 달라지지만, 값싼 근사일 뿐 ``학습 가능한 의존 거리가 $K$에 막힌다''는 결론은 그대로다.
+
+\begin{proposition}[절단의 편향]\labprop{12.2.2-bias}
+	절단 BPTT가 계산하는 기울기는 \refthm{12.2.1-bptt}의 합에서 시간 거리 $K$를 넘는 항, 즉 $\ell_t$가 $K$스텝보다 먼 과거의 $z_s$ ($t-s\geq K$)에 미치는 기여를 전부 $0$으로 둔 것이다. 따라서 참 기울기의 불편 추정이 아니라 \textbf{체계적으로 편향된} 추정이며, 편향의 방향은 ``장거리 의존을 무시하는 쪽''으로 고정되어 있다.
+\end{proposition}
+
+증명은 정의를 대조하는 것으로 충분하다. 창 경계에서 $\delta$의 흐름을 끊었으므로 거리 $K$ 이상의 경로가 합에서 사라진다. 중요한 것은 해석이다. 확률적 기울기(\refsec{3.1})의 잡음은 평균이 $0$이라 걸음을 늘리면 씻겨 나가지만, \textbf{절단의 편향은 평균이 $0$이 아니므로 아무리 오래 학습해도 사라지지 않는다.} 거리 $K$ 밖의 의존을 배우라는 신호 자체가 목적함수에서 지워진 것이다.
+
+\subsection{상태는 유지하고 기울기만 끊는 방식}\labsubsec{12.2.3}
+위 리스팅의 \texttt{detach}가 하는 일을 정확히 읽자. 창을 넘길 때 상태 $h$의 \emph{값}은 다음 창의 초기 상태로 전달되지만, 그 상태를 만든 과거에 대한 \emph{기울기}는 흐르지 않는다. \refsec{5.8}의 기울기 정지 연산 $\operatorname{sg}[\cdot]$가 정확히 이것이다. 그 결과 순전파가 보는 함수와 역전파가 미분하는 함수가 달라진다. 순전파는 시퀀스 전체의 함수를 계산하는데, 역전파는 ``초기 상태가 상수로 주어진 길이 $K$의 함수''를 미분한다. 이 불일치는 버그가 아니라 설계이지만, 불일치라는 사실은 남는다. 먼 과거의 정보가 상태에 \emph{실려 올 수는} 있으나, 그 정보를 잘 싣도록 $W_h$를 \emph{고치는 학습 신호는} 창 안에서만 만들어진다.
+
+\subsection{세 시점 전개에서 각 시점 기여의 확인}\labsubsec{12.2.4}
+\begin{example}
+	$T=3$, $K=2$의 절단에서 무엇이 사라지는지 \refsubsec{12.1.4}의 전개로 확인하자. 완전한 $\partial L/\partial W_h$에서 $\ell_3$의 기여는 세 항이었다. 절단 $K=2$는 이 중 $\frac{\partial h_3}{\partial h_2}\frac{\partial h_2}{\partial h_1}\frac{\partial h_1}{\partial W_h}$ 항, 즉 거리 $2$를 거슬러 가는 항을 지운다. 남는 것은 직접 항과 거리 $1$ 항뿐이다. $x_1$이 $\ell_3$의 정답을 결정하는 과제라면, 그 연결을 배울 기울기가 정확히 지워진 항에 있었다는 것이 다음 실습의 설계이다.
+\end{example}
+
+\begin{exercise}
+	길이 $T$, 절단 창 $K$에서 완전한 BPTT 합의 항 수와 절단 후 남는 항 수를 구하라 (손실은 매 시각). 남는 비율이 $K/T$가 아니라 그보다 큰 이유를 설명하라.
+	\labexercise{12.2.4-count}
+\end{exercise}
+
+\subsection{절단 길이에 따른 장기 의존 과제 성능}\labsubsec{12.2.5}
+이 실습에서는 장기 의존의 표준 합성 과제 둘을 쓴다. 복사 과제\mycmt{copy task}는 시퀀스 첫머리의 기호 몇 개를 끝에서 재생하는 것이고, 덧셈 과제\mycmt{adding problem}는 표시된 두 위치의 값을 더하는 것이다\sidecite{hochreiter1997long}. 두 과제 모두 ``정답에 필요한 정보가 놓인 거리''를 우리가 정확히 제어할 수 있다는 것이 요점이다. 의존 거리 $\Delta$를 고정하고 절단 길이 $K$를 훑으면, \refprop{12.2.2-bias}의 예측은 선명하다. $K>\Delta$면 배울 수 있고, $K\leq\Delta$면 아무리 학습해도 배울 수 없어야 한다.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.47\textwidth]{fig_12_2_5}
+	\caption{(a) 덧셈 과제의 구조, (b) 절단 길이 $K$에 따른 최종 성능 (의존 거리 $\Delta$ 고정), (c) $K$와 $\Delta$를 함께 훑은 성공 지도, (d) $K\leq\Delta$에서 학습 곡선이 평평한 것}
+	\labfig{12.2.5-fig1}
+\end{figure*}
+
+\reffig{12.2.5-fig1}의 (b, c)에서 성공과 실패가 $K\approx\Delta$의 경계로 계단처럼 갈린다. 정밀하게 보면 경계에 두어 스텝의 여유가 있는데, 기울기가 끊겨도 상태는 몇 스텝쯤 정보를 실어 나르고(\refsubsec{12.2.3}) 판독층이 그것을 주워 쓰기 때문이다. 정보가 실려 오는 것과 그것을 잘 싣도록 학습되는 것의 차이가 숫자로 보이는 셈이다. (d)가 실무적으로 중요한 부분이다. $K\leq\Delta$의 실패는 손실이 요동치며 못 내려가는 실패가 아니라, 지역 통계로 낼 수 있는 성능까지만 내려가고 \emph{조용히 평평해지는} 실패이다. 학습이 덜 된 것처럼 보이지 않으므로, 절단 길이가 원인이라는 의심 자체가 들지 않기 쉽다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH12/12_2_5_truncation_length.ipynb}에 공개되어 있다.}.
+
+\subsection{절단 길이는 의존 길이의 구조적 상한이다}\labsubsec{12.2.6}
+방금의 실측을 원리로 적는다. \textbf{절단 길이 $K$는 튜닝해서 정확도를 몇 퍼센트 올리는 하이퍼파라미터가 아니라, 학습 가능한 의존 거리의 구조적 상한이다.} $K$ 밖의 의존은 성능이 조금 떨어지는 것이 아니라 목적함수에서 존재하지 않는다. 따라서 $K$는 ``메모리가 허락하는 만큼''이 아니라 ``과제의 의존 거리보다 길게''라는 기준으로 정해야 하고, 과제의 의존 거리를 모른다면 그것을 먼저 추정하는 것이 순서이다. 이 관점은 \refsubsec{13.4.8}에서 어텐션의 문맥 길이에 대해, \refsec{14.3}에서 상태공간 모델의 상태 크기에 대해 같은 형태로 반복된다. 구조가 정한 상한은 데이터와 계산으로 넘을 수 없다.
+
+\subsection{상태 유지와 기울기 전달의 독립성}\labsubsec{12.2.7}
+마지막으로 이 절에서 가장 흔한 혼동을 분리한다. ``상태를 유지한다''와 ``기울기를 흘린다''는 독립적인 두 선택이다. \refsubsec{12.2.3}의 방식은 상태는 유지하되 기울기는 끊었다. 반대로 상태를 매 창마다 초기화하면서 창 안에서만 학습할 수도 있고(문서 경계가 명확한 데이터에서 흔하다), 이론적으로는 상태를 끊고 기울기만 별도 경로로 흘리는 설계도 가능하다. 네 조합이 각각 다른 함수를 계산하고 다른 것을 배운다. 추론 시에 상태를 무한히 유지하는 배치(스트리밍)와 학습 시의 절단이 결합되면, \textbf{학습 때 한 번도 경험하지 못한 길이의 상태 분포에서 추론하게 된다}는 것도 함께 기억해 둘 함정이다. 학습과 추론의 비대칭은 \refsubsec{12.7.3}에서 정면으로 다룬다.
+
+\clearpage
+\section{기울기 소실의 선형대수}\labsec{12.3}
+이 절이 이 장의 심장이다. 순환망이 장거리 의존을 배우기 어렵다는 사실\sidecite{bengio1994learning}은 신비가 아니라 선형대수이며, 두 줄로 요약된다. 기울기는 야코비안들의 곱을 타고 과거로 흐르고, \textbf{같은 행렬이 반복해서 곱해지면 그 곱은 최대 특잇값의 거듭제곱으로 자라거나 죽는다.} \refsec{7.6}에서 깊은 망의 신호 전파를 층별 야코비안의 곱으로 분석했을 때는 층마다 \emph{다른} 무작위 행렬이 곱해졌고, 그 무작위성이 소실을 완화해 주었다. 순환에는 그 완화 장치가 없다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 순환의 기울기 소실이 깊은 순전파 망의 소실보다 근본적으로 독한 이유는 무엇인가?
+	\item 소실과 폭발의 정확한 조건은 무엇이며, 어느 쪽이 필요조건이고 어느 쪽이 충분조건인가?
+	\item ``기울기가 작다''와 ``소실이 일어났다''는 왜 다른 말인가?
+\end{enumerate}
+
+\subsection{동일 행렬의 반복 곱이 만드는 스펙트럼 문제}\labsubsec{12.3.1}
+\refthm{12.2.1-bptt}의 재귀를 풀면, 시각 $T$의 오차가 시각 $t$의 상태에 미치는 감도는
+\begin{equation}
+	\frac{\partial h_T}{\partial h_t}=\prod_{s=t+1}^{T}\frac{\partial h_s}{\partial h_{s-1}}
+	=\prod_{s=t+1}^{T}D_sW_h
+	\labeq{12.3.1-jacprod}
+\end{equation}
+이다. $D_s=\operatorname{diag}(\phi'(z_s))$는 시각마다 다르지만 유계이고($\tanh$면 $\phi'\in(0,1]$), $W_h$는 \textbf{모든 인자에 공통}이다. \refsec{7.6}과의 결정적 차이가 이것이다. 깊은 순전파 망의 야코비안 곱 $\prod_lD^{(l)}W^{(l)}$에서는 각 $W^{(l)}$이 독립적으로 뽑힌 다른 행렬이라, 한 층에서 늘어난 방향이 다음 층에서 줄어드는 식의 상쇄가 통계적으로 일어난다. 순환에서는 같은 $W_h$가 반복되므로 상쇄가 없다. $W_h$가 어떤 방향을 조금이라도 일관되게 늘리면 그 방향은 \emph{매 스텝} 늘어나고, 줄이면 매 스텝 줄어든다. 반복이 작은 비대칭을 지수로 증폭하는 것이다.\marginnote{행렬 거듭제곱 $W_h^{ k}$의 거동은 고윳값이 지배한다는 것이 선형대수의 기본 사실이고(부록 A.2), 확률적 인자 $D_s$가 끼어도 결론의 뼈대가 유지된다는 것이 다음 항의 내용이다.}
+
+\subsection{지수 소실과 지수 폭발의 필요조건과 충분조건}\labsubsec{12.3.2}
+정확한 진술을 위해 기호를 준비한다. $\sigma_{\max}(A)$는 최대 특잇값, $\rho(A)$는 스펙트럼 반경(고윳값 절댓값의 최댓값)이며, 임의의 행렬에서 $\rho(A)\leq\sigma_{\max}(A)$이다(부록 A.4).
+
+\begin{theorem}[소실과 폭발의 스펙트럼 조건]\labthm{12.3.2-spectrum}
+	\refeq{12.3.1-jacprod}에서 $\phi'$이 $\gamma\triangleq\sup_z|\phi'(z)|$로 유계라 하자.
+	\begin{enumerate}
+		\item \textbf{(소실의 충분조건)} $\gamma \sigma_{\max}(W_h)<1$이면
+		\begin{equation*}
+			\left\lVert\frac{\partial h_T}{\partial h_t}\right\rVert_2\leq\big(\gamma \sigma_{\max}(W_h)\big)^{T-t}\longrightarrow0
+		\end{equation*}
+		이 지수 속도로 성립한다. 어떤 방향의 기여도 살아남지 못한다.
+		\item \textbf{(폭발: 선형에서의 충분조건)} 선형 순환($\phi=\operatorname{id}$)에서 $\rho(W_h)>1$이면 $\lVert W_h^{T-t}\rVert_2\geq\rho(W_h)^{T-t}\rightarrow\infty$로 지수 폭발한다. 일반 $\phi$에서는 $D_s$가 포화 구간에서 $0$에 가까워질 수 있으므로 $\rho>1$만으로 폭발이 보장되지는 않는다. 즉 $\gamma\rho(W_h)>1$은 폭발의 \emph{필요조건 방향의 신호}일 뿐 충분조건이 아니다.
+	\end{enumerate}
+\end{theorem}
+\begin{proof}
+	(i) 연산자 노름의 준승법성을 확인하자. $\lVert AB\rVert_2\leq\lVert A\rVert_2\lVert B\rVert_2$에서 $\lVert\prod_sD_sW_h\rVert_2\leq\prod_s\lVert D_s\rVert_2\lVert W_h\rVert_2\leq(\gamma\sigma_{\max})^{T-t}$이다. (ii) 선형인 경우, $\prod_sD_sW_h=W_h^{T-t}$이고, $\rho(A)^k\leq\rho(A^k)\leq\lVert A^k\rVert_2$에서 하한이 나온다. 반례 방향은 다음과 같이 확인한다. $\rho(W_h)>1$이어도 상태가 $\phi$의 포화 영역에 머물면 $D_s\approx0$이 곱을 죽일 수 있다. 예컨대 $\tanh$ 순환에서 큰 입력 편향으로 상태를 포화시키면 $\sigma_{\max}(W_h)$가 아무리 커도 기울기는 소실한다.
+\end{proof}
+
+두 조건의 비대칭에 주목하라. 소실의 조건은 노름 하나로 깔끔한 \emph{충분조건}이지만, 폭발 쪽은 비선형이 끼는 순간 조건부가 된다. 실무적 결론은 이렇다. $\gamma\sigma_{\max}(W_h)<1$의 체제에 들어가면 장거리 기울기는 확실히 죽고, $\rho$가 $1$을 넘는 체제에서는 폭발이 \emph{일어날 수 있으며} 일어날 때는 지수적이다. 그 사이, 즉 스펙트럼이 $1$ 근방에 있는 좁은 띠, 곧 혼돈의 가장자리\mycmt{edge of chaos}(\refsec{7.4})만이 장거리 신호가 사는 영역이고, 학습은 그 띠를 스스로 찾아 들어가야 한다.\index{기울기 소실}\index{기울기 폭발}
+
+\subsection{리아푸노프 지수와 장기 의존의 정보 이론적 한계}\labsubsec{12.3.3}
+스펙트럼 조건의 연속 동역학판이 리아푸노프 지수\mycmt{Lyapunov exponent}이다. 반복 곱 \refeq{12.3.1-jacprod}의 노름 성장률 극한을 확인해보면 알 수 있다. $\lambda\triangleq\lim_{k\rightarrow\infty}\frac{1}{k}\log\lVert\prod_{s\leq k}D_sW_h\rVert$이 존재하며(오셀레데츠 정리), $\lambda<0$이면 궤적이 수축해 초기 조건이 잊히고, $\lambda>0$이면 혼돈적으로 벌어져 먼 과거의 정보가 잡음과 구별 불가능해진다. 어느 쪽이든 \textbf{장거리 정보 전달과 학습 신호 전달이 함께 무너진다}는 것이 정보 이론적 독법이다. 엄밀한 전개는 이 책의 범위를 넘어 문헌으로 이관하되\sidecite{pascanu2013difficulty}, 한 문장은 가져간다. $\lambda=0$ 근방의 임계 동역학이 장거리 의존의 필요조건이며, 게이팅(\refsec{12.4})은 그 임계를 손으로 만드는 장치이다.
+
+\subsection{2차원 예에서 소실$\cdot$폭발 경계의 손계산}\labsubsec{12.3.4}
+\begin{example}
+	선형 순환의 $2\times2$ 사례로 경계를 만져 보자.
+	(i) $W_h=\begin{pmatrix}a&0\\0&b\end{pmatrix}$이면 $W_h^k=\operatorname{diag}(a^k,b^k)$이다. $|a|>1>|b|$면 한 방향은 폭발하고 다른 방향은 소실한다. 소실과 폭발이 \emph{동시에} 일어날 수 있다.
+	(ii) 회전 $W_h=r\begin{pmatrix}\cos\theta&-\sin\theta\\\sin\theta&\cos\theta\end{pmatrix}$이면 고윳값이 $re^{\pm\mathrm{i}\theta}$이고 $\lVert W_h^k\rVert_2=r^k$이다. $r=1$이면 노름이 보존된 채 정보가 회전하며 무한히 살아남는다. 복소 고윳값이 진동하는 기억을 만드는 것이다.
+	(iii) $W_h=\begin{pmatrix}1&1\\0&1\end{pmatrix}$이면 고윳값은 둘 다 $1$이지만 $W_h^k=\begin{pmatrix}1&k\\0&1\end{pmatrix}$로 노름이 \emph{다항식으로} 자란다. $\rho=1$이 노름 안정을 뜻하지 않는 반례이며, $\rho(A)\leq\sigma_{\max}(A)$의 간극이 실제로 벌어지는 자리다.
+\end{example}
+
+\begin{exercise}
+	(ii)의 회전 행렬에 $\tanh$ 비선형을 씌우면 $r=1$의 보존성이 유지되는가. $\gamma=\sup|\tanh'|=1$이 등호로 달성되는 것은 어느 상태에서인지 확인하고, 답하라.
+\end{exercise}
+
+\subsection{스펙트럼 반경 제어에 따른 학습 가능 의존 길이}\labsubsec{12.3.5}
+이 실습에서는 \refthm{12.3.2-spectrum}을 학습의 언어로 번역한다. $W_h$를 초기화할 때 스펙트럼 반경 $\rho$를 인위적으로 $0.5$에서 $1.3$까지 제어하고, 의존 거리 $\Delta$의 덧셈 과제를 학습시켜 \textbf{학습 가능한 최대 의존 길이}를 $\rho$의 함수로 실측한다.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.47\textwidth]{fig_12_3_5}
+	\caption{(a) 초기 $\rho$에 따른 기울기 노름 $\lVert\partial h_T/\partial h_t\rVert$의 거리별 감쇠, (b) $\rho$--$\Delta$ 평면의 학습 성공 지도, (c) $\rho$별 학습 가능 최대 의존 길이, (d) 학습 중 $\rho$의 이동 궤적}
+	\labfig{12.3.5-fig1}
+\end{figure*}
+
+\reffig{12.3.5-fig1}의 (a)는 정리의 직접 확인이다. 로그 축에서 감쇠가 직선이고, $\rho>1$의 곡선조차 느리게나마 감쇠한다. $\tanh$의 포화가 $D_t$를 깎아 유효 이득을 $1$ 아래로 끌어내리기 때문이며, 폭발 조건이 충분조건이 아니라던 \refthm{12.3.2-spectrum}(ii)의 실물이다. (b, c)에서 학습 가능한 의존 길이의 정점은 원시 $\rho=1$이 아니라 그보다 조금 위에 있다. 포화가 깎는 만큼 원시 반경이 보상해야 하기 때문이고, 훨씬 키우면 포화가 심해져 도로 무너진다. 장거리 신호가 사는 곳은 원시 반경이 아니라 \emph{유효 이득이 $1$ 근방인 좁은 띠}라는 것, 이것이 임계 띠의 정확한 뜻이다. (d)가 흥미로운 부분이다. $1$에서 떨어져 초기화된 $\rho$도 학습이 과제를 풀기 위해 $1$ 쪽으로 끌고 가는 것이 관찰되는데, 끌고 가는 속도 자체가 소실된 기울기에 의존하므로 멀리서 출발할수록 느리다. 초기화가 왜 중요한지(\refch{CH07})의 순환판이다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH12/12_3_5_spectral_radius.ipynb}에 공개되어 있다.}.
+
+\subsection{소실은 절대 크기가 아니라 상대 비율의 문제다}\labsubsec{12.3.6}
+이 절에서 가장 중요한 개념 교정이다. 기울기 소실을 ``기울기가 작아지는 문제''로 읽으면 처방을 틀리게 된다. 전체 기울기는 \refthm{12.2.1-bptt}의 합 $\sum_t\delta_th_{t-1}^\top$이고, 이 합의 \emph{크기}는 최근 시각 항들이 얼마든지 키워 줄 수 있다. 문제는 크기가 아니라 \textbf{구성비}이다. 거리 $k$의 기여가 $(\gamma\sigma_{\max})^k$로 죽으므로, 합은 가까운 과거의 항들이 지배하고 먼 과거의 항은 \emph{합 안에 묻힌다}. 기울기 노름을 재 보면 멀쩡한데 장거리 의존만 학습되지 않는 이유가 이것이다.\marginnote{이 구분을 놓치면 ``기울기가 작으니 키우자''는 처방, 즉 학습률 증가나 클리핑으로 대응하게 된다. 학습률은 모든 항을 같이 키우므로 구성비를 바꾸지 못하고, 클리핑은 애초에 줄이는 장치다. \refsec{12.5}에서 클리핑이 실제로 무엇을 고치는지 정확히 적는다.} 처방이 되려면 \emph{비율}을 고쳐야 한다. 먼 과거의 기여가 감쇠 없이 지나올 수 있는 경로를 구조에 만들어 주는 것, 그것이 다음 절의 게이팅이다.
+
+\subsection{폭발과 소실의 처방이 비대칭인 이유}\labsubsec{12.3.7}
+마지막으로 두 병의 비대칭을 정리한다. \textbf{폭발은 관리할 수 있는 병이고, 소실은 구조를 바꿔야 하는 병이다.} 폭발은 증상이 요란하고(손실 급등, NaN), 발생 시점에 감지되며, 그 스텝의 갱신 크기를 줄이는 국소 처치(클리핑, \refsec{12.5})가 통한다. 소실은 증상이 없다. 학습은 진행되고 손실은 내려가는데 장거리만 조용히 배우지 못하며(\refsubsec{12.2.5}의 평평한 곡선과 같은 모양새다), 발생한 스텝이라는 것도 없어 국소 처치가 불가능하다. 사후에 키를 눌러 되살릴 신호 자체가 이미 합 속에서 사라졌기 때문이다. 이 비대칭이 다음 절로 가는 필연이다. 소실의 처방은 학습 트릭이 아니라 야코비안의 \emph{구조}를 바꾸는 일이어야 한다.
+
+\clearpage
+\section{게이팅 메커니즘}\labsec{12.4}
+\refsec{12.3}의 진단은 `반복 곱 $\prod D_sW_h$가 문제'였다. 처방은 그렇다면 명확하다. 먼 과거로 가는 경로에서 \textbf{$W_h$ 곱을 치워 버리는} 것이다. 게이팅\mycmt{gating}은 그 일을 하는 장치이고, LSTM\sidecite{hochreiter1997long}과 GRU\sidecite{cho2014learning}는 그 장치의 두 표준 구현이다. 이 절의 목표는 게이트 수식의 암기가 아니라, 야코비안 하나를 계산해서 게이팅이 \emph{무엇을 바꾸고 무엇을 바꾸지 못하는지}를 정확히 아는 것이다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 셀 상태 경로의 야코비안은 무엇이며, 왜 $W_h$가 등장하지 않는가?
+	\item 게이팅과 잔차 연결은 어떤 의미에서 같은 처방인가?
+	\item 게이팅은 소실을 제거하는가, 제어 가능하게 만드는가?
+\end{enumerate}
+
+\subsection{셀 상태의 야코비안이 곧 망각 게이트가 되는 구조}\labsubsec{12.4.1}
+LSTM은 상태를 둘로 나눈다. 외부로 노출되는 은닉 상태 $h_t$와, 장기 기억을 위한 셀 상태\mycmt{cell state} $c_t$이다. 갱신식 전체를 적으면
+\begin{equation}
+	\begin{aligned}
+		f_t&=\sigma(W_f[h_{t-1};x_t]+b_f) &&\text{(망각 게이트)}\\
+		i_t&=\sigma(W_i[h_{t-1};x_t]+b_i) &&\text{(입력 게이트)}\\
+		g_t&=\tanh(W_g[h_{t-1};x_t]+b_g) &&\text{(후보 값)}\\
+		o_t&=\sigma(W_o[h_{t-1};x_t]+b_o) &&\text{(출력 게이트)}\\
+		c_t&=f_t\odot c_{t-1}+i_t\odot g_t\\
+		h_t&=o_t\odot\tanh(c_t)
+	\end{aligned}
+	\labeq{12.4.1-lstm}
+\end{equation}
+이다.\index{LSTM}\index{망각 게이트} 다만 망각 게이트 $f_t$는 1997년의 원 논문에 없었고 뒤에 더해진 것이며\sidecite{gers2000learning}, 오늘날 LSTM이라 하면 보통 이 형태를 가리킨다. 네 개의 게이트가 어지러워 보이지만, 이 절의 논점은 다섯째 줄 하나에 있다. $c_t=f_t\odot c_{t-1}+i_t\odot g_t$에서 $c_{t-1}$은 \textbf{행렬 곱도 비선형도 거치지 않는다}. 성분별 곱 하나뿐이다.
+\begin{figure*}[!htb]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize,
+		op/.style   = {circle, draw, fill=white, line width=0.7pt, inner sep=1.6pt},
+		bus/.style  = {-{Stealth[length=2.4mm]}, line width=0.8pt, black!55},
+		junc/.style = {circle, fill=black!55, inner sep=0pt, minimum size=3.2pt},
+		cjunc/.style= {circle, fill=okGreen, inner sep=0pt, minimum size=4.4pt}]
+		
+		% ---------- 셀 상태 컨베이어 ----------
+		\draw[okGreen, line width=2.2pt, -{Stealth[length=3mm]}] (-0.35,2.85) -- (9.40,2.85);
+		\node[slab, anchor=south west] at (-0.30,2.98) {$c_{t-1}$};
+		\node[slab, anchor=south east] at ( 9.30,2.98) {$c_t$};
+		\node[slab, okGreen!55!black, anchor=south] at (3.15,3.00) {행렬 곱 없음};
+		
+		\node[op] (mulf) at (2.10,2.85) {$\odot$};
+		\node[op] (add)  at (4.20,2.85) {$+$};
+		\node[cjunc] (br) at (6.10,2.85) {};
+		
+		% ---------- 게이트 ----------
+		\node[box, fill=okOrange!18] (f) at (2.10,1.18) {$\sigma$\, $f_t$};
+		\node[box, fill=okOrange!18] (i) at (3.40,1.18) {$\sigma$\, $i_t$};
+		\node[box, fill=okSky!22]    (g) at (5.00,1.18) {$\tanh$\, $g_t$};
+		\node[box, fill=okOrange!18] (o) at (7.40,1.18) {$\sigma$\, $o_t$};
+		
+		\node[op] (mulig) at (4.20,2.05) {$\odot$};
+		\node[box, fill=okSky!22] (ctanh) at (6.10,2.05) {$\tanh$};
+		\node[op] (mulo) at (7.40,2.05) {$\odot$};
+		
+		% ---------- 게이트에서 컨베이어로 ----------
+		\draw[flow] (f.north)  -- (mulf);
+		\draw[flow] (i.north)  -- (mulig);
+		\draw[flow] (g.north)  -- (mulig);
+		\draw[flow] (mulig)    -- (add);
+		
+		% ---------- 출력 경로 ----------
+		\draw[flow] (br)       -- (ctanh);
+		\draw[flow] (ctanh)    -- (mulo);
+		\draw[flow] (o.north)  -- (mulo);
+		\draw[flow] (mulo)     -- (8.75,2.05);
+		\node[slab, anchor=west] at (8.85,2.05) {$h_t$};
+		
+		% ---------- 입력 버스: 게이트 아래로 지나가고 수직으로 올라간다 ----------
+		\node[box, fill=black!6] (in) at (0.80,0.25) {$[h_{t-1};x_t]$};
+		\draw[line width=0.8pt, black!55] (in.east) -- (7.40,0.25);
+		\foreach \x/\n in {2.10/f, 3.40/i, 5.00/g, 7.40/o}{
+			\draw[bus] (\x,0.25) -- (\x,{1.18-0.30});
+		}
+		\foreach \x in {2.10,3.40,5.00}{ \node[junc] at (\x,0.25) {}; }
+		
+	\end{tikzpicture}
+	\caption{LSTM 셀 \refeq{12.4.1-lstm}의 배선. 굵은 초록 선이 셀 상태의 곧은 길이다. $c_{t-1}$에서 $c_t$까지 행렬 곱과 포화 비선형이 하나도 없고, 성분별 곱 $\odot f_t$와 덧셈만 지난다. 명제 \ref*{prop:12.4.1-celljac}의 야코비안 $\operatorname{diag}(f_t)$가 이 배선의 대수적 표현이다.}
+	\labfig{12.4.1-cell}
+\end{figure*}
+
+
+\begin{proposition}[셀 경로의 야코비안]\labprop{12.4.1-celljac}
+	\refeq{12.4.1-lstm}에서 게이트들을 통해 흐르는 간접 의존을 잠시 무시하면(게이트를 상수로 보면),
+	\begin{equation*}
+		\frac{\partial c_t}{\partial c_{t-1}}=\operatorname{diag}(f_t)
+	\end{equation*}
+	이고, 따라서 거리 $k$의 셀 경로 감도는 $\prod_{s}\operatorname{diag}(f_s)$, 즉 성분별로 $\prod_sf_s$이다.
+\end{proposition}
+
+증명은 $c_t$의 정의를 $c_{t-1}$로 미분하는 한 줄이다. 결과를 \refeq{12.3.1-jacprod}와 나란히 놓자. 순환의 야코비안은 $D_sW_h$의 곱, 즉 \emph{학습과 무관하게 스펙트럼이 정해지는 행렬}의 반복이었다. 셀 경로의 야코비안은 $\operatorname{diag}(f_s)$의 곱, 즉 \textbf{망이 시각마다 데이터를 보고 계산하는 값 그 자체}이다. 감쇠율이 구조의 상수에서 모델의 \emph{출력}으로 승격된 것이며, 이것이 게이팅의 전부이다. `얼마나 기억할지'가 학습 가능한 함수가 되었다. 게이트를 상수로 본 근사를 걷어 내면 $f_t,i_t,g_t$가 $h_{t-1}$을 통해 $c_{t-1}$에 의존하는 항이 더해진다. 그 항들에는 다시 행렬 곱이 들어 있으므로 완전한 야코비안은 $\operatorname{diag}(f_t)$ + (소실하는 보정항)의 꼴이다. 곧은 길과 굽은 길이 공존하며, 곧은 길이 있다는 것이 요점이다.
+
+
+\subsection{잔차 연결의 시간판으로 읽는 게이팅}\labsubsec{12.4.2}
+$c_t=f_t\odot c_{t-1}+i_t\odot g_t$를 \refsec{9.2}의 잔차 연결 $h^{(l+1)}=h^{(l)}+F(h^{(l)})$ 옆에 놓으면 대응이 정확하다. 잔차는 깊이 방향에 항등 경로를 만들어 야코비안을 $I+\partial F$로 바꿨고, 게이팅은 시간 방향에 게이트 달린 항등 경로를 만들어 야코비안을 $\operatorname{diag}(f_t)$로 바꿨다. $f_t=\mathbf{1}$이면 정확히 항등 경로, 즉 잔차의 시간판이다. 2부에서 세운 원리, \textbf{기울기가 곱셈 없이 흐르는 고속도로를 하나 확보하라}가 공간(잔차), 시간(게이팅)에서 각각 구현된 것이며, \refch{CH13}의 트랜스포머 블록에서 세 번째로(잔차 스트림), \refch{CH14}의 상태공간 모델에서 네 번째로(선형 상태 경로) 재등장한다. 3부를 관통하는 설계 문법 하나를 여기서 확보한 셈이다.
+
+\begin{figure*}[!htb]
+	\centering
+	\begin{tikzpicture}[scale=1.12]
+		% cell state highway
+		\foreach \t/\xx in {0/0, 1/3.0, 2/6.0, 3/9.0} {
+			\node[pt, fill=okBlue] (c\t) at (\xx, 1.6) {};
+			\node[slab, anchor=south] at (\xx, 1.75) {$c_{\t}$};
+		}
+		\draw[flow, okBlue, line width=1.4pt] (c0) -- (c1) node[slab, midway, anchor=south]{$\odot f_1$};
+		\draw[flow, okBlue, line width=1.4pt] (c1) -- (c2) node[slab, midway, anchor=south]{$\odot f_2$};
+		\draw[flow, okBlue, line width=1.4pt] (c2) -- (c3) node[slab, midway, anchor=south]{$\odot f_3$};
+		% lower recurrent path
+		\foreach \t/\xx in {0/0, 1/3.0, 2/6.0, 3/9.0} {
+			\node[pt, fill=black!55] (h\t) at (\xx, 0) {};
+			\node[slab, anchor=north] at (\xx, -0.15) {$h_{\t}$};
+		}
+		\draw[flow, black!55] (h0) -- (h1) node[slab, midway, anchor=north]{$W\cdot$, $\phi$};
+		\draw[flow, black!55] (h1) -- (h2) node[slab, midway, anchor=north]{$W\cdot$, $\phi$};
+		\draw[flow, black!55] (h2) -- (h3) node[slab, midway, anchor=north]{$W\cdot$, $\phi$};
+		% vertical couplings
+		\foreach \t/\xx in {1/3.0, 2/6.0, 3/9.0} {
+			\draw[faint] (h\t) -- (c\t);
+			\draw[faint] (c\t) .. controls (\xx+0.35,0.8) .. (h\t);
+		}
+		\node[slab, okBlue, anchor=west] at (9.6, 1.6) {곧은 길: 곱은 게이트뿐};
+		\node[slab, black!55, anchor=west] at (9.6, 0) {굽은 길: $W$가 반복};
+	\end{tikzpicture}
+	\caption{게이팅이 만드는 두 경로. 셀 상태의 곧은 길에는 행렬 곱이 없고 성분별 게이트만 있다. \refsec{9.2}의 잔차 연결과 같은 처방의 시간판이다.}
+	\labfig{12.4.2-fig1}
+\end{figure*}
+
+\subsection{GRU의 갱신식과 대규모 비교가 말해 주는 것}\labsubsec{12.4.3}
+GRU는 같은 원리를 더 적은 부품으로 구현한다. 셀과 은닉을 하나로 합치고 게이트를 둘로 줄인 것이다.
+\begin{align*}
+	z_t&=\sigma(W_z[h_{t-1};x_t])\\
+	r_t&=\sigma(W_r[h_{t-1};x_t])\\
+	h_t&=(1-z_t)\odot h_{t-1}+z_t\odot\tanh(W[r_t\odot h_{t-1};x_t])
+\end{align*}
+갱신 게이트 $z_t$가 LSTM의 망각$\cdot$입력 게이트 쌍을 $f_t=1-z_t$, $i_t=z_t$로 묶은 셈이고(볼록 결합 제약이 추가된 것이다), 리셋 게이트 $r_t$가 후보 계산에서 과거를 얼마나 쓸지 정한다.\index{GRU} $z_t$를 새 후보 쪽에 붙이는 이 관례는 뒤이은 비교 연구들이 쓴 표기이고, 원 논문과 여러 구현(\texttt{PyTorch}를 포함한다)은 반대로 $z_t$를 $h_{t-1}$ 쪽에 둔다. $z$와 $1-z$를 맞바꾼 것이라 표현하는 함수족은 같지만, 남의 코드와 대조할 때는 어느 쪽인지 확인해야 한다. 파라미터 수는 같은 은닉 크기에서 LSTM의 $3/4$이다.
+
+어느 쪽이 나은가. 대규모 구조 탐색과 비교 연구들의 결론은 겸손하다. 수천 개의 변형을 탐색해도 LSTM과 GRU를 \emph{일관되게} 이기는 셀은 발견되지 않았고\sidecite{jozefowicz2015empirical}, 여덟 가지 LSTM 변형(게이트 제거, 결합 등)의 체계적 절제에서도 표준형과 유의미한 차이가 없었으며 망각 게이트와 출력 활성이 가장 중요한 부품으로 확인되었다\sidecite{greff2017lstm}. 읽는 법은 이렇다. \textbf{성능을 만드는 것은 셀의 세부가 아니라 곧은 길이라는 원리}이고, 원리를 공유하는 구현들 사이의 차이는 잡음 수준이다. 세부가 아니라 원리를 배워야 하는 이유가 실험으로 확인된 드문 사례이다.
+
+\subsection{망각 게이트가 상수일 때의 감쇠 계산}\labsubsec{12.4.4}
+예제를 통해 확인해보자.
+\begin{example}
+	게이팅이 소실을 \emph{제거}한다는 오해를 계산 하나로 교정하자. 망각 게이트가 상수 $f_s=c\in(0,1)$이면 \refprop{12.4.1-celljac}에서 거리 $k$의 셀 경로 감도는 성분별로 $c^k$이다. $c=0.9$면 $k=50$에서 $0.9^{50}\approx0.005$, $c=0.99$라야 $k=200$에서 $0.99^{200}\approx0.13$이 살아남는다. 여전히 지수 감쇠이다. 달라진 것은 감쇠율의 \emph{출처}다. \refeq{12.3.1-jacprod}에서는 $\gamma\sigma_{\max}(W_h)$라는, 과제와 무관하게 정해지는 값이었지만, 여기서는 망이 ``이 성분은 오래 기억해야 한다''고 판단하면 $f$를 $1$에 붙여 감쇠를 임의로 늦출 수 있다. \textbf{게이팅은 소실을 없애는 것이 아니라 제어 가능하게 만든다.}
+\end{example}
+
+\begin{exercise}
+	기억 유지 기간을 $\tau$스텝(감도 $1/e$ 기준)으로 만들고 싶다면 $f$를 얼마로 두어야 하는가. $f=\sigma(a)$로 매개화될 때 필요한 로짓 $a$를 $\tau$의 함수로 구하고, $\tau=10,100,1000$에 대해 값을 계산하라.
+	\labexercise{12.4.4-tau}
+\end{exercise}
+
+\subsection{과제와 위치에 따른 망각 게이트 분포}\labsubsec{12.4.5}
+게이트가 정말 `학습된 기억 제어기'로 일하는지는 게이트 값을 들여다보면 된다. 이 실습에서는 의존 거리가 다른 두 과제(짧은 의존의 감지 과제, 긴 의존의 덧셈 과제)에 같은 LSTM을 학습시키고, 망각 게이트 값의 분포를 시퀀스 위치와 과제별로 추적한다.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.47\textwidth]{fig_12_4_5}
+	\caption{(a) 학습 전후의 망각 게이트 값 분포, (b) 과제별(짧은/긴 의존) 게이트 분포의 분화, (c) 긴 의존 과제에서 표시 신호 전후의 게이트 궤적, (d) \refexercise{12.4.4-tau}의 감쇠 계산과 실측 감도의 대조}
+	\labfig{12.4.5-fig1}
+\end{figure*}
+
+\reffig{12.4.5-fig1}에서 (a, b)의 관찰이 중심이다. 초기화 직후 $0.5$ 근처에 몰려 있던 게이트 분포가, 긴 의존 과제에서는 $1$ 근처의 봉우리(기억 성분)와 낮은 값의 봉우리(즉시 잊는 성분)로 갈라진다. 짧은 의존 과제에서는 갈라짐이 약하다. 감쇠율이 과제가 요구하는 만큼만 조정되는 것이다. (c)는 게이트가 시간적으로도 일한다는 증거로, 기억해야 할 신호가 들어온 직후 해당 성분의 $f$가 $1$로 올라붙고 답을 낸 뒤 내려온다. (d)는 \refexercise{12.4.4-tau}의 상수 게이트 계산이 실측 감도의 뼈대를 잘 근사함을 보인다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH12/12_4_5_forget_gates.ipynb}에 공개되어 있다.}.
+
+\subsection{게이팅은 소실을 제거하지 않는다}\labsubsec{12.4.6}
+\refsubsec{12.4.4}의 계산을 오해 목록의 형식으로 다시 적는다. ``게이팅이 기울기 소실을 해결했다''는 서술은 두 군데서 부정확하다. 첫째, $f<1$인 성분은 여전히 지수 감쇠한다. 해결이 아니라 감쇠율의 \emph{위임}이다. 둘째, 위임받은 게이트가 옳게 일한다는 보장은 학습에서 와야 하는데, 게이트를 조정하는 기울기 역시 같은 경로로 흐르므로 초기 게이트가 작으면 `기억하는 법을 배우기 위한 신호'부터 소실한다. 그래서 이 구조는 자력 탈출이 어려운 초기화 함정을 갖고 있고, 다음 항의 초기화 관행이 그 함정에 대한 실무적 응답이다. 게이팅이 실제로 이룬 것을 한 문장으로 적으면 이렇다. \textbf{장거리 기억을 `스펙트럼의 우연'에서 `학습 가능한 결정'으로 옮겼다.} 그것만으로 실용적 국면이 바뀌었다는 것이 역사의 판정이다.
+
+\subsection{게이트 편향 초기화 관행과 포화의 위험}\labsubsec{12.4.7}
+망각 게이트의 편향 $b_f$를 $1$이나 $2$로 초기화하는 관행\sidecite{gers2000learning, jozefowicz2015empirical}의 근거는 \refexercise{12.4.4-tau}의 계산 그대로이다. $b_f=1$이면 $f\approx\sigma(1)\approx0.73$, $b_f=2$면 $\approx0.88$에서 출발하므로, 학습 초기부터 수십 스텝 규모의 기억이 살아 있고 `기억하는 법을 배울' 기울기도 살아 있다. 반대 방향의 함정도 같은 시그모이드에서 나온다. \refsec{6.2}에서 본 포화가 게이트에도 적용되어, $f$가 $1$(또는 $0$)에 완전히 붙으면 $\sigma'\approx0$이라 게이트 자신을 조정할 기울기가 죽는다. 완벽한 기억은 더 이상 아무것도 배우지 않는 기억이기도 하다는 것, 게이트 값의 분포를 (\reffig{12.4.5-fig1}처럼) 관찰하는 것이 학습 진단의 일부가 되어야 하는 이유이다.
+
+\clearpage
+\section{기울기 클리핑이 실제로 하는 일}\labsec{12.5}
+\refsubsec{12.3.7}에서 폭발은 ``관리할 수 있는 병''이라 했다. 이 절은 그 관리 도구인 기울기 클리핑\mycmt{gradient clipping}을 다룬다. 목표는 두 가지다. 클리핑이 정확히 무엇을 하는 연산인지(그리고 무엇을 하지 않는지) 적는 것, 그리고 클리핑을 응급 처치가 아니라 \emph{진단 지표}로 쓰는 법을 배우는 것이다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 두 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 노름 클리핑과 값 클리핑은 무엇이 다른가?
+	\item 클리핑이 자주 발동하는 것은 무엇의 신호인가?
+\end{enumerate}
+
+\subsection{방향을 보존하는 클리핑과 그렇지 않은 클리핑}\labsubsec{12.5.1}
+\begin{definition}[노름 클리핑과 값 클리핑]
+	기울기 $g$와 임계값 $\theta_c>0$에 대해,
+	\begin{gather*}
+		\operatorname{clip}_{\text{norm}}(g)=g\cdot\min\left(1,\ \frac{\theta_c}{\lVert g\rVert}\right),
+		\\
+		(\operatorname{clip}_{\text{val}}(g))_j=\max(-\theta_c,\min(\theta_c,g_j))
+	\end{gather*}
+	를 각각 노름 클리핑, 값 클리핑이라 한다.
+\end{definition}\index{기울기 클리핑}\index{노름 클리핑}\index{값 클리핑}
+
+\begin{marginlisting}
+	\caption{노름 클리핑. 두 줄이 전부다.}
+	\begin{lstlisting}[language=Python, style=kaolstplain]
+n = norm(g)
+if n > c:
+    g = g * (c / n)
+	\end{lstlisting}
+\end{marginlisting}
+
+둘의 차이는 기하다. 노름 클리핑은 $g$에 양의 스칼라를 곱하므로 \textbf{방향이 정확히 보존}되고 크기만 $\theta_c$로 눌린다. 값 클리핑은 성분별로 자르므로 큰 성분의 비중이 깎여 \textbf{방향이 바뀐다}. 폭발 스텝의 기울기는 소수의 성분이 지배하는 것이 보통이라, 값 클리핑은 그런 스텝에서 갱신 방향을 체계적으로 왜곡한다. 방향 정보를 지킬 이유가 없다는 특별한 근거가 없는 한 노름 클리핑이 기본값인 이유이다\sidecite{pascanu2013difficulty}.
+
+\subsection{유계가 아닌 기울기에서의 수렴 보장}\labsubsec{12.5.2}
+클리핑에는 응급 처치 이상의 이론적 지위도 있다. 표준 수렴 해석(\refsec{3.2})은 기울기의 립시츠 상수 $l$이 전역 상수라 가정하지만, 순환망을 포함한 실제 지형에서는 곡률이 기울기 크기와 함께 자라는, 즉 $\lVert\nabla^2 L\rVert\lesssim l_0+l_1\lVert\nabla L\rVert$ 꼴의 완화된 평활성이 더 맞는 모델이다(이 문단에서 대문자 $L$은 손실이고, \refsec{3.2}이 $L$로 적었던 평활 상수는 소문자 $l,l_{0},l_{1}$로 옮겨 적었다). 이 조건 아래에서는 고정 학습률 경사하강은 발산할 수 있는 반면, \textbf{클리핑을 동반한 경사하강은 수렴이 보장되며 고정 학습률보다 이론적으로도 빠를 수 있다}는 결과가 있다\sidecite{zhang2020gradient}. 증명 아이디어는 클리핑이 유효 학습률을 $\eta\cdot\min(1,\theta_c/\lVert g\rVert)$로 만들어, 기울기가 큰(따라서 곡률이 큰) 영역에서 걸음을 자동으로 줄이는 적응성에 있다. 상세는 문헌으로 이관한다. 요점은 클리핑이 ``이론 없는 실무 트릭''이 아니라, 지형의 성질에 대한 가정 하나를 바꾸면 자연스럽게 도출되는 알고리즘이라는 것이다.
+
+\subsection{클리핑을 신뢰 영역으로 읽기}\labsubsec{12.5.3}
+같은 알고리즘의 세 번째 독법은 신뢰 영역\mycmt{trust region}이다. 경사하강 한 걸음 $-\eta g$는 손실의 1차 근사가 유효하다는 믿음 위에 서 있는데, 그 근사의 유효 반경은 곡률이 클수록 좁다. 폭발 스텝은 정확히 ``기울기와 곡률이 함께 큰'' 지점이므로, 1차 근사를 믿고 큰 걸음을 걷는 것이 가장 위험한 순간이다. 노름 클리핑은 걸음의 크기를 $\eta\theta_c$로 상한하는 것, 즉 \textbf{반지름 $\eta\theta_c$의 신뢰 영역을 선언하는 것}과 같다. 이 독법은 \refsubsec{12.5.4}의 계산을 예고한다. 클리핑이 발동하는 순간 학습률과 임계값은 곱 $\eta\theta_c$로만 작용하므로, 둘은 독립적인 손잡이가 아니다.
+
+\subsection{클리핑 임계값과 유효 학습률의 관계}\labsubsec{12.5.4}
+\begin{example}
+	발동 시의 갱신은 $-\eta\theta_c g/\lVert g\rVert$이다. 따라서 (i) 클리핑이 거의 항상 발동하는 체제에서는 갱신 크기가 늘 $\eta\theta_c$로, 정규화 SGD\mycmt{normalized SGD}와 같아진다. $(\eta,\theta_c)=(0.1,1)$과 $(0.01,10)$이 동일한 알고리즘이 되는 것이다. (ii) 가끔 발동하는 체제에서만 $\eta$와 $\theta_c$가 독립적으로 일한다. $\eta$는 평상시 보폭을, $\theta_c$는 예외 상황의 상한을 정한다. 임계값을 튜닝할 때는 어느 체제에 있는지부터 확인해야 하며, 그 확인 방법이 다음 실습의 발동 빈도 기록이다.
+\end{example}
+
+\subsection{기울기 노름 분포로 임계값 정하기}\labsubsec{12.5.5}
+임계값을 정하는 합리적 절차는 기울기 노름의 분포를 먼저 보는 것이다. 이 실습에서는 순환망 학습 내내 스텝별 기울기 노름을 기록해 분포를 그리고, 그 분포에서 임계값을 고르는 절차를 실행한 뒤, 임계값별로 발동 빈도와 학습 안정성이 어떻게 변하는지 확인한다.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.47\textwidth]{fig_12_5_5}
+	\caption{(a) 학습 전 구간의 기울기 노름 분포(로그 축)와 꼬리, (b) 노름의 시계열과 폭발 스텝, (c) 임계값별 발동 빈도와 최종 성능, (d) 클리핑 유무에 따른 학습 곡선의 안정성}
+	\labfig{12.5.5-fig1}
+\end{figure*}
+
+\reffig{12.5.5-fig1}의 (a)에서 노름 분포는 좁은 본체와, 본체 중앙값에서 자릿수 단위로 뛰는 긴 꼬리로 이루어진다\marginnote{본체의 통계는 첫 폭발 이전, 학습 초반의 구간에서 재야 한다. 폭발 이후의 기록은 이미 병든 지형의 기록이고, 본체 자체도 학습이 진행되며 위로 이동하기 때문이다. 실무의 짧은 파일럿 실행이 하는 일이 이것이다.}. 임계값의 자리는 명확하다. \textbf{본체는 건드리지 않고 꼬리만 자르는 지점}, 관행적으로 본체 분포의 상위 몇 퍼센트 지점이다. (c)가 그 근거를 보여 준다. 임계값이 본체를 파고들면(발동이 사실상 100\%) 정규화 SGD가 되어 \refsubsec{12.5.4}의 (i) 체제로 넘어가 같은 예산 안에서 손해를 보고, 꼬리 바깥으로 나가면 (b)의 폭발 스텝이 통과해 클리핑 없음과 다를 것이 없어진다. 최선은 그 사이, 우리 실험에서는 본체의 p90 근방이었다. (d)는 그 임계값이 사는 이득의 정체를 보여 준다. 클리핑 없는 열 번의 실행 중 네 번은 폭발 뒤 회복하지 못했고, 클리핑을 켠 열 번은 모두 성공했다. 클리핑의 이득은 곡선의 평균이 아니라 \emph{실패한 실행의 빈도}, 즉 결과의 분산을 줄이는 데 있다.
+
+한 가지 정직한 주석을 남긴다. 이 실험은 절벽이 실제로 밟히도록 학습률을 일부러 크게 잡았고, 그래서 최적 임계값에서도 발동 빈도가 절반에 가깝다. 발동이 이렇게 잦다는 것 자체가 \refsubsec{12.5.7}이 말할 신호, 즉 학습률이 지형에 비해 크다는 뜻이며, 실제로 학습률을 반으로 내리면 폭발이 드물어져 클리핑 없이도 실패가 사라진다. 클리핑은 증상 완화이고 원인 처방은 따로 있다는 다음 항의 문장이, 손잡이 하나로 미리 확인되는 셈이다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH12/12_5_5_grad_norm_clipping.ipynb}에 공개되어 있다.}.
+
+\subsection{클리핑은 증상 완화이지 원인 제거가 아니다}\labsubsec{12.5.6}
+클리핑의 한계를 명시한다. 클리핑은 폭발 스텝의 \emph{피해}를 막을 뿐, 폭발을 만드는 원인, 즉 $1$을 넘는 스펙트럼과 지형의 절벽을 없애지 않는다. \refsubsec{7.6.5}에서 초기화가 신호 전파의 원인 처방이고 정규화 층이 증상 처방이라는 구분을 세웠는데, 같은 구분이 여기 적용된다. 원인 쪽 처방은 스펙트럼을 다스리는 초기화(\refsec{7.4}), 게이팅(\refsec{12.4}), 정규화 층(\refch{CH08})이다. 클리핑만으로 버티는 학습은, 절벽 위에서 안전벨트만 믿고 달리는 것과 같아서, 임계값이라는 벨트의 길이에 결과가 민감해진다. 그리고 무엇보다, \refsubsec{12.3.7}에서 확정했듯 클리핑은 소실에는 아무 도움도 되지 않는다. 줄이는 장치로 죽은 신호를 살릴 수는 없다.
+
+\subsection{클리핑 발동 빈도를 진단 지표로 쓰기}\labsubsec{12.5.7}
+이 절의 실무 결론이다. 클리핑 발동 빈도는 공짜로 얻는 진단 지표이므로 반드시 기록하라. 읽는 법은 다음과 같다. 발동이 \textbf{드물고 산발적}이면 정상 체제이다. 발동이 \textbf{지속적으로 잦다면}(예컨대 스텝의 수 퍼센트를 넘는 수준이 계속되면) 클리핑이 문제를 해결하고 있는 것이 아니라 \emph{가리고 있는} 것이며, 대개 학습률이 지형에 비해 크다는 신호다. 처방은 임계값을 조이는 것이 아니라 학습률을 내리거나 원인 쪽 구조(워밍업, 초기화, 정규화)를 손보는 것이다. 발동이 \textbf{학습 후반에 갑자기 늘어난다면} 지형의 다른 영역에 진입했다는 뜻으로, 스케줄 문제를 의심한다. 지표 하나로 세 가지 다른 병을 가려내는 셈이다.
+
+\subsection{같은 연산이 전혀 다른 목적으로 등장하는 자리}\labsubsec{12.5.8}
+마지막으로 혼동 예방 하나. 차등 프라이버시 학습(DP-SGD, \refch{CH52})에도 ``클리핑''이 등장하는데, 이름과 수식이 같을 뿐 목적이 완전히 다르다. 이 절의 클리핑은 \emph{배치 전체의} 기울기에 적용되어 최적화를 안정화하고, 발동은 드물수록 좋다. DP-SGD의 클리핑은 \emph{표본별} 기울기에 적용되어 개별 표본 하나가 갱신에 미칠 수 있는 영향의 상한, 즉 민감도\mycmt{sensitivity}를 강제한다. 프라이버시 보장이 이 상한에서 나오므로 그쪽에서는 클리핑이 \emph{항상} 적용되는 것이 설계이고, 상한을 넘는 정보는 의도적으로 버려진다. 같은 연산이 한쪽에서는 예외 처리, 다른 쪽에서는 보장의 본체이다. 이름이 같다고 목적까지 같지 않다는 것, \refsubsec{11.4.5}과 \refsubsec{11.6.2}에 이은 이 부의 세 번째 명명 주의보이다.
+
+\clearpage
+\section{인코더--디코더와 어텐션의 기원}\labsec{12.6}
+순환망의 첫 대규모 성공 무대는 기계 번역이었고, 그 무대에서 순환의 다음 한계가 드러났으며, 그 한계에 대한 응급 처치로 어텐션이 태어났다. 이 절은 그 역사를 서사로서가 아니라 \emph{정보의 흐름}으로 재구성한다. 어텐션이 \refch{CH13}에서 발명된 것이 아니라 순환의 병목을 우회하려고 \refch{CH12}에서 태어났다는 사실은, 역사적 정확성 이상의 교육적 가치가 있다. 어텐션이 \emph{무엇에 대한 답인지}를 알면 \refch{CH13}의 설계들이 필연으로 읽히기 때문이다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 고정 길이 문맥 벡터는 왜 병목인가?
+	\item 가산 어텐션과 곱셈 어텐션에서 질의$\cdot$키$\cdot$값의 원형은 무엇인가?
+	\item 정렬 행렬이 해석 가능해 보이는 것과 그것이 설명인 것은 왜 다른가?
+\end{enumerate}
+
+\subsection{고정 길이 문맥 벡터의 정보 병목}\labsubsec{12.6.1}
+시퀀스-투-시퀀스\mycmt{sequence-to-sequence; seq2seq} 구조\sidecite{sutskever2014sequence}는 두 순환망의 직렬이다. 인코더가 입력 열 $x_1,...,x_S$를 읽어 마지막 상태 $c\triangleq h_S^{\text{enc}}\in\bbR^m$ 하나로 요약하고, 디코더가 그 $c$를 초기 상태로 받아 출력 열을 생성한다.\index{seq2seq}
+
+병목은 구조에 새겨져 있다. 디코더가 입력에 대해 아는 모든 것이 $c$를 지나야 하는데, $c$의 크기는 $m$으로 \textbf{입력 길이와 무관하게 고정}이다. 정보의 언어로 적으면, $c$가 실수 벡터라도 유한 정밀도에서 담을 수 있는 정보는 $O(m)$비트 수준으로 유계인 반면, 길이 $S$의 입력이 요구하는 정보는 $S$와 함께 자란다. 어느 길이부터는 \emph{무엇을 버릴지}를 강제로 정해야 하며, 무엇이 필요할지는 디코더가 무엇을 생성 중인지에 달렸으므로 인코더는 그 결정을 옳게 내릴 수가 없다. 실제로 초기 번역 시스템의 품질이 문장 길이와 함께 뚜렷이 무너지는 것이 관측되었고\sidecite{bahdanau2015neural}, 긴 문장에서 번역이 문장 앞부분만 반영하는 증상이 전형적이었다.\marginnote{입력을 뒤집어 넣는 트릭이 성능을 올렸다는 관찰\cite{sutskever2014sequence}도 같은 진단을 지지한다. 뒤집기는 문장 앞부분(디코더가 먼저 생성할 부분)을 $c$에 시간적으로 가깝게 놓아, \refsec{12.3}의 감쇠를 유리하게 재배치한 것이다.}
+
+\subsection{가산 어텐션과 곱셈 어텐션, 그리고 질의$\cdot$키$\cdot$값의 뿌리}\labsubsec{12.6.2}
+처방은 요약을 포기하는 것이다. 인코더의 \emph{모든} 상태 $h_1^{\text{enc}},...,h_S^{\text{enc}}$를 보관해 두고, 디코더가 시각 $t$마다 자신의 상태 $s_t$로 필요한 것을 \textbf{그때그때 조회}하게 한다. 조회를 미분 가능하게 만들기 위해 소프트맥스 가중 평균을 쓴다.
+\begin{equation}
+	e_{t,j}=\operatorname{score}(s_t,h_j^{\text{enc}}),\ 
+	\alpha_{t,j}=\frac{\exp(e_{t,j})}{\sum_{j'}\exp(e_{t,j'})},\ 
+	c_t=\sum_{j=1}^{S}\alpha_{t,j} h_j^{\text{enc}}.
+	\labeq{12.6.2-attn}
+\end{equation}
+문맥이 상수 $c$에서 시각별 $c_t$로 바뀐 것이 전부이며, 점수 함수의 두 원형이 이름을 남겼다. 가산 어텐션\mycmt{additive attention}은 작은 신경망으로 $\operatorname{score}(s,h)=v^\top\tanh(W_ss+W_hh)$를 계산하고\sidecite{bahdanau2015neural}, 곱셈 어텐션\mycmt{multiplicative attention}은 내적 $\operatorname{score}(s,h)=s^\top W h$ (또는 그냥 $s^\top h$)를 쓴다\sidecite{luong2015effective}.\index{가산 어텐션}\index{곱셈 어텐션}
+
+\refeq{12.6.2-attn}에 \refch{CH13}의 세 배역이 이미 다 있다. 어디를 볼지 묻는 쪽($s_t$)이 질의\mycmt{query}, 각 위치가 자신을 조회에 노출하는 표현($h_j$, 점수 계산에 쓰이는 쪽)이 키\mycmt{key}, 가중 평균으로 실려 오는 내용($h_j$, 합산되는 쪽)이 값\mycmt{value}이다. 여기서는 키와 값이 같은 벡터가 겸직하고 있는데, 두 역할을 별도의 학습된 사영으로 분리하고($W_Q,W_K,W_V$), 점수를 곱셈형으로 통일하고, 조회의 대상을 남(인코더)이 아니라 자기 자신으로 돌린 것이 \refsec{13.1}의 자기 어텐션이다. 트랜스포머의 QKV는 발명이 아니라 \refeq{12.6.2-attn}의 배역 분리이다.
+
+\subsection{인코더 상태 집합에 대한 소프트 검색으로 읽기}\labsubsec{12.6.3}
+\refeq{12.6.2-attn}의 정확한 독법을 못 박아 두자. 어텐션은 병목을 \emph{없애지} 않는다. 디코더 상태 $s_t$는 여전히 고정 크기이고, 시각당 문맥 $c_t$도 고정 크기이다. 달라진 것은 병목의 \textbf{위치와 시점}이다. seq2seq는 ``무엇을 버릴지''를 인코딩 시점에, 디코더가 무엇을 필요로 할지 모른 채 한 번 결정했다. 어텐션은 그 결정을 \textbf{생성 시점마다, 질의 조건부로} 다시 내린다. 요약은 여전히 일어나되, 매번 목적에 맞는 요약이 새로 만들어지는 것이다. 그 대가로 인코더 상태 전체($S\times m$)를 보관해야 하므로 메모리가 길이에 비례하게 되었다. 고정 상태의 병목과 길이 비례 메모리의 교환, 이 교환의 저울이 \refsubsec{12.7.5}과 \refsec{13.7}, 그리고 \refch{CH14} 전체를 관통한다.
+
+\subsection{정렬 행렬의 해석 연습}\labsubsec{12.6.4}
+\begin{example}
+	번역에서 $\alpha_{t,j}$를 행렬로 그리면 정렬 행렬\mycmt{alignment matrix}이 된다. 영어--한국어 쌍 ``the cat sat'' $\rightarrow$ ``고양이가 앉았다''를 생각하자. 잘 학습된 모델의 정렬 행렬에서 기대되는 패턴은, ``고양이가''를 생성할 때 \texttt{cat}에, ``앉았다''를 생성할 때 \texttt{sat}에 질량이 몰리는 것이다. 어순이 다른 언어쌍에서는 대각선이 아니라 뒤틀린 경로가 나타나고, 하나의 출력 토큰이 여러 입력을 참조하면(합성어 등) 질량이 갈라진다. 관사 \texttt{the}처럼 대응 표현이 없는 토큰의 질량이 어디로 가는지 관찰하는 것도 유익한 연습이다. 뾰족한 답이 없는 질의의 질량 처리 문제는 \refsec{13.9}의 어텐션 싱크로 이어진다.
+\end{example}
+
+\subsection{시퀀스 길이별 성능으로 확인하는 병목}\labsubsec{12.6.5}
+이 실습에서는 \refsubsec{12.6.1}의 병목 논증을 통제 실험으로 확인한다. 과제는 병목이 정확히 드러나도록 설계한 합성 회상 과제이다. 키--값 쌍들의 열을 입력하고, 마지막에 질의 키 하나를 주어 대응하는 값을 답하게 한다. 입력 길이 $S$를 훑으며 고정 문맥의 seq2seq와 어텐션 부착 모델을 같은 조건에서 비교한다. 실험 설계에는 통제가 둘 들어 있다. 입력에서 키와 값을 쌍으로 미리 묶어 주고, 질의는 인코더가 아니라 판독기에 직접 준다. 예비 실험에서 이 통제 없이 학습하면 고정 문맥 모델은 $S=2$에서조차 ``가장 최근 값을 답하는'' 지름길에 갇혔다. 키--값 \emph{결합}의 학습이라는 별개의 난제를 걷어내야, 남는 실패가 순수한 요약 용량의 병목이 된다.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.47\textwidth]{fig_12_6_5}
+	\caption{(a) 회상 과제의 구조, (b) 길이 $S$에 따른 두 모델의 정확도, (c) 고정 문맥 모델의 상태 크기 $m$을 키웠을 때의 이동, (d) 학습된 어텐션의 정렬 행렬}
+	\labfig{12.6.5-fig1}
+\end{figure*}
+
+\reffig{12.6.5-fig1}의 (b)에서 고정 문맥 모델의 정확도는 길이와 함께 가파르게 무너지는 반면($S=2$에서 $0.99$, $S=8$에서 $0.32$) 어텐션 모델은 끝까지 유지된다. (c)는 병목 진단의 확인 사살이다. 상태 크기 $m$을 키우면 무너지는 지점이 오른쪽으로 밀린다. 실패의 원인이 학습이 아니라 \emph{용량}이라는 뜻이다. (d)의 정렬 행렬에서 질의 시점에 정답 키 위치로 질량이 몰리는 것이 보인다. 모델이 실제로 조회를 배웠다는 확인이자, \refsubsec{12.6.7}에서 경고할 ``그림의 유혹''의 예고편이기도 하다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH12/12_6_5_bottleneck_attention.ipynb}에 공개되어 있다.}.
+
+\subsection{어텐션의 역사적 기원과 트랜스포머의 기여}\labsubsec{12.6.6}
+역사를 정확하게 적는다. \textbf{어텐션은 트랜스포머에서 발명되지 않았다.} 어텐션은 2014--2015년, 순환 인코더--디코더의 병목에 대한 처방으로 태어났고\sidecite{bahdanau2015neural, luong2015effective}, 이후 2년간 순환망의 \emph{부속품}으로 널리 쓰였다. 2017년 트랜스포머의 기여는 어텐션의 발명이 아니라 하나의 주장이었다. \emph{순환을 아예 치우고 어텐션만으로 충분하다}는 것, 그리고 그 주장이 성립하도록 하는 부속 설계들(자기 어텐션의 다중 헤드화, 위치 부호화, 블록 구조)이다. 이 구분이 중요한 이유는 계보의 오독이 개념의 오독으로 이어지기 때문이다. 어텐션을 트랜스포머의 발명품으로 기억하면 ``순환 대 어텐션''을 양자택일로 읽게 되지만, 기원을 알면 둘은 \emph{같은 병목 문제의 두 응답}이고, 얼마든지 섞일 수 있으며 실제로 섞여 왔다는 것이 보인다. \refch{CH14}의 상태공간 모델이 정확히 그 섞임의 현재형이다.
+
+\subsection{해석 가능해 보이는 것과 설명인 것의 차이}\labsubsec{12.6.7}
+정렬 행렬은 어텐션이 남긴 가장 매혹적인 부산물이다. 모델이 ``어디를 보고 있는지''가 그림 한 장으로 나오는 듯하고, 실제로 번역의 정렬처럼 과제 구조와 맞아떨어지는 사례가 많다. 그러나 여기서 심어 둘 경계가 있다. \textbf{그림이 그럴듯하다는 것과 그 그림이 모델 예측의 설명이라는 것은 다른 주장이다.} 전자는 눈으로 확인되지만, 후자는 반사실적 검증을 요구한다. 어텐션 질량이 실린 위치를 바꾸면 예측이 실제로 바뀌는가, 같은 예측을 내는 전혀 다른 어텐션 분포는 없는가 같은 질문에 답해야 설명이라는 자격이 생긴다. 그리고 그 검증을 실제로 수행하면 결과가 유쾌하지 않다는 것이 \refsec{13.11}의 내용이다. 여기서는 씨앗만 심는다. \emph{보이는 것}과 \emph{설명하는 것}의 간극은 8부(해석가능성) 전체의 주제이며, 정렬 행렬은 그 간극의 첫 사례로 이 책에 등장한 것이다.
+
+\clearpage
+\section{순환의 근본 한계: 시퀀스 방향 병렬화 불가}\labsec{12.7}
+소실은 게이팅으로, 폭발은 클리핑으로, 병목은 어텐션으로 각각 우회로가 있었다. 이 절의 한계는 다르다. \refeq{12.1.1-update}의 형태 자체에 새겨져 있어 어떤 트릭으로도 우회되지 않으며, 순환이 대규모 학습의 주역에서 내려온 실제 이유이고, 동시에 순환이 추론 무대에서 부활하는 이유이기도 하다. 계산 구조의 한계는 하드웨어로 해결되지 않는다는 것, 그리고 \emph{학습의 병목과 추론의 병목이 다르다}는 것이 이 절의 두 결론이다.
+
+이 절을 읽고 나면, 독자들은 아래와 같은 세 가지 질문에 답할 수 있어야 한다.
+\begin{enumerate}
+	\item 비선형 순환은 왜 시퀀스 방향으로 병렬화되지 않는가?
+	\item 어떤 순환은 병렬화되는가, 그 대가는 무엇인가?
+	\item ``순환은 느리다''는 문장은 학습과 추론 중 어디에서 참인가?
+\end{enumerate}
+
+\subsection{순차 의존성의 병렬 시간 복잡도}\labsubsec{12.7.1}
+문제를 정확히 적자. $h_t=\phi(W_hh_{t-1}+W_xx_t+b)$에서 $h_T$를 계산하려면 $h_{T-1}$이 먼저 있어야 하고, 귀납적으로 $h_1$부터 순서대로 있어야 한다. 프로세서가 아무리 많아도 이 사슬은 짧아지지 않는가.
+
+일반적으로는 짧아지지 않는다. 계산을 의존성 그래프로 보면, 병렬 시간의 하한은 그래프의 최장 경로(깊이)이고, \refeq{12.1.1-update}의 의존성 그래프는 $h_0\rightarrow h_1\rightarrow\cdots\rightarrow h_T$의 길이 $T$ 사슬을 포함한다. 임의의 $\phi$와 $W_h$에 대해 이 합성을 깊이 $o(T)$로 재결합하는 일반적 방법은 없다. 합성 $f_T\circ\cdots\circ f_1$을 병렬로 줄이려면 부분 합성들을 \emph{미리, 값과 무관하게} 결합할 수 있어야 하는데, 비선형 함수의 합성은 간결한 폐형식으로 닫히지 않기 때문이다. 층 방향(입력 배치, 은닉 차원)의 병렬은 얼마든지 되지만, \textbf{시퀀스 방향의 깊이 $T$는 비선형 순환의 본질적 상수}이다.\marginnote{정확히 말하면 이것은 ``일반적 $\phi$에 대해 알려진 방법이 없다''는 진술이며, 특수한 $\phi$에서는 사정이 다르다는 것이 바로 다음 항이다. 일반 비선형 순환의 병렬화 불가능성에 대한 무조건적 하한 증명은 계산 복잡도의 미해결 영역에 걸쳐 있다.}
+
+\subsection{선형 순환이 결합법칙으로 병렬화되는 이유}\labsubsec{12.7.2}
+예외가 하나 있고, 그 예외가 다음 장의 문을 연다. 상태 전이가 선형(정확히는 아핀)이면, 즉
+\begin{equation*}
+	h_t=A_th_{t-1}+b_t
+\end{equation*}
+꼴이면 사정이 완전히 달라진다. 각 스텝을 아핀 사상 $g_t:h\mapsto A_th+b_t$로 보면 합성이 닫힌 형식으로 계산된다.
+\begin{equation*}
+	(g_s\circ g_t)(h)=A_sA_th+(A_sb_t+b_s),
+\end{equation*}
+즉 아핀 사상의 합성은 다시 아핀 사상이고, 합성 연산은 \textbf{결합법칙}을 만족한다. 결합법칙을 만족하는 이항 연산의 접두 누적\mycmt{prefix sum; scan}은 병렬 트리로 깊이 $O(\log T)$에 계산된다는 것이 고전적 사실이며, 따라서 선형 순환의 상태열 전체가 $O(\log T)$ 병렬 깊이로 나온다\sidecite{martin2018parallelizing}.\index{병렬 훑기}
+
+대가는 표현력이다. 시각마다의 비선형 $\phi$를 포기했으므로, 상태 경로만 보면 이것은 선형 시스템이다. 비선형성은 스텝 \emph{사이}가 아니라 다른 곳, 즉 $A_t,b_t$를 입력의 함수로 만드는 자리와 상태를 읽어 내는 출력 경로에 넣어야 한다. ``비선형 순환의 표현력''과 ``선형 순환의 병렬성''을 어떻게 겸하는가라는 설계 문제가 여기서 성립하고, 그 답안지가 \refsec{14.5}의 병렬 훑기와 \refch{CH14}의 상태공간 모델 전체이다. \refsubsec{12.4.1}을 기억하는 독자는 복선 하나를 더 볼 수 있다. LSTM의 셀 경로 $c_t=f_t\odot c_{t-1}+i_t\odot g_t$는 $A_t=\operatorname{diag}(f_t)$인 \emph{대각 선형 순환}이다. 곧은 길은 처음부터 병렬화 가능한 형태였다.
+
+\begin{marginlisting}
+	\caption{병렬 훑기의 결합 연산. 이 연산이 결합법칙을 만족한다는 것이 전부다.}
+	\begin{lstlisting}[language=Python, style=kaolstplain]
+def combine(f, g):
+	# f = (A_f, b_f), g = (A_g, b_g)
+	A_f, b_f = f; A_g, b_g = g
+	return (A_f @ A_g, A_f @ b_g + b_f)
+	\end{lstlisting}
+\end{marginlisting}
+
+\subsection{학습 시 병렬과 추론 시 순차의 비대칭}\labsubsec{12.7.3}
+병렬성의 저울에 어텐션을 올리기 전에, 비교의 축을 하나 더 정확히 해야 한다. 같은 모델도 \textbf{학습과 추론에서 병렬성이 다르다}.
+
+언어 모델처럼 다음 원소를 예측하는 학습에서는 모델이 생성한 출력 대신 정답 열을 입력으로 쓰는 교사 강요\mycmt{teacher forcing}와 같은 방식이 표준이다. 이때 트랜스포머는 모든 위치의 예측을 한 번의 순전파로 병렬 계산한다(\refsubsec{13.5.2}). 순환망은 교사 강요를 써도 상태 사슬 때문에 $T$스텝이 순차이다. 학습 병렬성의 격차가 트랜스포머 전환의 실제 동력이었다.
+
+추론, 즉 자기회귀 생성에서는 그림이 뒤집힌다. 다음 토큰은 이전 토큰이 생성되어야 만들 수 있으므로 \textbf{트랜스포머도 순차}이다. 게다가 토큰 하나를 내기 위해 트랜스포머는 과거 전체의 키--값을 참조해야 하므로 토큰당 $O(T)$ 계산과 $O(T)$ 메모리(KV 캐시, \refsubsec{13.12.3})가 들고, 순환망은 상태 하나만 갱신하면 되므로 토큰당 $O(1)$ 계산과 $O(1)$ 메모리다. \textbf{학습의 승자와 추론의 승자가 다른 것이다.}
+
+\subsection{길이에 따른 학습$\cdot$추론 시간과 메모리의 측정}\labsubsec{12.7.4}
+이 실습에서는 방금의 비대칭을 (학습, 추론) $\times$ (순환, 어텐션)의 네 조합으로 실측한다. 두 모델을 같은 상태 크기로 맞추고, 시퀀스 길이 $T$를 훑으며 학습 한 걸음의 벽시계 시간, 생성 토큰당 시간, 그리고 보관해야 하는 메모리를 잰다.
+
+\begin{figure*}[h]
+	\centering
+	\includegraphics[width=1.47\textwidth]{fig_12_7_4}
+	\caption{(a) 길이별 학습 스텝 시간 (순환 vs 어텐션), (b) 길이별 생성 토큰당 시간, (c) 생성 시 보관 메모리, (d) 네 조합 요약}
+	\labfig{12.7.4-fig1}
+\end{figure*}
+
+\reffig{12.7.4-fig1}이 보여 주는 네 곡선의 기울기가 이 절의 요약이다. (a) 학습에서 순환의 시간은 로그--로그 축에서 기울기 $1$의 직선, 즉 순차 루프의 $O(T)$다. 어텐션은 두 얼굴을 보인다. 짧은 구간에서는 시간축 전체를 몇 번의 큰 행렬 곱으로 처리하는 덕에 순환보다 \emph{빠르지만}, $T^2$ 항이 지배하는 구간부터 기울기 $2$로 꺾이며 추월당한다. 병렬화 가능성은 공짜가 아니라 $O(T^2)$과의 교환이라는 \refsubsec{12.7.3}의 문장이 곡선 두 개로 요약된 셈이다. (b) 생성에서는 처지가 뒤집혀 순환의 토큰당 시간이 상수인 반면 어텐션은 과거 길이에 선형으로 자라고(문맥 $2048$에서 약 $80$배 차이), (c) 메모리도 순환은 수평선, 어텐션(KV 캐시)은 선형이다. (d)의 요약표가 \refsubsec{12.7.5}의 문장을 숫자로 뒷받침한다\footnote{실험 코드는 \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH12/12_7_4_train_infer_scaling.ipynb}에 공개되어 있다.}.\marginnote{이 측정은 단일 스레드 \texttt{NumPy}의 벽시계 시간이다. 어텐션의 `병렬성'은 여기서 벡터화로만 나타나므로, 수천 코어에 시간축을 실제로 펼치는 GPU에서는 (a)의 격차가 학습 쪽으로 크게 벌어진다. 반면 (b)와 (c)의 생성 비대칭은 하드웨어와 무관한 구조적 사실이다.}
+
+\subsection{추론에서 순환 구조가 갖는 이점}\labsubsec{12.7.5}
+결론을 함정 교정의 형태로 적는다. \textbf{``순환은 느리다''는 학습 이야기다.} 추론에서는 관계가 뒤집힌다. 토큰당 $O(1)$ 시간, 길이와 무관한 $O(1)$ 메모리는 스트리밍 처리, 장문 생성, 메모리가 귀한 배치 환경에서 순환 쪽의 구조적 이점이고, 문맥이 길어질수록 이점이 커진다. 이 비대칭이 최근사의 열쇠이다. 학습은 병렬(선형 순환 + 병렬 훑기, \refsubsec{12.7.2})로 하고 추론은 순환식 $O(1)$ 갱신으로 하는 구조, 즉 \textbf{두 세계의 좋은 쪽만 취하려는 설계}가 상태공간 모델이며, \refch{CH14}는 이 절의 두 항(12.7.2와 12.7.5)을 전제로 세워진 장이다. 순환은 죽지 않았다. 학습 무대에서 내려와 추론 무대에서 돌아오는 중이다.
+
+\subsection{병렬화 불가는 하드웨어가 아니라 계산 구조의 문제}\labsubsec{12.7.6}
+마지막 함정 하나를 막고 장을 닫는다. ``더 좋은 GPU가 나오면 순환도 빨라지지 않을까''라는 기대는 범주를 혼동한 것이다. GPU가 주는 것은 \emph{폭}, 즉 동시에 실행할 연산 자리의 수이고, \refsubsec{12.7.1}의 사슬이 정하는 것은 \emph{깊이}, 즉 순서대로 기다려야 하는 단계의 수이다. 폭은 깊이를 줄여 주지 못한다. 프로세서가 무한해도 길이 $T$ 사슬은 $T$단계이며, 하드웨어 세대가 바뀌어도 이 사실은 그대로다. 실제로 개선되는 것은 스텝 하나의 지연이지 스텝 수가 아니다. 반대로 \refsubsec{12.7.2}의 병렬 훑기는 하드웨어를 바꾸지 않고 \emph{계산의 대수적 구조}를 바꿔 깊이를 $\log T$로 줄였다. 병목이 어느 범주에 있는지, 즉 폭의 문제인지 깊이의 문제인지를 먼저 판별하는 것, 그것이 \refsec{53.3}의 루프라인 분석과 함께 시스템 사고의 기본기이다.
+
+\begin{center}
+	\decorule
+\end{center}
+
+이 장의 순환은 `고정 상태 하나로 과거 전체를'이라는 주장이었고, 우리는 그 주장의 대가를 셋 보았다. 반복 곱의 스펙트럼이 장거리 신호를 죽이고(게이팅이 우회), 고정 상태가 정보 병목이 되며(어텐션이 우회), 순차성이 학습 병렬화를 막는다(선형화가 우회). 다음 장은 두 번째 우회로를 극단까지 밀어붙인다. 상태를 아예 버리고, 매 시각 과거 \emph{전체}를 내용 기준으로 조회하는 구조, 즉 ``무엇이 중요한지는 내용이 정한다''는 새로운 사전 지식이다. 그 대가가 무엇일지는 이제 예측할 수 있을 것이다. 길이에 비례하는 메모리와, 길이의 제곱에 비례하는 계산이다.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{fig_12_elman.jpg}
+	\caption{제프리 엘먼}
+\end{marginfigure}
+
+\begin{kaobox}[title=단어라는 개념]
+	1990년 제프리 엘먼\mycmt{Jeffrey Elman}(1948-2018)은 엘먼 망이라 불리는 구조를 제시하며, 은닉 상태를 다음 시점의 입력으로 되먹이는 구조를 제안하였다. 주목할 만한 점은 엘먼은 공학자가 아니라 언어학자였다는 것이다. 당시 언어학계의 지배적인 견해는, 인간이 가지는 문법 지식의 상당 부분이 타고난 것이라는 쪽이었다. 엘먼은 아무런 문법도 심어 주지 않은 망, 즉 사전 지식이 없는 망이 데이터만으로 통사 구조와 비슷한 것을 만들어 내는지 관찰하고자 했다.
+	
+	엘먼은 문자 단위로 학습시킨 망의 예측 오차를 시간에 따라 분석하였는데, 단어 경계에서 오차가 튀었다. 즉, 단어라는 개념을 준 적이 없었는데, 망이 그 경계를 찾아내었던 것이다. 이는 최근 주목받는 자기회귀 언어 모델이 하는 일과 같은 것으로, 1990년에 문자 단위로 이미 시도되었다. 또한, 예측 난이도가 구조를 드러낸다는 사실도 이미 1990년에 발견되었다.
+\end{kaobox}
