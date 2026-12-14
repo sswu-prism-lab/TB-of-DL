@@ -1,0 +1,76 @@
+# 영문판 원고 — *Theoretical Foundations of Deep Learning*
+
+「딥러닝의 이론적 배경」의 영문 번역 원고다. **원본은 한 단계 위(`manuscript/`)의 한국어 원고**이고,
+이 폴더는 그것을 문단 단위로 옮긴 사본과 빌드·검사 도구를 담는다. 번역 기준은 `STYLE.md`,
+용어는 `glossary.tsv`에 있다.
+
+## 구성
+
+```
+en/
+  main.tex              영문판 문서 머리 (부 제목·앞붙이·조판 이름 영어, 수식 매크로는 ../main.tex 와 같게)
+  chapters/CHxx.tex     번역한 장 (한국어 chapters/CHxx.tex 와 같은 이름, 같은 라벨·구조)
+  images/               영문 그림 (한국어 그림과 같은 파일 이름; 없으면 ../images 의 한국어 그림을 쓴다)
+  build-en.sh           빌드 (draft = 번역한 장만, all = 전권)
+  glossary.tsv          용어집 (ko, en, kind, source, status, chapters, note)
+  chapter_titles.tsv    장 제목 영문 (웹판 목차에서 아직 번역하지 않은 장의 이름으로 쓴다)
+  STYLE.md              번역 기준
+  tools/
+    audit_tr.py         한·영 대조 검사
+    sync_status.py      한국어판이 바뀐 뒤 다시 옮길 문단 찾기
+    glossary_subset.py  한 장에 필요한 용어만 뽑기
+    shadow_sty.py       kaotheorems·kaorefs 의 영문 사본 생성 (빌드가 자동으로 부른다)
+    pseudo.py           파이프라인 시험용 가짜 번역 (결과를 chapters/ 에 넣지 말 것)
+```
+
+공유하는 것: `../kaobook.cls`·`../kao*.sty`(정리 이름·참조 문구만 영문 사본으로 덮음), `../bookconfig.tex`
+(권·초안 스위치, 부제·안내문만 영문으로 덮음), `../main.bib`, `../images/`, `../chapters/APX_head.tex`.
+
+## 번역 규칙의 뼈대
+
+1. 장 파일 첫 줄: `% translated-from: <한국어 원고 커밋> chapters/CHxx.tex`
+2. 한국어 문단 하나 = 영어 문단 하나. 순서를 바꾸지 않는다.
+3. 수식, 라벨, 그림 경로, 인용 키와 그 순서, 각주·색인 개수는 원문 그대로.
+4. `\mycmt{…}`(원어 병기)는 지운다. 일부러 남기는 한국어는 `\korean{…}`.
+5. 수식 오류를 발견하면 고치지 말고 기록한다. 한국어판에서 먼저 고친 뒤 옮긴다.
+
+## 한 장을 옮길 때
+
+```bash
+cd manuscript/en
+python3 tools/glossary_subset.py CH06 --md      # 1) 이 장의 용어
+#   2) chapters/CH06.tex 작성 (첫 줄에 기준 커밋)
+python3 tools/audit_tr.py CH06                  # 3) 구조·수식·한글 잔존·용어 검사 (오류 0이어야 한다)
+KO_AUX_DIR=/path/to/korean/build/chapters ./build-en.sh draft CH06   # 4) PDF 조판
+```
+
+`audit_tr.py`가 잡는 오류: 기준 줄 없음, `\korean{}` 밖의 한글, 남은 `\mycmt`, 환경·절·라벨·인용 키·그림·각주·색인의
+순서나 개수 차이, 수식 차이(`\text{…}` 속 글자는 비교하지 않음), 문단 수 차이, 수식 매크로 블록 차이.
+경고: 문단 안 참조 차이, 영어 문단에 없는 숫자, 용어집과 다른 낱말.
+
+## 빌드
+
+`build-en.sh`는 번역하지 않은 장의 번호를 한국어 통합본 빌드의 `.aux`에서 가져온다(라벨이 같기 때문이다).
+그래서 한국어 통합본을 먼저 한 번 조판해 두어야 한다(`../build.sh all`, 또는 원고 README의 단계).
+
+```bash
+./build-en.sh draft            # en/chapters 에 있는 장 전부 → out/main-en-draft.pdf
+./build-en.sh draft CH06,CH07
+./build-en.sh all              # 전 장이 번역된 뒤 → out/main-en.pdf
+```
+
+보고서에 한국어 그림을 쓴 목록이 나온다. 영문 그림은 노트북을 영문 라벨로 다시 실행해 같은 이름으로 `images/`에 넣는다
+(노트북의 `lab(ko, en)`이 이미 영어 라벨을 갖고 있다).
+
+## 한국어판이 바뀌었을 때
+
+```bash
+git fetch --depth=200 origin main     # 얕은 클론이면 기준 커밋까지 이력을 받아 둔다
+python3 tools/sync_status.py --all    # 장마다 바뀐 문단 번호
+```
+
+바뀐 문단만 다시 옮기고 첫 줄의 커밋을 새 커밋으로 고친 뒤 `audit_tr.py`를 다시 돌린다.
+
+## 웹판
+
+웹판(`sswu-prism-lab/slides`)의 `scripts/dlbook/tex2vitepress.py --lang en`이 이 폴더의 장을 `/en/dlbook/`으로 바꾼다.
