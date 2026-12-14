@@ -1,0 +1,1109 @@
+% translated-from: d44eeea chapters/CH21.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Self-Supervised Learning}\labch{CH21}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}T}{he} methods that learn representations without labels are the subject of this chapter. The motivation is cost. Labels are expensive and raw data are cheap, so if a good representation can be obtained from raw data alone, many downstream tasks can share it. But having no labels also means \textbf{having no signal that decides what to learn}. What fills that place instead is the design of the objective, and in particular the design of augmentations, which decides \emph{what to regard as the same}. Let us write down in advance one proposition that this chapter will confirm again and again: \textbf{not using labels and not using prior knowledge are different statements.}
+
+The chapter has three strands. The first (\refsec{21.1} -- \refsec{21.3}) defines contrastive learning and explains how it works twice over. It first sets up the widely cited mutual information view and immediately shows its limits (\refsec{21.1}), then clarifies what is actually being tuned through the gradients with respect to temperature and the number of candidates (\refsec{21.2}), and finally proves a better explanation, the alignment--uniformity decomposition (\refsec{21.3}). The second (\refsec{21.4} -- \refsec{21.7}) covers four families that use no negative samples: methods that avoid collapse with a predictor and a stop-gradient, decorrelation across dimensions, clustering methods that enforce an equal partition through optimal transport, and masked methods whose goal is reconstruction rather than discrimination. The third (\refsec{21.8} -- \refsec{21.10}) is not about methods but about methodology: that the design of augmentations is itself prior knowledge, what current theory does and does not guarantee, and that the evaluation protocol changes the conclusions.
+
+\section{Contrastive Learning and InfoNCE}\labsec{21.1}
+The idea of contrastive learning is a single sentence: \emph{bring two versions of the same thing close, and push different things apart.} InfoNCE is that sentence turned into an objective\sidecite{oord2018representation}, and the fact that it is a lower bound on mutual information is widely cited as the theoretical justification of the method. This section completes the proof and then immediately shows, with two counterexamples, why that justification is insufficient.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How do we prove that InfoNCE is a lower bound on mutual information?
+	\item Where does that bound saturate?
+	\item Why is the explanation by mutual information maximization insufficient?
+\end{enumerate}
+
+\subsection{The Definition of InfoNCE and a Proof of the Mutual Information Lower Bound}\labsubsec{21.1.1}
+\begin{definition}[InfoNCE]\labdef{21.1.1-nce}
+	Suppose we have a positive pair $(x,y_1)$ drawn from a joint distribution $p(x,y)$, and negatives $y_2,\dots,y_N$ drawn independently from the marginal $p(y)$. For a critic $f:\mathcal{X}\times\mathcal{Y}\to\bbR$,
+	\begin{equation}
+		\mathcal{I}_{\text{NCE}}(f)=\bbE\left[\log\frac{e^{f(x,y_1)}}{\frac{1}{N}\sum_{j=1}^{N}e^{f(x,y_j)}}\right]
+		\labeq{21.1.1-nce}
+	\end{equation}
+	is called the \textbf{InfoNCE} objective. The contrastive loss used in practice sets $f(x,y)=z_x^{\top}z_y/\tau$ and minimizes $-\mathcal{I}_{\text{NCE}}$.
+\end{definition}\index{InfoNCE}\index{contrastive learning}
+
+\begin{theorem}[Mutual Information Lower Bound]\labthm{21.1.1-bound}
+	For every critic $f$,
+	\begin{equation}
+		\mathcal{I}_{\text{NCE}}(f)\ \leq\ I(X;Y)
+		\labeq{21.1.1-bd}
+	\end{equation}
+	and equality holds when $f(x,y)=\log\frac{p(y\mid x)}{p(y)}+c(x)$ and $N\to\infty$. Moreover, $\mathcal{I}_{\text{NCE}}(f)\leq\log N$ for any $f$.
+\end{theorem}\index{mutual information lower bound}
+
+\begin{proof}
+	The proof becomes short if we treat the position of the positive as a random variable. Draw the position $J$ of the positive uniformly from $\{1,\dots,N\}$, and set $y_J\sim p(y\mid x)$ and the rest $y_j\sim p(y)$ (\refeq{21.1.1-nce} fixes $J=1$, but by symmetry the value is the same). Writing $Y_{1:N}=(y_1,\dots,y_N)$, for any $f$, $q_f(j\mid x,Y_{1:N})=e^{f(x,y_j)}\big/\sum_k e^{f(x,y_k)}$ is a predictive distribution over $J$, and
+	\begin{equation*}
+		\mathcal{I}_{\text{NCE}}(f)=\log N+\bbE\bigl[\log q_f(J\mid x,Y_{1:N})\bigr]\ \leq\ \log N-H(J\mid X,Y_{1:N})=I(J;X,Y_{1:N})
+	\end{equation*}
+	The inequality is Gibbs' inequality, that cross-entropy is never smaller than conditional entropy, and the last equality comes from $H(J)=\log N$. Now split $I(J;X,Y_{1:N})=I(J;Y_{1:N})+I(J;X\mid Y_{1:N})$. Integrating out $x$, the marginal of $y_J$ is also $p(y)$, so the distribution of $Y_{1:N}$ does not depend on $J$, and the first term is $0$. By the chain rule, the second term is
+	\begin{equation*}
+		I(J;X\mid Y_{1:N})\leq I(X;J,Y_{1:N})=I(X;J)+I(X;Y_{1:N}\mid J)=0+I(X;Y)
+	\end{equation*}
+	because once $J$ is known, the only thing entangled with $X$ is $y_J$, and the remaining $y_j$ are independent of $X$. Hence $\mathcal{I}_{\text{NCE}}(f)\leq I(X;Y)$.
+
+	The equality condition is checked at the optimal critic. If $f^\star(x,y)=\log\frac{p(y\mid x)}{p(y)}+c(x)$, then $q_{f^\star}$ equals the true posterior $p(J\mid x,Y_{1:N})$, and the first inequality above becomes an equality (the constant $c(x)$ cancels between numerator and denominator). Substituting,
+	\begin{align*}
+		\mathcal{I}_{\text{NCE}}(f^\star)
+		&=\bbE\left[\log\frac{p(y_1\mid x)/p(y_1)}{\frac{1}{N}\sum_j p(y_j\mid x)/p(y_j)}\right]\\
+		&=I(X;Y)-\bbE\left[\log\frac{1}{N}\sum_{j}\frac{p(y_j\mid x)}{p(y_j)}\right]
+	\end{align*}
+	and inside the bracket of the second term is the single positive term divided by $N$ plus the average of the $N-1$ negatives, so by the law of large numbers it goes to $\bbE_{p(y)}[p(y\mid x)/p(y)]=1$. As $N\to\infty$, the second term becomes $0$, and equality holds.
+
+	The ceiling part is short. Keeping only the $j=1$ term of the sum in the denominator gives $\frac{1}{N}\sum_j e^{f(x,y_j)}\geq\frac{1}{N}e^{f(x,y_1)}$, so the ratio inside the logarithm is at most $N$, and therefore $\mathcal{I}_{\text{NCE}}(f)\leq\log N$. This inequality does not depend on $f$ at all.
+\end{proof}
+
+\begin{lstlisting}[caption={Symmetric InfoNCE; everything else in the batch becomes a negative}, language=Python, style=kaolstplain, captionpos=t]
+def info_nce(z1, z2, tau=0.2):
+    B = z1.shape[0]
+    z = torch.cat([z1, z2])       # 2B, L2-normalised
+    S = z @ z.T / tau             # 2B x 2B scores
+    S.fill_diagonal_(-1e9)        # never match self
+    tgt = torch.cat([torch.arange(B, 2 * B),
+                     torch.arange(0, B)])   # i <-> i+B
+    return F.cross_entropy(S, tgt)
+
+# Two knobs hide here. tau scales EVERY logit (21.2.1),
+# and B sets the log-N ceiling (21.1.2) plus the
+# expected count of false negatives (21.2.7).
+\end{lstlisting}
+
+This is the proof deferred in \refsubsec{2.10.2}. And the last line of the proof sets the direction of this whole section.
+
+\subsection{The Ceiling of the Bound Set by the Number of Candidates}\labsubsec{21.1.2}
+$\mathcal{I}_{\text{NCE}}\leq\log N$ is a property of the objective, not of the data. If the true mutual information is larger than $\log N$, this objective cannot reveal it. For a symmetric loss with batch size 256, there are $N=2\times256-1=511$ candidates, so the ceiling is $\log 511=6.24$ nats, and every mutual information above that looks the same.
+
+The measurement shows this ceiling exactly. For two correlated Gaussians ($\rho=0.99$) whose true mutual information is 1.959 nats, computing InfoNCE under the assumption that the optimal critic is known gives only 1.076 at $N=4$ ($\log N=1.386$), and only at $N=256$ does it reach the true value, at 1.934. The objective rose not because the data changed but because the ceiling went up.
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[scale=0.9, font=\scriptsize]
+		\draw[axis] (0,0) -- (4.2,0) node[right] {$\log N$};
+		\draw[axis] (0,0) -- (0,3.1);
+		\draw[thick, okOrange] (0.2,0.2) -- (2.6,2.6);
+		\draw[thick, okOrange] (2.6,2.6) -- (4.0,2.6);
+		\draw[dashed, okSky] (0.1,2.6) -- (4.0,2.6);
+		\node[lab, anchor=west, text=okSky] at (1.6,2.85) {true $I(X;Y)$};
+		\node[lab, anchor=west, text=okOrange] at (1.45,1.2) {the stretch stuck};
+		\node[lab, anchor=west, text=okOrange] at (1.45,0.75) {at the ceiling};
+		\node[lab, anchor=north] at (2.1,-0.15) {when $N$ is small};
+	\end{tikzpicture}
+	\caption[{When $N$ Is Small, the Objective Is Trapped under the Ceiling}]{When $N$ is small, the objective is trapped under the ceiling. In this stretch, the rise of the objective is a function not of the data but of $N$.}
+	\labfig{21.1.2-ceiling}
+\end{marginfigure}
+
+\subsection{The Limit of the Mutual Information View Revealed by Invertible Transformations}\labsubsec{21.1.3}
+The second counterexample is more fundamental. If $g$ is invertible, then $I(g(Z);Y)=I(Z;Y)$ (the data processing inequality holds in both directions). Yet whether $g(Z)$ is a good representation depends entirely on $g$.
+
+\begin{proposition}[Mutual Information Does Not Determine Representation Quality]\labprop{21.1.3-inv}
+	For a representation $Z$ and an invertible linear map $A$, $I(AZ;Y)=I(Z;Y)$, but if the readout class $\mathcal{H}$ is not closed under invertible linear transformations (for example, when a regularized linear readout is trained on finitely many samples), $A_\tau(AZ;\mathcal{H})$ depends on $A$. The class of unregularized linear readouts is closed under invertible linear transformations, so there is no such dependence (the distinction of \refsubsec{19.4.1}).
+\end{proposition}
+
+The measurement confirms this. Applying an invertible transformation that shrinks only the top four directions of a learned contrastive representation by a factor of $10^3$ lowers the linear probe accuracy from 0.961 to 0.879. Not a single bit of information was discarded. \textbf{Mutual information tells what is in a representation; what representation learning actually manages is how easily it can be taken out.} Here we confirm once more why the readout class of \refdef{19.1.1-rep} was part of the definition.
+
+\subsection{The Gap between the Objective and the True Mutual Information in a Gaussian Example}\labsubsec{21.1.4}
+Work through the exercises to confirm this.
+\begin{exercise}
+	Let $(X,Y)$ be bivariate standard normal with correlation coefficient $\rho$. (i) Derive $I(X;Y)=-\frac12\log(1-\rho^2)$. (ii) Write the optimal critic $f^\star(x,y)=\log\frac{p(y\mid x)}{p(y)}$ explicitly in terms of $\rho$. (iii) Compute $I(X;Y)$ when $\rho=0.99$, and use the ceiling of \refthm{21.1.1-bound} to find a lower bound on how large $N$ must be for $\mathcal{I}_{\text{NCE}}$ to reach 90\% of the true value.
+\end{exercise}
+
+The answer to (ii) is $f^\star(x,y)=-\frac{1}{2}\bigl[\frac{(y-\rho x)^2}{1-\rho^2}-y^2\bigr]$. In (iii), $I=1.959$, so $0.9\times1.959=1.763$, and $N\geq5.8$, from $\log N\geq1.763$, is a necessary condition. In the measurement the value was 1.652 at $N=16$ and 1.865 at $N=64$, so the ceiling is only a necessary condition, not a sufficient one.
+
+\subsection{An Objective and a Performance That Move Differently with Batch Size}\labsubsec{21.1.5}
+With the same number of steps, the same temperature, and the same augmentations, we changed only the batch size, from 8 to 256.
+
+\textbf{The objective rises monotonically.} The lower-bound estimate increases from 0.462 to 2.592. But the ceiling of each batch (writing $N$ for the batch size, there are $2N-1$ candidates, so it is $\log(2N-1)$) also rises with it, from 2.708 to 6.236, so much of the increase is the rise of the ceiling.
+
+\textbf{Downstream performance does not trace the same curve.} Linear probe accuracy is 0.821 at batch 8 and actually falls to 0.777 at 16, then peaks at 0.960 at 64 and flattens out at 0.948 and 0.955 at 128 and 256. kNN increases monotonically but saturates after 128. \textbf{The objective and performance are different curves.} The results are shown in \reffig{21.1.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH21/21_1_5_infonce_bound.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_21_1_5.pdf}
+	\caption[{An Objective and a Performance That Move Differently with Batch Size}]{(a) InfoNCE on correlated Gaussians when the optimal critic is known: at $\rho=0.99$, where the true mutual information is 1.959 nats, it is trapped at 1.076 with $N=4$ --- a measurement of the ceiling $\log N$, (b) in actual training, the objective increases monotonically as the batch grows, (c) downstream performance over the same range peaks at batch 64 and flattens out, (d) an \emph{invertible} transformation that shrinks only the top directions can drop the probe accuracy from 0.961 to 0.879, while the mutual information stays the same.}
+	\labfig{21.1.5-fig1}
+\end{figure*}
+
+\subsection{Why the Mutual Information Explanation Alone Is Insufficient}\labsubsec{21.1.6}
+Three things have come together. The bound saturates at $\log N$ (\refsubsec{21.1.2}), transformations that preserve mutual information change representation quality (\refsubsec{21.1.3}), and the objective and performance trace different curves (\refsubsec{21.1.5}). All three observations point to the same conclusion\sidecite{tschannen2020mutual,poole2019variational}: \textbf{the explanation ``contrastive learning works because it maximizes mutual information'' does not tell us what happens.}
+
+A better explanation is in \refsec{21.3}. Decomposing InfoNCE into an alignment term and a uniformity term reveals the two forces this objective actually manages, and also shows how the hyperparameters intervene in their balance. The sections of this chapter are arranged in the order that leads to that understanding.
+
+\subsection{The Large Variance of Mutual Information Estimators}\labsubsec{21.1.7}
+The problem seen in \refsubsec{2.5.4} recurs here\sidecite{poole2019variational}. Sample estimators of mutual information have a large variance, and it gets worse the larger the true value is, because the sum of exponentials in the denominator of \refeq{21.1.1-nce} is dominated by a few large terms.
+
+There are two practical implications. First, do not read the loss value on a training curve as an estimate of mutual information. Second, if the difference in loss between two experiments is small, first rule out that it is noise. In contrastive learning, the loss serves to check that optimization is progressing; it is not a metric of representation quality.
+
+\clearpage
+\section{What Temperature and the Number of Candidates Do}\labsec{21.2}
+Contrastive learning has effectively two hyperparameters\sidecite{chen2020simple}: the temperature $\tau$ and the number of candidates $N$ (one positive and $N-1$ negatives). This section derives what the two knobs do to the gradient, and confirms with a grid experiment that they cannot be tuned independently.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What role does temperature play in the gradient?
+	\item What does the number of candidates affect in two ways?
+	\item When do false negatives become serious?
+\end{enumerate}
+
+\subsection{The Role of Temperature Derived from the Gradient}\labsubsec{21.2.1}
+Let $s_+$ be the similarity of the positive pair and $s_j$ that of negative $j$, and let the loss be $\ell=-\log\frac{e^{s_+/\tau}}{e^{s_+/\tau}+\sum_j e^{s_j/\tau}}$.
+
+\begin{proposition}[Per-Negative Weights Set by Temperature]\labprop{21.2.1-grad}
+	\begin{equation}
+		\frac{\partial\ell}{\partial s_j}=\frac{1}{\tau} p_j,\qquad
+		p_j=\frac{e^{s_j/\tau}}{e^{s_+/\tau}+\sum_k e^{s_k/\tau}}
+		\labeq{21.2.1-grad}
+	\end{equation}
+	and $\frac{\partial\ell}{\partial s_+}=-\frac{1}{\tau}(1-p_+)$. That is, the gradient each negative receives is proportional to its softmax probability, and the smaller $\tau$ is, the more the gradient concentrates on negatives of high similarity.
+\end{proposition}
+
+The two limits can be read off at once. As $\tau\to0$, $p_j$ concentrates on the single most similar negative, which amounts to \textbf{hard negative mining}. As $\tau\to\infty$, $p_j$ becomes uniform, which gives \textbf{uniform repulsion}, pushing all negatives away equally.
+
+The measurement confirms this derivation. The share of the gradient taken by negatives with a similarity of 0.6 or more is 0.999 at $\tau=0.05$, 0.842 at $\tau=0.2$, and 0.400 at $\tau=1.0$.
+
+\begin{algorithm}[!htbp]
+	\caption{One step of SimCLR --- where are the two knobs?}\labalg{21.2-simclr}
+	\KwIn{batch $\{x_i\}_{i=1}^{B}$, augmentation distribution $\mathcal{A}$, temperature $\tau$, encoder $f$, projector $g$}
+	\KwOut{loss of one step}
+	\ForEach{$i$}{
+		$x_i^{(1)},x_i^{(2)}\sim\mathcal{A}(x_i)$ \tcp*[r]{this is \refsec{21.8}: what to regard as the same}
+		$z_i^{(v)}\leftarrow g(f(x_i^{(v)}))/\lVert g(f(x_i^{(v)}))\rVert$\;
+	}
+	$Z\leftarrow[z_1^{(1)},\dots,z_B^{(1)},z_1^{(2)},\dots,z_B^{(2)}]$ \tcp*[r]{$2B$ of them}
+	$S\leftarrow ZZ^{\top}/\tau$;\ \ $S_{ii}\leftarrow-\infty$ \tcp*[r]{$\tau$: the weights of \refsubsec{21.2.1}}
+	$\mathrm{pos}(i)\leftarrow \bigl((i-1+B)\bmod 2B\bigr)+1$ \tcp*[r]{index of the partner, counting from $1$}
+	\Return $\frac{1}{2B}\sum_i\bigl[-S_{i,\mathrm{pos}(i)}+\log\sum_{k}e^{S_{ik}}\bigr]$
+	\tcp*[r]{$B$: the ceiling of \refsubsec{21.1.2} and the false negatives of \refsubsec{21.2.7}}
+\end{algorithm}
+
+\subsection{Hard Negative Mining and Uniform Repulsion at the Two Limits}\labsubsec{21.2.2}
+That the limit $\tau\to0$ is equivalent to hard negative mining\sidecite{wang2021understanding} is confirmed by $p_j\to\bbone\{j=\arg\max_k s_k\}$ in \refeq{21.2.1-grad}. This limit is not purely good. If the most similar negative is in fact of the same class (a false negative of \refsubsec{21.2.7}), that sample is pushed away the hardest, so lowering $\tau$ also magnifies the damage done by false negatives.
+
+In the limit $\tau\to\infty$, expanding to first order in $1/\tau$ makes the loss $-(s_+-\bar s)/\tau$ ($\bar s$ is the mean similarity of the candidates), leaving only alignment together with a weak uniformity that lowers the mean similarity. Seen through the decomposition of \refsec{21.3}, temperature is a knob that enters both terms, as the coefficient of alignment and as the kernel width of the uniformity term.
+
+\subsection{The Double Effect of the Number of Candidates on the Bound and on Gradient Variance}\labsubsec{21.2.3}
+$N$ appears in two places. First, it raises the ceiling $\log N$ of \refthm{21.1.1-bound}. Second, it reduces the variance of the Monte Carlo estimate of the denominator as $O(1/N)$, stabilizing the gradient.
+
+The two effects go in the same direction, but their diminishing returns differ. The ceiling is $\log N$, so doubling the batch raises it by only $\log 2=0.69$ nats, while the variance goes as $1/N$, improving sharply at first and soon saturating. A third effect attaches in the opposite direction: the expected number of false negatives grows \emph{linearly} in $N$.
+
+\subsection{Computing the Gradient Ratio by Hand in an Example with Two Negatives}\labsubsec{21.2.4}
+Work through the exercises to confirm this.
+\begin{exercise}
+	Let the positive similarity be $s_+=0.9$, and let the two negatives have similarities $s_1=0.8$ and $s_2=0.1$. (i) Compute $p_1/p_2$ for each of $\tau=0.05, 0.2, 1.0$. (ii) Write in general form how this ratio changes when $\tau$ is halved. (iii) If $s_1$ was in fact a sample of the same class, which of the three temperatures does the most damage?
+\end{exercise}
+
+The answer to (i) is $\exp((s_1-s_2)/\tau)$, so the values are $e^{14}\approx1.2\times10^6$, $e^{3.5}\approx33.1$, and $e^{0.7}\approx2.01$. In (ii), $\tau\to\tau/2$ squares the ratio. The answer to (iii) is $\tau=0.05$, and this is what creates the entanglement of \refsubsec{21.2.7}.
+
+\subsection{A Performance Map over the Grid of Temperature and Number of Candidates}\labsubsec{21.2.5}
+We measured linear probe accuracy on the grid of $\tau\in\{0.05,0.1,0.2,0.5\}$ and batches $\{16,64,256\}$.
+
+\textbf{The optimal temperature shifts with batch size.} At batch 16, $\tau=0.2$ is the best (0.891) and $\tau=0.5$ the worst (0.839), but at batch 256 the order flips, and $\tau=0.5$ is the best (0.975). The two knobs are not independent.
+
+\textbf{False negatives are the price of batch size.} On a stage with 10 classes, the probability that a batch $B$ contains at least one false negative is $1-(0.9)^{B-1}$, which is already 0.999 at batch 64. Removing same-class negatives from the loss gave a gain of $+2.3$ percentage points ($0.908\to0.931$) at batch 32 and of $+0.8$ percentage points ($0.968\to0.977$) at batch 256, a comparison run separately from the temperature$\times$batch grid (batches 16, 64, 256). Note that the gain moves in the \emph{opposite} direction to the batch. The probability of ``at least one'' already saturates at batch 64 and cannot explain the difference between batches. The gain is small at the large batch because that batch's baseline is already high (the best at batch 256 is 0.975), leaving little room. The results are shown in \reffig{21.2.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH21/21_2_5_temperature_negatives.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_21_2_5.pdf}
+	\caption[{A Performance Map over the Grid of Temperature and Number of Candidates}]{(a) Per-negative gradient weight by similarity: at $\tau=0.05$, similarities of 0.6 or more take 99.9\% of the gradient --- a measurement of \refprop{21.2.1-grad}, (b) performance map of temperature $\times$ batch, (c) the optimal temperature differs from batch to batch, which is why a paper's $\tau$ must not be carried over to another batch, (d) as the batch grows, the probability of containing a false negative goes to 1; the gain from removing them is shown alongside.}
+	\labfig{21.2.5-fig1}
+\end{figure*}
+
+\subsection{The Entanglement of Temperature, Learning Rate, and Batch Size}\labsubsec{21.2.6}
+That \refeq{21.2.1-grad} carries a factor $1/\tau$ means that \textbf{temperature changes even the size of the gradient}. So halving $\tau$ roughly doubles the effective learning rate, and unless the learning rate is adjusted along with it, the effect of temperature mixes with the effect of the learning rate. Put batch size on top of that, and the three knobs become a single coupled setting.
+
+The practical rule is of the same kind as in \refsubsec{10.3.6}: \textbf{report the three values together, and never move just one of them.} If you read $\tau=0.07$ in a paper, you must check whether that value came with batch 4096 and a particular learning rate schedule.
+
+\subsection{The False Negative Problem and the Conditions That Worsen It}\labsubsec{21.2.7}
+A false negative is a sample that is treated as a negative but is in fact a positive. With $C$ classes and batch $B$, the expected number of false negatives per batch on balanced data is $(B-1)/C$, so the problem becomes serious when there are few classes or the batch is large.
+
+Temperature sets the size of the damage. As seen in \refsubsec{21.2.4}, a small $\tau$ concentrates the gradient on the most similar negatives, and false negatives sit, by definition, on the most similar side. That is, \textbf{strengthening hard negative mining and magnifying the damage of false negatives are the same operation.}
+
+There are three mitigations\sidecite{khosla2020supervised}. If labels are available, remove the same class from the denominator (supervised contrastive learning); if not, cut off negatives of extremely high similarity, or promote them to positives using neighborhood relations. All three require an additional assumption about ``which pairs are in fact the same,'' and that assumption is precisely the prior knowledge of \refsec{21.8}.
+
+\clearpage
+\section{The Two Forces of Alignment and Uniformity}\labsec{21.3}
+If \refsec{21.1} showed the limits of the mutual information view, this section sets up the explanation that takes its place. Decomposing InfoNCE into two terms reveals what this objective actually manages and how the hyperparameters intervene in that balance. As the clearest explanation of contrastive learning, it is placed at the center of this chapter.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Into which two terms does InfoNCE decompose?
+	\item What does uniformity do?
+	\item Is perfect uniformity optimal?
+\end{enumerate}
+
+\subsection{The Definitions of the Two Metrics and the Asymptotic Decomposition of the Objective}\labsubsec{21.3.1}
+\begin{definition}[Alignment and Uniformity]\labdef{21.3.1-au}
+	For representations $z=g(x)$ on the unit sphere,
+	\begin{align}
+		\mathcal{L}_{\text{align}}&=\bbE_{(x,x^{+})}\bigl[\lVert z-z^{+}\rVert^2\bigr],\labeq{21.3.1-align}\\
+		\mathcal{L}_{\text{unif}}&=\log\bbE_{x,x'\sim p_{\text{data}}}\bigl[e^{-2\lVert z-z'\rVert^2}\bigr]\labeq{21.3.1-unif}
+	\end{align}
+	are called \textbf{alignment} and \textbf{uniformity}, respectively. Both are better when smaller.
+\end{definition}\index{alignment}\index{uniformity}
+
+\begin{theorem}[Asymptotic Decomposition of InfoNCE]\labthm{21.3.1-decomp}
+	Suppose $f(x,y)=z_x^{\top}z_y/\tau$ and the representations lie on the unit sphere. As the number of candidates $N\to\infty$,
+	\begin{equation}
+		\lim_{N\to\infty}\bigl(-\mathcal{I}_{\text{NCE}}\bigr)
+		=\frac{1}{2\tau}\mathcal{L}_{\text{align}}+\bbE_{x}[\log\bbE_{x'}e^{z_x^{\top}z_{x'}/\tau}]+\text{const}
+		\labeq{21.3.1-decomp}
+	\end{equation}
+	and the second term on the right-hand side is the uniformity term. In particular, if $\tau=1/4$ and the exponent is rewritten as a squared distance (then $-\lVert z-z'\rVert^2/(2\tau)=-2\lVert z-z'\rVert^2$), the second term, up to a constant, takes a form that differs from \refeq{21.3.1-unif} only in the order of the logarithm and the outer expectation. By Jensen's inequality, the second term is less than or equal to \refeq{21.3.1-unif}.
+\end{theorem}
+
+\begin{proof}
+	On the unit sphere $\lVert z-z'\rVert^2=2-2z^{\top}z'$, so $z^{\top}z'=1-\frac12\lVert z-z'\rVert^2$. Expanding the loss gives
+	\begin{equation*}
+		-\mathcal{I}_{\text{NCE}}=-\bbE[z_x^{\top}z_{x^{+}}]/\tau
+		+\bbE_x[\log\frac{1}{N}\sum_j e^{z_x^{\top}z_{x_j}/\tau}]
+	\end{equation*}
+	and substituting the identity above into the first term gives $\frac{1}{2\tau}\bbE[\lVert z-z^{+}\rVert^2]-\frac1\tau$, which yields the alignment term. By the law of large numbers, the second term converges to $\log\bbE_{x'}[e^{z_x^{\top}z_{x'}/\tau}]$ as $N\to\infty$, and using the identity again, it becomes the logarithm of $e^{1/\tau}\bbE[e^{-\lVert z-z'\rVert^2/(2\tau)}]$, which up to a constant has the form of the uniformity term.
+\end{proof}
+
+\clearpage
+
+What the decomposition gives is an interpretation\sidecite{wang2020understanding}. \textbf{Contrastive learning does two things at once: it pulls together what is the same (alignment) and spreads the whole set evenly over the sphere (uniformity).} And $\tau$ enters both the coefficient of alignment and the kernel width of the uniformity term.
+
+\begin{marginfigure}[.2cm]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize,
+		pull/.style = {-{Stealth[length=1.7mm]}, okVerm, line width=0.9pt},
+		push/.style = {{Stealth[length=1.7mm]}-{Stealth[length=1.7mm]},
+			okSky!75!black, line width=0.9pt}]
+		
+		\def\R{1.75}      % sphere
+		\def\Ri{1.50}     % pulling arrows
+		\def\Ro{2.06}     % pushing arrows
+		\def\dd{18}       % half-angle of a pair
+		
+		\draw[okSky, line width=1.0pt] (0,0) circle (\R);
+		
+		\foreach \b in {45,135,225,315}{
+			% positive pair
+			\fill[okOrange] ({\R*cos(\b-\dd)},{\R*sin(\b-\dd)}) circle (0.075);
+			\fill[okOrange] ({\R*cos(\b+\dd)},{\R*sin(\b+\dd)}) circle (0.075);
+			% alignment: pull toward each other
+			\draw[pull] ({\Ri*cos(\b-\dd)},{\Ri*sin(\b-\dd)})
+			-- ({\Ri*cos(\b-4)},{\Ri*sin(\b-4)});
+			\draw[pull] ({\Ri*cos(\b+\dd)},{\Ri*sin(\b+\dd)})
+			-- ({\Ri*cos(\b+4)},{\Ri*sin(\b+4)});
+			% uniformity: widen the gaps between pairs
+			\pgfmathsetmacro{\ga}{\b+\dd+8}
+			\pgfmathsetmacro{\gb}{\b+90-\dd-8}
+			\draw[push] ({\Ro*cos(\ga)},{\Ro*sin(\ga)})
+			arc[start angle=\ga, end angle=\gb, radius=\Ro];
+		}
+		
+		% ---------- legend ----------
+		\draw[pull] (-2.18,-2.60) -- (-2.01,-2.60);
+		\draw[pull] (-1.78,-2.60) -- (-1.95,-2.60);
+		\node[slab, okVerm, anchor=west] at (-1.66,-2.60) {alignment: pull pairs in};
+		\draw[push] (-2.18,-3.10) -- (-1.78,-3.10);
+		\node[slab, okSky!60!black, anchor=west] at (-1.66,-3.10) {uniformity: spread out};
+		
+	\end{tikzpicture}
+	\caption{The two terms of \refthm{21.3.1-decomp}: one pulls inward, the other spreads outward.}
+	\labfig{21.3.1-au}
+\end{marginfigure}
+
+\subsection{The Two Roles of Uniformity: Preventing Collapse and Preserving Information}\labsubsec{21.3.2}
+Without the uniformity term, the global minimum of $\mathcal{L}_{\text{align}}$ is a constant function that sends every input to a single point. This is \textbf{complete collapse}, and the first role of uniformity is to prevent it.
+
+The second role is preserving information. The uniform distribution on the sphere maximizes differential entropy in a fixed dimension, so minimizing uniformity is a pressure to keep up the upper limit of the information a representation holds. That \refeq{21.3.1-unif} is the logarithm of the expectation of a Gaussian potential tells the same story: that minimizing this potential converges to the uniform distribution on the sphere is a classical result of potential theory.
+
+\subsection{Computing the Uniformity Metric on the Sphere}\labsubsec{21.3.3}
+Work through the exercises to confirm this.
+\begin{exercise}
+	When two points are drawn independently from the uniform distribution on $S^{d-1}$, approximate $\bbE[e^{-t\lVert z-z'\rVert^2}]$ as a function of $d$ and $t$. Use \refprop{20.2.1-orth} to show that $\lVert z-z'\rVert^2$ concentrates near $2$, and argue from this that $\mathcal{L}_{\text{unif}}\approx-2t$. Can this approximation explain why $\mathcal{L}_{\text{unif}}$ stays near $-3$ in the measurement?
+\end{exercise}
+
+\begin{lstlisting}[caption={Each of the two metrics takes three lines; always plot them next to the training curve}, language=Python, style=kaolstplain, captionpos=t]
+def alignment(z1, z2):     # positive pairs, normalised
+    return ((z1 - z2) ** 2).sum(1).mean()
+
+def uniformity(z, t=2.0):     # one batch against itself
+    d2 = torch.cdist(z, z) ** 2
+    off = d2[~torch.eye(len(z), dtype=bool)]
+    return torch.log(torch.exp(-t * off).mean())
+
+# Both are "lower is better", and they pull in opposite
+# directions. The loss alone hides which one moved.
+\end{lstlisting}
+
+\subsection{Tracking the Two Metrics during Training and Their Correlation with Performance}\labsubsec{21.3.4}
+We tracked the two metrics throughout training, and collected (alignment, uniformity, performance) points from six models with different temperatures.
+
+\textbf{The two forces move on different time scales.} In the first 100 steps, uniformity plunges from $-0.026$ to $-2.245$, and after that it descends slowly to $-3.057$. Alignment, by contrast, first \emph{worsens} from 0.011 to 0.521 and then gradually recovers to 0.412. This is because the initial values already placed all the representations near a single point (alignment looked good because the state was collapsed); uniformity first scatters them, and only then does alignment improve.
+
+\textbf{The one that collapses is the one without uniformity.} Keeping only the alignment term makes the alignment exactly 0 and drops the probe accuracy to 0.590. Conversely, the version with only uniformity reached 0.950, practically the same as the balanced version (0.945). The claim of \refsubsec{21.3.5} that ``perfect uniformity is not optimal'' was not reproduced on this small stage, and the honest thing is to record that fact as it is. The results are shown in \reffig{21.3.4-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH21/21_3_4_align_uniform.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_21_3_4.pdf}
+	\caption[{Tracking the Two Metrics during Training and Their Correlation with Performance}]{(a) Training trajectories of the two metrics: uniformity plunges first, and alignment improves afterward, (b) downstream performance over the same stretch, (c) the (alignment, uniformity) positions and performance of six models with different temperatures: temperature sets the balance of the two forces, (d) an experiment that changes the weights of the two terms directly: removing uniformity drives the alignment to 0, and performance collapses.}
+	\labfig{21.3.4-fig1}
+\end{figure*}
+
+\subsection{Excessive Uniformity That Smears Out Class Structure}\labsubsec{21.3.5}
+In theory it goes like this. Perfect uniformity pushes apart \emph{every} pair of samples, so it also pushes apart different samples of the same class. With $C$ classes and representation dimension $d$, spreading out uniformly while keeping the class structure is consistent only when $C\leq d+1$ (the simplex ETF of \refsec{23.2} is the optimal arrangement for it), and when that condition breaks, the two demands actually conflict.
+
+As noted in \refsubsec{21.3.4}, the measurement did not endorse this prediction. This seems to be because the stage has 10 classes and representation dimension 32, so $C\leq d+1$ holds with room to spare. \textbf{The conflict that theory predicts is a conditional prediction, and it does not appear on a stage where its condition is not met.} Citing such conditional predictions as unconditional claims is a common error in the literature.
+
+\subsection{The Finite-Batch Deviation of a Decomposition Derived in the Limit of Infinitely Many Candidates}\labsubsec{21.3.6}
+\refthm{21.3.1-decomp} was derived in the limit $N\to\infty$. With a finite batch, two things change.
+
+First, the Monte Carlo estimate of the uniformity term has a bias of $O(1/N)$. Because the mean inside the logarithm was replaced with a sample mean, it is systematically underestimated, by Jensen's inequality. Second, the negatives in a batch are not drawn independently from the data distribution but are the other samples of the same batch, so the way batches are composed (stratified sampling, sorted data, and so on) changes the meaning of the uniformity term.\marginnote{There is one practical implication: \textbf{do not directly compare uniformity values measured at different batch sizes.} To compare them, set aside evaluation batches of the same size and measure on those.}
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{Methods without Negatives: BYOL, SimSiam, and Collapse Prevention}\labsec{21.4}
+If the decomposition of \refsec{21.3} is right, then the moment negative samples are removed, the uniformity term should disappear and the representation should collapse. Yet there are methods that do not collapse. This section dissects their structure and uses ablation experiments to sort out what actually prevents collapse.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What does each of the three components do?
+	\item How do the explanations of why collapse does not occur differ from one another?
+	\item How is collapse diagnosed?
+\end{enumerate}
+
+\subsection{Decomposing the Roles of the Three Components}\labsubsec{21.4.1}
+\textbf{Predictor\sidecite{grill2020bootstrap,chen2021exploring}:} a small MLP $q$ attached only to the output of the online branch. The loss becomes $\lVert q(z_1)-z_2'\rVert^2$, so the online representation $z_1$ is fitted to the target $z_2'$ not directly but through $q$, and the online and target sides become \emph{asymmetric}.
+
+\textbf{Stop-gradient:} no gradient flows into the target branch. Without it, the global minimum of the loss $\lVert z_1-z_2\rVert^2$ is a constant function, and both sides can head there at once (\refsubsec{21.4.4}).
+
+\textbf{Moving-average target network:} it follows slowly, as $\theta'\leftarrow m\theta'+(1-m)\theta$. The usual explanation is that making the target slow stabilizes training.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize,
+		bx/.style   = {box, minimum height=0.60cm},
+		stop/.style = {okVerm, line width=1.5pt},
+		ema/.style  = {-{Stealth[length=2.4mm]}, okGreen, dashed, line width=1.0pt}]
+		
+		\node[bx, fill=okSky!14,   minimum width=1.0cm] (x)  at (0,0)       {$x$};
+		\node[bx, fill=okSky!22,   minimum width=0.9cm] (a1) at (1.90, 1.15){$x^{(1)}$};
+		\node[bx, fill=okSky!22,   minimum width=0.9cm] (a2) at (1.90,-1.15){$x^{(2)}$};
+		\node[bx, fill=okOrange!20, minimum width=1.1cm](f1) at (3.55, 1.15){$f,g$};
+		\node[bx, fill=okGreen!18, minimum width=1.1cm] (f2) at (3.55,-1.15){$f',g'$};
+		\node[bx, fill=okOrange!32, minimum width=0.8cm](q)  at (5.40, 1.15){$q$};
+		\node[bx, fill=okYellow!35, minimum width=1.6cm](L)  at (7.60,0)    {$\lVert p-t\rVert^{2}$};
+		
+		% ---- augmentation: orthogonal branches ----
+		\draw[line width=0.9pt, okBlue] (x.east) -- (1.05,0);
+		\draw[flow] (1.05,0) -- (1.05, 1.15) -- (a1.west);
+		\draw[flow] (1.05,0) -- (1.05,-1.15) -- (a2.west);
+		\node[slab, anchor=east] at (0.97, 0.62) {$\mathcal{A}$};
+		\node[slab, anchor=east] at (0.97,-0.62) {$\mathcal{A}$};
+		
+		% ---- the two branches ----
+		\draw[flow] (a1) -- (f1);
+		\draw[flow] (a2) -- (f2);
+		\draw[flow] (f1) -- (q);
+		
+		% ---- into the loss ----
+		\draw[flow] (q.east) -- (7.60, 1.15) -- (L.north);
+		\node[slab, anchor=south] at (6.55, 1.28) {$p$};
+		\draw[flow] (f2.east) -- (7.60,-1.15) -- (L.south);
+		\node[slab, anchor=south] at (6.55,-1.02) {$t$};
+		
+		% ---- stop-gradient: cut on the target branch ----
+		\draw[stop] (5.60,-1.38) -- (5.60,-0.92);
+		\node[slab, okVerm, anchor=north, align=center, text width=3.0cm] at (5.60,-1.46)
+		{gradient blocked $\mathrm{sg}[\cdot]$};
+		
+		% ---- moving average ----
+		\draw[ema] (f1.south) -- (f2.north);
+		\node[slab, okGreen!55!black, anchor=north west, align=left] at (3.72,0.52)
+		{moving average \\ $\theta'\leftarrow m\theta'+(1{-}m)\theta$};
+		
+	\end{tikzpicture}
+	\caption[{Decomposing the Roles of the Three Components}]{The three components of methods without negatives: the predictor $q$ (asymmetry), the stop-gradient (red blocking line), and the moving average (green dashed line). Which of the three prevents collapse is sorted out by the ablation of \refsubsec{21.4.5}.}
+	\labfig{21.4.1-byol}
+\end{figure}
+
+\begin{algorithm}[!htbp]
+	\caption{One step of BYOL --- which line is each of the three components?}\labalg{21.4-byol}
+	\KwIn{batch $x$, online $(f,g,q)$, target $(f',g')$, moving-average coefficient $m$}
+	\KwOut{loss of one step}
+	$x^{(1)},x^{(2)}\sim\mathcal{A}(x)$\;
+	$p^{(v)}\leftarrow q\bigl(g(f(x^{(v)}))\bigr)/\lVert\cdot\rVert$ \tcp*[r]{component 1: predictor (asymmetry)}
+	$t^{(v)}\leftarrow \mathrm{sg}\bigl[g'(f'(x^{(v)}))\bigr]/\lVert\cdot\rVert$ \tcp*[r]{component 2: stop-gradient}
+	$\ell\leftarrow 2-\langle p^{(1)},t^{(2)}\rangle-\langle p^{(2)},t^{(1)}\rangle$\;
+	$\theta\leftarrow\theta-\eta\nabla_\theta\ell$\;
+	$\theta'\leftarrow m\theta'+(1-m)\theta$ \tcp*[r]{component 3: moving average (SimSiam if $m=0$)}
+	\Return $\ell$ \tcp*[r]{$\ell$ is minimized at collapse; do not look at the loss alone}
+\end{algorithm}
+
+\subsection{Competing Explanations of Collapse Avoidance}\labsubsec{21.4.2}
+The current literature has at least three competing explanations.
+
+\textbf{Asymmetry created by the predictor:} the explanation that symmetric collapse is suppressed because the online branch solves the problem of predicting the target, while the target does not follow that prediction.
+
+\textbf{Eigenspace alignment dynamics\sidecite{tian2021understanding}:} the explanation that in a linear reduced model, as the eigenspace of the predictor aligns with the eigenspace of the representation covariance, the dynamics flow in a direction in which the small-eigenvalue directions survive.
+
+\textbf{Implicit contrast through batch normalization:} the explanation that BN centers each feature with batch statistics, which in effect compares each sample with the other samples of the batch and thereby takes over the role of negative samples (a claim of the same family as \refsubsec{8.7.3}).
+
+Which of the three is right has not yet been settled. The measurement of \refsubsec{21.4.5} shows that BN in the predictor was not needed, but since removing BN from the projector as well led to collapse, it does not refute the third explanation.
+
+\subsection{An Argument for Collapse Avoidance in a Linear Reduced Model}\labsubsec{21.4.3}
+Let the representation be $z=Wx$ and the predictor $q(z)=Pz$, and suppose the target network equals the online network ($m=0$). The loss is $\bbE\lVert PWx_1-\mathrm{sg}[Wx_2]\rVert^2$. Assuming that augmentations are isotropic noise, $\bbE[x_1x_2^{\top}]=\Sigma$, and working out the gradient with respect to $W$, the dynamics of the representation covariance $F=W\Sigma W^{\top}$ take the form
+\begin{equation*}
+	\dot F\ \propto\ -\bigl(P^{\top}P F+F P^{\top}P\bigr)+P^{\top}F+FP
+\end{equation*}
+Here, if $P$ is aligned with the eigenspace of $F$ and its eigenvalues are kept below 1, there is a fixed point at which the small eigenvalues of $F$ do not converge to 0. Removing the stop-gradient lets the gradient flow into the target branch as well, so $\dot W\propto-(P-I)^{\top}(P-I)W$, and for $A=(P-I)^{\top}(P-I)\succeq0$ we get $\dot F\propto-(AF+FA)$. It is not that the last two terms on the right simply disappear; rather, one more symmetric counterpart term is attached, and as long as $A$ is positive definite, the only stable fixed point of this equation is $F=0$, that is, collapse.
+
+\subsection{Removing the Stop-Gradient Makes the Trivial Solution Optimal}\labsubsec{21.4.4}
+Work through the exercises to confirm this.
+\begin{exercise}
+	Consider the loss $\ell(\theta)=\bbE\lVert f_\theta(x_1)-f_\theta(x_2)\rVert^2$ without a target network. (i) Show that the constant function $f_\theta\equiv c$ is a global minimum of $\ell$. (ii) Write how the gradient changes when a stop-gradient is inserted to make $\ell=\bbE\lVert f_\theta(x_1)-\mathrm{sg}[f_\theta(x_2)]\rVert^2$, and check whether the constant function is still a fixed point. (iii) Discuss why, even if the constant function is a fixed point in (ii), whether it is a \emph{reachable} fixed point is a separate question.
+\end{exercise}
+
+\begin{lstlisting}[caption={The stop-gradient is a small edit; that edit decides whether collapse occurs}, language=Python, style=kaolstplain, captionpos=t]
+# collapses: both branches walk to the constant
+loss = ((online(x1) - online(x2)) ** 2).sum(1).mean()
+
+# safe: the target is a fixed point of this step
+with torch.no_grad():
+    t = target(x2)
+loss = ((pred(online(x1)) - t) ** 2).sum(1).mean()
+
+# The constant is still a GLOBAL MINIMUM of the
+# second line. Stop-grad removes the PATH, not the
+# solution (21.4.4). Exists != reachable (1.7.6).
+\end{lstlisting}
+
+(i) is trivial, since $\ell\geq0$ and $\ell=0$ at the constant function. (iii) is the point. The stop-gradient cannot remove the trivial solution; it changes the \emph{path} toward it. The principle ``existence and reachability are different,'' seen in \refsubsec{1.7.6}, is used here in the opposite direction.
+
+\subsection{Ablation Experiments That Remove the Components One at a Time}\labsubsec{21.4.5}
+We trained five settings on the same budget and measured not only performance but also the \emph{effective dimension} (participation ratio) and the \emph{scale} of the representation.
+
+\textbf{The stop-gradient is decisive.} Removing it collapses the effective dimension to 1.00 and drops the probe accuracy to 0.700.
+
+\textbf{Without the predictor, the projection space collapses while the backbone survives.} The effective dimension is 1.00, but the probe accuracy of the backbone representation is 0.876. \textbf{Depending on where you measure, the answer to ``did it collapse?'' changes.}
+
+\textbf{The moving average is not needed.} Switching to an immediate copy ($m=0$) gives an effective dimension of 4.21 and a probe accuracy of 0.936. This is SimSiam, and it confirms that one of the three components is not essential.
+
+\textbf{Batch normalization in the predictor was not what prevented collapse.} Removing the BN in the predictor gives an effective dimension of 4.15 and a probe accuracy of 0.960, which is even better. So BN in the predictor was not needed. This conclusion is limited to the predictor, however, and does not refute the third explanation of \refsubsec{21.4.2}: in our first implementation, which had no BN in the projector either, all five settings collapsed (\refsubsec{21.4.7}). The results are shown in \reffig{21.4.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH21/21_4_5_ablation.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_21_4_5.pdf}
+	\caption[{Ablation Experiments That Remove the Components One at a Time}]{(a) Effective dimension of the five settings: removing the stop-gradient or the predictor collapses it to 1.00, (b) the same ablation seen through performance: removing the predictor hardly shows up in performance, (c) training trajectories of the effective dimension: collapse appears first in the spectrum, (d) loss curves: the collapsed settings have the lower loss --- looking only at the loss, one reads collapse as success.}
+	\labfig{21.4.5-fig1}
+\end{figure*}
+
+\subsection{The Claim That Normalization Prevents Collapse, and Its Refutation}\labsubsec{21.4.6}
+The claim that ``BN provides an implicit contrast and thereby prevents collapse'' was once widely accepted, on the evidence of experiments in which removing BN led to collapse. Later, follow-up studies showed configurations that do not collapse even without BN\sidecite{richemond2020byol} (using appropriate initialization and weight standardization instead), and reinterpreted the collapse in the original experiments as the result not of a contrastive effect of BN but of optimization instability. The measurement of \refsubsec{21.4.5} points in the same direction.
+
+What to learn here is not a particular method but a pattern. \textbf{The same kind of debate took place in \refsec{8.2}.} The first explanation of why batch normalization works (internal covariate shift) collapsed under follow-up experiments, and an alternative explanation (smoothing of the loss landscape) took its place. The two cases have the same structure: \emph{a plausible mechanism is proposed first, experiments that remove the mechanism are used as evidence, and later it turns out that those experiments were removing something else.} A reader who recognizes this pattern can raise doubts unprompted at the next case. This is the \textbf{fifth reproducibility case} in this book, and one of the two cases not yet settled either way (\refapx{app-repro}).
+
+\subsection{Hyperparameter Sensitivity and the Difficulty of Reproduction}\labsubsec{21.4.7}
+Methods without negatives are notoriously hard to reproduce. The width and depth of the predictor, the moving-average coefficient, the learning rate warm-up, and weight decay all change whether collapse occurs. Even while preparing the measurements of this section, our first implementation, which had no batch normalization in the projector, collapsed in all five settings.
+
+Honest reporting has three minimum requirements: include the full table of hyperparameters, run several seeds and report the variance, and \textbf{report collapse metrics (effective dimension, representation scale) alongside performance}. The last item is especially important, because even a partially collapsed representation can show plausible downstream performance.
+
+\clearpage
+\section{Redundancy Reduction: Barlow Twins and VICReg}\labsec{21.5}
+There is a third way that uses neither negative samples nor asymmetric devices such as a predictor or a stop-gradient: \textbf{writing an anti-collapse term explicitly into the objective}. This section organizes the two representative methods and looks at what that explicitness does and does not provide.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Into which two terms does the cross-correlation objective decompose?
+	\item How does decorrelation across dimensions take the place of uniformity?
+	\item How is dimensional collapse diagnosed?
+\end{enumerate}
+
+\subsection{The Cross-Correlation Matrix Objective and Its Decomposition into Two Terms}\labsubsec{21.5.1}
+After standardizing the representations of the two views along the batch dimension\sidecite{zbontar2021barlow}, we form the cross-correlation matrix $C_{ij}=\frac{\sum_b z^{(1)}_{b,i}z^{(2)}_{b,j}}{\sqrt{\sum_b (z^{(1)}_{b,i})^2}\sqrt{\sum_b (z^{(2)}_{b,j})^2}}$ and minimize
+\begin{equation}
+	\mathcal{L}_{\text{BT}}=\underbrace{\sum_{i}(1-C_{ii})^2}_{\text{invariance term}}+\lambda\underbrace{\sum_{i\neq j}C_{ij}^2}_{\text{redundancy reduction term}}
+	\labeq{21.5.1-bt}
+\end{equation}
+The first term demands that the same feature take the same value in both views (corresponding to alignment), and the second demands that different features hold different things.
+
+\subsection{The Roles of the Three Terms: Variance, Invariance, and Covariance}\labsubsec{21.5.2}
+VICReg splits the same idea into three terms\sidecite{bardes2022vicreg}.
+\begin{align}
+	\mathcal{L}_{\text{VIC}}&=\lambda_{\text{inv}} \bbE\lVert z^{(1)}-z^{(2)}\rVert^2
+	+\frac{\lambda_{\text{var}}}{d}\sum_{i}\max\bigl(0,\ \gamma-\mathrm{std}(z_{:,i})\bigr)\nonumber\\
+	&\qquad+\frac{\lambda_{\text{cov}}}{d}\sum_{i\neq j}\bigl[\operatorname{Cov}(z)\bigr]_{ij}^2
+	\labeq{21.5.2-vic}
+\end{align}
+The \textbf{variance term} prevents collapse explicitly. A penalty applies when the standard deviation of a coordinate falls below $\gamma$, so the solution in which all representations go to one point is excluded from the outset. The \textbf{covariance term} reduces the redundancy between coordinates. The \textbf{invariance term} is alignment.
+
+\begin{algorithm}[!htbp]
+	\caption{One step of VICReg --- collapse prevention is written into the objective}\labalg{21.5-vicreg}
+	\KwIn{batch $x$, encoder $f$, expander $g$, coefficients $(\lambda_{\text{inv}},\lambda_{\text{var}},\lambda_{\text{cov}})$, threshold $\gamma$}
+	\KwOut{loss of one step}
+	$z^{(v)}\leftarrow g(f(x^{(v)}))$ for $v\in\{1,2\}$ \tcp*[r]{no normalization}
+	$L_{\text{inv}}\leftarrow\lVert z^{(1)}-z^{(2)}\rVert^2$ averaged over the batch\;
+	\ForEach{$v$}{
+		$\bar z\leftarrow z^{(v)}-\mathrm{mean}(z^{(v)})$\;
+		$s_i\leftarrow\sqrt{\operatorname{Var}(\bar z_{:,i})+\varepsilon}$\;
+		$L^{(v)}_{\text{var}}\leftarrow\frac{1}{d}\sum_i\max(0,\gamma-s_i)$
+		\tcp*[r]{keeps the scale alive --- blocks complete collapse}
+		$C\leftarrow\bar z^{\top}\bar z/(B-1)$;\ \
+		$L^{(v)}_{\text{cov}}\leftarrow\frac{1}{d}\sum_{i\neq j}C_{ij}^2$
+		\tcp*[r]{keeps the rank alive --- blocks dimensional collapse}
+	}
+	\Return $\lambda_{\text{inv}}L_{\text{inv}}+\lambda_{\text{var}}\overline{L_{\text{var}}}+\lambda_{\text{cov}}\overline{L_{\text{cov}}}$
+	\tcp*[r]{the two terms block different collapses (\refsubsec{21.5.4})}
+\end{algorithm}
+
+\subsection{The View That Decorrelation across Dimensions Replaces Uniformity}\labsubsec{21.5.3}
+Read through the framework of \refsec{21.3}, the relation becomes clear. Contrastive methods spread representations out by pushing apart pairs of \emph{samples}. Redundancy reduction methods spread them out by decorrelating pairs of \emph{dimensions}. Both do the same job, in that they keep representations from crowding into a narrow subspace, but their knobs sit on different axes.
+
+This difference leads to a difference in computational cost. The contrastive term is $O(B^2)$ in the batch size $B$, while the redundancy reduction term is $O(d^2)$ in the representation dimension $d$. So redundancy reduction methods have the advantage with small batches and the disadvantage when the representation dimension is very large.
+
+\begin{lstlisting}[caption={The three terms of VICReg; collapse prevention is written explicitly into the objective}, language=Python, style=kaolstplain, captionpos=t]
+def vicreg(z1, z2, g=1.0, li=25., lv=25., lc=1.):
+    inv = F.mse_loss(z1, z2)          # alignment
+    def var_cov(z):
+        zc = z - z.mean(0)
+        std = torch.sqrt(zc.var(0) + 1e-4)
+        v = F.relu(g - std).mean()   # blocks collapse
+        C = (zc.T @ zc) / (len(z) - 1)
+        off = C - torch.diag_embed(torch.diagonal(C))
+        return v, (off ** 2).sum() / z.shape[1]
+    v1, c1 = var_cov(z1); v2, c2 = var_cov(z2)
+    return (li * inv + lv * (v1 + v2) / 2
+            + lc * (c1 + c2) / 2)
+
+# Explicit != guaranteed. The variance term keeps
+# the SCALE alive; covariance keeps the RANK alive.
+# Two collapses, two diagnostics (21.5.5).
+\end{lstlisting}
+
+\subsection{Computing the Value of Each Term under Complete Collapse}\labsubsec{21.5.4}
+Work through the exercises to confirm this.
+\begin{exercise}
+	Suppose all representations have collapsed to the same constant vector $c$. Compute the value of each of the three terms of \refeq{21.5.2-vic}. Then compute the values of the three terms under \emph{dimensional collapse}, where the representations lie only on a one-dimensional subspace, and compare them with complete collapse. Which terms give a penalty in each case?
+\end{exercise}
+
+Under complete collapse, the invariance term is 0, the variance term is $\gamma$ (its maximum), and the covariance term is 0. Under dimensional collapse, the invariance term is small and the variance term can be small too (since a large variance in one direction suffices), and only the covariance term gives a large value. \textbf{The two collapses are penalized by different terms}: that is the conclusion of the computation, and the reason both terms are needed. In the measurement, too, complete collapse gave a variance term of 0.99 and a covariance term of 0.00.
+
+\subsection{How the Spectrum of the Representation Covariance Changes with the Coefficients}\labsubsec{21.5.5}
+We varied the coefficients and measured the spectrum of the representation covariance together with performance. There are two diagnostic metrics: \emph{scale} (the overall standard deviation, which catches complete collapse) and \emph{effective dimension} (the participation ratio, which catches dimensional collapse).
+
+\textbf{There are two kinds of collapse.} Removing the variance term collapses the scale to exactly 0 (complete collapse) and drops the probe to 0.379. Conversely, with the standard coefficients $(25,25,1)$, the scale is a healthy 3.55, but the effective dimension is 1.01 (dimensional collapse).
+
+\textbf{Dimensional collapse does not show up in performance.} The probe of the setting with effective dimension 1.01 is 0.915, only 4.8 percentage points from the setting with effective dimension 8.97 (0.963).
+
+\textbf{The covariance term stands in for uniformity.} Raising its coefficient from 0 to 100 increases the effective dimension ninefold, from 1.00 to 8.97. The results are shown in \reffig{21.5.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH21/21_5_5_redundancy_reduction.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_21_5_5.pdf}
+	\caption[{How the Spectrum of the Representation Covariance Changes with the Coefficients}]{(a) Spectra of the representation covariance by setting: raising the covariance term flattens them, (b) the two diagnostic metrics: removing the variance term drives the \emph{scale} to 0 (complete collapse), while with the standard coefficients the scale is fine but the \emph{effective dimension} is 1 (dimensional collapse), (c) sweeping the covariance coefficient changes the effective dimension ninefold but the probe accuracy by only 4.8 percentage points, (d) looking only at performance, the dimensional collapse of (b) is invisible.}
+	\labfig{21.5.5-fig1}
+\end{figure*}
+
+\subsection{Dimensional Collapse That Performance Metrics Do Not Reveal}\labsubsec{21.5.6}
+We promote the second result of \refsubsec{21.5.5} to a rule\sidecite{jing2022understanding}: \textbf{complete collapse shows up in performance, while dimensional collapse shows up only in the spectrum.}
+
+The reason this matters in practice is timing. While dimensional collapse progresses, downstream performance hardly drops, so monitoring only performance does not catch the problem. The damage surfaces only later, on moving to a harder downstream task or to a larger scale.
+
+Three items are recommended for reporting: the top 20 eigenvalues of the representation covariance, the participation ratio, and the minimum per-coordinate standard deviation. The three values cost almost nothing to compute, and their diagnostic power exceeds that of performance metrics.
+
+\subsection{Distinguishing an Explicit Objective from a Theoretical Guarantee}\labsubsec{21.5.7}
+An advantage often cited for redundancy reduction methods is that ``the objective is explicit, so we know what is being optimized.'' This is true, but it is a different matter from a \emph{theoretical guarantee}.
+
+What is explicit is the objective; what needs a guarantee is the proposition that the minimizer of that objective is a good representation. Between the two statements stand the same three gates that have recurred since the three-way split of \refsec{1.6}: whether the optimal solution is good, whether optimization gets there, and whether it is identified from finite samples. The measurement of \refsubsec{21.5.5} shows that gap: even with a term that penalizes collapse explicitly, dimensional collapse to effective dimension 1 occurred with the standard coefficients.
+
+\clearpage
+\section{Clustering-Based Self-Supervised Learning --- DeepCluster and SwAV}\labsec{21.6}
+The fourth way is to \emph{make} labels\sidecite{caron2018deep}: build clusters from the representations, then use the cluster assignments like labels to train the representations again. The trivial solution immediately becomes a problem, and solving it with constrained optimization is the highlight of this section.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What is the trivial solution of self-labeling, and how is it prevented?
+	\item What does the Sinkhorn iteration solve?
+	\item How much do the number of clusters and the seed change the results?
+\end{enumerate}
+
+\subsection{A Structure That Alternately Optimizes Representations and Assignments}\labsubsec{21.6.1}
+With prototypes $C\in\bbR^{K\times d}$ and assignments $Q\in\bbR^{B\times K}$, we solve
+\begin{equation}
+	\max_{\theta,C,Q}\ \operatorname{tr}(Q^{\top}Z C^{\top})+\epsilon H(Q)
+	\labeq{21.6.1-em}
+\end{equation}
+($Z$ is the representation matrix and $H$ the entropy). Since the step that solves for $Q$ with $\theta,C$ fixed alternates with the step that updates $\theta,C$ with $Q$ fixed, the structure is the same as EM, and indeed as $\epsilon\to0$ it reduces to the assignment step of $k$-means.
+
+\subsection{Trivial-Solution Collapse and the Equal-Partition Constraint Solved by Optimal Transport}\labsubsec{21.6.2}
+Without a constraint, the optimal solution of \refeq{21.6.1-em} is trivial: put every sample in one cluster and set its prototype to the mean of the representations, and the objective is maximized. So a constraint is placed on the assignments.
+
+\begin{theorem}[Assignment under an Equal-Size Constraint Is an Optimal Transport Problem]\labthm{21.6.2-ot}
+	If the assignment matrix is restricted to $Q\in\mathcal{Q}=\{Q\in\bbR_{+}^{B\times K}:Q^{\top}\mathbf{1}_B=\frac{1}{K}\mathbf{1}_K,\ Q\mathbf{1}_K=\frac{1}{B}\mathbf{1}_B\}$, the $Q$ step of \refeq{21.6.1-em} is an optimal transport problem with cost $-ZC^{\top}$ and entropy regularization $\epsilon$, and its solution has the form
+	\begin{equation}
+		Q^\star=\mathrm{diag}(u) \exp (ZC^{\top}/\epsilon) \mathrm{diag}(v)
+		\labeq{21.6.2-sink}
+	\end{equation}
+	where $u,v$ are obtained by the Sinkhorn--Knopp iteration.
+\end{theorem}
+
+\begin{proof}
+	$\mathcal{Q}$ is a transportation polytope with two marginal constraints. Attaching Lagrange multipliers $\alpha,\beta$ for the two constraints to the objective $\operatorname{tr}(Q^{\top}M)+\epsilon H(Q)$ and differentiating with respect to $Q_{bk}$ gives $M_{bk}-\epsilon(\log Q_{bk}+1)+\alpha_b+\beta_k=0$, that is, $Q_{bk}=e^{\alpha_b/\epsilon}e^{M_{bk}/\epsilon}e^{\beta_k/\epsilon}$. This is \refeq{21.6.2-sink}, and the Sinkhorn iteration updates $u_b=e^{\alpha_b/\epsilon}$ and $v_k=e^{\beta_k/\epsilon}$ so as to satisfy the two marginal constraints alternately. The iteration converges because each update is a projection, with respect to relative entropy, onto a convex set, and the intersection of the two sets is nonempty.
+\end{proof}
+
+Since this is a rare case in which constrained optimization is actually used inside the training loop of deep learning\sidecite{cuturi2013sinkhorn}, we have written out the derivation in full.
+
+\begin{algorithm}[!htbp]
+	\caption{Sinkhorn--Knopp assignment (the $Q$ step of SwAV)}\labalg{21.6-sinkhorn}
+	\KwIn{scores $S=ZC^{\top}\in\bbR^{B\times K}$, temperature $\epsilon$, number of iterations $T$}
+	\KwOut{assignment $Q$ satisfying the equal-size constraint}
+	$Q\leftarrow\exp\bigl((S-\max S)/\epsilon\bigr)^{\top}$ \tcp*[r]{overflows unless the maximum is subtracted}
+	$Q\leftarrow Q/\sum Q$\;
+	\For{$t=1$ \KwTo $T$}{
+		$Q\leftarrow Q / (\text{row sums}\cdot K)$ \tcp*[r]{each cluster receives $1/K$}
+		$Q\leftarrow Q / (\text{column sums}\cdot B)$ \tcp*[r]{each sample's assignments sum to 1}
+	}
+	\Return $B\cdot Q^{\top}$ \tcp*[r]{common practice is $T=3$ (convergence speed in \refsubsec{21.6.4})}
+\end{algorithm}
+
+\subsection{Online Clustering and the Multi-Crop Strategy}\labsubsec{21.6.3}
+Early methods ran $k$-means on the whole dataset and then fixed those assignments for one epoch. With large data this is expensive, and the assignments change abruptly at epoch boundaries, shaking the training. \textbf{Online clustering}\sidecite{caron2020unsupervised} removes the problem by running \refalg{21.6-sinkhorn} batch by batch.
+
+\textbf{Multi-crop} is a device for computational efficiency. Two large crops and several small crops are made, and the small crops are used only to predict the assignments, not to compute them. It is a compromise that increases the number of views while increasing computation less, and in measurements the performance gain tends to be large.
+
+\subsection{Confirming That the Iterated Map Converges to a Matrix Satisfying the Marginal Constraints}\labsubsec{21.6.4}
+In the measurement, the row-sum residual shrank geometrically: $9.1\times10^{-1}$ after 1 iteration, $1.2\times10^{-1}$ after 8, and $3.8\times10^{-3}$ after 25. In practice it is customary to use only 3 iterations, but in this measurement the residual is still on the order of $10^{-1}$ even after 8, so 3 iterations should be regarded not as exact convergence but as approximate balancing.
+
+There is one numerical caveat. When $\epsilon$ is small, $\exp(S/\epsilon)$ overflows or underflows, so the maximum must be subtracted as in the first line of \refalg{21.6-sinkhorn}; even then, if the range of values is wide, assignments underflow to 0 and a division by zero occurs. An implementation that computes in the log domain is safe.
+
+\subsection{Cluster Size Distributions with and without the Equal-Size Constraint}\labsubsec{21.6.5}
+On the same stage, we compared versions with the equal-size constraint turned on and off.
+
+\textbf{Without the constraint, it collapses immediately.} Of the 16 clusters, only 1 is actually used, and that cluster takes 100\% of all samples. The probe accuracy is 0.528. With the constraint, all 16 are used, the largest cluster holds 35.0\%, and the probe is 0.781.
+
+\textbf{The number of clusters changes the results.} The values are 0.769 at $K=4$, 0.654 at $K=8$, 0.657 at $K=16$, and 0.868 at $K=32$, not even monotonic. Each value in this sweep is the average of two seeds different from those of the main experiment, so it is not an error that the value at the same $K=16$ disagrees with the $0.781$ above.
+
+\textbf{Assignments are unstable across seeds.} The adjusted Rand index between the assignments of two different seeds is 0.028, lower even than the index against the true labels (0.105). The results are shown in \reffig{21.6.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH21/21_6_5_cluster_ssl.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_21_6_5.pdf}
+	\caption[{Cluster Size Distributions with and without the Equal-Size Constraint}]{(a) Row-sum residual of the Sinkhorn iteration: it falls to the $10^{-3}$ level after 25 iterations, (b) cluster size distributions with and without the equal-size constraint: without the constraint, one cluster takes everything, (c) performance by number of clusters: it is not monotonic, and the variance across seeds is large, (d) stability of the assignments: the ARI between two seeds is 0.028, lower even than the agreement with the true labels.}
+	\labfig{21.6.5-fig1}
+\end{figure*}
+
+\subsection{How the Number of Clusters, a Hyperparameter, Changes the Results}\labsubsec{21.6.6}
+$K$ is our assumption about `how many clusters there are in the data.' This assumption cannot be verified: there is no guarantee that the data have such a thing as a true number of clusters, and even if they do, it cannot be known without labels.
+
+In \refsec{1.3} we said that the boundary between supervised and unsupervised learning is a matter of where the line is drawn, and the number of clusters is its clearest case. No labels were used, but information about \emph{roughly how many classes there are} was. If in practice $K$ is chosen by downstream validation performance, that is already supervised information, a problem of the same kind as \refsubsec{21.8.7}.
+
+\subsection{Cluster Assignments That Are Unstable across Seeds}\labsubsec{21.6.7}
+The third result of \refsubsec{21.6.5} needs care in interpretation. That the assignments vary greatly across seeds should not be read straight away as meaning that \emph{the clusters themselves are meaningless}. Nor is it explained by the cluster labels being arbitrary, since the adjusted Rand index is invariant to relabeling. It is better to see 0.028 as the result of the cluster boundaries shifting slightly from seed to seed, which makes the index drop sharply.
+
+Honest reporting needs two things: include assignment stability metrics (ARI or normalized mutual information) across several seeds, and compare methods by \textbf{the downstream performance of the representation, not by the assignments themselves}. When a cluster visualization is presented as a result, state that it comes from a single seed.
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{Masked Reconstruction: MAE and the BERT Family}\labsec{21.7}
+The four families so far were all \emph{discrimination} problems. The methods of this section are different: they hide part of the input and have it reconstructed. The nature of the objective is fundamentally different, and that difference leads to differences in the nature of the representation and in how it is evaluated.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What does masked reconstruction estimate?
+	\item Where does the difference between 75\% for images and 15\% for text come from?
+	\item What does it mean that the evaluation method overturns the conclusion?
+\end{enumerate}
+
+\subsection{Masked Reconstruction as Conditional Density Estimation}\labsubsec{21.7.1}
+Writing $M$ for the set of masked positions and $x_{\bar M}$ for the visible part, the objective is
+\begin{equation}
+	\mathcal{L}_{\text{MLM}}=-\bbE_{x,M}\bigl[\log p_\theta(x_M\mid x_{\bar M})\bigr]
+	\labeq{21.7.1-mlm}
+\end{equation}
+Read through the framework of \refch{CH02}, this is maximum likelihood estimation of a conditional density, and choosing a noise model is precisely choosing a loss (\refsec{2.12}). Squared error on pixels assumes a homoscedastic Gaussian; cross-entropy on discrete tokens assumes a categorical distribution.
+
+Here lies the fundamental difference from contrastive objectives. A contrastive objective is a \emph{discrimination} problem, so it need only keep the information required to tell two samples apart, whereas a reconstruction objective is a \emph{generation} problem, so it must hold details down to the pixel level. Masked reconstruction representations therefore preserve more low-level information and are harder to extract with a linear readout. The phenomenon of \refsubsec{21.7.6} comes from this difference.
+
+\begin{algorithm}[!htbp]
+	\caption{One step of a masked autoencoder}\labalg{21.7-mae}
+	\KwIn{batch $x$, patch partition $\{u_1,\dots,u_P\}$, mask ratio $r$, encoder $f$, decoder $h$}
+	\KwOut{loss of one step}
+	$M\leftarrow$ $\lfloor rP\rfloor$ indices drawn uniformly from $\{1,\dots,P\}$ \tcp*[r]{$r$: set by the redundancy of \refsubsec{21.7.2}}
+	$z\leftarrow f\bigl(\{u_p:p\notin M\}\bigr)$ \tcp*[r]{masked patches are not fed to the encoder}
+	$\hat u\leftarrow h(z,\ \text{positional encodings})$\;
+	$\ell\leftarrow\frac{1}{|M|}\sum_{p\in M}\lVert \hat u_p-u_p\rVert^2$
+	\tcp*[r]{the loss is counted only on the \emph{masked} patches}
+	\Return $\ell$
+	\tcp*[r]{$\ell$ is not a metric of representation quality ((a) of \refsubsec{21.7.5})}
+\end{algorithm}
+
+\subsection{Mask Ratios by Modality, Explained by Information Redundancy}\labsubsec{21.7.2}
+Why mask 75\% of an image but only 15\% of a text\sidecite{he2022masked,devlin2019bert}? The answer is redundancy. Neighboring pixels of an image are strongly correlated, so even if only part of them remains, much of the rest can be reconstructed. Text tokens are not like that: delete one token, and the information at that position is mostly gone.
+
+The measurement quantifies this explanation. The explanatory power $R^2$ of linearly predicting the masked patches from the remaining ones is 0.639 at mask ratio 0.15 and 0.372 at 0.75 for natural images. Shuffling the pixels of the same images at random to remove the spatial redundancy drops the same values to 0.034 and 0.010. \textbf{The workable mask ratio is set by the redundancy structure of the data.}
+
+\subsection{The Choice of Reconstruction Target and Differences in the Nature of the Representation}\labsubsec{21.7.3}
+What to reconstruct is also a design variable. Reconstructing \textbf{pixels} pours the budget into low-level detail. Reconstructing \textbf{features} (the outputs of another network) removes from the target whatever that network has already discarded, so the representation concentrates on high-level information. Reconstructing \textbf{discrete tokens} (vector quantization codes) makes the loss a cross-entropy, with the target already summarized.
+
+\begin{lstlisting}[caption={Patch masking; two lines are the knob of the whole method}, language=Python, style=kaolstplain, captionpos=t]
+def patch_mask(x, ratio, gen):        # x: (B, 1, 8, 8)
+    B = x.shape[0]
+    n_mask = int(round(ratio * 16))   # <- the whole knob
+    m = torch.ones(B, 16)
+    for i in range(B):
+        idx = torch.randperm(16, generator=gen)[:n_mask]
+        m[i, idx] = 0.
+    m = m.view(B, 1, 4, 4).repeat_interleave(2, 2)
+    return x * m.repeat_interleave(2, 3), m
+
+# loss on masked patches only, else identity wins
+loss = (((rec - x) ** 2) * (1 - m)).sum() / (1 - m).sum()
+\end{lstlisting}
+
+The relation among the three is the structure seen in \refsubsec{19.1.6}. Choosing the reconstruction target is \emph{declaring what matters}, and that is one of the places to which feature engineering has moved.
+
+\subsection{An Information-Theoretic Estimate of the Mask Ratio and Reconstructability}\labsubsec{21.7.4}
+Work through the exercises to confirm this.
+\begin{exercise}
+	Suppose we mask a fraction $r$ of an input divided into $d$ units, and assume the units are equicorrelated Gaussians with correlation coefficient $\rho$. (i) Approximate, as a function of $\rho$, $d$, and $r$, the $R^2$ of linearly predicting one masked unit from the remaining units. (ii) Solve for the $r$ at which $R^2$ becomes 0.5, as a function of $\rho$. (iii) Discuss whether the conventional ratios for images (large $\rho$) and text (small $\rho$) agree with the prediction of (ii).
+\end{exercise}
+
+\subsection{The Mismatch between the Probe Optimum and the Fine-Tuning Optimum}\labsubsec{21.7.5}
+Sweeping the mask ratio from 0.15 to 0.95, we measured the reconstruction loss, the linear probe, and fine-tuning with 200 labels together.
+
+\textbf{The reconstruction loss is a monotonically increasing function of the ratio.} It rises from 0.0275 to 0.0655. This is as expected, and it is why the reconstruction loss is not a metric of representation quality.
+
+\textbf{The two protocols have different optima.} The linear probe is best at ratio 0.15 (0.955), and fine-tuning is best at 0.30 (0.946). At ratio 0.75, the probe is 0.935 and fine-tuning 0.918. The probe is above fine-tuning at most ratios, which seems to be due to the condition that fine-tuning used only 200 labels. The observation in the literature that masked reconstruction is weak under probing and strong under fine-tuning was not reproduced on this stage.
+
+\textbf{Redundancy sets the ratio.} The $R^2$ curves cited above diverge sharply between natural and shuffled images. The results are shown in \reffig{21.7.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH21/21_7_5_mask_ratio.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_21_7_5.pdf}
+	\caption[{The Mismatch between the Probe Optimum and the Fine-Tuning Optimum}]{(a) Reconstruction error by mask ratio: it increases monotonically, (b) the optimal ratios of the linear probe and of fine-tuning differ, (c) the fraction $R^2$ explained by the remaining patches: 0.372 for natural images (ratio 0.75), but 0.010 when the pixels are shuffled --- the difference between 75\% for images and 15\% for text is the difference between these curves, (d) rankings under the two protocols: the same set of models, yet the evaluation method changes the ranking.}
+	\labfig{21.7.5-fig1}
+\end{figure*}
+
+\subsection{A Representative Case Where the Evaluation Method Overturns the Conclusion}\labsubsec{21.7.6}
+There is an observation widely reproduced in the literature: \textbf{masked reconstruction representations are weaker than contrastive representations under a linear probe but stronger under full fine-tuning.} The analysis of \refsubsec{21.7.1} gives the reason. A reconstruction objective preserves much low-level information but does not organize it into a form that is easy to extract linearly, so it loses when the readout is linear, while nonlinear full fine-tuning can exploit that information.
+
+Why this observation matters lies in methodology. \emph{If two protocols give opposite rankings for the same set of representations, asking which one is right is the wrong question.} The two protocols answer different questions, and we must first decide which question fits our problem. \refsec{21.10} wraps up this discussion.
+
+\subsection{The Input Mismatch between Pretraining and Fine-Tuning}\labsubsec{21.7.7}
+The BERT family has one structural mismatch. In pretraining, 15\% of the input is the \texttt{[MASK]} token, but in fine-tuning and inference that token does not appear at all. Since the model is fitted to an input distribution that contains \texttt{[MASK]}, a distribution shift arises.
+
+The original mitigation was to replace only 80\% of the tokens selected for masking\sidecite{devlin2019bert,clark2020electra} with \texttt{[MASK]}, replace 10\% with random tokens, and leave 10\% as the original tokens. Later methods circumvented the problem, either by using no mask token at all and feeding only the visible part to the encoder (as MAE does on the image side), or by changing the objective to replaced-token detection.
+
+Generalized, it goes like this: \textbf{an artifact put into the input for the sake of the pretraining objective becomes a distribution shift downstream.} We meet problems of the same structure again in \refsubsec{22.5.6} (data contamination in zero-shot evaluation) and \refsubsec{24.2.6} (out-of-distribution degradation from fine-tuning).
+
+\clearpage
+\section{Augmentation Design Is the Injection of Prior Knowledge}\labsec{21.8}
+We have now seen five families, and the four other than masked reconstruction (\refsec{21.7}) share one thing: \textbf{augmentations that make two versions of the same thing.} Masked reconstruction carries the same problem too, in that it chooses a transformation, namely masking. This section argues that augmentation is in fact the largest design decision in this whole methodology, and examines how far the claim of not using labels is true.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What does augmentation decide about the representation?
+	\item What fails when augmentation is too weak, and what when it is too strong?
+	\item Is ``we did not use labels'' the same as ``we did not use prior knowledge''?
+\end{enumerate}
+
+\subsection{The Invariances Defined by Augmentation and Their Relation to the Contrastive Objective}\labsubsec{21.8.1}
+Let $x\approx x'$ ($\exists a,a'\in\mathcal{A}$ s.t. $a(x)=a'(x')$) be the relation defined by the augmentation distribution $\mathcal{A}$. This relation is reflexive and symmetric but not transitive, so we write $x\sim x'$ for the equivalence relation obtained as its \textbf{transitive closure}. That the alignment term $\bbE\lVert z-z^{+}\rVert^2$ becomes 0 means that the representation is constant on these equivalence classes, that is, \textbf{invariant} to the transformations that $\mathcal{A}$ generates.
+
+\begin{proposition}[The Upper Limit on a Representation Set by Augmentation]\labprop{21.8.1-inv}
+	A representation $z=g(x)$ whose alignment term is 0 is a function of the equivalence classes of $\mathcal{A}$. Hence if some downstream attribute $y$ varies within an equivalence class, $y$ cannot be predicted from that representation by any readout.
+\end{proposition}
+
+The proof follows directly from the definitions. And the conclusion is strong: \textbf{the moment the list of augmentations is fixed, the upper limit of the information the representation can hold is fixed.} In \refsec{18.4}, data augmentation was one of three routes for teaching invariance; in self-supervised learning it becomes the very definition of the objective.
+
+\subsection{Augmentation Strength Fails in Both Directions}\labsubsec{21.8.2}
+\textbf{Too weak, and shortcuts appear.} If the two views are almost the same, pairs can be matched by color histograms or low-level statistics alone, and then the representation holds only those statistics. The loss goes down nicely, but the representation is useless.
+
+\textbf{Too strong, and meaning is destroyed.} If an augmentation is strong enough to change the class, the alignment term demands joining different classes, which is a false positive, the problem symmetric to the false negatives of \refsubsec{21.2.7}.
+
+The window between the two failures is narrow, and where it lies depends on the data and the downstream task; that is the practical difficulty of this methodology.
+
+\subsection{Concrete Cases Where Task and Augmentation Disagree}\labsubsec{21.8.3}
+The most frequently cited case is color\sidecite{xiao2021what}. The standard contrastive learning recipe includes strong color distortion. That is a good choice for object recognition, where color is mostly irrelevant, but in tasks where \emph{color is a decisive cue}, such as classifying flower varieties or bird species, that augmentation erases exactly the information that is needed.
+
+\refprop{21.8.1-inv} predicts this case exactly. Since color distortion changes color within an equivalence class, the more perfect the alignment becomes, the more completely color information disappears from the representation. And this loss happens at pretraining time and is discovered only downstream.
+
+\subsection{Predicting the Information That Removing an Augmentation Leaves in the Representation}\labsubsec{21.8.4}
+\begin{exercise}
+	Suppose each sample of the data is generated by three factors (content, brightness, position). (i) Use \refprop{21.8.1-inv} to predict the information that a representation can hold under contrastive learning with brightness augmentation only. (ii) What about cropping augmentation only? (iii) For each of the three downstream tasks (content classification, brightness quantile prediction, position prediction), predict the performance ranking of four augmentation combinations (both, brightness only, cropping only, none), and compare it with the measurement of \refsubsec{21.8.5}.
+\end{exercise}
+
+\begin{algorithm}[!htbp]
+	\caption{Augmentation ablation protocol --- how to measure what remains in a representation}\labalg{21.8-ablate}
+	\KwIn{set of augmentation elements $\mathcal{O}$, set of downstream tasks $\mathcal{T}$, budget of $S$ steps}
+	\KwOut{combination $\times$ task performance matrix}
+	\ForEach{$O\subseteq\mathcal{O}$ (all, remove one, one only, none)}{
+		$f_O\leftarrow$ self-supervised training for $S$ steps with augmentations $O$ \tcp*[r]{always fix the budget}
+		\ForEach{$t\in\mathcal{T}$}{
+			$A[O,t]\leftarrow$ linear probe with $f_O$ \textbf{frozen} (the protocol of \refsubsec{19.2.1})\;
+		}
+	}
+	write the chance level of each task in the same table \tcp*[r]{without it the table cannot be read}
+	\Return $A$, and $\arg\max_O A[O,t]$ for each task
+	\tcp*[r]{that the three do not point to the same $O$ is the result of \refsubsec{21.8.5}}
+\end{algorithm}
+
+\subsection{Ablating Augmentation Combinations, and How the Optimal Augmentation Differs by Task}\labsubsec{21.8.5}
+We actually built the stage of \refsubsec{21.8.4}. We artificially injected a brightness factor and a position factor into digit images and measured three tasks (class, brightness quantile, position) on the same representation.
+
+\textbf{The optimal augmentation differs by task.} For the class task, full augmentation is the best (0.829); for the brightness task, the combination with \emph{cropping only} is the best (0.913; in the run plotted in \reffig{21.8.5-fig1}, the combination without brightness edged it out, 0.901 against 0.894); and for the position task, the combination \emph{without cropping} is the best (0.677). The three optima are all different.
+
+\textbf{Some predictions were right and some were wrong.} The prediction that removing cropping lets position information survive was right (0.564$\to$0.677). But the prediction that removing brightness augmentation lets brightness information survive was only partly right (0.883$\to$0.901). The reason the augmentation does not completely erase brightness information seems to be that the encoder represents brightness entangled with other features. The results are shown in \reffig{21.8.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH21/21_8_5_augmentation_ablation.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_21_8_5.pdf}
+	\caption[{Ablating Augmentation Combinations, and How the Optimal Augmentation Differs by Task}]{(a) Linear probe accuracy of six augmentation combinations $\times$ three tasks; the dotted lines are the chance levels of each task, (b) differences relative to `all': removing cropping revives position information and kills class information, (c) performance map normalized per task, (d) the optimal combinations of the three tasks all differ: no single standard list of augmentations can be optimal for every task.}
+	\labfig{21.8.5-fig1}
+\end{figure*}
+
+\subsection{Diagnosis Comes Late Because There Are No Labels}\labsubsec{21.8.6}
+\refsubsec{10.4.5} dealt with ``injecting the wrong invariance.'' Supervised learning has the same problem, but the reason it is more serious in self-supervised learning is the timing of the diagnosis.
+
+In supervised learning, a wrong augmentation makes validation accuracy drop \emph{on the spot}. In self-supervised learning, the pretraining loss goes down without any sign of trouble, and the problem appears only in downstream evaluation, by which time tens of hours of computation have already gone by.
+
+A partial mitigation is to run small probes \emph{of several kinds} periodically during pretraining. They must be several rather than one because, as \refsubsec{21.8.5} showed, each task requires different information.
+
+\subsection{A Tuned List of Augmentations Is Already Supervised Information}\labsubsec{21.8.7}
+This is the conclusion of this section and the most important sentence of this chapter.
+
+\textbf{The standard list of augmentations was chosen by downstream performance on particular datasets.} The strength of color distortion, the range of crop ratios, and the probability of blurring were all set that way\sidecite{tian2020makes}. Using that list as is while saying ``we did not use labels'' is not accurate accounting. The labels were not used \emph{in my training loop}, but they were used in the experiments of whoever made the list.
+
+This does not mean it is dishonest. It is of the same nature as the problem, treated in \refsubsec{19.1.2}, of putting pretraining samples on the books. What is required is an accurate statement. If one discloses \emph{which augmentations were chosen and how, and whether downstream information entered that choice}, the reader can decide under which accounting to read the result. The most common reason self-supervised learning falls short of expectations when applied to a new modality or a new domain is precisely this augmentation list that does not transfer.
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{When Does Self-Supervised Learning Work? --- Conditions for Theoretical Guarantees}\labsec{21.9}
+So far we have had methods and measurements. This section organizes the current theory of ``why it works'' and states honestly what that theory does and does not guarantee.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Under what assumptions do contrastive representations become linearly separable?
+	\item What does the augmentation graph view reveal?
+	\item Where is the gap between theory and practice?
+\end{enumerate}
+
+\subsection{A Linear Separability Theorem under Conditional Independence}\labsubsec{21.9.1}
+\begin{theorem}[Guarantee under Conditional Independence, Sketch]\labthm{21.9.1-ci}
+	Suppose there is a latent class $y\in\{1,\dots,K\}$ and two views $x_1,x_2$ that are conditionally independent given $y$. If the critic is expressive enough and there are enough negatives, the optimal solution $z^\star$ of InfoNCE is a function of $\bbE[\phi(x_2)| x_1]$, and its value is an invertible linear transformation of the posterior $p(y| x_1)$. Hence a linear readout on $z^\star$ reproduces the Bayes-optimal classifier.
+\end{theorem}
+
+\clearpage
+
+The latent class framework itself comes from the work of Arora et al.\sidecite{arora2019theoretical}, and the statements of the form of \refthm{21.9.1-ci} are the two later results. The skeleton of the argument is this\sidecite{tosh2021contrastive,lee2021predicting}. Under conditional independence $p(x_2\mid x_1)=\sum_y p(x_2\mid y)p(y\mid x_1)$, so the optimal critic $\log\frac{p(x_2\mid x_1)}{p(x_2)}$ depends on $x_1$ only through $p(y\mid x_1)$. That is, the part of the information in $x_1$ \emph{that the two views share} is exactly the class posterior, and the contrastive objective comes to keep only that.
+
+\subsection{Reading It as Spectral Clustering on the Augmentation Graph}\labsubsec{21.9.2}
+The second view is a graph\sidecite{haochen2021provable}. Build an \textbf{augmentation graph} whose vertices are the data points and whose edge weights are the degree to which two points can be augmentations of the same original. The conclusion of this view is that minimizing the contrastive loss is approximately the same as finding the bottom eigenvectors of the normalized Laplacian of this graph.
+
+\textbf{This is the same mathematics as the graph Laplacian of \refsec{15.5}.} The condition under which spectral clustering works well, namely that the graph splits into $K$ well-separated clumps with a gap between the $K$-th and $K{+}1$-th eigenvalues, becomes exactly the condition for the success of self-supervised learning. And what creates that gap is augmentation: it must connect enough within each class and not connect across classes.
+
+This gap shows up in the measurement. On the stage where conditional independence holds, the spectral gap after eigenvalue number $K=8$ is 0.0605, whereas on the stage that breaks the assumption it is 0.0065, nine times smaller.
+
+\subsection{When the Assumption Breaks, and What Remains Then}\labsubsec{21.9.3}
+The conditional independence of \refthm{21.9.1-ci} is a strong assumption. In real augmentations, the two views share more than the class: two pieces cropped from the same photo share the background, the lighting, and the characteristics of the camera.
+
+\begin{marginfigure}[-4.5cm]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize,
+		cross/.style = {black!55, line width=0.7pt}]
+		
+		\def\Rc{0.60}
+		
+		% ---- three clumps ----
+		\foreach \c/\dx/\dy in {okOrange/0/0, okSky/2.90/0, okGreen/1.45/-2.50}{
+			\foreach \i in {0,...,4}{ \foreach \j in {0,...,4}{
+					\ifnum\i<\j\relax
+					\draw[\c!55, line width=0.35pt]
+					({\dx+\Rc*cos(90+72*\i)},{\dy+\Rc*sin(90+72*\i)}) --
+					({\dx+\Rc*cos(90+72*\j)},{\dy+\Rc*sin(90+72*\j)});
+					\fi}}
+			\foreach \i in {0,...,4}{
+				\fill[\c] ({\dx+\Rc*cos(90+72*\i)},{\dy+\Rc*sin(90+72*\i)}) circle (0.085);}}
+		
+		% ---- sparse edges linking the clumps (between actual vertices) ----
+		\draw[cross] (0.571,0.185)  -- (2.329,0.185);
+		\draw[cross] (0.353,-0.485) -- (0.879,-2.315);
+		\draw[cross] (2.547,-0.485) -- (2.021,-2.315);
+		
+		% ---- labels ----
+		\draw[black!45, line width=0.4pt] (1.45,0.88) -- (1.45,0.28);
+		\node[slab, anchor=south, align=center] at (1.45,0.92) {sparse edges made\\by augmentation};
+		
+		\node[slab, anchor=north west, text width=4.7cm] at (-0.62,-3.30)
+		{$10$ inside a clump, $1$ between clumps. \;
+			Dense inside, sparse between $\Rightarrow$ \textbf{a spectral gap}.};
+		
+	\end{tikzpicture}
+	\caption[{The Augmentation Graph}]{The augmentation graph. The condition for contrastive learning to succeed is that this graph splits into clumps by class, and what makes it split is augmentation.}
+	\labfig{21.9.2-graph}
+\end{marginfigure}
+
+What remains then? The contrastive objective learns \emph{what the two views share}, so it also learns the shared components that are not the class. This is the self-supervised version of shortcut learning (\refch{CH49}), the same phenomenon as the ``too weak augmentation'' failure of \refsubsec{21.8.2}.
+
+\subsection{Constructing a Toy Generative Model in Which Conditional Independence Holds}\labsubsec{21.9.4}
+Work through the exercises to confirm this.
+\begin{exercise}
+	Take a latent class $y\sim\mathrm{Uniform}(1,\dots,K)$ and class means $\mu_y\in\bbR^d$, and make two views $x_v=\mu_y+\sigma\varepsilon_v$, $\varepsilon_v\sim\mathcal{N}(0,I)$. (i) Check that this model satisfies the assumptions of \refthm{21.9.1-ci} exactly. (ii) Write how the assumption breaks if the correlation of $\varepsilon_1$ and $\varepsilon_2$ is set to $\rho$, and express in terms of $\rho$ the amount of non-class information that the two views share. (iii) Predict what the contrastive objective comes to learn in the limit $\rho\to1$.
+\end{exercise}
+
+In (ii), the variance share of the shared noise component is $\rho^2$. In (iii), if $\rho=1$ the two views are identical, so the identity map becomes the optimal solution, and the contrastive objective produces no abstraction at all.
+
+\subsection{Comparing Theoretical Predictions with Training Results in the Toy Model}\labsubsec{21.9.5}
+We built the stage of \refsubsec{21.9.4} with $K=8$, $d=24$, and $\sigma=2.2$.
+
+\textbf{When the assumption holds, things go as the theory says.} At $\rho=0$, linear classification on the contrastive representation gives 0.785, and linear classification on the raw input gives 0.758. Nearest-mean classification \emph{when the true class means are known} gives 0.783. \textbf{Without seeing a single label, the representation reached that upper bound.}
+
+\textbf{Break the assumption, and performance collapses accordingly.} Raising $\rho$ from 0 to 0.99 drops the linear separation accuracy from 0.793 to 0.645 (this sweep uses data and training seeds different from those of the first measurement, so the value at $\rho=0$ is 0.793 rather than 0.785).
+
+\textbf{The theory gets the order right but not the values.} The rank correlation between the predicted degree of violation ($\rho^2$) and the measured performance is high, but the bounds the theory gives are so loose as to be vacuous next to the actual accuracy. The results are shown in \reffig{21.9.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH21/21_9_5_theory_toy.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_21_9_5.pdf}
+	\caption[{Comparing Theoretical Predictions with Training Results in the Toy Model}]{(a) When the assumption holds exactly, the contrastive representation (0.785) reaches the level of a classifier that knows the true class means (0.783), (b) breaking the assumption by raising the noise correlation $\rho$ of the two views makes performance collapse, (c) the spectrum of the normalized Laplacian of the augmentation graph: when the assumption holds, the gap after $K=8$ is 0.0605, and under violation it shrinks ninefold, to 0.0065, (d) the degree of violation predicted by the theory versus the measured performance: the order is right, but the values are not predicted.}
+	\labfig{21.9.5-fig1}
+\end{figure*}
+
+\subsection{Current Theory: Strong Assumptions and Loose Bounds}\labsubsec{21.9.6}
+Stated precisely, the state of current theory is this\sidecite{saunshi2022understanding}.
+
+\textbf{The assumptions are strong.} Conditional independence does not hold for real augmentations, and the augmentation graph view assumes a spectral gap of the graph, which is nearly a tautology with respect to the conclusion.
+
+\textbf{The bounds are loose.} The derived upper bounds on the error give values far larger than the actual performance, and when the dataset or the method changes, the order of the bounds does not track the actual order.
+
+\textbf{There is no predictive power.} Current theory cannot answer which of two methods is better, which augmentations to use, or how large to make the batch.\marginnote{This is exactly the situation of the `vacuous generalization bounds' treated in \refsec{33.2}. It does not mean that the theory is useless; it means that one should cite it knowing that \emph{the questions the theory answers differ from the questions practice asks}.}
+
+\subsection{Cataloging the Gap between Theory and Practice}\labsubsec{21.9.7}
+We close this section with a list of research topics. Each row of \reftab{21.9.7-gap} is an open problem.
+
+\begin{table}[!htbp]
+	\caption{What theory says and what practitioners believe. The gap in each row is a research topic.}
+	\labtab{21.9.7-gap}
+	\centering
+	\small
+		\begin{tabular}{L{0.24\textwidth}L{0.28\textwidth}L{0.34\textwidth}}
+		\toprule
+			\bfseries Item & \bfseries What theory says & \bfseries What practice does\\
+		\midrule
+			Relation of the two views & conditional independence & two pieces of the same photo\\
+			Number of candidates & the bound rises with more & saturates at 4096, then hurts\\
+			Temperature & mostly not treated & the first knob deciding performance\\
+			Augmentation & abstracted as graph connectivity & the list itself is tuned\\
+			Evaluation & linear separability & five protocols disagree\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\clearpage
+\section{What Should Self-Supervised Representations Be Evaluated By?}\labsec{21.10}
+This is the last section of the chapter and the methodological conclusion of the first half of Part 4 (Chapters~\hyperref[ch:CH19]{19}--\hyperref[ch:CH21]{21}). In \refsubsec{21.7.6} we saw two protocols give opposite rankings, and in \refsubsec{19.1.1} we saw that the goodness of a representation is not defined without a family of tasks. Putting the two facts together, choosing an evaluation protocol amounts to choosing the definition of a ``good representation.''
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What does each evaluation protocol actually measure?
+	\item How is the rank disagreement between protocols quantified?
+	\item What must be reported to claim representation quality?
+\end{enumerate}
+
+\subsection{A List of Evaluation Protocols and What Each One Measures}\labsubsec{21.10.1}
+\begin{table*}[!htbp]
+	\caption[{A List of Evaluation Protocols and What Each One Measures}]{Six evaluation protocols and what each one actually measures. Only by writing down both what is measured and what is not does a citation become accurate.}
+	\labtab{21.10.1-proto}
+	\centering
+		\begin{tabular}{L{0.36\textwidth}L{0.46\textwidth}L{0.56\textwidth}}
+		\toprule
+			\bfseries Protocol & \bfseries What it measures & \bfseries What it does not measure\\
+		\midrule
+			Linear probe & information accessible linearly & information accessible only nonlinearly\\
+			$k$-NN & local distance structure & global linear structure\\
+			Full fine-tuning & value as an initialization & the split between representation and optimization benefits\\
+			Few-shot & sample efficiency & the ceiling when data are plentiful\\
+			Out-of-distribution robustness & stability under shift & in-distribution performance\\
+			Retrieval & purity of cosine neighbors & what a readout can reconstruct\\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+The right-hand column of the six rows is the point of this section. No protocol measures ``the goodness of a representation.'' Each one measures the value of \refeq{19.1.1-ach} for a particular readout class and a particular family of tasks.
+
+\subsection{Quantifying the Rank Disagreement between Protocols}\labsubsec{21.10.2}
+The standard way to report disagreement is a Spearman rank correlation matrix. For a set of models $\{m_1,\dots,m_M\}$ and a set of protocols $\{P_1,\dots,P_L\}$, compute $\rho_{ij}=\mathrm{Spearman}\bigl(P_i(m_\bullet),P_j(m_\bullet)\bigr)$ and report it as an $L\times L$ matrix.
+
+What must always be included alongside is a \textbf{randomly initialized model}. Without it, one cannot tell where the bottom of the ranking table is, and one cannot distinguish whether a high rank correlation means ``all protocols distinguish trained models well'' or ``all protocols are equally insensitive.''
+
+\begin{algorithm}[!htbp]
+	\caption{Multi-protocol evaluation --- a procedure to put in the report as is}\labalg{21.10-eval}
+	\KwIn{set of models $\mathcal{M}$, set of protocols $\mathcal{P}$, set of datasets $\mathcal{D}$}
+	\KwOut{performance matrix, rank correlation matrix, position of the control}
+	$\mathcal{M}\leftarrow\mathcal{M}\cup\{\text{randomly initialized encoder}\}$
+	\tcp*[r]{leave it out, and the table cannot be read (\refsubsec{19.3.6})}
+	\ForEach{$m\in\mathcal{M}$, $P\in\mathcal{P}$, $D\in\mathcal{D}$}{
+		$A[m,P,D]\leftarrow P(m;D)$ \tcp*[r]{the hyperparameters of $P$ identical for every $m$}
+	}
+	\ForEach{$P_i,P_j\in\mathcal{P}$}{
+		$\rho_{ij}\leftarrow\mathrm{Spearman}\bigl(A[\cdot,P_i,\cdot], A[\cdot,P_j,\cdot]\bigr)$\;
+	}
+	\Return $A$, $\rho$, and the rank of the random encoder under each protocol\;
+	\tcp{if the rankings disagree, report them as they disagree; do not fold them into a single average}
+\end{algorithm}
+
+\subsection{How the Choice of Evaluation Dataset Changes the Conclusion}\labsubsec{21.10.3}
+Not only protocols but also evaluation datasets change conclusions. \refsubsec{21.8.5} showed the mechanism: on a dataset where information erased by an augmentation is decisive, a representation trained with that augmentation comes out badly.
+
+So what is required is several datasets \emph{of different character}. Only by mixing tasks that require different information, such as fine-grained classification (where color and texture matter), scene recognition (where the global layout matters), and precise localization (where spatial information matters), do the strengths and the weaknesses of a representation show up together. A single average score on one dataset erases that information.
+
+\subsection{Writing an Operational Definition of a Good Representation Yourself}\labsubsec{21.10.4}
+Work through the exercises to confirm this.
+\begin{exercise}
+	Returning to \refdef{19.1.1-rep}, write in one paragraph an operational definition of a ``good representation'' for a problem you actually work on. It must include four things: (i) what the family of tasks $\mathcal{T}$ is, (ii) what the readout class $\mathcal{H}$ is, (iii) how large the sample budget is, and (iv) which baselines it is compared against. Then answer which of the six models of \refsubsec{21.10.5} is the best according to that definition.
+\end{exercise}
+
+The purpose of this exercise is to return to \refsubsec{19.1.1} and connect the first section of Part 4 with this one. It is not that the question of what a good representation is had no answer; \emph{the answer was a function made of four choices}.
+
+\subsection{Evaluation Results under Five Protocols and Their Rank Correlations}\labsubsec{21.10.5}
+We evaluated five encoders trained with different self-supervised settings, together with one randomly initialized encoder, under five protocols (linear probe, kNN, few-shot, full fine-tuning, retrieval).
+
+\textbf{On this small stage, the rank correlations were mostly high.} The off-diagonal mean is $+0.88$. The large-scale disagreement described in \refsubsec{21.7.6} was not reproduced here, and the honest thing is to record that fact as it is. Individual pairs do disagree, though. `Weak augmentation' is 2nd under the linear probe but 4th under kNN, few-shot, and retrieval, and `$\tau=0.5$' is 1st in retrieval but 3rd under the probe. The pair that disagrees the most is full fine-tuning and retrieval ($+0.75$).
+
+\textbf{Fine-tuning erases the differences.} The range of the full fine-tuning axis is 0.936--0.972, about 27\% of that of the probe axis (0.829--0.961).
+
+\textbf{The most important thing is the position of the control.} A random encoder with no training at all ranks 5th of six, scoring 0.910 under the linear probe and 0.938 under full fine-tuning. It beats the model trained with `small batch' under \emph{every} protocol. The results are shown in \reffig{21.10.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH21/21_10_5_five_protocols.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_21_10_5.pdf}
+	\caption[{Evaluation Results under Five Protocols and Their Rank Correlations}]{(a) Six models $\times$ five protocols, including the randomly initialized control, (b) Spearman rank correlations between protocols: off-diagonal mean $+0.88$, minimum $+0.75$, (c) crossings of the rankings: the rank of an individual model moves by up to two steps depending on the protocol, (d) linear probe versus full fine-tuning: the range of the fine-tuning axis is compressed to about 27\%.}
+	\labfig{21.10.5-fig1}
+\end{figure*}
+
+\subsection{Not Claiming Representation Quality with a Single Protocol}\labsubsec{21.10.6}
+\begin{remark}[The Third Control Requirement of Part 4]\labremark{21.10.6-proto}
+	The claim ``this self-supervised method is better'' is verifiable only when it reports together (i) results under at least two evaluation protocols of different character and (ii) the results of a randomly initialized encoder under the same protocols.
+\end{remark}
+
+The reason for requiring (ii) is the third result of \refsubsec{21.10.5}. Without the random-encoder baseline, the trained result of 0.829 would have looked plausible. The control requirement of \refsubsec{19.3.6} repeats as is in self-supervised evaluation.
+
+In (i), ``of different character'' matters. The linear probe and kNN have a high rank correlation, so reporting both adds almost no new information. The pair should measure different axes, like probe and few-shot, or probe and out-of-distribution robustness.
+
+\subsection{The Contribution of Pretraining and the Contribution of the Fine-Tuning Recipe}\labsubsec{21.10.7}
+We close by organizing the structural problem of full fine-tuning evaluation. A fine-tuning result is the sum of three components: \textbf{the value of the representation}, \textbf{the optimization advantage as an initialization}, and \textbf{the contribution of the fine-tuning recipe itself} (learning rate, schedule, regularization, augmentation). Unless the three are separated, the size of the first cannot be known.
+
+The compression phenomenon of \refsubsec{21.10.5} is its symptom. That the differences among the six models shrank to about 27\% on the fine-tuning axis means that the recipe absorbed the differences between representations. In the extreme, a good enough recipe catches up even from random initialization (0.938 in the measurement).
+
+We have already met the same lesson in \refsubsec{11.9.5}, a case where an architecture comparison was in fact a comparison of training recipes. And \refch{CH24} takes this problem head-on: \refsubsec{24.1.2} presents an experimental design that decomposes the transfer gain into the share of the representation and the share of optimization, which leads to the fifth control requirement of Part 4 (\refsubsec{24.1.5}).
+

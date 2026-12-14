@@ -18,8 +18,12 @@ Each notebook in <repo>/CHxx/ is run headless, unchanged except for four switche
     Korean figures of notebooks with other figure sizes were made (fig_11_4_4, fig_11_6_5, ...).
     The size of each new figure is compared with its Korean counterpart.
 
-Run it with the versions pinned in <repo>/requirements.txt (numpy, scipy, matplotlib), so the
-numbers in the figures are the numbers in the text. After a run, compare every figure with its
+Run it with the versions pinned in <repo>/requirements.txt (numpy, scipy, matplotlib, and the
+optional ripser for 23_5_4), so the numbers in the figures are the numbers in the text.
+Notebooks run with PYTHONHASHSEED=0. A few derive training seeds from Python's string hash,
+which is salted per process (seed=abs(hash(nm)) % N in 21_4_5, 21_5_5, 21_8_5, 22_6_4, 22_7_5,
+32_1_4), so every plain run of them gives different numbers; the fixed salt makes the English
+figures reproducible, though still a different run from the one quoted in the Korean text. After a run, compare every figure with its
 Korean counterpart in ../images: same curves, same numbers, English labels.
 """
 import argparse
@@ -172,7 +176,8 @@ def main():
                 continue
             r = subprocess.run([sys.executable, str(runner), str(nb), tmp, a.figsize, font,
                                 'scale' if a.scale_other else ''],
-                               capture_output=True, text=True)
+                               capture_output=True, text=True,
+                               env=dict(os.environ, PYTHONHASHSEED='0'))   # see the note on hash() above
             pdf = Path(tmp) / f'{name}.pdf'
             if a.log:
                 a.log.mkdir(parents=True, exist_ok=True)

@@ -22,6 +22,8 @@ en/
     shadow_sty.py       kaotheorems·kaorefs 의 영문 사본 생성 (빌드가 자동으로 부른다)
     make_en_figs.py     노트북 그림의 영문판 생성 (images/ 에 같은 이름으로)
     check_en_figs.py    영문 그림 검사 (글꼴에 없는 글자의 빈 상자, 남은 한글, 가장자리에서 잘린 글자)
+    floatcheck.py       조판 뒤 검사: 그림·표·알고리즘·리스팅의 캡션 번호가 PDF에 모두 있는지 (쪽 밖으로 밀린 개체)
+    textcross.py        조판 뒤 검사: 선이 지나가거나 다른 글자와 겹친 낱말 (그림 라벨, 여백 주석)
     pseudo.py           파이프라인 시험용 가짜 번역 (결과를 chapters/ 에 넣지 말 것)
 ```
 
@@ -44,6 +46,8 @@ python3 tools/glossary_subset.py CH06 --md      # 1) 이 장의 용어
 #   2) chapters/CH06.tex 작성 (첫 줄에 기준 커밋)
 python3 tools/audit_tr.py CH06                  # 3) 구조·수식·한글 잔존·용어 검사 (오류 0이어야 한다)
 KO_AUX_DIR=/path/to/korean/build/chapters ./build-en.sh draft CH06   # 4) PDF 조판
+python3 tools/floatcheck.py out/main-en-draft.pdf CH06                # 5) 쪽 밖으로 사라진 그림·알고리즘이 없는지
+python3 tools/textcross.py out/main-en-draft.pdf 1 54 --png /tmp/tc   # 6) 그림 라벨·여백 주석의 겹침 (잘라 낸 그림을 눈으로 본다)
 ```
 
 `audit_tr.py`가 잡는 오류: 기준 줄 없음, `\korean{}` 밖의 한글, 남은 `\mycmt`, 환경·절·라벨·인용 키·그림·각주·색인의
