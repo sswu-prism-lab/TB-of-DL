@@ -10,7 +10,8 @@ Each notebook in <repo>/CHxx/ is run headless, unchanged except for four switche
   * KO_FONT = None, so every lab(ko, en) call takes its English text,
   * the text font is NanumGothic, the font of the book's Korean figures, so Latin glyphs,
     digits and sizes match the Korean edition (DejaVu Sans stays the mathtext font, and the
-    minus sign is the ASCII hyphen, as in the Korean figures),
+    minus sign is the ASCII hyphen, as in the Korean figures; a NanumGothic without U+2212
+    gets that glyph from DejaVu Sans, see font_with_minus),
   * figsize=(10.8, 6.9) of the notebooks becomes the book figure size (--figsize), the size of
     the figures in ../images (580.9 x 364.9 pt after the tight bounding box).
 
@@ -69,6 +70,49 @@ def find_font():
     return ''
 
 
+def font_with_minus(font, tmp):
+    """A copy of `font` that also has U+2212 MINUS SIGN, or `font` itself if it has one.
+
+    Log-axis tick labels are mathtext ($\\mathdefault{10^{-5}}$), and mathtext draws the minus
+    as U+2212 in the default text font. Some NanumGothic builds (e.g. the one bundled with
+    koreanize-matplotlib) lack that glyph, and the tick reads "10\u00a45" with a dummy box. The
+    Korean figures were made with a NanumGothic that has it, so the English figures get the
+    DejaVu Sans minus (scaled to the font's units) under a separate family name."""
+    try:
+        from fontTools.ttLib import TTFont
+        from fontTools.pens.ttGlyphPen import TTGlyphPen
+        from fontTools.pens.transformPen import TransformPen
+        import matplotlib
+    except ImportError:
+        return font
+    f = TTFont(font)
+    if 0x2212 in f.getBestCmap():
+        return font
+    dv = TTFont(str(Path(matplotlib.get_data_path()) / 'fonts' / 'ttf' / 'DejaVuSans.ttf'))
+    s = f['head'].unitsPerEm / dv['head'].unitsPerEm
+    src = dv.getBestCmap()[0x2212]
+    pen = TTGlyphPen(None)
+    dv.getGlyphSet()[src].draw(TransformPen(pen, (s, 0, 0, s, 0, 0)))
+    order = f.getGlyphOrder() + ['uni2212']
+    f.setGlyphOrder(order)
+    f['glyf']['uni2212'] = pen.glyph()
+    f['glyf']['uni2212'].recalcBounds(f['glyf'])
+    adv = round(dv['hmtx'][src][0] * s)
+    f['hmtx']['uni2212'] = (adv, f['glyf']['uni2212'].xMin)
+    for tab in f['cmap'].tables:
+        if tab.isUnicode():
+            tab.cmap[0x2212] = 'uni2212'
+    f['maxp'].numGlyphs = len(order)
+    for rec in f['name'].names:                       # a family name of its own, so that
+        if rec.nameID in (1, 4, 16):                  # findfont cannot pick the original
+            rec.string = rec.toUnicode() + ' Minus'
+        elif rec.nameID == 6:
+            rec.string = rec.toUnicode() + '-Minus'
+    out = Path(tmp) / (Path(font).stem + '-minus.ttf')
+    f.save(str(out))
+    return str(out)
+
+
 def figure_name(nb_path):
     nb = json.loads(nb_path.read_text(encoding='utf-8'))
     src = ''.join(''.join(c['source']) for c in nb['cells'] if c['cell_type'] == 'code')
@@ -90,6 +134,8 @@ def main():
     ap.add_argument('--out', type=Path, default=EN / 'images')
     ap.add_argument('--figsize', default='8.3, 5.3', help='inches, replaces the notebooks\' (10.8, 6.9)')
     ap.add_argument('--font', default=None, help='path to NanumGothic.ttf (default: search)')
+    ap.add_argument('--log', type=Path, default=None,
+                    help='folder for each notebook\'s printed output (to check the numbers quoted in the text)')
     a = ap.parse_args()
     font = a.font if a.font is not None else find_font()
     if not font:
@@ -97,6 +143,8 @@ def main():
     a.out.mkdir(parents=True, exist_ok=True)
     nbs = sorted((REPO / a.chapter).glob('*.ipynb'))
     with tempfile.TemporaryDirectory() as tmp:
+        if font:
+            font = font_with_minus(font, tmp)
         runner = Path(tmp) / 'runner.py'
         runner.write_text(RUNNER, encoding='utf-8')
         for nb in nbs:
@@ -106,6 +154,9 @@ def main():
             r = subprocess.run([sys.executable, str(runner), str(nb), tmp, a.figsize, font],
                                capture_output=True, text=True)
             pdf = Path(tmp) / f'{name}.pdf'
+            if a.log:
+                a.log.mkdir(parents=True, exist_ok=True)
+                (a.log / f'{name}.txt').write_text(r.stdout + r.stderr, encoding='utf-8')
             if r.returncode or not pdf.exists():
                 print(f'{name}: FAILED\n{r.stderr[-2000:]}')
                 continue

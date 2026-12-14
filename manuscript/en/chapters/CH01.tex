@@ -1,0 +1,2551 @@
+% translated-from: d44eeea chapters/CH01.tex
+\setcounter{margintocdepth}{1}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Formalizing Learning and Function Approximation}
+\labch{CH01}
+
+%% part, chapter, section, subsection
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}D}{esigning} a deep learning method divides broadly into two parts. The first is ``learning,'' which, put simply, means the process of fitting a model to solve a given problem. The second is ``inference,'' which, again put simply, means the process of using the trained model in earnest to solve new problems. In this chapter we formalize learning with mathematical rigor and examine the process of approximation, viewing a model as a function.
+
+\section{The Data-Generating Distribution and Risk}
+\labsec{1.1}
+In this section we formalize the learning process as an optimization problem. An optimization problem, also called a mathematical programming problem, is the problem of finding, over a given set (of real numbers, of integers, or of \textbf{functions}), the element that makes some quantity as large or as small as possible. Since we have decided to view a deep learning model as a function, let us describe things from the viewpoint of functions. In constructing an optimization problem, the quantity to be maximized or minimized is called the objective function. In formalizing the learning process, we define in turn what learning regards as ``bad'' ($\ell$), what the total amount of ``badness'' is ($R$), and, if that total cannot be known directly, what can be looked at instead ($\hat{R}$).
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How is a loss function defined?
+	\item What is the difference between risk and empirical risk?
+	\item What strengths does the i.i.d. assumption have?
+\end{enumerate}
+
+\subsection{Definitions}\labsubsec{1.1.1}
+\paragraph{Data-generating distribution}
+Before defining the quantities related to ``badness,'' there is one more thing to add. Since a deep learning model is trained on given data, we need a definition of the distribution of the data.
+
+\begin{definition}[Data-Generating Distribution]
+	For an input space $\mathcal{X}$ and a label space $\mathcal{Y}$, a probability measure $p$ on the product space $\mathcal{X}\times\mathcal{Y}$ is called a data-generating distribution\footnote{That is, $p$ is a joint distribution.}. Every observed datum is a sample from this distribution. That is, if we denote by $x_{i}$ and $y_i$ the $i$th observed data value and the label paired with it,
+	\begin{equation*}
+		(x_i, y_i)\sim p(x,y).
+	\end{equation*}
+\end{definition}\index{data-generating distribution}
+
+Note that $p$ is a joint distribution. It does not assume a causal order in which $x$ comes first and $y$ follows. That is, the data value is not generated first with the label attached afterward; the value and the label are generated together. By the laws of probability, however, the joint distribution decomposes as follows.
+\begin{equation}
+	p(x,y)=p(x)\cdot p(y|x)\labeq{eq:1.1-prob-decomposition}
+\end{equation}
+Looking at the right-hand side of \refeq{eq:1.1-prob-decomposition}, we see that the data-generating distribution splits into the way input values are drawn, $p(x)$, and the way the answer is determined for a given value, $p(y|x)$.%\footnote{This leads to the comparison of covariate shift and concept shift in \refsec{CH49-SEC1-division-of-covariate-label-concept-change}.}.
+
+One common misconception about $p$ is that $y$ must be expressible as a function of $x$.\marginnote{The label is often written in the form $y=f^*(x)+\epsilon$, as the sum of a true function and noise, but this form can be used only in special cases.} In general, $p(y|x)$ is an arbitrary conditional distribution, and that different labels $y$ correspond to the same input value $x$ is not a defect of the data but an inherent property of the data-generating distribution.%\footnote{This connects to aleatoric uncertainty in \refsec{CH50-SEC1-epistemic-and-aleatoric-uncertainty}.}.
+
+Note that $p$ is an assumption, not an object of observation. In training a model, the data-generating distribution cannot be observed at all, now or later. The moment we assume the existence of $p$ is already the moment modeling begins, and the phrases ``we collected data'' and ``we observed data'' always mean ``we assumed some data-generating distribution $p$.''\marginnote{In \refsubsec{CH01-SEC1-SUBSEC3-assumption-of-iid} we discuss situations in which it is hard to regard $p$ as actually existing.}
+
+\paragraph{Loss function}
+Let us now discuss what we regard as bad. First, let $\mathcal{A}$ be the space in which the values predicted by the model lie. Note that $\mathcal{A}$ need not be the same as $\mathcal{Y}$: the space in which the model's predictions lie does not have to coincide with the space of the data's true labels. The loss function, which expresses a penalty on the model, is then defined as follows.
+
+\begin{definition}[Loss Function]
+	For a prediction space $\mathcal{A}$ and a label space $\mathcal{Y}$, the function
+	\begin{equation*}
+		\ell: \mathcal{A}\times\mathcal{Y}\to\bbR_{\geq0}
+	\end{equation*}
+	is called a loss function. $\ell(a,y)$ is the penalty assigned to predicting $a$ when the answer is $y$.
+\end{definition}\index{loss function}\marginnote{We did not use the notation $L$ commonly used for loss functions. We distinguish $\ell$, the penalty on a single data sample, from $L$, the objective function that aggregates those penalties.}
+
+A loss is not required to be symmetric, nor is it a distance. That is, $\ell(a, y)\neq\ell(y, a)$ may hold, the triangle inequality need not be satisfied, and $\ell(y, y)=0$ need not hold.\marginnote{The intuition that a loss value is the distance between the prediction and the true label holds only for squared error.}
+
+The scale of a loss value is meaningless. Consider an arbitrary affine transformation $\ell\mapsto a\ell+b\ (a>0)$. Such a change does not move the minimizer. Hence a loss value by itself is not a comparable quantity; what is comparable is only the relative difference between loss values measured with the same $\ell$. That is, the sentence ``a loss value of $0.3$ is good'' cannot hold.
+
+\paragraph{Risk}
+Once loss values have been computed through the loss function, we can define the total amount of loss incurred by a given model. This is called the risk.
+
+\begin{definition}[Risk]
+	For a predictor $f:\mathcal{X}\to\mathcal{A}$,
+	\begin{equation*}
+		R(f)\triangleq \bbE_{(x,y)\sim p}[\ell(f(x),y)]=\int_{\mathcal{X}\times\mathcal{Y}}\ell(f(x),y)\,\opd p(x,y)
+	\end{equation*}
+	is called the risk or expected loss of $f$.
+\end{definition}\index{risk}\index{expected loss}
+
+Note that $R$ here is not a function but a functional. The input of the risk is not a number but a function $f$, and its output is a single real number. Intuitively, then, training a model amounts to finding the function $f$ that minimizes the risk $R$.
+
+$R$ is defined on the function itself, not on the parameters of the function. In deep learning one usually chooses the parameters of a function $f$ and writes $f_\theta$, but parameters do not appear at the stage of formalization. Parameterization is a matter of the hypothesis space.\marginnote{We treat parameterization in more detail in \refsec{CH01-SEC4-hypothesis-space-and-inductive-bias}.}
+
+The expectation that defines $R$ is taken over both $x$ and $y$. However suitable a model $f$ we choose, if $p(y|x)$ is spread out, $R$ does not go down to $0$. Moreover, $R$ depends not only on $f$ but also on the pair $(p, \ell)$. The sentence ``our model has low risk'' makes a claim under only one setting, and the settings of the data-generating distribution and the loss function must be discussed along with it\footnote{Hereafter in this book we fix a $\sigma$-algebra $\mathcal{B}$ on $\mathcal{X}\times\mathcal{Y}$ and take ($\mathcal{X}\times\mathcal{Y},\mathcal{B},p$) as a probability space, and we assume that for every model $f$ and loss function $\ell$ that appears, $\ell(f(\cdot),\cdot)$ is measurable and its integral exists. Cases in which this condition actually becomes a problem are not treated in this book.}.
+
+\paragraph{Empirical risk}
+In the earlier definition of the data-generating distribution, we said that $p(x,y)$ cannot be known precisely. That is, since we do not know $p$, the risk $R$ cannot actually be computed. We can, however, define the empirical risk using the data samples $(x_i,y_i)$ that we have observed.
+
+\begin{definition}[Empirical Risk]
+	For a set of samples $S_n=\{(x_1,y_1), (x_2,y_2),\dots,(x_n,y_n)\}$ drawn from the data-generating distribution $p(x,y)$,
+	\begin{equation*}
+		\hat{R}_n(f)\triangleq \frac{1}{n}\sum_{i=1}^{n}\ell(f(x_i),y_i)
+	\end{equation*}
+	is called the empirical risk.
+\end{definition}\index{empirical risk}
+
+Formally, $\hat{R}_n$ is $R$ with $p$ replaced by its empirical estimate, the distribution $\hat{p}_n=\frac{1}{n}\sum\delta_{(x_i,y_i)}$. That is, the unknown distribution is replaced by the observed one, and $\hat{R}_n(f)=\bbE_{\hat{p}_n}[\ell(f(x),y)]$.
+
+Note also that while $R(f)$ is a number, $\hat{R}_n(f)$ is a random variable: when the sample changes, its value changes.\marginnote{In this book, random variables are written in capitals $X,Y$ and their realizations in lowercase $x,y$. Where lowercase is conventional, as in $p(x,y)$, we keep it, and where this could cause confusion we will say so each time.}
+
+\paragraph{The i.i.d. assumption}
+Before looking at the i.i.d. assumption, let us first define the product measure.
+
+\begin{definition}[Product Measure]
+	If $p$ is a probability measure on $\mathcal{X}\times\mathcal{Y}$, the product measure $p^{\otimes n}$ is the probability measure on the product space $(\mathcal{X}\times\mathcal{Y})^n$ given on rectangle sets by
+	\begin{equation*}
+		p^{\otimes n}(A_1\times\cdots\times A_n) \triangleq \prod_{i=1}^{n} p(A_i)
+	\end{equation*}
+	This defines the product measure\footnote{The superscript $n$ in $p^{\otimes n}$ does not denote a power; it means that the tensor product is repeated $n$ times.}.
+\end{definition}\index{product measure}
+
+Written in notation more familiar to us, the product measure is as follows.
+\begin{equation*}
+	p^{\otimes n}((x_1,y_1),(x_2,y_2),\dots,(x_n,y_n))=\prod_{i=1}^{n}p(x_i,y_i)
+\end{equation*}
+
+\begin{assumption}[The i.i.d. Assumption]
+	The pairs $(x_i,y_i)$ of the sample $S_n$ are mutually independent and all follow the identical distribution $p$. That is, $S_n\sim p^{\otimes n}$. Furthermore, the \textbf{future, yet-to-be-evaluated} $(x,y)$ also follows the same $p$.
+\end{assumption}\index{i.i.d. assumption}\index{i.i.d.}
+The assumption that data are independent and identically distributed (i.i.d.) contains three distinct propositions. The first concerns independence and means that the data samples share no information with one another. By the property that the variances of independent random variables add, this guarantees that the variance of $\hat{R}_n$ shrinks in inverse proportion to the number $n$ of observed data samples; the law of large numbers is its consequence. The second concerns identical distribution and guarantees that $\hat{R}_n$ aims at $R$ without bias. The last assumes that the training and test datasets have the same distribution, which means that reducing $R$ is about the future.\marginnote{Each of these three propositions can break, in various situations. In particular, students and researchers who have worked with deep learning models often will know that the last assumption breaks very frequently.}\marginnote{The i.i.d. assumption is not a necessary condition. Learning often works even when i.i.d. breaks. That is, rather than thinking that nothing can be done without i.i.d., it is right to understand i.i.d. as the strongest and most commonly used sufficient condition.}
+
+Only under the assumptions of independence and identical distribution does $\hat{R}_n(f)\rightarrow R(f)$ hold for a fixed $f$, and without this convergence we would have no reason to minimize the empirical risk at all. That is, the i.i.d. assumption is not merely a convenience; it is the most standard justification for defining and using the empirical risk. The last assumption is what makes learning a claim about the future rather than the past.
+
+Even when i.i.d. holds, $\hat{R}_n$ is a good estimate of $R$ only if $f$ is fixed in advance, independently of the sample. If we choose $f$ with some data samples and then evaluate it on the same data samples (that is, if the training and test datasets are the same), then even with perfect i.i.d., $\hat{R}_n$ estimates $R$ with a downward bias. The problem of i.i.d. breaking and the problem of $f$ depending on the data must be kept completely distinct.
+
+We can now express learning as follows, for a set $\mathcal{H}$ of possible models.
+\begin{quote}
+	\textbf{Learning means solving $\min_{f\in\mathcal{H}}\hat{R}_n(f)$ and hoping that $R(f)$ is small.}
+\end{quote}
+
+\subsection{Empirical Risk Minimization}
+\labsubsec{CH01-SEC1-SUBSEC2-erm}\labsubsec{1.1.2}
+In this subsection we prove that the empirical risk is an unbiased estimator of the risk, and we prove why a bias arises when training and testing are carried out on the same dataset.
+
+\begin{definition}[Empirical Risk Minimization]
+	For a hypothesis space $\mathcal{H}\subseteq \{f:\mathcal{X}\to \mathcal{A}\}$, the procedure of finding
+	\begin{equation*}
+		\hat{f}_n\in\arg\min_{f\in\mathcal{H}}\hat{R}_n(f)
+	\end{equation*}
+	is called empirical risk minimization (ERM).
+\end{definition}\index{empirical risk minimization}
+
+\begin{theorem}[Unbiasedness for a Fixed $f$]\labthm{CH01-SEC1-unbias-estimator}
+	If $f$ is fixed in advance, \textbf{independently} of the sample set $S_n$, and $R(f)$ is finite, then
+	\begin{equation*}
+		\bbE_{S_n\sim p^{\otimes n}}[\hat{R}_n(f)]\ =\ R(f)
+	\end{equation*}
+	That is, $\hat{R}_n(f)$ is an unbiased estimator of $R(f)$.
+\end{theorem}\index{unbiased estimator}
+
+\begin{proof}
+	Let $Z_i\triangleq\ell(f(x_i),y_i)$. Since $f$ is fixed, $Z_i$ is a random variable that is a function of $(x_i,y_i)$ alone, and since $(x_i,y_i)\sim p$,
+	\begin{equation*}
+		\bbE[Z_i]=\bbE_{(x,y)\sim p}[\ell(f(x),y)]=R(f)\quad(i=1,\dots,n).
+	\end{equation*}
+	By the linearity of expectation,
+	\begin{equation*}
+		\bbE[\hat{R}_n(f)]=\bbE\left[\frac{1}{n}\sum_{i=1}^{n}Z_i\right]=\frac{1}{n}\sum_{i=1}^{n}\bbE[Z_i]=\frac{1}{n}\cdot n R(f)=R(f).
+		\qedhere
+	\end{equation*}
+\end{proof}
+
+Note that in proving unbiasedness we used only identical distribution, not independence. Linearity of expectation holds however the $Z_i$ are entangled. Independence first appears in the variance:
+\begin{equation*}
+	\operatorname{Var}[\hat{R}_n(f)]=\frac{\sigma^2(f)}{n},\ \sigma^2(f)\triangleq \operatorname{Var}[\ell(f(x),y)].
+\end{equation*}
+
+In effect, identical distribution is responsible for the location and independence for the width.\marginnote{If the data contain duplicated samples, unbiasedness is preserved but the variance does not shrink, so the estimate looks more precise than it is. That is, one gets an estimate that is unbiased yet untrustworthy.} Moreover, \refthm{CH01-SEC1-unbias-estimator} holds separately for each $f$ in $\mathcal{H}$. The proof also depends on one point: $f$ is independent of $S_n$, which is what allowed us to use $\bbE[\ell(f(x_i),y_i)]=R(f)$.
+
+\begin{theorem}[Optimism Bias Created by Selection]
+	Suppose that for each $f$ in $\mathcal{H}$, $\hat{R}_n(f)$ is an unbiased estimator of $R(f)$. When $\hat f_n\in\arg\min_{f\in\mathcal{H}}\hat{R}_n(f)$,
+	\begin{equation*}
+		\bbE[\hat{R}_n(\hat f_n)]=\bbE[\min_{f\in \mathcal{H}}\hat{R}_n(f)]\leq\min_{f\in \mathcal{H}} R(f)\leq\bbE[R(\hat f_n)].
+	\end{equation*}
+\end{theorem}\index{optimism bias}
+
+\begin{proof}
+	Left inequality: fix an arbitrary $g\in\mathcal{H}$. By the definition of the minimum, pointwise for every sample,
+	\begin{equation*}
+		\min_{f\in\mathcal{H}}\hat{R}_n(f)\leq\hat{R}_n(g).
+	\end{equation*}
+	Taking expectations on both sides and using \refthm{CH01-SEC1-unbias-estimator},
+	\begin{equation*}
+		\bbE[\min_{f\in\mathcal{H}}\hat{R}_n(f)]\leq\bbE[\hat{R}_n(g)]=R(g).
+	\end{equation*}
+	Since $g$ was chosen arbitrarily from $\mathcal{H}$, taking the infimum of the right-hand side gives $\min_g R(g)$.
+	
+	Right inequality: since $\hat f_n\in\mathcal{H}$, pointwise for every sample $R(\hat f_n)\geq\min_{f\in\mathcal{H}} R(f)$, and since the right-hand side is a constant, the inequality is preserved under expectation.
+\end{proof}\marginnote{Spelled out simply, the inequality is $\bbE[\min\cdot]\leq\min\bbE[\cdot]$. Since $\min$ is a concave function, it can also be understood as a form of Jensen's inequality. Expectation and minimization do not commute.}
+
+Let us check an example. Let $\mathcal{H}=\{f_1,f_2,\dots,f_M\}$, and suppose all candidate models have the same true risk. That is, $R(f_j)=r,\ \forall j$, so there is no difference in skill at all among the models. By the central limit theorem, suppose that each $\hat{R}_n(f_j)$ is approximately
+\begin{equation*}
+	\hat{R}_n(f_j)\approx r+\frac{\sigma}{\sqrt{n}}Z_j,\ Z_j\overset{\text{i.i.d.}}{\sim}\mathcal{N}(0, 1)
+\end{equation*}
+Then
+\begin{equation*}
+	\bbE[\hat{R}_n(\hat{f}_n)]=r+\frac{\sigma}{\sqrt{n}}\bbE[\min_j Z_j]=r-\frac{\sigma}{\sqrt{n}}\bbE[\max_j Z_j].
+\end{equation*}
+Since the expected maximum of $M$ standard normals is at most $\sqrt{2 \log M}$ (property 4 of \refprop{subgaussian} in Appendix E),
+\begin{equation*}
+	\text{optimism bias}\lesssim \sigma\sqrt{\frac{2\log M}{n}}.
+\end{equation*}
+Meanwhile the true risk stays at $r$. The decrease in training error caused by the optimism bias is entirely an illusion.
+
+Let us put in numbers. If there are only candidates at the level of a coin toss, $r=0.5$, and $\sigma=0.5$, $M=1000$, $n=100$, the optimism bias is $0.5\times\sqrt{\frac{2\ln1000}{100}}\approx0.186$. That is, the training error can go down to $r-0.186\approx0.31$.\marginnote{The actual risk and the optimism bias are values we cannot know. Note that what we can observe is only the training error.} Merely by choosing among 1,000 candidate models that carry no information at all, we obtain 69\% accuracy. This is the problem caused by the optimism bias. The true error rate of the chosen model is still $0.5$. The difference $0.19$ between $0.5$ and $0.31$ is not performance but a \textbf{trace of the search}; it grows as the number of candidates increases and shrinks as the number of samples increases.
+
+\begin{figure*}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=1]
+		% --- observability boundary ---
+		\draw[black!35, dashed, line width=0.7pt] (-3.2,1.95) -- (12.4,1.95);
+		\node[slab, black!55, anchor=west] at (-3.15,2.32) {cannot be known};
+		\node[slab, black!55, anchor=west] at (-3.15,1.58) {can be computed};
+		
+		% --- four boxes ---
+		\node[draw, region, fill=white, minimum width=2.5cm, minimum height=1.0cm]
+		(P)  at (0.6,3.9)  {$p(x,y)$};
+		\node[draw, region, fill=white, minimum width=2.5cm, minimum height=1.0cm]
+		(R)  at (7.6,3.9)  {$R(f)$};
+		\node[draw, region, fill=white, minimum width=2.5cm, minimum height=1.0cm]
+		(D)  at (0.6,0.0)  {$S_n$};
+		\node[draw, region, fill=white, minimum width=2.5cm, minimum height=1.0cm]
+		(Rh) at (7.6,0.0)  {$\hat{R}_n(f)$};
+		
+		% --- flows ---
+		\draw[flow] (P) -- (R)
+		node[slab, midway, anchor=south, yshift=3pt]
+		{expectation \; $\bbE_p[\ell(f(x),y)]$};
+		\draw[flow] (D) -- (Rh)
+		node[slab, midway, anchor=south, yshift=3pt]
+		{sample mean \; $\tfrac{1}{n}\sum_{i=1}^{n}\ell(f(x_i),y_i)$};
+		\draw[flow] (P) -- (D)
+		node[slab, pos=0.28, anchor=west, xshift=4pt] {i.i.d.\ draw of $n$};
+		
+		% --- unbiasedness arrow (crosses the boundary) ---
+		\draw[gap] (Rh) -- (R)
+		node[slab, pos=0.80, anchor=west, xshift=5pt]
+		{$\bbE[\hat{R}_n(f)] = R(f)$};
+		
+		% --- feedback (where the bias arises) ---
+		\node[draw, region, fill=okVerm!10, minimum width=1.6cm, minimum height=0.9cm]
+		(f) at (4.1,-2.9) {$f$};
+		\draw[leak] (D) |- (f)
+		node[slab, okVerm, pos=0.80, anchor=south, xshift=-13pt, yshift=-15pt]
+		{if $f$ is chosen with $S_n$};
+		\draw[faint] (f) -| (Rh);
+		
+		% --- the cross on the boundary and its note ---
+		\draw[okVerm, line width=1.3pt] (7.32,1.67) -- (7.88,2.23);
+		\draw[okVerm, line width=1.3pt] (7.32,2.23) -- (7.88,1.67);
+		\node[slab, okVerm, anchor=north west, text width=4.2cm] at (8.25,1.72)
+		{once this feedback is on, \\ the equality above breaks.};
+%		\node[slab, anchor=north west, text width=13.0cm] at (-3.2,-4.15)
+%		{unbiasedness holds only when $f$ is independent of $\mathcal{D}_n$.\;
+%			choosing $f$ with a sample and evaluating it on that sample biases $\hat{R}_n$ downward.\;
+%			(\refsubsec{1.1.6} \; ``a test set used for choosing is no longer a test set'' \; ·\; \refsec{56.1})};
+	\end{tikzpicture}
+	\caption[{Empirical Risk Minimization}]{Unbiasedness holds only when $f$ is independent of $S_n$.\;
+		If $f$ is chosen with a sample and then evaluated on that same sample, $\hat{R}_n$ is biased downward.}
+\end{figure*}
+
+\begin{exercise}
+	Derive that $\bbE[\max (Z_1, Z_2)]=1/\sqrt{\pi}\approx0.564$.
+\end{exercise}
+
+\subsection{Finite Hypothesis Sets}
+\labsubsec{CH01-SEC1-SUBSEC3-finite-hypothesis-set}\labsubsec{1.1.3}
+We can now easily obtain that, for each fixed $f$, $\hat{R}_n(f)$ concentrates around $R(f)$. However, since we do not know in advance which $f$ will be picked, the one whose performance we actually want to know is $\hat f_n$.
+
+In the end, since we do not know which model will be picked, we need a guarantee for everything that could be picked, simultaneously. A guarantee on the probability that $|\hat{R}_n(f)-R(f)|\leq\varepsilon$ holds \emph{simultaneously} for all $f$ in the hypothesis set is called a \textbf{uniform guarantee}. Since the picked $\hat f_n$ is also one of all those $f$, a uniform guarantee also gives a guarantee for $\hat f_n$. \marginnote{Of course, in most cases actual learning algorithms are not that adversarial.} In fact, a uniform guarantee assumes that the data pick the worst model in the hypothesis set. To prove a uniform guarantee, one must be familiar with Hoeffding's inequality in \refsec{CHF-SEC3-Hoeffding-inequality} and with the union bound.\index{union bound}
+\begin{equation*}
+	\bbP\left(\bigcup_{j=1}^M A_j\right)\leq \sum_{j=1}^{M}\bbP(A_j)
+\end{equation*}
+\marginnote{Both $p$ and $\bbP$ are used as symbols for probability. In this book $p$ is used mainly as a distribution or density, emphasizing where things are drawn from, while $\bbP$ is used as the measure of an event, emphasizing how often it occurs.}
+
+\begin{proposition}
+	If $|\mathcal{H}|=M$, $\ell$ is bounded in $[0,1]$, and the sample is i.i.d., then for every $t>0$
+	\begin{equation*}
+		\bbP(\sup_{f\in \mathcal{H}}|\hat{R}_n(f) - R(f)| \geq t)\leq 2M e^{-2nt^2}.
+	\end{equation*}
+	Equivalently, for any $\delta\in(0,1)$, with probability at least $1-\delta$, simultaneously for all $f$ in $\mathcal{H}$,
+	\begin{equation*}
+		|\hat R_n(f) - R(f)|\leq\sqrt{\frac{\log(2M/\delta)}{2n}}.
+	\end{equation*}
+\end{proposition}
+
+\begin{proof}
+	Let $\mathcal{H}=\{f_1,f_2,\dots,f_M\}$ and define the bad events $A_j\triangleq\{|\hat{R}_n(f_j)-R(f_j)|\geq t\}$. Since $\mathcal{H}$ is finite,
+	\begin{equation*}
+		\{\sup_{f\in \mathcal{H}}|\hat{R}_n(f)-R(f)|\geq t\}=\bigcup_{j=1}^M A_j.
+	\end{equation*}
+	Each $f_j$ is a function listed in advance, independently of the sample, so Hoeffding's inequality applies to it, and by the union bound
+	\begin{equation*}
+		\bbP(\bigcup_j A_j)\leq \sum_{j=1}^{M}\bbP(A_j)\leq\sum_{j=1}^{M}2e^{-2nt^2}=2Me^{-2nt^2}.
+	\end{equation*}
+	The second form is obtained by setting the right-hand side to $\delta$ and solving for $t$:
+	\begin{align*}
+		2Me^{-2nt^2}=\delta&\Leftrightarrow e^{-2nt^2}=\frac{\delta}{2M}\nonumber\\
+		%&\Leftrightarrow2nt^2=\log\frac{2M}{\delta}\nonumber\\
+		&\Leftrightarrow t = \sqrt{\frac{\log(2M/\delta)}{2n}}.
+		\qedhere
+	\end{align*}
+\end{proof}
+
+We can now connect ERM with finite hypothesis sets. Let $f^*\in\arg\min_{f\in \mathcal{H}}R(f)$; on the good event of the proposition above ($|\hat{R}_n-R|\leq t$ for all $f$),
+\begin{equation*}
+	R(\hat{f}_n)\leq \hat{R}_n(\hat{f}_n)+t\leq \hat{R}_n(f^*)+t\leq R(f^*)+2t.
+\end{equation*}
+Hence, with probability at least $1-\delta$,
+\begin{equation*}
+	R(\hat{f}_n)-\min_{f\in \mathcal{H}}R(f)\leq 2\sqrt{\frac{\log(2M/\delta)}{2n}}.
+\end{equation*}
+That is, what ERM picks is worse than the best in $\mathcal{H}$ by at most this much.
+
+\subsection{Measuring the Convergence of the Empirical Risk}
+\labsubsec{1.1.4}
+Let us test the results of this section directly in \texttt{Python}. The experiment starts from synthetic data whose true risk is known in closed form. If the labels are drawn as $y\sim\operatorname{Bernoulli}(1/2)$ and we set $x|y\sim\calN((2y-1)\mu,1)$, then for the threshold classifier $f_\theta(x)=\bbone\{x>\theta\}$ and the 0-1 loss, the risk
+\marginnote{It is a code convention of this book to validate an estimator with the true value known before moving on to real data. Without a true value, the error of the estimator itself cannot be measured.}
+\begin{equation*}
+	R(\theta)=\frac{1}{2}\left[1-\Phi(\theta+\mu)\right]+\frac{1}{2}\Phi(\theta-\mu)
+\end{equation*}
+is computed in closed form. The minimum is attained at $\theta^*=0$, and its value $R^*=\Phi(-\mu)$ is exactly the value we will compute by hand in \refsubsec{1.2.3}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_1_1_4.pdf}
+	\caption[{Measuring the Convergence of the Empirical Risk}]{(a) The approximated risk, (b) the difference between the empirical and the true risk, (c, d) experiments on finite hypothesis sets, (e) the winner's curse experiment}
+	\labfig{CH01_SEC1-SUBSEC4}
+\end{figure*}
+
+The experiment checks four things. \marginnote{$\Phi(\cdot)$ is the cumulative distribution function of the standard normal distribution, $\Phi(z)=\bbP(Z\leq z)$ with $Z\sim\mathcal{N}(0,1)$; written as an integral, $\Phi(z)=\int_{-\infty}^{z}\frac{1}{\sqrt{2\pi}}e^{-t^2/2}\,\opd t$.} First, since in practice $p$ is unknown, even $R$ itself ends up being approximated with a huge independent test sample, and this Monte Carlo approximation is an estimator of the same kind as $\hat{R}_n$ and follows the same $N^{-1/2}$ law. ``Knowing $R$'' always means ``knowing it within a sufficiently narrow error bar.'' Second, if we measure $|\hat{R}_n(f)-R(f)|$ for an $f$ fixed independently of the sample while increasing $n$, not only does a straight line of slope $-1/2$ appear on log--log axes, but the measurement coincides even with the constant given by the normal approximation, namely $\sigma(f)\sqrt{2/(\pi n)},\ \sigma(f)=\sqrt{R(f)(1-R(f))}$.\marginnote{One should not be satisfied with matching the slope alone. Matching the constant as well is the evidence that one is measuring the right thing.} Third, in the bound on $\sup_{f\in\calH}|\hat{R}_n-R|$, $M$ enters only through the intercept, not the slope. That is, on log--log axes, increasing $M$ shifts the curve upward in parallel, by an amount proportional to $\sqrt{\log M}$.
+
+Panels (c, d) of \reffig{CH01_SEC1-SUBSEC4} test this prediction by placing side by side a family of thresholds, in which the candidates are highly correlated, and a family of random features, in which they are almost uncorrelated. The slope $-1/2$ holds in both families, but when $M$ is increased from $2$ to $1000$, the random-feature family comes close to the increase predicted by the bound, a factor of $\sqrt{\log 1000/\log 2}\approx3.16$, whereas the threshold family reaches only about half of it. Neighboring thresholds are nearly the same function, so the effective number of candidates is much smaller than $M$. The union bound becomes loose not because it wastes a constant but because it does not look at the structure of the hypothesis set, and Rademacher complexity and covering numbers are attempts to fix this waste.\marginnote{Note also that the bound curve lies far above both measured lines. A bound is, after all, an upper bound.}
+
+Finally, panel (e) confirms by eye the optimism bias of \refsubsec{CH01-SEC1-SUBSEC2-erm}. It is an experiment that picks, among $1000$ candidates whose true risks are all near $0.5$, that is, candidates carrying no information at all, the one with the minimum training error. One point to note. The $\sqrt{2\log M}$ used earlier is an upper bound on $\bbE[\max_j Z_j]$; the actual mean is $\bbE[\max_{j\leq1000} Z_j]\approx 3.24$, so the bias is $0.05\times3.24=0.162$ and the training error is about $0.34$. In the winner's curse experiment of \reffig{CH01_SEC1-SUBSEC4}, the mean training error came out at about $0.3426$. The true risk of the chosen candidate is, of course, still $0.5$\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH01/1_1_4_mc_convergence.ipynb}.}.
+
+\subsection{The i.i.d. Assumption}
+\labsubsec{CH01-SEC1-SUBSEC3-assumption-of-iid}\labsubsec{1.1.5}
+Let us summarize once more the three propositions of the i.i.d. assumption.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Decomposition of the i.i.d. assumption}
+	\begin{tabular}{c|L{0.24\textwidth}L{0.2\textwidth}L{0.3\textwidth}}
+		\toprule
+		&\bfseries Claim &\bfseries Responsible for &\bfseries If broken\\
+		\midrule
+		\bfseries (A) & Identical distribution & Unbiasedness & $\hat{R}$ aims at the wrong value\\
+		\bfseries (B) & Independence & Variance $1/n$ & The aim is right but the width does not shrink\\
+		\bfseries (C) & Test distribution $\sim p$ & Scope of validity & It stops being a statement about the future\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+We now look at five situations in which (A), (B), and (C) break. Before that, let us first define a mathematical tool that quantifies violations of independence.
+
+If the samples are correlated with one another,
+\begin{equation*}
+	\operatorname{Var}[\hat R_n(f)] = \frac{\sigma^2}{n}[1 + (n-1)\bar\rho],\ 
+	n_{\mathrm{eff}} \triangleq \frac{n}{1+(n-1)\bar\rho}.
+\end{equation*}\index{effective sample size}
+Here $\bar{\rho}$ is the average pairwise correlation.
+
+If the data are grouped into $G$ groups of size $k$, with within-group correlation $\rho$ and between-group correlation $0$, the expression simplifies as follows:
+\begin{equation*}
+	n_\mathrm{eff}=\frac{n}{1+(k-1)\rho}
+\end{equation*}
+
+We now read the $n$ in Hoeffding's inequality and in the union bound as $n_\mathrm{eff}$. This is a rule of thumb that relies on the variance becoming equal to that of $n_\mathrm{eff}$ independent samples; it is not guaranteed by a theorem.
+\begin{equation*}
+	\sup_{f\in \mathcal{H}}|\hat{R}_n-R|\lesssim\sqrt{\frac{\log M}{2 n_\mathrm{eff}}}
+\end{equation*}
+
+\begin{example}
+	From each of 1,000 patients we obtained 10 slices ($n=10000$). If slices of the same patient have correlation $\rho=0.5$, then $n_\mathrm{eff}$ is
+	\begin{equation*}
+		n_\mathrm{eff}=\frac{10000}{1+9\times0.5}\approx1818
+	\end{equation*}
+	so although 10,000 slices were collected, statistically this is no different from using only 1,818.
+\end{example}
+
+\paragraph{Time-series data}
+In this case (A), (B), and (C) all break. Neighboring time points are correlated (B); with trends, seasonality, or regime changes, the distribution itself changes over time (A); and the future we want to predict lies, by definition, outside the observation period (C).
+
+\paragraph{Active learning}
+In this case (A) and (B) break, and a bias arises directly. In active learning, when the model chooses which data samples to label, the distribution of the collected $x$ is not $p(x)$ but the $q(x)$ determined by the acquisition function; that is,
+\begin{equation*}
+	\bbE[\hat{R}_n(f)]=\bbE_q[\ell(f(x),y)]\neq R(f).
+\end{equation*}
+
+\paragraph{Duplicated data samples}
+This is the case of an estimate that is unbiased but untrustworthy, in which (B) breaks. The marginal distribution of each data sample is still $p$, so $\hat{R}$ remains unbiased. The variance, however, does not shrink. Considering the case in which every sample is duplicated exactly $d$ times,
+\begin{equation*}
+	n_\mathrm{eff}=\frac{n}{d}
+\end{equation*}
+so increasing the amount of data has no effect on the effective sample size.
+
+\paragraph{Data leakage}
+This case can be divided broadly into three kinds. The first is near-duplication between the training and test datasets, in which (B) and (C) break. The second is temporal leakage, in which information that will not exist at deployment time enters the features used for training; it violates (C). The last is preprocessing leakage, in which normalization, feature selection, or missing-value imputation is computed on the whole dataset. This does not break the i.i.d. assumption, but since information from the test data flows into the training procedure and breaks the premise of \refsubsec{1.1.6} that $\hat R$ is an unbiased estimator of $R$, its consequence is the same as that of the first two, and we treat it together with them.
+
+\paragraph{Group structure}
+Suppose, for example, that there are several different slices of the same patient. If the grouping by patient is ignored and the data of the same patient are split between the training and test datasets, the model often memorizes meaningless information about the patients themselves rather than learning information related to the lesions. Besides (B), a wrong group split also violates (C).
+
+\subsection{Separating the Roles of the Training, Validation, and Test Datasets}\labsubsec{1.1.6}
+The reason for splitting the dataset in three is to make $\hat{R}$ an unbiased estimator of $R$, that is, to keep the test data from taking part in any decision made in modeling $f$. Let us summarize the roles of the training, validation, and test datasets.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Roles of the Three Datasets]{Roles of the three datasets}
+	\begin{tabular}{c|L{0.27\textwidth}L{0.42\textwidth}}
+		\toprule
+		&\bfseries What is decided &\bfseries Viewpoint of \refsubsec{CH01-SEC1-SUBSEC2-erm}\\
+		\midrule
+		\textbf{Training} & Parameters & $f$ depends on it directly\\
+		\textbf{Validation} & Hyperparameters & $f$ depends on it through selection\\
+		\textbf{Test} & - & Independent of $f$\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Note here that the validation data, too, are data used for model selection. Validation performance also produces an optimism bias, and the model $f$ depends on the validation dataset through selection. Moreover, the test dataset is a consumable resource: if the model architecture is changed on the basis of test performance, the test dataset becomes just like a validation dataset. If one has to look again, the right answer is to create a new test dataset.\marginnote{Many public benchmarks keep updating their versions, precisely in order to provide new test datasets.}
+
+When the total size of the dataset is small, cross-validation is commonly used in order to use all the data, reduce the variance of the performance estimate, and avoid the waste of a three-way split. If a model is chosen by its cross-validation score, however, that model's cross-validation score is still optimistically biased. Moreover, what cross-validation estimates is not the performance of the final model trained on all the data but the average performance of models trained on slightly less data.
+
+In summary: learning is the work of reducing, in place of a quantity that cannot be computed, a quantity that can. The most standard justification for this substitution is the i.i.d. assumption; the substitute is unbiased only when $f$ is fixed, and an optimism bias arises the moment $f$ is chosen with the same data. Splitting the dataset avoids that bias.
+
+\clearpage
+\section{The Bayes-Optimal Predictor and the Unreachable Lower Bound}\labsec{1.2}
+If learning can be written as an optimization problem, how low can its minimum go? In this section we look at the lower bound that learning cannot cross. We ask whether the risk can be brought down to 0 when there is no constraint from the hypothesis space, unlimited data are given, and optimization is perfect, and we see that the answer is already determined by the data-generating distribution and the loss alone.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How low can the risk be brought, and why?
+	\item How are the closed forms for each loss derived?
+	\item On what does the Bayes risk depend?
+\end{enumerate}
+
+\subsection{Definitions}
+\labsubsec{1.2.1}
+Let us apply the tower property to the definition of the risk.
+\begin{equation*}
+	R(f) = \bbE_{(x,y)\sim p}[\ell(f(x),y)] = \bbE_{x}[\underbrace{\bbE_{y\sim p(\cdot|x)}[\ell(f(x),y)]}_{\text{the inside depends only on $x$}}]
+\end{equation*}
+
+\begin{definition}[Conditional Risk]
+	For $a\in\mathcal{A}$ and $x\in\mathcal{X}$,
+	\begin{equation*}
+		r(a; x)\triangleq\bbE_{y\sim p(\cdot\mid x)}[\ell(a, y)]
+	\end{equation*}
+	is called the conditional risk or the posterior expected loss.
+\end{definition}\index{conditional risk}\index{posterior expected loss}
+
+The conditional risk is the penalty one will pay on average for answering $a$ when one knows that the input is $x$. Rewriting the risk,
+\begin{equation}
+	R(f)=\bbE_x[r(f(x);x)].\labeq{CH01-SEC1-conditional-risk}
+\end{equation}
+
+\begin{theorem}
+	Let $\mathcal{F}$ be the set of all measurable functions $\mathcal{X}\to\mathcal{A}$, and suppose that for each $\varepsilon>0$ an $\varepsilon$-optimal answer can be chosen as a measurable function of $x$ (the measurable selection assumption). Then
+	\begin{equation*}
+		\inf_{f\in\mathcal{F}} R(f) = \bbE_x[\inf_{a\in\mathcal{A}} r(a; x)].
+	\end{equation*}
+\end{theorem}
+\begin{proof}
+	($\geq$) For $\forall f\in\mathcal{F}$ and $\forall x$, since $f(x)\in\mathcal{A}$,
+	\begin{equation*}
+		r(f(x);x)\geq \inf_{a\in\mathcal{A}} r(a;x).
+	\end{equation*}
+	Taking $\bbE_x$ of both sides gives $R(f)\geq \bbE_x[\inf_a r(a;x)]$ by \refeq{CH01-SEC1-conditional-risk}, and since $f$ was arbitrary, the inequality is preserved when we take the infimum of the left-hand side.
+	
+	($\leq$) Fix $\varepsilon>0$. For each $x$, choose, measurably (as the assumption allows), some $a_\varepsilon(x)$ with $r(a_\varepsilon(x);x)\leq \inf_a r(a;x)+\varepsilon$. This choice $f_\varepsilon(x)\triangleq a_\varepsilon (x)$ belongs to $\mathcal{F}$, and
+	\begin{equation*}
+		\inf_{f\in\mathcal{F}}R(f)\leq R(f_\varepsilon)\leq \bbE_x[\inf_a r(a;x)]+\varepsilon.
+	\end{equation*}
+	Letting $\varepsilon\rightarrow0$ gives the conclusion.
+\end{proof}
+\marginnote{($\geq$) is trivial; the substance is ($\leq$). ($\leq$) holds because the values chosen independently at each $x$, glued together, still form a single function. This is why $\mathcal{F}$ must contain all functions.}
+
+\begin{definition}[Bayes-Optimal Predictor and Bayes Risk]\labdef{CH01-SEC1-Bayes-optimal-predictor}
+	Suppose the minimum is attained for each $x$. Then
+	\begin{equation*}
+		f^*{(x)}\in\arg\min_{a\in\mathcal{A}} \bbE[\ell(a, y)|x]
+	\end{equation*}
+	is called a Bayes-optimal predictor, and its risk
+	\begin{equation*}
+		R^*\triangleq R(f^*) = \bbE_x[\min_{a\in\mathcal{A}} r(a;x)]
+	\end{equation*}
+	is called the Bayes risk.
+\end{definition}\index{Bayes-optimal predictor}\index{Bayes risk}
+\marginnote{The Bayes risk under the 0-1 loss is specifically called the Bayes error rate.}
+
+The meaning of the definition above is that the Bayes-optimal predictor is the answer that, for each input, minimizes the expected penalty under that input's conditional distribution, and its risk is the Bayes risk. It also immediately gives the result
+\begin{equation*}
+	R^*=\min_{f\in \mathcal{F}}R(f)\leq R(f),\ \forall f\in\mathcal{F}
+\end{equation*}
+as a consequence.
+
+The Bayes-optimal predictor has the following properties:
+\begin{itemize}
+	\item It always exists if $\mathcal{A}$ is finite. The continuous case requires additional properties, without which it may not exist.
+	\item In general it is not unique.
+	\item $f^*$ is a function of $p$ and $\ell$ alone, independent of the hypothesis space, the amount of data, and the optimization algorithm.
+\end{itemize}
+
+Once $R^*$ is defined, every risk can be re-measured as a distance from the lower bound.
+\begin{equation*}
+	\mathcal{E}(f)\triangleq R(f)-R^*=\bbE_x[\underbrace{r(f(x);x)-\min_a r(a;x)}_{\Delta(x)\geq0}]
+\end{equation*}
+is called the excess risk.\index{excess risk}
+
+Note that $\Delta (x)\geq0$ holds pointwise. \marginnote{What learning theory actually studies is related to this.} A small excess risk means not that the average loss is low but that \emph{the predictor gives an answer close to the best for almost every input}.
+
+For the $\hat{f}_n$ obtained by empirical risk minimization,
+\begin{equation}
+	\underbrace{R(\hat{f}_n)-R^*}_{\text{excess risk}}=\underbrace{[R(\hat{f}_n)-\inf_{f\in\mathcal{H}}R(f)]}_{\text{estimation error}}+\underbrace{[\inf_{f\in\mathcal{H}}R(f)-R^*]}_{\text{approximation error}}.
+	\labeq{CH01-SEC1-SUBSEC2-decomposition-of-erm}
+\end{equation}
+The estimation error arises because the data are finite, and the approximation error arises because $\mathcal{H}$ is not the whole of $\mathcal{F}$.
+
+\begin{example}
+	In binary classification, let $\eta(x)\triangleq p(y=1|x)$, and consider a loss with asymmetric costs.
+	\begin{equation*}
+		\ell(a=0,y=1)=c,\ \ell(a=1,y=0)=1.
+	\end{equation*}
+	The conditional risk takes only two values.
+	\begin{equation*}
+		r(0;x)=c\eta(x),\ r(1;x)=1-\eta(x)
+	\end{equation*}
+	The condition for $f^*(x)=1$ is $r(1;x)<r(0;x)$.
+	\begin{equation*}
+		\therefore1-\eta(x)<c\eta(x)\Leftrightarrow\eta(x)>\frac{1}{1+c}
+	\end{equation*}
+\end{example}
+
+\subsection{Deriving the Closed Forms for Each Loss}
+\labsubsec{CH01-SEC2-SUBSEC2-closed-form-of-losses}\labsubsec{1.2.2}
+In this subsection we derive the closed forms for the squared error, the absolute error, and the 0-1 loss. We fix the conditional distribution and minimize only the conditional risk.
+\begin{equation*}
+	f^*(x)\in\arg\min_a r(a;x),\ r(a;x)=\bbE[\ell(a,y)|x]
+\end{equation*}
+
+\paragraph{Squared error}
+$\mathcal{A}=\mathcal{Y}=\bbR,\ \ell(a,y)=(a-y)^2$. We assume that the conditional second moment is finite.
+\begin{theorem}
+	If $\mu(x)\triangleq\bbE[y|x]$, then $f^*(x)=\mu(x)$, and this minimizer is unique. Moreover,
+	\begin{equation*}
+		R^*=\bbE_x[\operatorname{Var}[y|x]].
+	\end{equation*}
+\end{theorem}
+\begin{proof}
+	Let $\mu=\bbE[y|x]$, split $a-y=(a-\mu)+(\mu-y)$, and expand.
+	\begin{align*}
+		r(a;x)&=\bbE[((a-\mu)+(\mu-y))^2|x]\nonumber\\
+		&=(a-\mu)^2+2(a-\mu)\bbE[\mu-y|x]+\bbE[(\mu-y)^2|x]
+	\end{align*}
+	In the first term, $(a-\mu)$ is a constant once $x$ is given, so it comes out of the expectation. The middle term vanishes, since $\bbE[y|x]=\mu$ gives $\bbE[\mu-y|x]=0$.
+	\begin{equation*}
+		\therefore r(a;x)=(a-\mu(x))^2+\operatorname{Var}[y|x].
+	\end{equation*}
+	On the right-hand side, $a$ appears only in the first term, which is $0$ only at $a=\mu(x)$ and positive elsewhere. Hence the minimizer is $\mu(x)$ and it is unique. Since the minimum value is $\operatorname{Var}[y|x]$, by the definition in \refdef{CH01-SEC1-Bayes-optimal-predictor}, $R^*=\bbE_x[\operatorname{Var}[y|x]]$.
+\end{proof}
+\marginnote{The proof of the closed form for the squared-error loss used completing the square. Moreover, the result of this proof shows that the Bayes risk is the mean of the conditional variance, so this value does not shrink however much data is collected.}
+
+\paragraph{Absolute error}
+$\ell(a,y)=|a-y|$. We assume that the conditional first moment is finite. Let $F(t)\triangleq \bbP(y\leq t|x)$.
+\begin{definition}[Conditional Median]
+	An $m$ with $F(m)\geq 1/2$ and $\bbP(y\geq m|x)\geq1/2$ is called a conditional median. Such an $m$ always exists but may not be unique.
+\end{definition}\index{conditional median}
+\begin{theorem}
+	$f^*(x)$ is a conditional median, and the set of all medians forms the set of minimizers.
+\end{theorem}
+\begin{proof}
+	For $\forall a>m, a\in\bbR$ and $\forall y$,
+	\begin{equation*}
+		|a-y|-|m-y|=\int_{m}^{a}\operatorname{sign}(t-y)\, \opd t
+	\end{equation*}
+	holds.
+	\marginnote{If $y\leq m$, the integrand is $+1$ over the whole interval and gives $a-m$; if $y\geq a$, it is $-1$ throughout and gives $-(a-m)$; if $m<y<a$, it gives $-(y-m)+(a-y)=a+m-2y$; in each case this agrees with the left-hand side.}
+	Since the absolute value of the integrand is bounded by $1$ and the interval of integration is finite, we can apply Fubini's theorem to exchange the order of expectation and integration.
+	\begin{align*}
+		r(a;x)-r(m;x)&=\int_{m}^{a}\bbE[\operatorname{sign}(t-y)|x]\,\opd t\nonumber\\
+		&=\int_{m}^{a}[\bbP(y<t|x)-\bbP(y>t|x)]\,\opd t
+	\end{align*}
+	Since $m$ is a median and $t\geq m$, $\operatorname{P}(y<t|x)\geq1/2\geq\bbP(y>t|x)$; that is, the integrand is nonnegative over the whole interval. Hence $r(a;x)\geq r(m;x)$.
+	
+	The case $a<m$ repeats the same argument with the direction of integration reversed.
+\end{proof}
+
+\paragraph{0-1 loss}
+$\mathcal{Y}=\mathcal{A}=\{1,2,\dots,K\},\ \ell(a,y)=\bbone\{a\neq y\}$. Let $\eta_k(x)\triangleq\bbP(y=k|x)$.
+\begin{theorem}
+	$f^*(x)\in\arg\max_k\eta_k(x)$, and
+	\begin{equation*}
+		R^*=1-\bbE_x[\max_k\eta_k(x)].
+	\end{equation*}
+\end{theorem}
+\begin{proof}
+	Since the expectation of an indicator function is a probability,
+	\begin{equation*}
+		r(a;x)=\bbE[\bbone\{a\neq y\}|x]=\bbP(y\neq a|x)=1-\eta_a(x).
+	\end{equation*}
+	Minimizing $1-\eta_a(x)$ over $a$ is the same as maximizing $\eta_a(x)$. Since $\mathcal{A}$ is finite, the maximum is attained, and the minimum value is $1-\max_k\eta_k(x)$. Averaging this with $\bbE_x$ gives the conclusion.
+\end{proof}
+
+\begin{marginfigure}[-2cm]
+	\begin{tikzpicture}
+		% ---------- top: asymmetric ----------
+		\begin{scope}[yshift=3.60cm]
+			\begin{scope}[xscale=0.60, yscale=0.75]
+				\draw[->, line width=0.7pt] (-0.3,0) -- (7.5,0);
+				\draw[->, line width=0.7pt] (0,-0.1) -- (0,3.1);
+				\draw[okBlue, line width=1.1pt, smooth]
+				plot[domain=0.06:7.2, samples=220]
+				(\x, {3.0*exp(-(ln(\x/2.2))^2/1.28)/((\x/2.2)*0.8*sqrt(2*pi))});
+				\draw[okVerm,   dashed, line width=0.9pt] (1.16,0) -- (1.16,2.15);
+				\draw[okGreen,  dashed, line width=0.9pt] (2.20,0) -- (2.20,1.85);
+				\draw[okPurple, dashed, line width=0.9pt] (3.03,0) -- (3.03,1.42);
+			\end{scope}
+			\node[slab, anchor=west] at (0.15,2.15) {$p(y | x = x_0)$ \; asymmetric};
+			\node[slab, anchor=west] at (4.35,0.2) {$y$};
+			\node[slab, okVerm,   anchor=north] at (0.696,-0.06) {①};
+			\node[slab, okGreen,  anchor=north] at (1.320,-0.06) {②};
+			\node[slab, okPurple, anchor=north] at (1.818,-0.06) {③};
+		\end{scope}
+		
+		% ---------- legend (one line) ----------
+		\node[slab, anchor=west] at (0,2.92)
+		{\textcolor{okVerm}{① mode} \;\;
+			\textcolor{okGreen}{② median} \;\;
+			\textcolor{okPurple}{③ mean}};
+		
+		% ---------- bottom: symmetric ----------
+		\begin{scope}[yshift=0cm]
+			\begin{scope}[xscale=0.60, yscale=0.75]
+				\draw[->, line width=0.7pt] (-0.3,0) -- (7.5,0);
+				\draw[->, line width=0.7pt] (0,-0.1) -- (0,3.1);
+				\draw[okBlue, line width=1.1pt, smooth]
+				plot[domain=0:6.6, samples=160]
+				(\x, {2.15*exp(-(\x-3)^2/(2*1.05^2))});
+				\draw[black!60, dashed, line width=0.9pt] (3,0) -- (3,2.3);
+			\end{scope}
+			\node[slab, anchor=west] at (0.15,2.15) {symmetric, unimodal};
+			\node[slab, anchor=west] at (4.35,0.2) {$y$};
+			\node[slab, anchor=north] at (1.80,-0.06) {①②③};
+		\end{scope}
+%		\node[slab, anchor=north west, text width=4.8cm] at (0,-0.62)
+%		{①②③ are the optimal solutions of the $0\text{-}1$, $|y-a|$, and $(y-a)^2$ losses, respectively.
+%			Choosing a loss is choosing \emph{which summary} of $p(y\mid x)$
+%			to predict. \; The three coincide at one point \textbf{only in the case below},
+%			and ``mean = optimal'' is safe only here (\refsubsec{1.2.4} notebook).};
+	\end{tikzpicture}
+	\caption{Choosing a loss is choosing \emph{which summary} of $p(y|x)$ to predict.}
+\end{marginfigure}
+
+\begin{exercise}
+	For the pinball loss\footnote{The absolute error corresponds to the case $\tau=1/2$.}
+	\begin{equation*}
+		\ell_\tau(a,y)=\max(\tau(y-a),(\tau-1)(y-a))
+	\end{equation*}
+	find the optimal solution.
+\end{exercise}
+
+\subsection{Bayes Error Rate of Equal-Variance Gaussians}
+\labsubsec{1.2.3}
+Suppose the two classes have equal prior probabilities and their conditional distributions are normal distributions with the same variance.
+\begin{gather*}
+	\bbP(y=0)=\bbP(y=1)=1/2\\
+	x|y=0\sim\mathcal{N}(\mu_0,\sigma^2),\ x|y=1\sim\mathcal{N}(\mu_1,\sigma^2),\ \mu_1>\mu_0
+\end{gather*}
+We define the separation.\marginnote{It is the distance between the two class centers measured in units of the noise standard deviation.}
+\begin{equation*}
+	d\triangleq\frac{\mu_1-\mu_0}{\sigma}
+\end{equation*}
+
+By the result of \refsubsec{CH01-SEC2-SUBSEC2-closed-form-of-losses}, the optimal solution for the 0-1 loss is $\arg\max_k\eta_k(x)$. Since the priors are equal, it suffices to compare the densities, and computing the log-likelihood ratio gives
+\begin{equation*}
+	\log\frac{p(x|y=1)}{p(x|y=0)}=\frac{-(x-\mu_1)^2+(x-\mu_0)^2}{2\sigma^2}
+\end{equation*}
+and expanding the numerator,
+\begin{align*}
+	-(x-\mu_1)^2+(x-\mu_0)^2&=2x(\mu_1-\mu_0)-\mu_1^2+\mu_0^2\nonumber\\
+	&=2(\mu_1-\mu_0)\left(x - \frac{\mu_0+\mu_1}{2}\right)\nonumber\\
+	\therefore \log\frac{p(x|y=1)}{p(x|y=0)}&=\frac{\mu_1-\mu_0}{\sigma^2}\left(x-\frac{\mu_0+\mu_1}{2}\right).
+\end{align*}
+
+Since $\mu_1>\mu_0$, the coefficient is positive, and the condition for the log-likelihood ratio to exceed $0$ is that $x$ passes the midpoint of the two means.
+\begin{equation*}
+	f^*(x)=\bbone\{x>c\},\ c=\frac{\mu_0+\mu_1}{2}
+\end{equation*}
+
+Now let us find the Bayes error rate. We obtain $R^*=R(f^*)$ by counting the errors of the two classes separately.
+\begin{equation*}
+	R^*=\frac{1}{2}\bbP(x>c|y=0)+\frac{1}{2}\bbP(x\leq c|y=1)
+\end{equation*}
+We standardize the first term. When $y=0$, $Z=(x-\mu_0)/\sigma\sim\mathcal{N}(0,1)$, and
+\begin{gather*}
+	\frac{c-\mu_0}{\sigma}=\frac{(\mu_0+\mu_1)/2-\mu_0}{\sigma}=\frac{\mu_1-\mu_0}{2\sigma}=\frac{d}{2}\\
+	\bbP(x>c|y=0)=\bbP(Z>d/2)=1-\Phi(d/2)=\Phi(-d/2)
+\end{gather*}
+The second term is solved in the same way. When $y=1$, $(c-\mu_1)/\sigma=-d/2$, so
+\begin{equation*}
+	\bbP(x\leq c|y=1)=\Phi(-d/2).
+\end{equation*}
+
+Since the two errors are equal, averaging leaves the value unchanged.
+\begin{equation*}
+	\therefore R^*=\Phi(-d/2)
+\end{equation*}
+
+\begin{exercise}
+	Find the Bayes error rate when the priors differ, $\pi_1=\bbP(y=1), \pi_0=1-\pi_1$, and $\mu_0=-\mu, \mu_1=\mu, \sigma=1$.
+\end{exercise}
+
+Let us also look at the multidimensional case. Suppose $x\in\bbR^p$ and the two classes have the same covariance $\Sigma$. In this case $x|y=k\sim\mathcal{N}(\mu_k,\Sigma)$, and repeating the calculation above, the quadratic terms cancel again and the log-likelihood ratio becomes a linear function of the form $w^\top x+b$.
+\begin{equation*}
+	w=\Sigma^{-1}(\mu_1-\mu_0)
+\end{equation*}
+Projecting onto this direction reduces the problem to one dimension, and the separation of the two classes is
+\begin{equation*}
+	d=\sqrt{(\mu_1-\mu_0)^\top\Sigma^{-1}(\mu_1-\mu_0)}
+\end{equation*}
+that is, the Mahalanobis distance, and the conclusion remains $R^*=\Phi(-d/2)$ as before.
+
+\subsection{Measuring the Optimal Solution Determined by the Loss}
+\labsubsec{1.2.4}
+This experiment shows that the three closed forms of \refsubsec{CH01-SEC2-SUBSEC2-closed-form-of-losses} actually converge to different values on the same data. The ground truth is set to a log-normal distribution. With $x\sim\operatorname{Uniform}(0,1)$ and $y|x\sim\operatorname{LogNormal}(\mu(x),s)$, the conditional mean $e^{\mu(x)+s^2/2}$, the conditional median $e^{\mu(x)}$, and the conditional mode $e^{\mu(x)-s^2}$ all come out in closed form, and all three differ.\marginnote{The three curves are constant multiples of one another, so the gaps are controlled by $s$ alone. As $s\rightarrow0$, the distribution becomes nearly symmetric and the three values coincide.} The fit divides $x$ into bins and chooses one constant per bin. Then the empirical minimizers of the three losses take the closed forms of the sample mean, the sample median, and the modal bin, respectively, and no optimizer is needed. That is, the design removes any room for confusion over whether the results diverge because of the loss or because of the optimization.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_1_2_4.pdf}
+	\caption[{Measuring the Optimal Solution Determined by the Loss}]{(a) Each solution for the conditional distribution, (b) the prediction of each loss, (c) comparison of the change with the amount of data, (d) comparison of the optimal solutions by strength of asymmetry, (e, f) results for a bimodal distribution, (g) solutions found by gradient descent, (h) results of the pinball loss}
+	\labfig{1.2.4-fig1}
+\end{figure*}
+
+Panel (c) of \reffig{1.2.4-fig1} is the heart of this experiment. The distance between the sample mean and the true mean, and the distance between the sample median and the true median, go down with slope $-1/2$ on log--log axes. In contrast, the distance between the sample mean and the true median flattens out with slope $0$ and stops at the true gap. This height does not shrink however much the data are increased. It is not an estimation error but the result of estimating a different quantity in the first place.\marginnote{The common misconception that `the loss is a detail of optimization' is refuted here. The loss is the choice of what to estimate.} Panels (e, f) show the case in which the conditional distribution is a mixture of two peaks. Here the optimal prediction under the squared error lies between the two peaks, at a place with almost no density. The model has not failed; it has given exactly the answer that the loss demanded.\marginnote{This is precisely why the squared-error loss produces blurry outputs in video prediction and super-resolution, and it is one of the starting points of the generative models of Part 5.} Finally, (g) confirms that the same conclusion holds when, instead of the binwise closed forms, we fit by gradient descent with the same data, the same architecture, and the same optimizer, changing only the loss, and (h) confirms that the pinball loss, a generalization of the absolute error, targets the conditional quantile\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH01/1_2_4_loss_determines_target.ipynb}.}.
+
+\subsection{Why the Minimum Risk Is Not $0$}
+\labsubsec{1.2.5}
+Looking again at the results of \refsubsec{CH01-SEC2-SUBSEC2-closed-form-of-losses}, in all three cases $R^*$ comes out as the spread of the conditional distribution. $R^*=0$ only when $y$ is a deterministic function of $x$; otherwise it is always positive. Recall that in \refeq{CH01-SEC1-SUBSEC2-decomposition-of-erm}, $R^*$ could not be reduced in any way. Reducing it requires changing the problem itself, and that is the subject of \refsubsec{CH01-SEC2-SUBSEC5-feature-dependency}.
+
+There are various reasons why $R^{*}>0$, but they can be classified as follows.
+
+\begin{table*}[!htbp]
+	\centering
+	\caption{Reasons for $R^*>0$}
+	\begin{tabular}{l|L{0.6\textwidth}L{0.42\textwidth}}
+		\toprule
+		\bfseries Source &\bfseries Example &\bfseries Remedy\\
+		\midrule
+		Intrinsic randomness & Measurement error & Impossible\\
+		\emph{\underline{Unobserved variables}} & A test needed for diagnosis was not done & Possible -- add features.\\
+		Label noise & Input mistakes, etc. & Possible -- label quality control\\
+		Labeler disagreement & Two clinicians label the same slide differently & Partial\\
+		Problem ambiguity & Ambiguous labeling & Redefine the problem\\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+In almost every problem that deep learning deals with, the main cause of $R^*>0$ is that $x$ is insufficient to determine $y$.\marginnote{That is why $R^*$ differs from noise or aleatoric uncertainty: it is not something that cannot be helped, but something that \emph{cannot be helped with the present $x$}.}
+
+The only way to touch $R^*$ directly from data is to obtain two labels for the same $x$. This amounts to sampling the conditional distribution $p(\cdot|x)$ twice, and its spread can then be computed directly.
+
+Let $\eta_k(x)=\bbP(y=k|x)$, and suppose the two labels $y,y'$ are drawn independently from $p(\cdot|x)$. The disagreement rate is
+\begin{equation*}
+	d(x)\triangleq\bbP(y\neq y'|x)=1-\sum_k\eta_k(x)^2
+\end{equation*}
+and the conditional Bayes risk of the 0-1 loss is $r^*(x)=1-\max_k\eta_k(x)$.
+
+\begin{proposition}
+	For all $x$ and every number of classes $K$,
+	\begin{equation*}
+		\frac{d(x)}{2}\leq r^*(x)\leq d(x).
+	\end{equation*}
+\end{proposition}
+\begin{proof}
+	Let $m\triangleq\max_k\eta_k(x)$.
+	
+	(Right) Since $\sum_k\eta_k^2\leq m\sum_k\eta_k=m$, we have $d=1-\sum_k\eta_k^2\geq 1-m=r^*$.
+	
+	(Left) Since $\sum_k\eta_k^2\geq m^2$, we have $d\leq 1-m^2=(1-m)(1+m)\leq 2(1-m)=2r^*$.
+\end{proof}
+
+\subsection{The Representation Dependence of the Bayes Risk}
+\labsubsec{CH01-SEC2-SUBSEC5-feature-dependency}\labsubsec{1.2.6}
+
+$R^*$ cannot be reduced. More precisely, it cannot be reduced \emph{under the given $x$}. $R^*$ is a function of $(p,\ell)$; $p$ is a distribution on $\mathcal{X}\times\mathcal{Y}$, and $\mathcal{X}$ is something we chose. If that choice changes, $p$ changes, and so does $R^*$.\marginnote{That is, $R^*$ is a property not of the world but of the (representation, loss) pair.}
+
+\begin{marginfigure}
+	\begin{tikzpicture}[scale=.75]
+		% ---------- left: feature x only ----------
+		\begin{scope}
+			\draw[->, line width=0.7pt] (-0.2,0) -- (5.6,0) node[right] {$x$};
+			\node[slab, anchor=south west] at (-0.1,2.55) {Feature $x$ only};
+			
+			% overlap region (Bayes error)
+			\fill[black!30, opacity=0.55]
+			plot[domain=2.65:5.4, samples=90]
+			(\x, {2.0*exp(-(\x-1.9)^2/(2*0.72^2))}) -- (5.4,0) -- (2.65,0) -- cycle;
+			\fill[black!30, opacity=0.55]
+			plot[domain=0.0:2.65, samples=90]
+			(\x, {2.0*exp(-(\x-3.4)^2/(2*0.72^2))}) -- (2.65,0) -- (0,0) -- cycle;
+			
+			\draw[okBlue, line width=1.1pt]
+			plot[domain=0:5.4, samples=160]
+			(\x, {2.0*exp(-(\x-1.9)^2/(2*0.72^2))});
+			\draw[okVerm, line width=1.1pt]
+			plot[domain=0:5.4, samples=160]
+			(\x, {2.0*exp(-(\x-3.4)^2/(2*0.72^2))});
+			
+			\node[slab, okBlue] at (1.35,2.25) {$p(x| c{=}0)$};
+			\node[slab, okVerm] at (4.05,2.25) {$p(x| c{=}1)$};
+			
+			\draw[{Stealth[length=2mm]}-, black!70]
+			(2.65,0.28) -- (2.65,-0.75)
+			node[slab, anchor=north, black] {overlap $=R^{*}$ \; (large)};
+		\end{scope}
+		%		\node[slab, anchor=north west, text width=14.2cm] at (-0.2,-1.85)
+		%		{Same data, same loss. \; Discarding $z$ makes $R^{*}$ larger; restoring it makes it smaller.
+			%			\; The ``theoretical lower bound'' is defined \emph{only after the representation is fixed}.
+			%			\; (\refsubsec{50.1.6} --- the same event as aleatoric uncertainty turning into epistemic uncertainty)};
+	\end{tikzpicture}
+	
+	\begin{tikzpicture}[scale=.75]
+		% ---------- right: (x,z) ----------
+		\begin{scope}[xshift=8.4cm]
+			\draw[->, line width=0.7pt] (-0.2,0) -- (5.6,0) node[right] {$x$};
+			\draw[->, line width=0.7pt] (0,-0.2) -- (0,4.3) node[above] {$z$};
+			\node[slab, anchor=south west] at (0.4,3.95) {Features $(x,z)$};
+			
+			% two class clouds
+			\draw[okBlue, line width=1.0pt, fill=okBlue!18, rotate around={22:(1.9,1.15)}]
+			(1.9,1.15) ellipse (1.15 and 0.45);
+			\draw[okVerm, line width=1.0pt, fill=okVerm!18, rotate around={22:(3.4,2.75)}]
+			(3.4,2.75) ellipse (1.15 and 0.45);
+			
+			% separating hyperplane
+			\draw[okGreen, dashed, line width=1.0pt] (0.55,3.35) -- (4.7,0.55)
+			node[slab, okGreen, anchor=north west, pos=0.02, xshift=-6pt] {};
+			\node[slab, okGreen, anchor=west] at (3.5,3.78) {separable in 2D};
+			
+			% projection onto the x-axis
+			\draw[black!45, dashed, line width=0.6pt] (0.83,1.0) -- (0.83,-0.35);
+			\draw[black!45, dashed, line width=0.6pt] (2.97,1.3)  -- (2.97,-0.35);
+			\draw[black!45, dashed, line width=0.6pt] (2.33,2.6) -- (2.33,-0.55);
+			\draw[black!45, dashed, line width=0.6pt] (4.47,2.9) -- (4.47,-0.55);
+			
+			\draw[okBlue, line width=2.4pt] (0.83,-0.35) -- (2.97,-0.35);
+			\draw[okVerm, line width=2.4pt] (2.33,-0.55) -- (4.47,-0.55);
+			\fill[black!45, opacity=0.6] (2.33,-0.62) rectangle (2.97,-0.28);
+			
+			\node[slab, anchor=north] at (2.65,-0.75) {$x$-projections still overlap};
+		\end{scope}
+	\end{tikzpicture}	
+	\caption[{Same Data, Same Loss}]{Same data, same loss. Discarding $z$ makes $R^*$ larger, and restoring it makes it smaller. The `theoretical lower bound' is defined \emph{only after the representation is fixed}.}
+\end{marginfigure}
+
+Let $g:\mathcal{X}\to\mathcal{X}'$ be a measurable function and let $x'=g(x)$. We write the Bayes risks of the two problems as
+\begin{equation*}
+	R_x^*=\inf_{f:\mathcal{X}\to\mathcal{A}}\bbE[\ell(f(x),y)],\ R_{x'}^*=\inf_{h:\mathcal{X}'\to \mathcal{A}}\bbE[\ell(h(x'),y)]
+\end{equation*}
+respectively.
+
+\begin{theorem}
+	$R_x^*\leq R_{x'}^*$.
+	\labthm{1.2.5-thm}
+\end{theorem}
+\begin{proof}
+	For $\forall h:\mathcal{X}'\to\mathcal{A}$, let $f\triangleq h\circ g$. Then $f$ is measurable, and pointwise at $\forall(x,y)$,
+	\begin{equation*}
+		\ell(f(x),y)=\ell(h(g(x)),y)=\ell(h(x'),y)
+	\end{equation*}
+	so the expectations are equal as well. Hence $R_x^*\leq\bbE[\ell(h(x'),y)]$ holds for $\forall h$, and taking the infimum of the right-hand side gives the conclusion.
+\end{proof}
+
+\refthm{1.2.5-thm} and its proof tell us something. Every predictor that can be built from $x'$ can also be built from $x$, and since the sets of predictors are nested, their infima obey the inequality. For $R_{x'}^*=R_x^*$ to hold, some Bayes-optimal predictor must factor through $g$\footnote{If $x'=g(x,u)$ with $u$ independent of $(x,y)$, then, writing $f_u$ for the predictor built from $x'$ with $u$ held fixed, the conclusion remains $\bbE_u[R(f_u)]\geq R_x^*$.}.\marginnote{This is the same line of argument as the data processing inequality.} \marginnote{That is, equality holds if there exists an $h^*$ with $f^*(x)=h^*(g(x))$.}
+
+The Bayes risk is a lower bound that learning cannot cross. It is not, however, a fixed lower bound. It changes if we change the loss or change what we measure. Therefore, when performance does not improve, the question to ask is never ``how should we scale up the model?'' but always \emph{``what are we measuring now, and what are we minimizing?''}
+
+\clearpage
+\section{When the Boundaries between Supervised, Unsupervised, and Self-Supervised Learning Blur}\labsec{1.3}
+Supervised, unsupervised, and self-supervised learning are commonly divided into three distinct categories. With this division, however, every time we encounter a new method we end up asking \emph{which category} it belongs to, and things that straddle the boundaries, such as semi-supervised learning or contrastive learning, become hard to classify. In this section we remove that division, set up the three as a single problem, and show that the differences come from where we draw the line.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item What are the observations in supervised, unsupervised, and self-supervised learning, and what is the ultimate goal?
+	\item How are semi-supervised learning and weakly supervised learning defined?
+\end{enumerate}
+
+\subsection{The Condition and the Prediction in Each Kind of Learning}
+\labsubsec{1.3.1}
+Let $v$ denote everything that is observed. We split it into two pieces, $v=(C,T)$. Here $C$ is \emph{what we condition on} and $T$ is \emph{what we predict}. The objective function is then
+\begin{equation*}
+	\max_\theta \bbE_{(C,T)\sim p}[\log p_\theta (T|C)]
+\end{equation*}
+that is, it takes the form of looking at $C$ and predicting the distribution of $T$.
+
+Supervised, unsupervised, and self-supervised learning are merely the results of choosing the $(C,T)$ split differently.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Learning paradigms by $(C,T)$ split}
+	\begin{tabular}{L{0.36\textwidth}|L{0.18\textwidth}L{0.3\textwidth}}
+		\toprule
+	    \bfseries Name & \boldmath$C$ & \boldmath$T$\\
+		\midrule
+		Supervised learning & $x$ & $y$\\
+		Density estimation, generation & None & $x$ \\
+		Conditional generation & $y$ & $x$\\
+		Clustering & None & $x$, including latent $z$\footnote{The latent variable $z$ is a matter not of the split but of the model. The objective function is unchanged; we have merely set $p_\theta(x)=\int p_\theta(x,z)\,\opd z$.}\\
+		Self-supervised & Part of $x$ & The rest of $x$\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+This classification is not a new scheme; it is the risk minimization of \refsec{1.1} with one loss fixed. We take the action space to be the set of all probability distributions on $\mathcal{T}$ ($\mathcal{A}=\mathcal{P}(\mathcal{T})$) and use the log loss.
+\begin{equation*}
+	\ell(q,t)=-\log q(t)
+\end{equation*}
+Then, for a predictor $f:C\mapsto f(C)\in\mathcal{P}(\mathcal{T})$,
+\begin{equation*}
+	R(f)=\bbE_C[\bbE_{T|C}[-\log q_C(T)]],\ q_C=f(C)\in\mathcal{P}(\mathcal{T})
+\end{equation*}
+which is the objective function above with its sign flipped.
+
+\begin{theorem}
+	Under the log loss, the Bayes-optimal predictor is the true conditional distribution, and the Bayes risk is the conditional entropy.
+	\begin{equation*}
+		f^*(C)=p(\cdot|C),\ R^*=H(T|C)
+	\end{equation*}
+\end{theorem}
+\begin{proof}
+	Fix $C$ and let $p\triangleq p(\cdot|C),\ q\triangleq q_C$. For any $q\in\mathcal{P}(\mathcal{T})$,
+	\begin{equation*}
+		\bbE_{T\sim p}[-\log q(T)]-\bbE_{T\sim p}[-\log p(T)]=\kl(p\|q)\geq0
+	\end{equation*}
+	with equality when $q=p$. Hence the minimizer of the conditional risk is $q=p(\cdot|C)$, and the minimum value is $\bbE_{T\sim p}[-\log p(T)]=H(T|C=c)$. Averaging this with $\bbE_C$ gives $R^*=H(T|C)$.
+\end{proof}
+\marginnote{$\kl(\cdot\|\cdot), H(\cdot)$ denote the Kullback--Leibler divergence and the conditional entropy, respectively. See \refapx{app-nomen} for the definitions.}
+
+Note that $R^*$ is the conditional entropy $H(T|C)$, that is, a function of how we split $(C,T)$. Changing the $(C, T)$ split changes $R^*$; in other words, where we draw the line determines the difficulty of the problem.
+
+\begin{figure*}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=1]
+		\def\Wd{8.4}
+		\def\Ht{0.62}
+		
+		% --- common header ---
+		\node[slab, anchor=south west] at (0,1.05)
+		{Data point $z$ \; --- \; given the condition $z_S$, predict the rest $z_{S^{c}}$:
+			\; $\max_{\theta}\; \log p_{\theta}\big(z_{S^{c}} \mid z_{S}\big)$};
+		
+		% ---------- 1) supervised ----------
+		\begin{scope}[yshift=0cm]
+			\fill[okSky!35]  (0,0)      rectangle (0.68*\Wd,\Ht);
+			\fill[okVerm!30] (0.68*\Wd,0) rectangle (\Wd,\Ht);
+			\draw[black!55, line width=0.6pt] (0,0) rectangle (\Wd,\Ht);
+			\draw[black!55, line width=0.6pt] (0.68*\Wd,0) -- (0.68*\Wd,\Ht);
+			\node[slab] at (0.34*\Wd,0.5*\Ht) {Input $x$};
+			\node[slab] at (0.84*\Wd,0.5*\Ht) {Label $y$};
+			\node[slab, anchor=east] at (-0.25,0.5*\Ht) {Supervised};
+			\node[slab, anchor=west, black!55] at (\Wd+0.35,0.5*\Ht) {$S=\{x\}$};
+		\end{scope}
+		
+		% ---------- 2) masking (the subset need not be contiguous) ----------
+		\begin{scope}[yshift=-1.15cm]
+			\foreach \i/\m in {0/0,1/1,2/0,3/0,4/1,5/0,6/1,7/0}{
+				\pgfmathsetmacro{\xa}{\i*\Wd/8}
+				\pgfmathsetmacro{\xb}{(\i+1)*\Wd/8}
+				\ifnum\m=1
+				\fill[okVerm!30] (\xa,0) rectangle (\xb,\Ht);
+				\fill[pattern=north east lines, pattern color=okVerm!70]
+				(\xa,0) rectangle (\xb,\Ht);
+				\else
+				\fill[okSky!35] (\xa,0) rectangle (\xb,\Ht);
+				\fi
+				\draw[black!55, line width=0.6pt] (\xa,0) rectangle (\xb,\Ht);
+			}
+			\node[slab, anchor=east] at (-0.25,0.5*\Ht) {Masking};
+			\node[slab, anchor=west, black!55] at (\Wd+0.35,0.5*\Ht)
+			{$S=$ visible positions};
+		\end{scope}
+		
+		% ---------- 3) next token ----------
+		\begin{scope}[yshift=-2.30cm]
+			\fill[okSky!35]  (0,0) rectangle (0.875*\Wd,\Ht);
+			\fill[okVerm!30] (0.875*\Wd,0) rectangle (\Wd,\Ht);
+			\draw[black!55, line width=0.6pt] (0,0) rectangle (\Wd,\Ht);
+			\foreach \i in {1,...,7}{
+				\draw[black!25, line width=0.4pt] (\i*\Wd/8,0) -- (\i*\Wd/8,\Ht);}
+			\draw[black!55, line width=0.6pt] (0.875*\Wd,0) -- (0.875*\Wd,\Ht);
+			\node[slab] at (0.44*\Wd,0.5*\Ht) {$z_{1:t}$};
+			\node[slab] at (0.94*\Wd,0.5*\Ht) {$z_{t+1}$};
+			\node[slab, anchor=east] at (-0.25,0.5*\Ht) {Next token};
+			\node[slab, anchor=west, black!55] at (\Wd+0.35,0.5*\Ht) {$S=\{1{:}t\}$};
+		\end{scope}
+		
+		% ---------- 4) density estimation ----------
+		\begin{scope}[yshift=-3.45cm]
+			\fill[okVerm!30] (0,0) rectangle (\Wd,\Ht);
+			\draw[black!55, line width=0.6pt] (0,0) rectangle (\Wd,\Ht);
+			\node[slab] at (0.5*\Wd,0.5*\Ht) {All of $z$};
+			\node[slab, anchor=east] at (-0.25,0.5*\Ht) {Density estimation};
+			\node[slab, anchor=west, black!55] at (\Wd+0.35,0.5*\Ht)
+			{$S=\varnothing$};
+		\end{scope}
+		
+		% ---------- boundary: the framework breaks here ----------
+		\draw[black!35, dashed, line width=0.7pt] (-1.9,-4.25) -- (12.4,-4.25);
+		
+		% ---------- 5) augmented pair — not a split ----------
+		\begin{scope}[yshift=-5.35cm]
+			\fill[okGreen!25] (0,0) rectangle (0.36*\Wd,\Ht);
+			\draw[black!55, line width=0.6pt] (0,0) rectangle (0.36*\Wd,\Ht);
+			\node[slab] at (0.18*\Wd,0.5*\Ht) {$t_1(z)$};
+			
+			\fill[okGreen!25] (0.64*\Wd,0) rectangle (\Wd,\Ht);
+			\draw[black!55, line width=0.6pt] (0.64*\Wd,0) rectangle (\Wd,\Ht);
+			\node[slab] at (0.82*\Wd,0.5*\Ht) {$t_2(z)$};
+			
+			\draw[{Stealth[length=2mm]}-{Stealth[length=2mm]}, okGreen,
+			line width=0.9pt] (0.375*\Wd,0.5*\Ht) -- (0.625*\Wd,0.5*\Ht)
+			node[slab, midway, anchor=south, yshift=2pt] {pull together};
+			\node[slab, anchor=east] at (-0.25,0.5*\Ht) {Augmented pair};
+			\node[slab, anchor=west, okVerm] at (\Wd+0.35,0.5*\Ht)
+			{Not a split};
+		\end{scope}
+%		\node[slab, okVerm, anchor=north west, text width=13.6cm] at (-1.9,-6.15)
+%		{\refsubsec{1.3.2} \; The first four \emph{split} $z$ into two parts,
+%			whereas contrastive learning makes two \emph{copies} of $z$.
+%			State honestly, right here, how far the unified framework goes.};
+	\end{tikzpicture}
+	\caption[{The Condition and the Prediction in Each Kind of Learning}]{The first four \emph{split} the observation $v$ into two parts,
+		whereas contrastive learning makes two \emph{copies} of $v$.}
+\end{figure*}
+
+\begin{exercise}[Design Exercise]
+	You have a collection of images, only some of which are labeled. Each image comes with metadata on the capture device and the capture time, and only 10\% carry labels assigned by people. Fill in the table below for each of the three approaches: supervised, unsupervised, and self-supervised.
+	\begin{center}
+		\begin{tabular}{ll}
+			\toprule
+			\bfseries Field & \bfseries What to ask\\
+			\midrule
+			$C$ & What do we condition on?\\
+			$T$ & What do we predict?\\
+			$p_\theta(T|C)$ & What family of distributions do we assume?\\
+			$H(T|C)$ & How large do we expect it to be?\\
+			\bottomrule
+		\end{tabular}
+	\end{center}
+\end{exercise}
+
+\subsection{Self-Supervised Learning Revisited}
+\labsubsec{1.3.2}
+\paragraph{Masked reconstruction}
+We divide $v$ into pieces, mask some of them, and predict the masked pieces. If $M$ is the set of positions to be masked, $C=v_{\setminus M}$ is the unmasked part and $T=v_M$ is the masked part. Here $C$ and $T$ partition $v$ completely, and we must decide the masking ratio, the unit of division, the masking pattern, what to reconstruct, and so on.
+
+\paragraph{Next-token prediction}
+For $v=(v_1,v_2,\dots,v_L)$, we set $C=(v_1,v_2,\dots,v_{k-1}),\  T=v_k$ and repeat this for every $k$. This can also be interpreted as a special case of masking, and we must decide the context length, the direction, the tokenizer, and so on.
+\marginnote{Deciding what counts as one token is deciding the space $\mathcal{T}$ of things to predict, and it is a choice of representation.}
+
+\paragraph{Augmented pairs}
+We apply two transformations to an original $x$ to make two views, and predict whether the two came from the same original.
+
+Let us define the augmentation distribution. Let $\mathcal{G}$ be a set of transformations $\mathcal{X}\to\mathcal{X}$, and let $\alpha$ be a probability distribution on it. We draw $t,t'\sim\alpha$ independently and make the two views $u=t(x),u'=t'(x)$. That is, unlike in masking and next-token prediction, $T$ is not contained in $v$; it is created by injecting randomness that was not originally there.\marginnote{Formally, the data-generating distribution, which was originally $p$, has been extended to $\tilde{p}=p\otimes\alpha\otimes\alpha$.}
+
+In the terms of \refsubsec{1.3.1}, $v=(x,t,t')$. Contrastive learning, one example of augmented pairs, can be set up as the problem of picking the matching partner among $N$ candidates, with $C=(u_i,u_1',\dots,u_N'), T=i\in\{1,\dots,N\}$.
+
+With augmented pairs, everything related to $\alpha$ (which transformations to include, the strength of each, how to combine them, and so on) has to be decided. For example, putting color jitter into $\alpha$ is the instruction \emph{``regard them as the same even if their colors differ''}, that is, an instruction to discard color as information not needed for solving the task.\marginnote{In other words, it is a declaration of invariance.}
+
+In self-supervised learning the problem itself is a choice, so $R^*$ becomes a choice too. If the self-supervised problem is made too easy, $R^*$ becomes too small, there is nothing to learn, and the problem is solved by shallow rules; in the opposite case, even the optimal predictor becomes useless\footnote{No principle is yet known that tells us where the right boundary lies; in practice it is set empirically.}.
+
+\subsection{Semi-Supervised, Weakly Supervised, and Multiple-Instance Learning}\labsubsec{1.3.3}
+So far we have implicitly assumed that $T$ is given completely. In real data, however, this is often not the case. Semi-supervised, weakly supervised, and multiple-instance learning are three ways in which $T$ is observed incompletely. A brief summary follows.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Semi-supervised, weakly supervised, and multiple-instance learning from the viewpoint of $T$}
+	\begin{tabular}{l|l}
+		\toprule
+		& \bfseries What is incomplete\\
+		\midrule
+		Semi-supervised & $T$ exists only for some samples.\\
+		Weakly supervised & $T$ exists but in a coarse form.\\
+		Multiple-instance & $T$ is attached to bags, not to samples.\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\paragraph{Semi-supervised learning}
+The data consist of two chunks: a labeled part and an unlabeled part.
+\begin{equation*}
+	S_l=\{(x_i,y_i)\}_{i=1}^{n_l},\ S_u=\{x_j\}_{j=1}^{n_u},\ n_u\gg n_l
+\end{equation*}
+
+That is, in the framework of \refsubsec{1.3.1}, this uses two different $(C,T)$ splits at the same time.
+\begin{center}
+	\begin{tabular}{lll}
+		\toprule
+		\bfseries Dataset & \boldmath$C$ & \boldmath$T$ \\
+		\midrule
+		$S_l$ & $x$ & $y$\\
+		$S_u$ & None or part of $x$ & $x$ or the rest of $x$ \\
+		\bottomrule
+	\end{tabular}
+\end{center}
+ How, then, can data that never show $y$ help in predicting $y$? $S_u$ gives information only about $p(x)$, whereas what we actually want is $p(y|x)$. An assumption linking the two factors is needed, and the assumption used in practice is one of the following three.
+ \begin{center}
+ 	\begin{tabular}{L{0.22\textwidth}L{0.34\textwidth}L{0.3\textwidth}}
+ 		\toprule
+ 		\bfseries Assumption & \bfseries Content & \bfseries When it breaks\\
+ 		\midrule
+ 		Cluster assumption & Points in one cluster share the same $y$. & A class boundary crosses a dense region\\
+ 		Low-density separation & Boundaries pass where $p(x)$ is low. & Classes overlap\\
+ 		Manifold assumption & $p(y|x)$ is smooth in low dimension. & The manifold cuts across classes\\
+ 		\bottomrule
+ 	\end{tabular}
+ \end{center}
+ All three assume that the shape of $p(x)$ constrains $p(y|x)$.\marginnote{This is an assumption that cannot be checked with data\footnote{If the assumption is wrong, semi-supervised learning is worse than supervised learning, because the unlabeled data push the boundary in the wrong direction.}, and it leads to the inductive bias of \refsec{CH01-SEC4-hypothesis-space-and-inductive-bias}.}
+
+\paragraph{Weakly supervised learning}
+Here labels exist, but they are weaker than what we want. If $y$ is the precise target we want and $\tilde{y}$ is the coarse target actually observed, we can write $C=x, T=\tilde{y},\tilde{y}=g(y)$, so $\tilde{y}$ is a function of $y$. Since this is a map that loses information, the Bayes risk of the problem of predicting $\tilde{y}$ itself is, if anything, lower than or equal to that of predicting $y$ (under the 0-1 loss). The trouble is that we must accomplish the original task on $y$ while observing only $\tilde{y}$, and the risk attainable then is higher than or equal to the risk attainable when $y$ is observed directly.
+
+For weak supervision to work, a structure linking $y$ and $\tilde{y}$ is needed. For example, to recover a pixel mask from an image-level label, the model must know the relation ``if there is a dog in the image, some pixels are the dog,'' and that relation comes from the model architecture or from additional assumptions. As with semi-supervised learning, recovery is impossible without assumptions.
+
+\paragraph{Multiple-instance learning}
+In this case labels are attached not to individual samples but to bags. For a bag $B=\{x_1,x_2,\dots,x_m\}$, $C=B, T=Y_B$, and the labels $y_i$ of the individual $x_i$ are not observed.
+
+The most common assumption in multiple-instance learning is the standard multiple-instance assumption, $Y_B=\max_i y_i$. Examples of this setting include the relation between the thousands of patches cut from one slide and the slide-level diagnosis, between a document and its sentences, and between a patient and their test results.
+
+\subsection{Design Choices in Unsupervised Learning}
+\labsubsec{1.3.4}
+Unsupervised learning does not mean that no human intervenes; it means that the intervention takes a form other than labels. To set up a learning problem, four things must be decided. Let us compare unsupervised learning with supervised learning.
+\begin{center}
+	\begin{tabular}{L{0.3\textwidth}L{0.28\textwidth}L{0.28\textwidth}}
+		\toprule
+		\bfseries What is decided &\bfseries Supervised & \bfseries Unsupervised \\
+		\midrule
+		Data distribution $p$ & Collection design & Collection design\\
+		Representation $\mathcal{X}$ & Features, preprocessing & Features, preprocessing\\
+		Split $(C,T)$ & Set by the data & Set by people\\
+		Loss $\ell$ & Set by people & Set by people\\
+		\bottomrule
+	\end{tabular}
+\end{center}
+That is, the designer takes over the work that the person attaching labels used to do. Let us look at a few cases.
+
+\paragraph{Distance functions}
+Clustering, retrieval, and anomaly detection all presuppose \emph{closeness}. Distance, however, is not inherent in the data, so we define and use a distance function $d(x,x')$.\marginnote{Using the Euclidean distance amounts to assuming that the coordinate axes are independent of one another, on the same scale, and equally important.}
+
+\paragraph{Number of clusters}
+The $k$ of $k$-means, the cut height of hierarchical clustering, the neighborhood radius of density-based methods, and so on are all values set by people, and these decisions determine the results. Selecting them automatically with the silhouette score or the like is also a human decision.
+
+\paragraph{Kinds of augmentation}
+Choosing the augmentation distribution $\alpha$ is declaring an invariance, and declaring an invariance is an instruction to discard information. For example, putting color jitter into $\alpha$ means \emph{``ignore color''}; that is, it is an instruction to make the representation coarser. Whether this is a justified direction is not something the data tell us; it must be decided by someone who knows the task.
+
+\clearpage
+\section{Hypothesis Spaces and Inductive Bias}
+\labsec{CH01-SEC4-hypothesis-space-and-inductive-bias}\labsec{1.4}
+The decomposition of \refsubsec{1.2.1} had two terms.
+\begin{equation*}
+	R(\hat{f}_n)-R^*=[R(\hat{f}_n)-\inf_{f\in\mathcal{H}}R(f)]+[\inf_{f\in\mathcal{H}}R(f)-R^*]
+\end{equation*}
+We called the first term of this expression the \emph{estimation error}, but it mixes the error that arises because the data are finite with the error that arises because optimization fails to reach the best in $\calH$. In classical settings the latter could be ignored, but not in deep learning. We now turn to the three-way split of the error.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item Can you split the error $R-R^*$ into three kinds, each with its meaning?
+	\item How does inductive bias arise?
+\end{enumerate}
+
+\subsection{Definition of the Hypothesis Space $\mathcal{H}$}
+\labsubsec{1.4.1}
+\begin{definition}[Hypothesis Space]
+	A subset $\calH\subseteq\calF$ is called a hypothesis space. Learning is choosing a function not from all of $\calF$ but from within $\calH$.
+\end{definition}\index{hypothesis space}
+
+Usually $\calH$ is given by parameters. Given a parameter space $\Theta$ and a map $\theta\mapsto f_\theta$,
+\begin{equation*}
+	\calH=\{f_\theta:\theta\in\Theta\}.
+\end{equation*}
+Here $\theta\mapsto f_\theta$ need not be injective: different parameters can give the same function. \marginnote{For example, permuting the hidden units (permutation symmetry), or, in a ReLU network, multiplying one layer by $c$ and the next by $1/c$ (scaling symmetry), leaves the function unchanged.} Hence the size of $\calH$ must not be measured by the size of $\Theta$. Moreover, $\calH$ is a proper subset of $\calF$, so the pointwise minimization argument of \refsubsec{1.2.1} does not hold on $\calH$.
+
+Defining $\calH$ does not mean that we can obtain any function in it. What we actually obtain is only what the algorithm produces.
+\begin{definition}[Reachable Set]
+	Let a learning algorithm be a map
+	\begin{equation*}
+		A:(\calX\times\calY)^n\times\calU\to\calH
+	\end{equation*}
+	where $\calU$ is the space in which the algorithm's internal randomness lives.\marginnote{The internal randomness of the algorithm arises from initialization, minibatch order, and the like.} Fixing the data-generating distribution $p$ and the sample size $n$,
+	\begin{equation*}
+		\calH_\textrm{reach}(A,p,n)\triangleq\{A(S,u):S\in\operatorname{supp}(p^{\otimes n}), u\in\calU\}
+	\end{equation*}
+	\marginnote{$\operatorname{supp}(\cdot)$ is the support; see \refapx{app-nomen} for the definition.}
+	is called the reachable set. It is the set of functions on which the algorithm's output lands with positive probability.
+\end{definition}\index{reachable set}
+
+It follows immediately from the definition that $\calH_\textrm{reach}\subseteq\calH$ and that it depends on $A,p,n$.
+
+In practice $\calH_\textrm{reach}\subsetneq\calH$. Consider a linear model $\calH=\{f_w(x)=w^\top x: w\in\bbR^d\}$ with the squared error, a data matrix $X\in\bbR^{n\times d}$ (whose rows are $x_i^\top$), and targets $y\in\bbR^n$; the objective function is $L(w)=\frac{1}{2}\|Xw-y\|_2^2$, and gradient descent starts from $w_0=0$.
+\begin{proposition}
+	For all $t$, $w_t\in\operatorname{row}(X)\triangleq\operatorname{span}\{x_1,\dots,x_n\}$.
+	\labprop{1.4.1-prop1}
+\end{proposition}
+\begin{proof}
+	We have $\nabla L(w)=X^\top(Xw-y)$, and since $X^\top v$ is a linear combination of the rows of $X$, $\nabla L(w)\in\operatorname{row}(X)$ for $\forall v$. In $w_{t+1}=w_t-\eta\nabla L(w_t)$, $w_0=0\in\operatorname{row}(X)$ and each update lies in $\operatorname{row}(X)$; since a subspace is closed under addition, by induction every $w_t$ belongs to $\operatorname{row}(X)$.
+\end{proof}
+
+Since $\operatorname{dim}\operatorname{row}(X)\leq n$, if $n<d$, then for a fixed sample $S$ the reachable parameters are confined to a proper subspace of $\calH$ of dimension at most $n$. $\calH_\textrm{reach}$ itself is the union of such subspaces over all $S$ and so is not a subspace, but the conclusion that no single run can use all of $\calH$ stands.\marginnote{$\calH$ is $d$-dimensional, but what is reachable is at most $n$-dimensional.} Let us go one step further.
+
+\begin{proposition}
+	If gradient descent converges to an interpolating solution (that is, $Xw_\infty=y$), then $w_\infty$ is the minimum $\ell_2$-norm interpolating solution.
+	\labprop{1.4.1-l2}
+\end{proposition}
+\begin{proof}
+	Decompose any $w$ satisfying $Xw=y$ as $w=w_r+w_\perp$ ($w_r\in\operatorname{row}(X),w_\perp\in\operatorname{ker}(X)$). Since the two subspaces are orthogonal, $\|w\|^2=\|w_r\|^2+\|w_\perp\|^2\geq\|w_r\|^2$, and since $Xw_\perp=0$, $Xw_r=y$. That is, $w_r$ is also an interpolating solution, and its norm is no larger. On the other hand, the interpolating solution within $\operatorname{row}(X)$ is unique, because if there were two, their difference would belong to $\operatorname{row}(X)\cap\operatorname{ker}(X)=\{0\}$. By \refprop{1.4.1-prop1}, $w_\infty\in\operatorname{row}(X)$, so $w_\infty$ is exactly that unique minimum-norm solution.
+\end{proof}
+
+We now split the two terms of \refsubsec{1.2.1} into three. Let us fix the notation.
+\begin{equation*}
+	f^*\in\arg\min_{f\in \mathcal{F}} R(f),\  f_\calH\in\arg\min_{f\in\calH}R(f),\  f_\textrm{re}\in\arg\min_{f\in\calH_\textrm{reach}}R(f).
+\end{equation*}
+Writing the algorithm's output as $\hat{f}_n=A(S_n,u)$, we obtain
+\begin{align}
+	R(\hat{f}_n)-R^*=&\underbrace{[R(\hat{f}_n)-R(f_\textrm{re})]}_{\text{estimation error}}\nonumber\\
+	&\quad+\underbrace{[R(f_\textrm{re})-R(f_\calH)]}_{\text{optimization error}}+\underbrace{[R(f_\calH)-R^*]}_{\text{approximation error}}
+	\labeq{1.4.1-decomposition}
+\end{align}
+as the decomposition.
+\begin{theorem}
+	The estimation error, the optimization error, and the approximation error in \refeq{1.4.1-decomposition} are all nonnegative.
+\end{theorem}
+\begin{proof}
+	(Estimation error) It is nonnegative since $\hat{f}_n\in\calH_\textrm{reach}$.
+	
+	(Optimization error) It is nonnegative since $\calH_\textrm{reach}\subseteq\calH$.
+	
+	(Approximation error) It is nonnegative since $\calH\subseteq\calF$.
+\end{proof}
+
+Widening $\calH_\textrm{reach}$ to reduce the optimization error tends to increase the estimation error. This is a tendency, not a theorem. As the search space widens, more candidates fit the training data well by chance, and, as with the selection bias of \refsubsec{1.1.2}, that chance weighs more heavily on the chosen result. Deep learning comes out on the favorable side of this trade-off because the algorithm does not pick just any solution, even within a wide $\calH$.\marginnote{In the linear-model example of this subsection, gradient descent's inability to leave $\operatorname{row}(X)$ creates an optimization error, but at the same time it picks one of the infinitely many interpolating solutions and so keeps the estimation error in check. Had the optimization explored all of $\calH$ freely, it might have picked the worst of the solutions with training error $0$.} Hence $\calH_\textrm{reach}\subsetneq\calH$ is not a defect but a form of regularization.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=1]
+		% --- three regions ---
+		\draw[region, fill=black!3]        (0,0)     rectangle (10.0,6);
+		\draw[region, fill=okSky!12]       (1.0,0.7) rectangle (8.9,4.7);
+		\draw[region, fill=okGreen!16]     (2.3,1.2) rectangle (6.6,3.4);
+		
+		\node[slab, anchor=south east] at (9.9,0.15)
+		{$\mathcal{F}$ \; all measurable functions};
+		\node[slab, anchor=south east] at (8.75,0.85)
+		{$\mathcal{H}$ \; representable};
+		\node[slab, anchor=south east] at (6.45,1.32)
+		{$\mathcal{H}_{\mathrm{reach}}$ \; reachable};
+		
+		% --- four points ---
+		\node[pt] (fstar) at (1.7,5.25) {};
+		\node[lab, anchor=west] at (1.95,5.25) {$f^{*}$ \, Bayes-optimal};
+		
+		\node[pt] (fH) at (2.9,3.95) {};
+		\node[lab, anchor=west] at (3.12,4.22) {$f_{\mathcal{H}}$};
+		
+		\node[ptopen] (ferm) at (8.0,4.0) {};
+		\node[lab, anchor=east] at (7.78,4.25) {$\hat{f}_{\mathrm{ERM}}$};
+		
+		\node[pt] (fhat) at (4.4,2.2) {};
+		\node[lab, anchor=west] at (4,2.28) {$\hat{f}$};
+		
+		% --- three gaps = three error terms ---
+		\draw[gap] (fstar) -- (fH)
+		node[tag, midway, anchor=east, xshift=-3pt, yshift=-2.5pt, align=right, fill=black!3, inner sep=1pt] {①\\approximation};
+		\draw[gap] (fH) -- (ferm)
+		node[tag, midway, anchor=south, yshift=2pt] {② estimation};
+		\draw[gap] (ferm) -- (fhat)
+		node[tag, pos=0.45, anchor=west, xshift=4.9pt] {③ optimization};
+		
+		% --- ⚠︎ ③ is not always a loss (implicit regularization; §10.8 · Ch. 34)
+		%     If unnecessary, comment out the three lines below.
+		\node[ghost] (fghost) at (3.3,2.75) {};
+		\draw[leak, black!35] (ferm) to[bend right=18] (fghost);
+		\node[slab, black!55, anchor=east] at (3.12,2.78) {$\hat{f}\,'$};
+		
+		% --- bottom note ---
+		\node[slab, anchor=north west, text width=9.6cm] at (0.2,-0.35)
+		{$R(\hat f)-R^{*}
+			=\underbrace{\;R(f_{\mathcal{H}})-R^{*}\;}_{\mbox{\scriptsize ①}}
+			+\underbrace{\;R(\hat f_{\mathrm{ERM}})-R(f_{\mathcal{H}})\;}_{\mbox{\scriptsize ②}}
+			+\underbrace{\;R(\hat f)-R(\hat f_{\mathrm{ERM}})\;}_{\mbox{\scriptsize ③}}$};
+%		\node[slab, black!55, anchor=north west, text width=9.6cm] at (0.2,-1.35)
+%		{Gray $\hat{f}'$: ③ may point toward $f^{*}$ \, ---\,
+%			implicit regularization (\refsec{10.8} · Ch.~34). Only ③ has no guaranteed sign.};
+	\end{tikzpicture}
+	\caption[{Definition of the Hypothesis Space $\mathcal{H}$}]{All measurable functions, the representable set, the reachable set, and the three error terms. The figure draws the classical decomposition that passes through the empirical risk minimizer $\hat f_{\mathrm{ERM}}$ (\refeq{1.4.1-decomposition} puts $f_{\mathrm{re}}$ in its place). The gray $\hat{f}'$ is the case in which the algorithm reaches a solution closer to $f^{*}$ than $\hat f_{\mathrm{ERM}}$; then ③ becomes negative (implicit regularization, \refsec{10.8}).}
+\end{figure}
+
+\subsection{Three Sources of Inductive Bias}
+\labsubsec{1.4.2}
+Let us write down the set of minimizers of the empirical risk.
+\begin{equation*}
+	\hat{\calH}(S_n)\triangleq\arg\min_{f\in \mathcal{H}}\hat{R}_n(f)
+\end{equation*}
+If this set has more than one element, the data do not determine the answer, and this is the usual situation. There is the case in \refsubsec{1.4.1} in which the linear model with $n<d$ had infinitely many interpolating solutions, and in overparameterized neural networks it is far more severe.
+
+Besides $\hat{\calH}(S_n)$, there are two more things the data do not determine\footnote{Recall that in \refsubsec{1.4.1} we wrote the output of learning as $\hat{f}_n=A(S_n,u),\  A:(\calX\times\calY)^n\times\calU\to\calH$. In this expression, the three things that are not data are the architecture ($\calH$), the objective function ($\ell$), and the optimization ($A$).}.
+\begin{center}
+	\begin{tabular}{L{0.55\textwidth}L{0.33\textwidth}}
+		\toprule
+		\bfseries What the data do not determine &\bfseries What determines it\\
+		\midrule
+		Functions outside $\calH$ are excluded. & Which candidates to put in $\calH$\\
+		Different $\ell$ give different $\hat{R}_n$. & How $\ell$ is set\\
+		Which element of $\hat{\calH}(S_n)$ we get is unknown. & How $A$ is chosen\\
+		\bottomrule
+	\end{tabular}
+\end{center}
+
+\begin{definition}[Inductive Bias]
+	In a learning procedure $(\calH, \ell, A)$, the design elements that settle the choices the data do not determine are called the inductive bias of the procedure.
+	\labdef{1.4.2-inductive-bias}
+\end{definition}\index{inductive bias}
+
+The boundaries of this partition can overlap. The three cells cover the design space completely, but an intervention need not belong to just one cell. In deep learning, various techniques such as early stopping, weight decay, and dropout act on two different cells. Weight decay can be viewed as adding a penalty to $\ell$ (the objective cell) or as changing the update rule (the optimization cell). Early stopping is a stopping rule of $A$, but by keeping the reachable functions near the origin it effectively reduces the candidates (the optimization cell and the architecture cell). Dropout straddles both the architecture, as an ensemble of randomly masked networks, and the optimization, as noise injection.
+
+We must also consider the elements that lie outside inductive bias. Data collection changes the data-generating distribution $p$ itself, so it amounts to solving a different problem and lies outside the three cells. Deciding through preprocessing which features or which tokenizer to use lies on the border between inductive bias and what is not inductive bias.\marginnote{If preprocessing changes $\calX$, it is a matter of representation dependence; if it is viewed as the first layer of $\calH$, it counts as inductive bias. Pushing the representation choices that people used to make into $\calH$ is precisely representation learning.}
+
+Whether to include an inductive bias is not a choice; we can only choose which bias to include. Therefore, when evaluating a learning method, the question to ask is not ``is there a bias?'' but \emph{``does that bias fit this problem?''}
+
+\subsection{Outcomes Determined by the Bias}
+\labsubsec{1.4.3}
+Let us observe directly, with a classical example, how the outcome changes when the inductive bias changes. Suppose three data points are given.
+\begin{equation*}
+	(x_1,y_1)=(-1,0),\ (x_2,y_2)=(0,1),\ (x_3,y_3)=(1,3)
+\end{equation*}
+Let us compute a few quantities in advance.
+\begin{equation*}
+	\sum x_i=0,\ \sum x_i^2=2,\ \sum y_i=4, \sum x_iy_i=3
+\end{equation*}
+The hypothesis space is the set of all polynomials of degree at most $k$.
+\begin{equation*}
+	\calH_k=\left\{f(x)=\sum_{j=0}^{k}w_jx^j:w\in\bbR^{k+1}\right\}
+\end{equation*}
+
+\paragraph{Setting $\calH$}
+We fix the loss to the squared error. With degree $0$, only constants can be used, so the minimizer is the sample mean.
+\begin{equation*}
+	\hat{f}_0(x)=\bar{y}=\frac{4}{3}
+\end{equation*}
+The residuals are $-\frac{4}{3},-\frac{1}{3},\frac{5}{3}$, so
+\begin{equation*}
+	\hat{R}_0=\frac{1}{3}\left(\frac{16}{9}+\frac{1}{9}+\frac{25}{9}\right)=\frac{14}{9}
+\end{equation*}
+
+With degree $1$, since $\sum x_i=0$, the normal equations decouple and the slope and the intercept come out separately.
+\begin{equation*}
+	w_1=\frac{\sum x_iy_i}{\sum x_i^2}=\frac{3}{2},\ w_0=\bar{y}=\frac{4}{3},\ \hat{f}_1(x)=\frac{4}{3}+\frac{3}{2}x
+\end{equation*}
+The predictions are $-\frac{1}{6}, \frac{4}{3}, \frac{17}{6}$, so the residuals are $\frac{1}{6},-\frac{1}{3},\frac{1}{6}$, and
+\begin{equation*}
+	\hat{R}_1=\frac{1}{3}\left(\frac{1}{36}+\frac{4}{36}+\frac{1}{36}\right)=\frac{1}{18}.
+\end{equation*}
+
+With degree $2$, there are three unknowns and three equations, so the system can be solved. Substituting the three points into $f(x)=a+bx+cx^2$,
+\begin{gather*}
+	a=1,\ a+b+c=3,\ a-b+c=0\\
+	\hat{f}_2(x)=1+\frac{3}{2}x+\frac{1}{2}x^2,\ \hat{R}_2=0.
+\end{gather*}
+
+With degree $3$, the unknowns increase to four; substituting the three points into $f(x)=a+bx+cx^2+dx^3$ determines $a$ and $c$, but only the sum of $b$ and $d$. Letting the free parameter be $t\triangleq d$, the polynomials
+\begin{equation*}
+	\hat{f}_3^{(t)}(x)=1+\left(\frac{3}{2}-t\right)x+\frac{1}{2}x^2+tx^3,\ t\in\bbR
+\end{equation*}
+all achieve $\hat{R}_3=0$.\marginnote{The observation of \refsubsec{1.4.1} is confirmed here: if $n<\operatorname{dim}\calH$, the empirical risk minimizer is not unique.}
+
+\paragraph{Setting $A$}
+Since $t$ cannot be obtained from the data, let us see how it is obtained through the algorithm. By \refprop{1.4.1-l2}, gradient descent started from the coefficient vector $w=0$ gives, if it converges, the solution whose coefficients have the minimum $\ell_2$ norm. Since $a=1, c=\frac{1}{2}$ are fixed, we minimize the part that depends only on $t$.
+\begin{equation*}
+	\min_t \left(\frac{3}{2}-t\right)^2+t^2
+\end{equation*}
+Differentiating with respect to $t$, setting the derivative to $0$, and solving,
+\begin{equation}
+	t=\frac{3}{4}\Rightarrow\hat{f}_3(x)=1+\frac{3}{4}x+\frac{1}{2}x^2+\frac{3}{4}x^3.
+	\labeq{1.4.3-normal-basis}
+\end{equation}
+
+\begin{exercise}
+	If gradient descent is started not from $w_0=0$ but from $w_0=(0,0,0,1)$, what does $t$ become?
+\end{exercise}
+
+\begin{exercise}
+	Explain in one sentence why the degree-$2$ solution and the degree-$3$ minimum-norm solution take the same values at the three data points and yet differ in $f(2)$.
+\end{exercise}
+
+In \refeq{1.4.3-normal-basis}, the norm is taken with respect to the standard basis. Let us write the same polynomial space in the Chebyshev basis.\marginnote{The Chebyshev polynomials of the first kind $T_n(x)$ are defined by $T_0(x)=1,T_1(x)=x,T_n(x)=2xT_{n-1}(x)-T_{n-2}(x)$.}
+\begin{equation*}
+	T_0=1, T_1=x, T_2=2x^2-1, T_3=4x^3-3x
+\end{equation*}
+Letting $f=\alpha T_0+\beta T_1+\gamma T_2+\delta T_3$ and solving in the same way,
+\begin{equation*}
+	\hat{f}_3^\textrm{Cheb}(x)=1-\frac{3}{2}x+\frac{1}{2}x^2+3x^3.
+\end{equation*}
+That is, with the same $\calH$, the same $\ell$, the same data, and the same algorithm, the answer differs. The only thing that changed is the coordinates in which the function is written. The parameterization belongs to the architecture ($\calH$), yet it changes the choice made by the optimization ($A$). We have confirmed that the two cells are entangled.
+
+\begin{exercise}
+	How many free parameters are there at degree $4$? Find the minimum-norm solution in the standard basis and compute $f(2)$.
+\end{exercise}
+
+\paragraph{Setting $\ell$}
+With the same $\calH_1$ and the same data, changing only the loss changes the answer. The squared error adds up the squares of the residuals and so puts weight on reducing a single large residual, whereas the absolute error adds up the magnitudes of the residuals as they are and so is pulled less by large residuals (\refsubsec{2.2.3}). Let us check this with an exercise.
+\begin{exercise}
+	For the same data at degree $1$, change the loss to the absolute error and find the model.
+\end{exercise}
+
+\subsection{Measuring Sample Efficiency Governed by the Architecture}
+\labsubsec{1.4.4}
+In this experiment we examine how the optimization results of a linear model change with its degree, and how performance changes when the hypothesis space is changed in the same setting. The earlier experiments have already demonstrated the influence of the objective function and of the optimization among the three sources of \refsubsec{1.4.2}. This experiment fills the last remaining cell, the architecture.
+
+The task is designed minimally, so that differences in architecture show up.\marginnote{If the sign is uniform on $\pm1$, the conditional distribution of each class is symmetric under $x\mapsto-x$, so the accuracy of a linear rule without a bias term, $\operatorname{sign}(w^\top x)$, is exactly $1/2$ for every $w$.} A $3\times3$ pattern (a horizontal bar or a vertical bar) is stamped with a random sign at a random position in a $10\times10$ image, and the model must tell which pattern it was. That the pattern is local, that the position is random, and that the sign is random each do one job. The first two pair exactly with the inductive biases of convolution, locality and weight sharing, and the third rules out linear models in principle.\marginnote{It matters that the MLP was given more than twice as many features. If the CNN still wins, it is not because of capacity but because its bias fit.} The three hypothesis spaces compared are a linear model on the raw pixels, $512$ features of a multilayer perceptron (MLP) with random dense weights, and $192$ features of a convolutional neural network (CNN) with random $3\times3$ filters and pooling. All three solve closed-form ridge regression with the feature map held fixed, so the algorithm is literally identical, and any difference is due solely to the architecture.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_1_4_4.pdf}
+	\caption[{Measuring Sample Efficiency Governed by the Architecture}]{(a-c) Change in the optimization results of a linear model with its degree, and (d) change in performance with the hypothesis space}
+	\labfig{1.4.4-fig1}
+\end{figure*}
+
+In panel (d) of \reffig{1.4.4-fig1}, the CNN reaches high accuracy with a few samples, the MLP rises much more slowly despite having more than twice as many features, and the linear model stays at chance level to the end. The gaps between the three curves cannot be filled with data. They are the same kind of gap as the flat dashed line when the loss was changed in \refsubsec{1.2.4}; that gap was created by the objective function, and this one by the architecture.
+
+One check remains. Is the CNN a good model, or does the CNN's bias fit this problem? We decide by applying the same pixel permutation to every image. A permutation is invertible, so the Bayes risk $R^*$ does not change in the least; the predictions of linear ridge regression are exactly invariant under the permutation, and the performance of the MLP's random features is invariant in distribution as well. Yet the sample efficiency of the CNN alone collapses, because locality and weight sharing depend on the arrangement of the pixels. That is, the CNN's advantage comes not from the superiority of the model but from the match between the bias and the problem. There is no such thing as a good architecture, only an architecture that fits this problem, and \refsec{1.5} turns this into a theorem\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH01/1_4_4_structure_sample_efficiency.ipynb}.}.
+
+\subsection{Three Different Meanings of Bias}
+\labsubsec{1.4.5}
+The word \emph{bias} is used (especially in machine learning and deep learning) in three different senses, which need to be clearly distinguished. The first is \emph{inductive bias}, associated with the learning procedure; the second is \emph{statistical bias}, associated with estimators; and the third is \emph{societal bias}, associated with the distribution of outcomes.
+
+\paragraph{Inductive bias}
+As defined in \refdef{1.4.2-inductive-bias}, inductive bias refers to the design elements that the data do not determine.
+\begin{itemize}
+	\item It is not a number; it cannot be counted and has no sign.
+	\item It is good if set to fit the problem, and bad otherwise.
+	\item It cannot be eliminated.
+\end{itemize}
+
+\paragraph{Statistical bias}
+When an estimator $\hat{\theta}$ aims at a target $\theta$,
+\begin{equation*}
+	\operatorname{Bias}(\hat{\theta})=\bbE[\hat{\theta}]-\theta.
+\end{equation*}
+\begin{itemize}
+	\item It is a number, with a sign and a unit.
+	\item Smaller is better, but it trades off against the variance.
+	\item It can be eliminated in principle, but at a high cost.
+\end{itemize}
+
+\paragraph{Societal bias}
+This refers to a model's decisions or errors being distributed systematically differently across groups such as gender, race, or age. Detailed definitions and metrics are covered in \refch{CH51}.
+\begin{itemize}
+	\item There are several metrics for expressing it.
+	\item By definition it includes badness (``is biased'' is a verdict, not a description).
+	\item There are cases in which it cannot be eliminated, because different fairness criteria cannot be satisfied simultaneously.
+\end{itemize}
+
+\clearpage
+\section{The No Free Lunch Theorem}
+\labsec{1.5}
+The \emph{no free lunch} (NFL) theorem is one of the results most frequently misused in the deep learning literature. The error comes from carrying over only the conclusion of the NFL theorem while leaving out its assumptions. In this section we make the statement and the assumptions of the NFL theorem precise and then prove it.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What are the precise statement and the assumptions of the NFL theorem?
+	\item What are the consequences of breaking the assumptions of the NFL theorem?
+	\item In the cases where the NFL theorem is misused, which assumption was ignored in each?
+\end{enumerate}
+
+\subsection{The Precise Statement and Assumptions of the Theorem}
+\labsubsec{1.5.1}
+
+\paragraph{Domain and codomain}
+Let $\calX$ and $\calY$ be finite sets, and let $N\triangleq|\calX|,\ K\triangleq|\calY|$.
+\paragraph{The set of target functions}
+Let the set of all functions be
+\begin{equation*}
+	\calF\triangleq\{f:\calX\to\calY\},\ |\calF|=K^N
+\end{equation*}
+The target is a deterministic function, with no noise.
+\paragraph{Training data}
+Let $X_S=(x_1,x_2,\dots,x_n)$ be a collection of $n$ distinct inputs, with $n<N$. When the target is $f$, the training data are
+\begin{equation*}
+	S_f=((x_1,f(x_1)), (x_2,f(x_2)),\dots,(x_n,f(x_n)))
+\end{equation*}
+\paragraph{Learning algorithm}
+A map that takes training data and outputs a hypothesis,
+\begin{equation*}
+	A:S\mapsto h,\ h:\calX\to \calY
+\end{equation*}
+is called a learning algorithm. We assume it is deterministic.
+\marginnote{For a randomized algorithm, applying the theorem to each algorithm with its internal random numbers fixed and then averaging over the random numbers yields the same conclusion.}
+\paragraph{Off-training-set error}
+The error is measured only outside the training inputs.
+\begin{equation*}
+	E_\mathrm{ots}(A,f)\triangleq\frac{1}{N-n}\sum_{x\in\calX\setminus X_S}\bbone\{A(S_f)(x)\neq f(x)\}
+\end{equation*}
+\marginnote{Note that the training data are excluded. There is no need to discuss an algorithm that memorizes the training data as they are and answers arbitrarily everywhere else.}
+
+\begin{theorem}[NFL Theorem -- Supervised Learning]
+	For any learning algorithm $A$,
+	\begin{equation*}
+		\frac{1}{|\calF|}\sum_{f\in\calF}E_\mathrm{ots}(A,f)=\frac{K-1}{K}.
+	\end{equation*}
+	In particular, the right-hand side does not depend on $A$. Hence, for any two algorithms $A_1,A_2$, the two averages are equal.
+	\labthm{1.5.1-nfl}
+\end{theorem}\index{NFL theorem}\index{no free lunch}
+
+Pay attention to the form of what the theorem claims. It says not that the two algorithms are equal for a particular $f$, but that their uniform averages over all of $\calF$ are equal.\marginnote{$A_1$ may be better for some $f$ and $A_2$ better for another $f$, but the NFL theorem means that those gains and losses cancel exactly.}
+
+Let us summarize the five assumptions of the NFL theorem, together with what happens when each one is broken.
+\begin{table}[!htbp]
+	\centering
+	\caption{Five assumptions of the no free lunch theorem}
+	\begin{tabular}{ll}
+		\toprule
+		\bfseries Assumption & \bfseries Without it\\
+		\midrule
+		Finite $\calX$ & No uniform distribution on $\calF$ exists.\\
+		Uniform average over $\calF$ & The conclusion collapses.\\
+		Off-training-set error & Memorizing algorithms win.\\
+		Deterministic target & The statement changes.\\
+		0-1 loss & Other losses have analogous results.\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+\marginnote{The fourth (deterministic target) and fifth (0-1 loss) assumptions can be relaxed, but this book does not cover those extensions.}
+
+\subsection{Proof of the Theorem}
+\labsubsec{1.5.2}
+The algorithm sees the target only through the training data. The training data, however, contain only the values at $n$ points of $\calX$. Whatever the target is at the remaining $N-n$ points, the hypothesis the algorithm outputs is the same. That is, from the algorithm's standpoint, targets with the same training data are indistinguishable, so if we gather such targets into one group, the outside values within the group take every possible combination exactly once.
+
+Let us fix one assignment of values on the training inputs. We choose a function
+\begin{equation*}
+	\sigma: X_S\to\calY
+\end{equation*}
+and gather the targets that agree with it.
+\begin{equation*}
+	\calF_\sigma\triangleq\{f\in\calF:f(x_i)=\sigma(x_i),\ i=1,\dots,n\}
+\end{equation*}
+
+\paragraph{These groups form a partition of $\calF$.} The groups for different $\sigma$ are disjoint\marginnote{Since the values that $f$ takes on $X_S$ are uniquely determined, the groups for different $\sigma$ are disjoint.}, and every $f$ belongs to the group determined by its restriction $f|_{X_S}$. There are $K^n$ choices of $\sigma$, so there are $K^n$ groups.
+
+\paragraph{Each group has size $K^{N-n}$.} The values on $X_S$ are fixed by $\sigma$, and there are $K^{N-n}$ ways to choose the values freely at the remaining $N-n$ points.
+
+\paragraph{Within a group, the training data are the same.} If $f\in\calF_\sigma$, then
+\begin{equation*}
+	S_f=\{(x_1,\sigma(x_1)),(x_2,\sigma(x_2)), \dots, (x_n,\sigma(x_n))\}
+\end{equation*}
+which does not depend on $f$. Hence the algorithm's output does not depend on it either. Rewriting,
+\begin{equation*}
+	h_\sigma\triangleq A(S_f),\ \forall f\in\calF_\sigma
+\end{equation*}
+so $h_\sigma$ is well defined, and the influence of $A$ appears only here.
+
+Now fix $\sigma$ and average over $\calF_\sigma$. Unfolding the definition and exchanging the order of summation,
+\begin{align*}
+	\frac{1}{|\calF_\sigma|}\sum_{f\in\calF_\sigma}&E_\mathrm{ots}(A,f)\nonumber\\
+	&=\frac{1}{N-n}\sum_{x\notin X_S}\left[\frac{1}{|\calF_\sigma|}\sum_{f\in\calF_\sigma}\bbone\{h_\sigma(x)\neq f(x)\}\right].
+\end{align*}
+Let us look inside the brackets. Fix $x$ to be a point outside the training set; as $f$ runs over $\calF_\sigma$, $f(x)$ takes each value of $\calY$ exactly $K^{N-n-1}$ times. This is because, once the value at $x$ is fixed, that is the number of ways to choose the values at the remaining $N-n-1$ points freely.
+
+Of these values, $K-1$ differ from $h_\sigma(x)$, so
+\begin{equation*}
+	\frac{1}{|\calF_\sigma|}\sum_{f\in\calF_\sigma}\bbone\{h_\sigma(x)\neq f(x)\}=\frac{(K-1)K^{N-n-1}}{K^{N-n}}=\frac{K-1}{K}
+\end{equation*}
+\marginnote{Note that it does not matter what $h_\sigma(x)$ is. However clever the algorithm, it picks one value of $\calY$, and the correct answer runs uniformly over all values. The probability of being right is fixed at $1/K$.}
+Since this value does not depend on $x$, the outer average is the same.
+\begin{equation*}
+	\frac{1}{|\calF_\sigma|}\sum_{f\in\calF_\sigma}E_\textrm{ots}(A,f)=\frac{K-1}{K}
+\end{equation*}
+
+Since all groups have the same size $K^{N-n}$, the overall average is the simple average of the per-group averages.
+\begin{align*}
+	\frac{1}{|\calF|}\sum_{f\in\calF}E_\textrm{ots}(A,f)&=\frac{1}{K^n}\sum_\sigma\left[\frac{1}{|\calF_\sigma|}\sum_{f\in\calF_\sigma}E_\textrm{ots}(A,f)\right]\nonumber\\
+	&=\frac{1}{K^n}\sum_\sigma \frac{K-1}{K}\nonumber\\
+	&=\frac{K-1}{K}
+\end{align*}
+Since $A$ does not appear on the right-hand side, the theorem holds.
+
+Had the average over $f$ not been uniform, the weights would differ from group to group, and the conclusion would not follow directly from the groups being of equal size\footnote{This is the assumption most often broken in the real world.}.
+
+Let us summarize once more which assumption was used where.
+\begin{table*}[!htbp]
+	\centering
+	\caption{Assumptions of the no free lunch theorem and where they are used}
+	\begin{tabular}{lll}
+		\toprule
+		\bfseries Assumption & \bfseries Where used & \bfseries Without it\\
+		\midrule
+		Finite $\calX$ & Counting $K^{N-n}$ & Group sizes cannot be counted\\
+		Uniform average & Equal group sizes & A weighted average; $A$ appears\\
+		Off-training-set error & $f(x)$ is free since $x\notin X_S$ & $f(x)$ is fixed by $\sigma$; the argument fails\\
+		Deterministic target & Training data fixed by $f$ & Several $S$ for the same $f$\\
+		0-1 loss & Error is an indicator & Unequal penalties break the cancellation\\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+Let us look once more at what the NFL theorem means. (i) For some $f$, $A_1$ can be far better than $A_2$. The theorem, however, means that this gain is exactly offset by losses on other $f$. (ii) The proof used no property of the algorithm at all: it assumed no continuity, computability, structure, or the like. That is, the conclusion of the NFL theorem applies to every algorithm, and for that very reason it tells us nothing useful about any algorithm. (iii) The assumption of a uniform average is the definition of `a world in which learning is impossible.' A uniform distribution means that the value at one point gives no information about the other points. The real world is not like that.
+
+\subsection{The Theorem for \boldmath$|\calX|=3$}
+\labsubsec{1.5.3}
+\begin{equation*}
+	\calX=\{x_1,x_2,x_3\},\ \calY=\{0,1\},\ N=3,\ K=2
+\end{equation*}
+is the setting, and the only training input is $x_1$ ($n=1$). Hence the off-training-set points are the two points $x_2$ and $x_3$, and
+\begin{equation*}
+	E_\mathrm{ots}(A,f)=\frac{1}{2}[\bbone\{h(x_2)\neq f(x_2)\}+\bbone\{h(x_3)\neq f(x_3)\}]%\in\left\{0,\frac{1}{2},1\right\}
+\end{equation*}
+so $E_\mathrm{ots}(A,f)\in\{0,\frac{1}{2}, 1\}$. We write a target function as the list of its three values; for example, 011 means $f(x_1)=0,\ f(x_2)=1,\ f(x_3)=1$. The value predicted by the NFL theorem is $(K-1)/K=1/2$. Let us check this.
+
+$|\calF|=K^N=2^3=8$. Applying the partition of \refsubsec{1.5.2}, there are $K^n=2$ groups determined by $\sigma=f(x_1)$, each of size $K^{N-n}=4$.
+\begin{center}
+	\begin{tabular}{lll}
+		\toprule
+		\bfseries Group & \boldmath$\sigma=f(x_1)$ & \bfseries Targets in it\\
+		\midrule
+		$\calF_0$ & $0$ & 000, 001, 010, 011\\
+		$\calF_1$ & $1$ & 100, 101, 110, 111\\
+		\bottomrule
+	\end{tabular}
+\end{center}
+\marginnote{The two groups partition $\calF$ completely. Also, the four targets in $\calF_0$ all produce the same training data $S=((x_1,0))$, and the algorithm has no means of telling these four apart. Finally, fixing $x_2$, for example, within $\calF_0$ there are two targets with $f(x_2)=0$, namely 000 and 001, and two with $f(x_2)=1$, namely 010 and 011. That is, each value is taken $K^{N-n-1}=2^1=2$ times.}
+
+Since the training data are only $((x_1,\sigma))$, the algorithm's output is a function of $\sigma$. Let $A_\text{keep}$ be the algorithm that believes what it saw will continue. In this case $h(x_2)=h(x_3)=\sigma$. The algorithm that believes the opposite of what it saw is $A_\text{flip}$, with $h(x_2)=h(x_3)=1-\sigma$. The algorithm that does not look at the data at all is $A_\text{ignore}$, with $h(x_2)=h(x_3)=0$\footnote{Notice that even an algorithm that does not learn receives the same average.}.
+
+We can now fill in the values of $E_\textrm{ots}$.
+\begin{center}
+	\begin{tabular}{lllllll}
+		\toprule
+		\bfseries Target \boldmath$f$ & \boldmath $h_\text{\bfseries keep}$ & \boldmath $h_\text{\bfseries flip}$ & \boldmath $h_\text{\bfseries ignore}$ & \boldmath $E_\text{\bfseries keep}$ & \boldmath $E_\text{\bfseries flip}$ & \boldmath $E_\text{\bfseries ignore}$\\
+		\midrule
+		000 & 00 & 11 & 00 & $0$ & $1$ & $0$\\
+		001 & 00 & 11 & 00 & $1/2$ & $1/2$ & $1/2$\\
+		010 & 00 & 11 & 00 & $1/2$ & $1/2$ & $1/2$\\
+		011 & 00 & 11 & 00 & $1$ & $0$ & $1$\\
+		100 & 11 & 00 & 00 & $1$ & $0$ & $0$ \\
+		101 & 11 & 00 & 00 & $1/2$ & $1/2$ & $1/2$ \\
+		110 & 11 & 00 & 00 & $1/2$ & $1/2$ & $1/2$ \\
+		111 & 11 & 00 & 00 & $0$ & $1$ & $1$\\
+		\midrule
+		\bfseries Sum & & & & $\mathbf{4}$ & $\mathbf{4}$ & $\mathbf{4}$\\
+		\bfseries Mean &&&& $\mathbf{1/2}$ & $\mathbf{1/2}$ & $\mathbf{1/2}$\\
+		\bottomrule
+	\end{tabular}
+\end{center}
+
+The averages of all three algorithms are $1/2$, matching the $(K-1)/K$ predicted by the NFL theorem. Reading the table across rather than down, $A_\text{keep}$ is perfect on 000 and 111 but completely wrong on 011 and 100, and $A_\text{flip}$ is exactly the opposite. Every algorithm has a set of targets on which it does well, and these sets all have the same size.
+
+\begin{example}
+	Let us remove the uniformity assumption directly. We put probability only on a subset rather than on all of $\calF$, and recompute the averages.
+	
+	Suppose only constant functions occur. If the target is uniform on 000 and 111,
+	\begin{equation*}
+		\bar{E}_\text{keep}=\frac{0+0}{2}=0,\ \bar{E}_\text{flip}=\frac{1+1}{2}=1,\ \bar{E}_\text{ignore}=\frac{0+1}{2}=\frac{1}{2}
+	\end{equation*}
+	and so a ranking emerges.
+	
+	Conversely, if it is uniform on 011 and 100, then $\bar{E}_\text{keep}=1,\ \bar{E}_\text{flip}=0,\ \bar{E}_\text{ignore}=1/2$, and the ranking is reversed\footnote{The moment the uniformity assumption is removed, the NFL theorem disappears. NFL does not say that algorithms are indistinguishable in principle; it means that they are indistinguishable under one particular average. Moreover, which algorithm wins is decided by the distribution. $A_\text{keep}$ wins in the first case not because it is a good algorithm but because its bias suits that distribution.}.
+\end{example}
+
+\begin{exercise}
+	For how many targets does each of $A_\text{keep}, A_\text{flip}, A_\text{ignore}$ achieve $E=0$? Check that the three numbers are equal, and explain why this is no coincidence.
+\end{exercise}
+
+\begin{exercise}
+	If the training inputs are increased to the two points $x_1,x_2$ ($n=2$), how many groups are there, and what is their size? Rebuild the table and check the averages.
+\end{exercise}
+
+\begin{exercise}
+	With $K=3,\ N=2, n=1$, we have $|\calF|=9$. Build a table and check the average error predicted by the theorem.
+\end{exercise}
+
+\begin{exercise}
+	Consider an algorithm that returns the observed value at $x_1$ as it is but answers randomly at $x_2, x_3$. Determine the average error of this algorithm.
+\end{exercise}
+
+\begin{exercise}
+	In the table, four targets have $E=1/2$. These four give the same value to all three algorithms. Explain why only these four do so.
+\end{exercise}
+
+\subsection{Application to the Real World}\labsubsec{1.5.4}
+In \refsubsec{1.5.3}, when the target distribution was narrowed to 000 and 111, the error of $A_\text{keep}$ became $0$ and that of $A_\text{flip}$ became $1$. When the distribution was changed to 011 and 100, this was exactly reversed. Which side are real problems closer to?
+
+Let us replace the uniform average with an arbitrary distribution. Let $\pi$ be a probability distribution over target functions, and let
+\begin{equation*}
+	\bar{E}_\pi (A)\triangleq\sum_{f\in\calF}\pi(f)E_\textrm{ots}(A,f)
+\end{equation*}
+If $\pi$ is uniform, then by \refthm{1.5.1-nfl}, $\bar{E}_\pi(A)=(K-1)/K$, independent of $A$.\marginnote{The uniform distribution is the extreme in which learning is hardest. The NFL theorem is the result of averaging uniformly over all target functions, and whether that average represents real situations is a separate question.}
+
+Let us spell out the meaning of \emph{`uniform over all functions.'} Drawing $f$ from the uniform distribution on $\calF$ is the same as drawing a value of $\calY$ uniformly and independently at each point of $\calX$. That is,
+\begin{equation*}
+	f(x_i)\mathrel{\perp\mkern-10mu\perp} f(x_j),\  f(x_i)\sim\operatorname{Uniform}(\calY),\ \forall i,j.
+\end{equation*}
+Hence knowing the value at one point gives no information about the values at the other points. Whether we see $n$ training points or $N-1$, the conditional distribution at the remaining points is still uniform.\marginnote{The uniformity assumption assumes \emph{``learning is impossible.''} The NFL theorem derives from that assumption the conclusion that learning is impossible.}
+
+\emph{``Functions in the real world are smooth''} is not a verified fact but an assumption we adopt. We must keep apart what we can know and what we cannot.
+
+The problems we actually encounter do not behave as if they were drawn from the uniform distribution.\marginnote{The sample-efficiency experiment of \refsubsec{1.4.4} is evidence of this.} \marginnote{Various explanations have been proposed, such as the locality of the physical world, but none has been established quantitatively.} Moreover, there really are biases that work well across many problems. Things like locality and smoothness pay off repeatedly in different domains. There is, however, no satisfactory explanation of why those biases pay off.
+
+We cannot make claims of the form \emph{``the distribution $\pi_\text{real}$ of real functions is such-and-such.''} We do not know such a distribution, and we have no way to estimate it.
+
+In \refsubsec{1.4.2} we divided inductive bias into three sources, and in \refsubsec{1.4.4} we measured that the match between bias and problem is what produces performance. Whether to include such biases is not a choice. We can only choose which bias to include, and whether that choice is right is decided by the distribution of the problem. Yet that distribution cannot be known. Since we do not know the distribution, the suitability of a bias must be judged not by theory but by experiment.
+
+\subsection{Misuses of the Theorem}\labsubsec{1.5.5}
+In this subsection we look at three different misuses.
+\begin{table}[!htbp]
+	\centering
+	\caption{Misuses of the no free lunch theorem}
+	\begin{tabular}{L{0.5\textwidth}L{0.38\textwidth}}
+		\toprule
+		\bfseries Misuse & \bfseries What it ignores\\
+		\midrule
+		No model can be said to be better. & The uniform average\\
+		Benchmarks are meaningless. & Averaging scope, error definition\\
+		Automatic hyperparameter search is impossible. & What the average is over\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\paragraph{No model can be said to be better.}
+This claim ignores the uniform-average assumption. The NFL theorem says only that the uniform averages over all of $\calF$ are equal; it does not say that they are equal on any particular problem or family of problems. Stated correctly, it reads as follows.
+\begin{quote}
+	Averaged uniformly over all target functions, no model is better. On a given family of problems, a model can be better by any margin.
+\end{quote}\marginnote{Recall that in \refsubsec{1.5.3}, narrowing the target distribution to 000 and 111 produced a ranking among the algorithms.}
+
+\paragraph{Benchmarks are meaningless.}
+This claim ignores two assumptions at once. First, it ignores the assumption of a uniform average. A benchmark is a tool for measuring performance on a particular distribution, not a uniform average, so the theorem does not apply to it. Second, the NFL theorem is a statement about off-training-set error. Benchmarks also measure on a test set, so the form matches. But what the theorem averages over is all target functions, whereas what a benchmark measures is only the one distribution it sampled, so the theorem does not apply directly. Stated correctly, it reads as follows.
+\begin{quote}
+	A benchmark measures performance on the distribution it sampled. If that distribution does not represent the deployment environment of interest, the results can mislead.
+\end{quote}
+
+\paragraph{Automatic hyperparameter search is impossible.}
+The NFL invoked here is not the supervised-learning version proved above but the version for search and optimization (Wolpert and Macready, 1997). Its shape is the same: averaged uniformly over all objective functions, no search strategy is better than any other. This claim misses the question of over what set the uniform average is taken. NFL means a uniform average over all possible objective functions. The objective function that hyperparameter search faces (the function mapping hyperparameters to validation performance), however, is not an arbitrary function. The objective functions in hyperparameter search are generally continuous, piecewise smooth, and dominated by a few dimensions. When such structure exists, methods that exploit it beat random search. Stated correctly, it reads as follows.
+\begin{quote}
+	Averaged uniformly over all possible objective functions, no search strategy is better than random search. Real hyperparameter landscapes have structure, so methods that exploit that structure can win\footnote{That there is a ranking among search strategies and that the ranking differs from problem to problem are compatible. Which searcher actually wins, and when, must be judged by experiment.}.
+\end{quote}
+
+\begin{figure*}[!htbp]
+	\centering
+	\begin{tikzpicture}
+		\begin{scope}[xscale=0.98, yscale=1.08]
+			
+			% ---- areas ----
+			\fill[okGreen!16] (0,0) rectangle (10,1.0);
+			\fill[pattern=vertical lines, pattern color=okBlue!55]
+			(0,0) -- plot[domain=0:10, samples=260, variable=\x]
+			(\x, {0.38+(2.0263-0.38)*exp(-(\x-2.90)^2/(2*1.55^2))}) -- (10,0) -- cycle;
+			\fill[pattern=north east lines, pattern color=okVerm!60]
+			(0,0) -- plot[domain=0:10, samples=340, variable=\x]
+			(\x, {0.26+(4.3603-0.26)*exp(-(\x-6.95)^2/(2*0.72^2))}) -- (10,0) -- cycle;
+			
+			% ---- curves ----
+			\draw[okBlue, line width=1.2pt]
+			plot[domain=0:10, samples=260, variable=\x]
+			(\x, {0.38+(2.0263-0.38)*exp(-(\x-2.90)^2/(2*1.55^2))});
+			\draw[okVerm, line width=1.2pt]
+			plot[domain=0:10, samples=340, variable=\x]
+			(\x, {0.26+(4.3603-0.26)*exp(-(\x-6.95)^2/(2*0.72^2))});
+			\draw[okGreen, line width=1.2pt] (0,1.0) -- (10,1.0);
+			
+			% ---- axes ----
+			\draw[-{Stealth[length=2.4mm]}, line width=0.8pt] (0,0) -- (10.4,0);
+			\draw[-{Stealth[length=2.4mm]}, line width=0.8pt] (0,0) -- (0,5.05);
+		\end{scope}
+		
+		% ---- labels ----
+		\node[slab, okBlue,  anchor=south] at (2.84,2.42) {Method A};
+		\node[slab, okVerm,  anchor=south] at (6.81,4.94) {Method B};
+		\node[slab, okGreen, anchor=south east] at (9.65,1.28) {Method C};
+		
+		\node[slab, anchor=north] at (5.0,-0.18) {Kind of problem};
+		\node[slab, anchor=south, rotate=90] at (-0.55,2.6) {Performance};
+		
+		% ---- right: average over all problems ----
+		\node[slab, anchor=south, text width=2.6cm, align=center] at (12.4,4.62)
+		{Mean performance \\ over all problems};
+		\foreach \i/\c/\n in {0/okBlue/A, 1/okVerm/B, 2/okGreen/C}{
+			\pgfmathsetmacro{\yy}{3.62-\i*0.78}
+			\fill[\c!70] (11.2,\yy) rectangle (13.6,\yy+0.42);
+			\node[slab, anchor=east] at (11.05,{\yy+0.21}) {\n};
+		}
+		\draw[black!55, dashed, line width=0.7pt] (13.6,1.85) -- (13.6,4.30);
+		\node[slab, anchor=north, text width=2.7cm, align=center] at (12.4,1.72)
+		{All three are exactly equal};
+%		% ---- caption ----
+%		\node[slab, anchor=north west, text width=14.8cm] at (-1.05,-0.75)
+%		{The areas under the three curves are all $10.000$ --- the peak heights $2.026$ and $4.360$,
+%			the floor values $0.38$ and $0.26$, and the flat value $1.000$ were solved numerically to make it so.
+%			\; That \textbf{a narrower peak must be higher} is a consequence of this constraint,
+%			and the hand-drawn versions commonly seen do not respect this ratio.};
+%		\node[slab, okVerm, anchor=north west, text width=14.8cm] at (-1.05,-1.95)
+%		{\textbf{Pitfall.} \; The horizontal axis is not a continuous quantity but \emph{an enumeration of all possible target functions}.
+%			The curves are only a convenience; the actual object is the hand calculation of \refsubsec{1.5.3}.
+%			\; Nor does this figure mean that ``the choice of algorithm is meaningless'' ---
+%			the uniform distribution the theorem assumes is not the distribution we face,
+%			and what fills that gap is inductive bias (\refsec{1.4}).};
+	\end{tikzpicture}
+	\caption[{Misuses of the Theorem}]{The areas under the three curves are all equal. That a narrower peak must be higher is a consequence of this constraint. The horizontal axis is not a continuous quantity but \emph{an enumeration of all possible target functions}.}
+\end{figure*}
+
+\clearpage
+\section{The Three-Way Split into Approximation, Estimation, and Optimization Errors}\labsec{1.6}
+\refsec{CH01-SEC4-hypothesis-space-and-inductive-bias} divided the learning procedure into three elements, and \refsec{1.5} proved that such intervention is unavoidable. In \refsubsec{1.4.1} we split the risk into three terms. In this section we take as the reference point of that three-way split, instead of the best element $f_\textrm{re}$ of the reachable set, the empirical risk minimizer for the sample $S$, $f_S\in\arg\min_{f\in\calH}\hat{R}_n(f)$ (this is what the three-way split diagram of \refsubsec{1.4.1} wrote as $\hat{f}_{\mathrm{ERM}}$), and we write $\hat{f}_T$ for the output of gradient descent stopped after $T$ steps. Moving the reference point removes the nonnegativity of the optimization error guaranteed by \refeq{1.4.1-decomposition} and leaves the sign of $R(\hat{f}_T)-R(f_S)$ open, and that fact itself is one of the things this section observes. In real problems, which of the three terms dominates is usually unknown. To answer whether to enlarge the model (approximation error), collect more data (estimation error), or train longer (optimization error) when performance does not improve, we need to know not the decomposition formula but the decomposed values.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item What does each of the three terms resulting from the split of the risk mean?
+	\item To which resource does each of the three error terms respond, and how?
+\end{enumerate}
+
+\subsection{Separating the Three Terms Numerically} %1.6.2
+\labsubsec{1.6.1}
+In this subsection we construct a problem in which all four functions can be known exactly, and we separate the three terms numerically. First, to prevent confusion, we diagram the three-way split of inductive bias and the three-way split of the error.
+
+\begin{figure*}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=1]
+		\tikzset{
+			bx/.style = {draw, rounded corners=4pt, line width=0.8pt,
+				minimum width=2.9cm, minimum height=0.95cm, font=\small},
+		}
+		
+		% --- top: three sources of inductive bias (§1.4.2) ---
+		\node[slab, anchor=east, align=right] at (-1.6,3.4)
+		%{\refsubsec{1.4.2} \\ Three sources of inductive bias};
+		{Three sources of \\ inductive bias};
+		
+		\node[bx, fill=okSky!20]   (st) at (0,3.4) {Architecture};
+		\node[bx, fill=okGreen!20] (ob) at (4.2,3.4) {Objective function};
+		\node[bx, fill=okPurple!20](op) at (8.4,3.4) {Optimization algorithm};
+		
+%		\node[slab, black!55, anchor=west] at (1.55,3.4)  {Part 3};
+%		\node[slab, black!55, anchor=west] at (5.75,3.4)  {Ch.~2};
+%		\node[slab, black!55, anchor=west] at (9.95,3.4)  {Ch.~34};
+		
+		% --- bottom: three-way split of the error (§1.6.1) ---
+		\node[slab, anchor=east, align=right] at (-1.6,0.0)
+		%{\refsubsec{1.6.1} \\ Three-way split of the error};
+		{Three-way split \\ of the error};
+		
+		\node[bx, fill=okSky!20]   (ap) at (0,0)   {Approximation error};
+		\node[bx, fill=black!6]    (es) at (4.2,0) {Estimation error};
+		\node[bx, fill=okPurple!20](oe) at (8.4,0) {Optimization error};
+		
+		% --- the two corresponding lines ---
+		\draw[flow] (st) -- (ap)
+		node[slab, black!55, midway, anchor=west, xshift=5pt]
+		{Reduced by capacity.};
+		\draw[flow, okPurple] (op) -- (oe)
+		node[slab, black!55, midway, anchor=west, xshift=5pt]
+		{Reduced by computation.};
+		
+		% --- non-correspondence 1: objective function ---
+		\draw[gap] (ob) -- (2.55,1.75)
+		node[slab, okVerm, anchor=west, pos=1.0, xshift=4pt, yshift=-3pt,
+		text width=5.3cm]
+		{The objective function is not a term.\\Changing $\ell$ changes the very $R$ being decomposed.};
+		
+		% --- non-correspondence 2: data ---
+		\node[bx, fill=black!6, minimum width=2.4cm] (dt) at (4.2,-2.4) {Data $n$};
+		\draw[flow, black!55] (dt) -- (es)
+		node[slab, black!55, midway, anchor=west, xshift=5pt]
+		{Reduced by data.};
+		\node[slab, black!55, anchor=west, text width=5.0cm] at (5.7,-2.4)
+		{Data are not a source of inductive bias.\\There is no matching term in the top row.};
+		
+%		\node[slab, anchor=north west, text width=15.0cm] at (-4.6,-3.4)
+%		{The two three-way splits mesh \emph{only at the two ends}. Without this figure, placing the two tables side by side
+%			leads students to read them as corresponding one-to-one.
+%			\; Placed together with \refsubsec{1.4.5} (the three meanings of ``bias''), it heads off the confusion of \refsubsec{33.1.3} in advance.};
+	\end{tikzpicture}
+	\caption{The two three-way splits mesh \emph{only at the two ends}.}
+\end{figure*}
+
+Now let us actually separate the three terms using \texttt{Python}. Measuring each of the three terms requires knowing all four functions $f^*$, $f_H$, $f_S$, $\hat{f}_T$, and of these, $f_H$ and $f_S$ usually cannot be computed. So we deliberately construct a problem in which they can. In squared-error regression with $x\sim\operatorname{Uniform}(-1,1)$, $y=g(x)+\epsilon$, $g(x)=|x|$, we take the hypothesis space to be the polynomials of degree at most $k$; in this experiment we use the orthonormal Legendre basis $\varphi_j=\sqrt{2j+1}P_j$ for the uniform distribution on $[-1,1]$, so that orthogonality immediately gives
+\begin{equation*}
+	R(f_w)-R^*=\sum_{j\leq k}(w_j-c_j)^2+\sum_{j>k}c_j^2,\quad c_j\triangleq\bbE[g(x)\varphi_j(x)]
+\end{equation*}
+which we use in the computation\footnote{The Legendre expansion of $g(x)=|x|$ continues indefinitely, so strictly speaking a truncated approximation was used.}. Since the excess risk reduces to a distance between coefficient vectors, neither integration nor Monte Carlo is needed. That is why we chose this problem. Changing the basis does not change $\calH$: it is the same set of all polynomials of degree at most $k$. In \refsubsec{1.4.3} we saw the basis change the choice made by optimization, but here the point is that $\calH$ itself is the same.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_1_6_1.pdf}
+	\caption[{Separating the Three Terms Numerically}]{(a) The four functions, (b, c) the optimal capacity and the attainable risk as functions of the amount of data, and the change in the errors with (d) the model size, (e) the amount of data, and (f) the progress of training}
+	\labfig{1.6.1-fig1}
+\end{figure*}
+
+The experiment sweeps the three axes of capacity, data, and computation one at a time. In panel (d) of \reffig{1.6.1-fig1}, fixing $n$ and sweeping $k$, the approximation error decreases monotonically and the estimation error increases, so their sum traces a U shape. The theoretical value of the estimation error, $(k+1)\sigma^2/n$, agrees with the measurement only when $k$ is small; beyond that, the Gram matrix estimated from the sample deteriorates and the measurement far exceeds the theory. This is where we see when asymptotic theory breaks down at finite sample sizes. In (e), fixing the capacity and sweeping $n$, only the estimation error goes down, following $1/n$, while the approximation error remains a horizontal line. However much the data are increased, one cannot go below this line.\marginnote{It is the same kind of wall as the one in \refsubsec{1.2.5}, where we said $R^*$ does not shrink with data, but it is a different wall: this one comes down if $\calH$ is changed.} In (f), fixing $k$ and $n$ and increasing only the number of gradient descent steps $T$, the optimization error converges to $0$ but passes through negative values on the way. Gradient descent started from $w=0$ fits the directions of large eigenvalues first and fills in the small, noise-dominated directions later, so there is a stretch in which a less converged solution has a lower true risk than the exact ERM solution. This figure is the minimal case of early stopping and implicit regularization, which are taken up again in \refch{CH10} and \refch{CH34}, respectively\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH01/1_6_1_error_decomposition.ipynb}.}.
+
+\subsection{Separating the Sizes of the Three Error Terms}%1.6.3~5
+\labsubsec{1.6.2}
+If the three error terms can be split numerically, we need to know which resource each term responds to, that is, where each one is reduced.
+
+\begin{table*}[!htbp]
+	\centering
+	\caption{The three-way split of the excess risk and the resource each term responds to}
+	\begin{tabular}{l|lll}
+		\toprule
+		&\bfseries Approximation error & \bfseries Estimation error & \bfseries Optimization error\\
+		\midrule
+		\bfseries Difference of what & $R(f_H)-R^*$ & $R(f_S)-R(f_H)$ & $R(\hat{f}_T)-R(f_S)$\\
+		\bfseries Determined by & $H$ & $H$ and $n$ & Algorithm and compute\\
+		\bfseries Reduced by & Capacity & Data & Compute\\
+		\bfseries More data & Unchanged & Decreases & Changes indirectly\\
+		\bfseries Larger capacity & Decreases & Increases & Usually grows (fixed compute)\\
+		\bfseries Running longer & Unchanged & Unchanged & Converges to $0$\\
+		\bfseries Sign & $\geq0$ & $\geq0$ & Not determined\\
+		\bottomrule
+	\end{tabular}
+	\labtab{1.6.2-error}
+\end{table*}
+
+Note the sign of the optimization error. \marginnote{Each column of \reftab{1.6.2-error} corresponds to one resource, but what happens to the other terms when that resource is increased differs from column to column. Looking only at the third row, the three seem independent, but the fourth and fifth rows reveal that they are not.} Although the optimization error bears the name `error,' it is not necessarily something to be reduced. The optimization error depends on the reference point, and a statement that does not specify the reference point is meaningless.
+
+Note also that the approximation error does not depend on $n$. The approximation error is a function of $H$ alone, so it knows nothing of $n$. Yet the model capacity that minimizes the total excess risk moves with $n$.\marginnote{That each term responds to a different resource and that those resources can be set independently are different matters. The former is true and the latter false.}
+
+In practice we can conclude as follows. If you have increased the data, you must choose the model size again: the previous optimal capacity is no longer optimal. Moreover, enlarging the model capacity makes optimization harder, and changing the optimization method changes the set of hypotheses that is effectively reachable. The three axes are not an orthogonal coordinate system; they are entangled.
+
+We split the error into three classes, the approximation, estimation, and optimization errors, and confirmed that each responds to a different resource (model capacity, amount of data, and compute). The three cannot be adjusted separately, however, and for one of them \textbf{it is not even clear whether it should be reduced}. In the next two sections, let us learn more about the approximation error.
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{The Universal Approximation Theorem}\labsec{1.7}
+In the three-way split of the error, can the approximation error be $0$? The universal approximation theorem tells us that the answer to this question is ``yes.'' Under suitable conditions, a neural network can mimic any continuous function we like, as closely as we like. The universal approximation theorem is usually misused as follows: \emph{``Since neural networks can represent anything, they can learn anything.''} The first clause is the content of the theorem, but the second is something the theorem does not say.\marginnote{Recall that in \refsubsec{1.4.1} we distinguished representability from reachability. The theorem is a statement about $\calH$, whereas learning takes place in $\calH_\textrm{reach}$.}
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What is the precise statement of the universal approximation theorem, and what does it guarantee?
+	\item What can the universal approximation theorem not tell us?
+	\item Are there cases in which learning is computationally hard?
+\end{enumerate}
+
+\subsection{The Precise Statement of the Theorem}\labsubsec{1.7.1}
+The universal approximation theorem is usually quoted in the abbreviated form ``neural networks can approximate any continuous function,'' but this sentence is missing four qualifiers. In this subsection we state them explicitly. First, let us define the setting rigorously.
+\paragraph{The family of functions to approximate}
+Let $\calK\subset \bbR^d$ be a compact set, and take the set of all continuous functions on it,
+\begin{equation*}
+	C(\calK)\triangleq\{h:\calK\to\bbR\mid h\text{ is continuous}\}
+\end{equation*}
+as the family to be approximated.
+\paragraph{Distance}
+We equip $C(\calK)$ with the sup norm.
+\begin{equation*}
+	\|h_1-h_2\|_\infty\triangleq\sup_{x\in\calK}|h_1(x)-h_2(x)|
+\end{equation*}
+That is, the distance is set to the largest error over all points of the domain.
+\paragraph{Hypothesis space}
+For an activation function $\rho:\bbR\to\bbR$, let the set of networks with one hidden layer be
+\begin{equation*}
+	\calN_\rho\triangleq\left\{x\mapsto\sum_{i=1}^{m}a_i\rho(w_i^\top x+b_i):m\in\bbN, a_i, b_i\in\bbR,w_i\in\bbR^d\right\}
+\end{equation*}
+Here $m$ is not fixed, and $\calN_\rho$ is the union of all networks whose width can be arbitrarily large.
+
+\begin{theorem}[Universal Approximation Theorem -- Unbounded Width]
+	If $\rho$ is continuous and not a polynomial, then for any compact $\calK\subset\bbR^d$, $\calN_\rho$ is dense in $C(\calK)$ with respect to the sup norm\sidecite{leshno1993multilayer}. That is, for any $h\in C(\calK)$ and any $\varepsilon>0$, there exists $f\in\calN_\rho$ such that
+	\begin{equation*}
+		\sup_{x\in\calK}|f(x)-h(x)|<\varepsilon.
+	\end{equation*}\labthm{1.7.1-ua}
+\end{theorem}\index{universal approximation theorem}
+That is, the universal approximation theorem means \emph{``given the target function and the tolerance first, there exists a network that meets them.''}\marginnote{The theorem finds the network after $\varepsilon$ is given. It does not say that one network, fixed first, can approximate every $h$.} Check the order of the quantifiers carefully: $\forall h \forall \varepsilon \exists f$ is true, but $\exists f\forall h \forall\varepsilon$ is false.
+
+Let us go over the four conditions of the universal approximation theorem once more.
+\paragraph{Activation function}$\rho$ must be continuous and not a polynomial\footnote{The condition on the activation function is very weak. It need not be bounded or monotone; it only has to be non-polynomial. The choice of activation function is not a matter of expressive power. ReLU, GELU, SiLU, and others all satisfy the condition, and which of them to choose is a matter of optimization.}. If $\rho$ is a polynomial of degree $p$, then $\rho(w^\top x+b)$ is also a polynomial of degree $p$, and so are their finite linear combinations. Hence $\calN_\rho$ is confined to the polynomials of degree at most $p$. A finite-dimensional subspace cannot be dense in an infinite-dimensional space, so the theorem becomes false.
+
+\paragraph{Sup norm on a compact set} Without specifying a norm, `close' is undefined, and the sup norm is the strong requirement of being close at every point simultaneously.
+
+\paragraph{Compact domain} The universal approximation theorem does not hold on all of $\bbR^d$. The theorem is guaranteed only on bounded, closed regions\footnote{Outside the region where the training data lie, the universal approximation theorem says nothing.}.
+
+\paragraph{Continuous functions} A discontinuous function cannot be approximated by continuous functions in the sup norm, because near the jump the error cannot go below half the size of the jump.
+
+\subsection{Proof of the Theorem}\labsubsec{1.7.2}
+There are several routes to proving the universal approximation theorem. There is a proof by contradiction for sigmoid-type activations based on the Riesz representation theorem and the Hahn--Banach theorem\sidecite{cybenko1989approximation}, and a constructive proof based on the Stone--Weierstrass theorem under activation conditions that yield a family of functions closed under multiplication\sidecite{hornik1989multilayer}, among others, but all of them are beyond the scope of this book. Here we first present an elementary construction for ReLU and only state the general theorem.
+
+The idea of the construction is as follows: imitate a curve by joining line segments. Starting from $d=1,\calK=[0,1]$, the goal is to approximate a continuous function $h$ within $\varepsilon$ by a ReLU network with one hidden layer.
+\begin{equation*}
+	h\overset{\text{①}}{\longrightarrow}\text{piecewise linear function}\overset{\text{②}}{\longrightarrow}\text{ReLU network}
+\end{equation*}
+
+Step ① is approximation by a piecewise linear function.
+\begin{lemma}
+	\lablemma{1.7.2-lem1}
+	For $h\in C([0,1])$ and $\varepsilon>0$, there exists a continuous piecewise linear function $g$ such that $\|h-g\|_\infty <\varepsilon$\footnote{Note that the assumptions of a compact domain and a continuous function were used.}.
+\end{lemma}
+\begin{proof}
+	Since $[0,1]$ is compact, $h$ is uniformly continuous; that is, there is some $\delta>0$ such that
+	\begin{equation*}
+		|x-x'|<\delta\Rightarrow|h(x)-h(x')|<\varepsilon.
+	\end{equation*}
+	Choose $M$ so that $1/M<\delta$, and set up the grid $t_j=j/M,\ j=0,1,\dots,M$. Define $g$ as the piecewise linear interpolation with $g(t_j)=h(t_j)$.
+	
+	For $\forall x \in [t_j, t_{j+1}]$, $g(x)$ lies between $h(t_j)$ and $h(t_{j+1})$, both of which are within $\varepsilon$ of $h(x)$ ($\because |x-t_j|<\delta$). A value in between also lies in that interval, so $|g(x)-h(x)|<\varepsilon$.
+\end{proof}
+
+Step ② is that a piecewise linear function is a sum of ReLUs. Here $\operatorname{ReLU}(z)=\max(z,0)$.
+\begin{lemma}
+	Any continuous piecewise linear function $g$ on $[0,1]$ is represented exactly as an affine term plus a linear combination of finitely many ReLUs.
+\end{lemma}
+\begin{proof}
+	Let the breakpoints of $g$ be $t_1<t_2<\cdots<t_{M-1}$, and let the slopes on the intervals be $s_0,s_1,\dots,s_{M-1}$. Then
+	\begin{equation*}
+		g(x)=g(0)+s_0x+\sum_{j=1}^{M-1}(s_j-s_{j-1})\operatorname{ReLU}(x-t_j).
+	\end{equation*}
+	
+	$\operatorname{ReLU}(x-t_j)$ is $0$ for $x<t_j$ and has slope $1$ for $x>t_j$. Hence each time $x$ passes $t_j$, exactly $s_j-s_{j-1}$ is added to the total slope. Counting the slope on the interval $(t_j,t_{j+1})$,
+	\begin{equation*}
+		s_0+\sum_{i\leq j}(s_i-s_{i-1})=s_j
+	\end{equation*}
+	which telescopes and is correct. And since every term is $0$ at $x=0$, the intercept $g(0)$ is also correct.
+\end{proof}
+
+This is not an approximation but an identity. The error is $0$, and the number of hidden units needed is one more than the number of breakpoints. Each hidden unit of a ReLU network corresponds to one kink, and on $[0,1]$ the term $s_0x=s_0\operatorname{ReLU}(x)$ uses one more unit, corresponding to a kink at $x=0$.
+
+Now combining the two steps is simple. Given $h$ and $\varepsilon$, we obtain a piecewise linear $g$ within $\varepsilon$, and that $g$ can be represented exactly by a ReLU network. Hence that network approximates $h$ within $\varepsilon$\footnote{This proof covers the case $d=1$ with ReLU activation. For the general theorem, consult the relevant literature.}.\marginnote{This also matches the quantifier order of the universal approximation theorem: $\varepsilon$ determines $\delta$, and $\delta$ determines $M$.}
+
+\subsection{Bounded Width and Unbounded Depth}\labsubsec{1.7.3}
+\refthm{1.7.1-ua} obtained density by letting the width grow without bound. Typical neural networks, however, \emph{keep the width more or less fixed and stack layers}. This raises a question.
+\begin{quote}
+	Do we obtain density by fixing the width and increasing only the depth? If so, how much width is needed?
+\end{quote}
+
+Let $\calN_\infty^w$ be the set of fully connected ReLU networks with input dimension $d$, output dimension $1$, and fixed width $w$ (that is, of arbitrary depth).
+\begin{theorem}[Universal Approximation Theorem -- Bounded Width]
+	For ReLU activation, there exists a critical width $w^\dagger$ such that the following hold.
+	
+	\begin{itemize}
+		\item If $w\geq w^\dagger$, then $\calN_\infty^w$ is dense in the space of continuous functions on a compact set with respect to the sup norm.
+		\item If $w<w^\dagger$, it is not dense; that is, there exist continuous functions that cannot be approximated however much the depth is increased.
+	\end{itemize}
+	
+	For input dimension $d$ and output dimension $1$, $w^\dagger=d+1$.
+\end{theorem}
+The proof is beyond the scope of this book; see the literature\sidecite{hanin2017approximating}.
+
+Let us only look, intuitively, at why it is $d+1$ rather than $d$. Each layer of a network of width $w$ is a map from $\bbR^w$ to $\bbR^w$. That is, while passing through the layers there are only $w$ channels to carry information. $d$ of them are needed to carry the input coordinates along as they are, and if even one is lost it cannot be recovered later. One more, the $1$, is needed to accumulate the result computed so far. That is, with $d+1$ channels one can build a structure that `accumulates the result while preserving the input.'\marginnote{To stress again, this intuition is not a proof. The actual proof is far more delicate; in particular, since ReLU squashes negative values to $0$, carrying coordinates along as they are is itself not trivial.}
+
+\subsection{Example: The One-Dimensional Sawtooth Function}\labsubsec{1.7.4}
+In \refsubsec{1.7.2} we confirmed that a piecewise linear function is represented exactly as a sum of ReLUs, and that the number of hidden units needed is one more than the number of breakpoints. With a single hidden layer, a function with many breakpoints needs many hidden units. If we stack layers, on the other hand, the answer changes.
+
+The sawtooth function is defined as follows.
+\begin{equation*}
+	T(x)\triangleq\begin{cases}
+		2x&0\leq x\leq 1/2\\
+		2-2x & 1/2\leq x\leq 1
+	\end{cases}
+\end{equation*}
+$T$ has a single breakpoint $t_1=1/2$, with slopes $s_0=2,s_1=-2$. Since $T(0)=0$,
+\begin{equation*}
+	T(x)=0+2x+(-2-2)\operatorname{ReLU}(x-1/2)=2x-4\operatorname{ReLU}(x-1/2)
+\end{equation*}
+and since $x$ itself equals $\operatorname{ReLU}(x)$ for $x\geq0$, taking the domain to be $[0, 1]$,
+\begin{equation}
+	T(x)=2\operatorname{ReLU}(x)-4\relu(x-1/2)
+	\labeq{1.7.4-eq}
+\end{equation}
+so two hidden units are needed.
+
+Define $T_L\triangleq \underbrace{T\circ\cdots\circ T}_{\text{$L$ times}}$, the function obtained by composing $T$ with itself. $T_2$ has four linear pieces on $[0, 1]$ and three breakpoints. Checking by induction, $T_L$ has $2^L$ linear pieces.\marginnote{Each composition with $T$ splits every piece in two.}
+
+$T_L$ can be built in two ways. The first is to build it deep: stack the 2-unit block $L$ times. The second is to build it wide: use a single hidden layer, but construct a network with $2^L$ hidden units.\marginnote{As far as density goes, the two ways do not differ. Both represent $T_L$ exactly, but the numbers of units they use differ.}
+
+\begin{exercise}
+	If $x$ is used as it is in place of $\relu(x)$ in \refeq{1.7.4-eq}, what happens when the domain is widened to all of $\bbR$? Compare the values of the two expressions for $x<0$.
+\end{exercise}
+
+\begin{exercise}
+	Find all seven breakpoints of $T_3$ and write down the slopes on the intervals between them. What pattern do you see in the absolute values of the slopes?
+\end{exercise}
+
+\begin{exercise}
+	For $T_2$, write down explicitly a one-layer network with four hidden units.
+\end{exercise}
+
+\subsection{What the Theorem Cannot Tell Us}\labsubsec{1.7.5}
+Restating the universal approximation theorem briefly,
+\begin{equation*}
+	\forall h\in C(\calK),\ \forall\varepsilon>0,\ \exists f\in\calN_\rho: \|f-h\|_\infty<\varepsilon
+\end{equation*}
+which concerns only the existence of $f$ and says nothing else.
+\begin{table}[!htbp]
+	\centering
+	\caption{What the universal approximation theorem cannot tell us}
+	\begin{tabular}{l|L{0.62\textwidth}}
+		\toprule
+		\bfseries Silence & \bfseries What it does not say\\
+		\midrule
+		\bfseries Width & How large $f$ must be\\
+		\bfseries Learnability & Whether $f$ can be reached with data and an algorithm\\
+		\bfseries Data complexity & How much data is needed\\
+		\bottomrule
+	\end{tabular}
+	\labtab{1.7.5-1}
+\end{table}
+Placing it in the decomposition of \refsubsec{1.6.2} makes \reftab{1.7.5-1} easier to understand. The universal approximation theorem speaks only of the approximation error, and even then it does not say how much model capacity is needed. The estimation error is tied to data complexity, and the optimization error to learnability.
+
+Let us look at examples for each of the silent items.
+\paragraph{Width}
+The width explodes depending on the target function. As we saw in \refsubsec{1.7.2}, the universal approximation theorem can be expressed as a single chain: $\varepsilon$ affects $\delta$, and $\delta$ affects $M$. $M$ determines the width of the network. Since $\delta$ is the modulus of uniform continuity of the target function, an oscillating function has a small $\delta$ and a large $M$. By \refsubsec{1.7.2}, the number of breakpoints of a ReLU network with one hidden layer cannot exceed the number of hidden units. The universal approximation theorem says nothing about this\footnote{The sentence ``neural networks approximate any continuous function'' is true. Some functions, however, demand networks of enormous size. Dividing a grid into $M$ parts along each axis in $d$ dimensions gives $M^d$ cells, so the same argument produces the curse of dimensionality.}.\marginnote{The universal approximation theorem says only that a network exists for each target function, and does not address how much width is needed.}
+
+\paragraph{Learnability}
+In \refsubsec{1.7.4} we found weights with which a network of depth $L$ represents $T_L$ exactly; that is, $T_L\in\calH$. Whether those weights can be found from data, however, is another matter. For example, training a network of depth $L$ on data generated by $T_L$ fails. Even though a representable solution lies in $\calH$ and the training loss can be made $0$, gradient descent does not reach the solution.\marginnote{This is also a direct observation of $\calH_\textrm{reach}\subsetneq \calH$.}
+
+There is also the example of the parity function. The parity $\pi(x)=x_1\oplus x_2\oplus\cdots\oplus x_d$ on $\calX=\{0,1\}^d$ is \textbf{represented} by a neural network without difficulty, but results are known showing that \textbf{learning} this family of functions from data is exponentially hard under certain computational models. In the statistical query model an exponential number of queries is needed\sidecite{kearns1998efficient}, and in gradient-based learning the signal carried by the gradient becomes exponentially small\sidecite{shalev2017failures}.
+
+\paragraph{Data complexity}
+The theorem says only that $f$ exists; it does not guarantee that this $f$ can be picked out from data. This is a problem different from optimization: even with perfect optimization, insufficient data will not do.\marginnote{Recall the case in \refsubsec{1.6.1} in which enlarging the model capacity to reduce the approximation error increased the estimation error.}
+
+What the universal approximation theorem actually does is the following. (i) It rules out impossibility: the approximation error is not a barrier in principle. (ii) It closes the question of whether something can be represented and narrows it to the questions of how cheaply, and whether it can be found. (iii) It shows that, when performance is poor, suspecting the model's expressive power first is the wrong order of diagnosis.
+
+\subsection{The Gap between Representable and Computable}\labsubsec{1.7.6}
+In the learnability example of \refsubsec{1.7.5}, we stated that there are families of functions that are easy to represent and hard to learn. In this subsection we distinguish $g\in\calH$, that is, representable, from $g\in\calH_\textrm{reach}$, that is, reachable.
+
+\emph{``Learning is hard''} is not, by itself, a statement. Let us first specify three conditions.
+\begin{center}
+	\begin{tabular}{L{0.42\textwidth}|L{0.46\textwidth}}
+		\toprule
+		\bfseries What must be specified & \bfseries Example\\
+		\midrule
+		What is learned & Function family, input distribution, noise\\
+		Which resource is counted & Amount of data, computation time\\
+		Which algorithms are covered & All algorithms or a computational model\\
+		\bottomrule
+	\end{tabular}
+\end{center}
+
+Of the three, the last is the most often omitted and changes the result the most\footnote{``The parity function is unlearnable,'' written without conditions, is false. Noise-free parity with uniform inputs is learned in polynomial time by Gaussian elimination. The hardness appears when specific noise conditions or a specific family of algorithms is specified.}.
+
+Hardness in learning comes in three broad kinds. (i) Learning is hard because the data are insufficient. (ii) The data are sufficient, but computing the solution from them is hard. (iii) Last, and most directly relevant to deep learning, learning is hard because gradient-based methods are used\sidecite{shalev2017failures}.
+
+Let us check the case of the parity function intuitively. For $\pi(x)=x_1\oplus x_2\oplus\cdots\oplus x_d$, looking at any proper subset of the input gives $0$ information about the output: even knowing $d-1$ coordinates, as long as the remaining one is undetermined, the answer is fifty-fifty. This is fatal to gradient-based learning. The gradient is local, averaged information, and if subsets carry no signal at all, the initial gradient is effectively $0$. With no direction to follow, there is no knowing where to go.
+
+\clearpage
+\section{The Representational Efficiency of Depth}\labsec{1.8}
+The universal approximation theorem gave two options for building a neural network: increasing the width or increasing the depth. From the standpoint of density, the two directions are on a par. In most cases, however, networks are built by increasing the depth. The reason is cost. The number of parameters needed to represent the same function differs between the two directions, and the difference is exponential.\marginnote{A function that needs only depth 20 and 40 units demands a million units in a shallow network.} This difference, however, shows up in specially constructed functions. In this section we construct a function that a deep network represents with few units (\refsubsec{1.8.1}) and state a lower bound on the number of units a shallow network needs (\refsubsec{1.8.2}).
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item Why are deep neural networks advantageous over shallow ones?
+	\item Rigorously speaking, how much more advantageous are deep networks than shallow ones?
+\end{enumerate}
+
+\subsection{The Sawtooth Construction}\labsubsec{1.8.1}
+Let us define a functional.
+\begin{definition}[Number of Linear Pieces]
+	For a piecewise linear function $f:[0,1]\to\bbR$, the number of maximal intervals on which $f$ is linear is called the number of linear pieces and is written $P(f)$.
+\end{definition}\index{number of linear pieces}
+Since the output of a ReLU network is always piecewise linear, this number is well defined.\marginnote{We use the number of linear pieces as a proxy for expressive power. As we saw in \refsubsec{1.7.2}, in a shallow network each breakpoint requires one hidden unit.}
+
+We use the sawtooth function \refeq{1.7.4-eq} as it is. $T_L$ is a ReLU network of depth $L$ with width $2$ in each layer, with $2L$ hidden units in total.
+
+\begin{figure}[!htbp]
+	\centering
+\begin{tikzpicture}[scale=1]
+	\def\W{6.4}   % horizontal width (size 1.0)
+	\def\Hh{1.15} % peak height
+	
+	% ---- layer 1 ----
+	\begin{scope}[yshift=0cm]
+		\draw[black!35, line width=0.6pt] (0,0) -- (\W,0);
+		\draw[okBlue, line width=1.2pt]
+		(0,0) -- (0.5*\W,\Hh) -- (\W,0);
+		\node[slab, anchor=west] at (\W+0.35,0.5*\Hh) {$g$: $2$ pieces};
+	\end{scope}
+	
+	% ---- layer 2 ----
+	\begin{scope}[yshift=-2.1cm]
+		\draw[black!35, line width=0.6pt] (0,0) -- (\W,0);
+		\draw[okBlue, line width=1.2pt]
+		(0,0) -- (0.25*\W,\Hh) -- (0.5*\W,0) -- (0.75*\W,\Hh) -- (\W,0);
+		\node[slab, anchor=west] at (\W+0.35,0.5*\Hh) {$g^{\circ 2}$: $4$ pieces};
+	\end{scope}
+	
+	% ---- layer 3 ----
+	\begin{scope}[yshift=-4.2cm]
+		\draw[black!35, line width=0.6pt] (0,0) -- (\W,0);
+		\draw[okBlue, line width=1.2pt]
+		(0,0) -- (0.125*\W,\Hh) -- (0.25*\W,0) -- (0.375*\W,\Hh)
+		-- (0.5*\W,0) -- (0.625*\W,\Hh) -- (0.75*\W,0)
+		-- (0.875*\W,\Hh) -- (\W,0);
+		\node[slab, anchor=west] at (\W+0.35,0.5*\Hh) {$g^{\circ 3}$: $8$ pieces};
+	\end{scope}
+	
+	% ---- folding arrows ----
+	\draw[gap] (-0.55,-0.55) to[bend right=32] (-0.55,-1.55);
+	\node[slab, okVerm, anchor=east] at (-0.72,-1.05) {fold};
+	\node[slab, okVerm, anchor=east] at (-0.72,-3.15) {fold};
+	\draw[gap] (-0.55,-2.65) to[bend right=32] (-0.55,-3.65);
+	
+%	% ---- conclusion ----
+%	\node[slab, anchor=north west, text width=9.8cm] at (-1.4,-5.35)
+%	{Folding the domain in half and applying the same $g$ again doubles the number of pieces.
+%		\; A ReLU network of depth $L$ creates $2^{L}$ linear pieces \; [complete proof, induction].
+%		\; Doing the same with width requires as many units as pieces --- the lower bound of \refsubsec{1.8.2}.};
+%	\node[slab, okVerm, anchor=north west, text width=9.8cm] at (-1.4,-6.55)
+%	{\refsubsec{1.8.4} \; The number of pieces is not the same as usefulness. The actual number of pieces after training
+%		is far smaller than this upper bound (\refsubsec{1.8.3} notebook).};
+\end{tikzpicture}
+	\caption[{The Sawtooth Construction}]{A ReLU network of depth $L$ creates $2^{L}$ linear pieces. Doing the same with width requires as many units as there are pieces.}
+\end{figure}
+
+\begin{theorem}
+	For all $L\geq 1$, $P(T_L)=2^L$.
+	
+	More precisely, $[0, 1]$ is partitioned into $2^L$ intervals of length $2^{-L}$, and on each interval $T_L$ is a linear bijection onto $[0,1]$ whose slope has absolute value $2^L$.
+\end{theorem}
+\begin{proof}
+	We use induction. For $L=1$, $T$ goes $0\rightarrow 1$ with slope $2$ on $[0,1/2]$ and $1\rightarrow0$ with slope $-2$ on $[1/2,1]$. There are two pieces, each a bijection onto $[0,1]$, with slopes of absolute value $2$.
+	
+	Now the inductive step. Suppose the statement holds for $L$; that is, there is a partition $[0, 1]=\bigcup_{i=1}^{2^L}I_i$ in which each $I_i$ has length $2^{-L}$ and $T_L|_{I_i}:I_i\to[0,1]$ is a linear bijection with slope of absolute value $2^L$.
+	
+	Consider $T_{L+1}=T\circ T_{L}$ on each $I_i$. Since $T_L|_{I_i}$ sweeps $I_i$ once over all of $[0,1]$, applying $T$ on top of it passes the breakpoint $1/2$ of $T$ exactly once. Letting $c_i\in I_i$ be the preimage of that point, $I_i$ splits into two pieces.
+	
+	On each half, $T_{L+1}$ is a composition of two linear functions and hence linear; the absolute value of its slope is $|2|\cdot|\pm 2^L|=2^{L+1}$, and its range is all of $[0,1]$. The length is also halved, to $2^{-(L+1)}$.
+	
+	Since adjacent pieces have slopes of opposite sign, no pieces merge. Hence the number of pieces exactly doubles, giving
+	\begin{equation*}
+		P(T_{L+1})=2\cdot P(T_L)=2^{L+1}
+	\end{equation*}
+	as claimed.
+\end{proof}
+
+Therefore, producing $2^L$ pieces with a shallow network requires width $m\geq 2^L-1$ (a one-layer network with $m$ units has at most $m$ breakpoints, so it cannot have more than $m+1$ pieces), whereas producing them with a deep network requires width 2 and depth $L$, $2L$ hidden units in total. That is, the number of units grows exponentially for the shallow network but linearly for the deep one.
+
+$T_L$ is a function we constructed specially. Similar upper bounds exist for arbitrary ReLU networks as well\sidecite{montufar2014number}.
+
+\subsection{Statement of the Lower-Bound Theorem}\labsubsec{1.8.2}
+The comparison in \refsubsec{1.8.1} concerns exact representation of the function. The next question is whether things change if we allow an approximation error within $\varepsilon$.
+
+\begin{theorem}
+	\labthm{1.8.2-thm1}
+	There exist a family of functions\footnote{This is not a claim about all functions; it means that there are functions for which depth is advantageous.} and constants such that the following holds. There is a function $h_L$ represented by a ReLU network of depth $L$ and width $O(1)$, and any network of depth $O(1)$\footnote{Restricting the depth in different ways gives different theorems.} that approximates it within $\epsilon$ in the sup norm must have width exponential in $L$\footnote{Even with error allowed, it is still exponential.}.
+\end{theorem}
+
+This theorem varies with the activation function, the norm, the depth restriction, the domain, and so on, and there are various families of functions. Each proof differs according to the conditions. This book presents only the form. For the result that first showed this form using the sawtooth construction of \refsubsec{1.8.1}, see Telgarsky\sidecite{telgarsky2016benefits}.
+
+\subsection{Measuring the Number of Linear Pieces and Reproducing a Learning Failure}
+\labsubsec{1.8.3}
+In this experiment we count pieces and actually carry out training. We also check the learning-failure example seen in \refsubsec{1.7.6}. The network is a fully connected ReLU network with one-dimensional input and output and $L$ hidden layers, each of width $w$. Since the output of a ReLU network is exactly piecewise linear, the pieces can be counted by computing finite-difference slopes on a grid and counting the points where the slope changes.\marginnote{When a kink falls between grid points, one kink is counted twice, so consecutive detected positions must be merged into one; and pieces narrower than the grid spacing are missed, so this method always gives a lower bound.} The experiment has three stages. First, we plant the hand-built sawtooth weights of \refsubsec{1.7.4} as they are and verify the counting method itself by checking that the count is exactly $2^L$; next, we measure the number of pieces in randomly initialized and in trained networks; finally, we set the target function to $T_L$ itself and see whether a network that can represent it reaches it through training.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_1_8_3.pdf}
+	\caption[{Measuring the Number of Linear Pieces and Reproducing a Learning Failure}]{(a-d) Growth in the number of pieces of the sawtooth function, (e) the gap between expressive power and design, (f, g) confirmation that $T_L\in\calH$ but $T_L\notin\calH_\textrm{reach}$}
+	\labfig{1.8.3-fig1}
+\end{figure*}
+
+Look at panel (e) of \reffig{1.8.3-fig1}. Our proof is correct, but in practice the upper bound and the measurement turn out to differ by nearly eight orders of magnitude. The number of pieces of a randomly drawn network hovers not around the theoretical maximum $(w+1)^L$ but around the total number of units $wL$, and even training does not take it much beyond that. That is, exponential expressive power in depth appears only under special design.\marginnote{That ``what is possible'' and ``what happens'' differ, the theme of Part 6, appears here for the first time.} Panels (f, g) are the decisive experiment. A network of depth $6$ and width $32$ can represent $T_5$ and $T_6$, for which $2$ units per layer suffice, and weights that make the loss exactly $0$ can be written down by hand; yet gradient descent does not reach them. $T_L$ carries no local information, and the signal comes only from the overall structure of the composition, so the gradient, being local and averaged information, cannot find a direction. The gap between representability and learnability foreshadowed in \refsubsec{1.7.6} is, in effect, reproduced before our eyes\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH01/1_8_3_linear_regions.ipynb}.}.
+
+\subsection{The Effect of the Number of Linear Regions}\labsubsec{1.8.4}
+In \refsubsec{1.8.1} and \refsubsec{1.8.2} we used the number of pieces as a measure of expressive power. With many pieces, many functions can be approximated. Being able to approximate, however, does not mean being good.
+
+Let $N_\text{lin}(f)$ denote the number of maximal regions on which $f$ is affine.\marginnote{Thus, in one dimension, a one-layer network of width $m$ has $N_\text{lin}(f)\leq m+1$.} For $f$ to follow $T_L$ more closely than $1/2$, $f$ must also switch between rising and falling on each interval between the $2^L+1$ points at which $T_L$ alternately hits $0$ and $1$. Since each switch between rising and falling requires a new affine piece,
+\begin{equation}
+	\|f-T_L\|_\infty<1/2\Rightarrow N_\text{lin}\geq 2^L
+	\labeq{1.8.3-eq1}
+\end{equation}
+That is, with too few pieces, approximation is impossible. What we would like is the converse of \refeq{1.8.3-eq1}, `if $N_\text{lin}(f)$ is large, then $f$ is good,' and that proposition does not hold.
+
+The experimental results of \reffig{1.8.3-fig1} show this again. For a network of width 16 and depth 8, the theoretical upper bound is about 7 billion, but the measurement was 49. The upper bound of the measure has nothing to do with what actually happens. Moreover, even after training the count reached only 61: training does not move in the direction of maximizing the number of pieces. Furthermore, functions like $T_5, T_6$ that need 32 and 64 pieces actually failed to be learned. That is, the more pieces a function demanded, the harder it was to learn.
+
+Increasing the number of pieces increases the functions that can be represented, which lowers the approximation error. At the same time, however, the ways of passing exactly through the training data multiply and the optimization landscape becomes more complex; that is, the estimation error and the optimization error can increase. The number of pieces is a measure of model capacity, not of performance. Measures of expressive power tell us what is possible, not what will happen.\marginnote{The number of pieces is a property of $\calH$, whereas what is learned lies within $\calH_\text{reach}$.}
+
+\subsection{The Separation Theorem Revisited}
+\labsubsec{1.8.5}
+In \refthm{1.8.2-thm1} we already saw that deep networks are better only for particular families of functions. Indeed, linear functions gain nothing however deep the network, and more generally, shallow networks suffice for \emph{smooth, low-frequency functions}. There are also functions at odds with piecewise linear structure. For example, axis-aligned step structures are represented far more cheaply by decision trees.
+
+In networks that are too deep, signals can explode or vanish as they pass through the layers. Optimization also becomes harder, and problems can arise when data are scarce. Nevertheless, because of the high representational efficiency and the empirical observation that real data have hierarchical structure\footnote{There is no satisfactory explanation of why this is so.}, deep learning mainly prefers deep networks\footnote{It is not certain whether depth wins because of representational efficiency.}.
+
+\clearpage
+\section{Problems on Which Deep Learning Often Fails}\labsec{1.9}
+As readers who have used deep learning know well, deep learning often fails. The many strengths and benefits of deep learning come out when it fits the problem. That is, there are always problems on which deep learning loses, and knowing them is the fastest way to learn what its biases really are. Seeing where deep learning loses tells us what it assumes.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item In what cases does each of the three assumptions of inductive bias break?
+	\item When deep learning fails, in what order should one diagnose the failure in order to resolve it?
+\end{enumerate}
+
+\subsection{Gradient Boosting on Tabular Data}\labsubsec{1.9.1}
+It has been reported in several benchmarks that gradient-boosted decision trees often beat neural networks on small- to medium-sized tabular data. Of course, this is not a law; the result is sensitive to data size, the number of features, the nature of the problem, and the comparison protocol. There are also many cases in which deep learning has won on tabular data\sidecite{arik2021tabnet, ko2022deep}.
+
+Let us write down how images, speech, and language differ from tabular data. Then we pair each difference with the bias it renders meaningless.
+\begin{table}[!htbp]
+	\centering
+	\caption{Comparison of the properties of tabular and other data}
+	\begin{tabular}{l|L{0.29\textwidth}L{0.29\textwidth}}
+		\toprule
+		& \bfseries Images, speech, language &\bfseries Tables\\
+		\midrule
+		Coordinate order & Meaningful & Meaningless\\
+		Coordinates & Homogeneous & Heterogeneous\\
+		Scale & Shared & Differs by column\\
+		Invariances & Translation, rotation, etc. & None\\
+		Target function & Tends to be smooth & Axis-aligned steps common\\
+		Missing values & Rare & Common, informative\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Let us look at some of these properties and the problems they bring to tabular data. Based on these observations, let us see why the biases that deep learning uses well do not work on tabular data.
+\paragraph{Arbitrary coordinate order} Locality and weight sharing become meaningless. The premise on which the architectural biases of deep learning rely is that there is a meaningful topological structure among the coordinates. For example, convolution assumes meaningful relations among neighboring pixels, and the attention architecture, too, assumes through positional encoding that the order and the relative positions of tokens are meaningful.\marginnote{Most of deep learning's success stories have come from architectural biases.} For tabular data, by contrast, such assumptions become meaningless.
+
+\paragraph{Axis-aligned step targets}
+The smoothness bias and the target function tend to be at odds. The target function of tabular data is often an axis-aligned step function.\marginnote{Rules such as ``if age is 65 or over'' or ``if income is below the threshold'' actually enter the data-generating process.} Such functions are discontinuous and aligned with the axes, in direct conflict with the smoothness bias.\marginnote{The bias of decision trees is precisely axis-aligned splitting.}
+
+\paragraph{Heterogeneous scales} Heterogeneous scales undermine distances and normalization. A distance function is a human intervention. The first layer of a neural network computes $w^\top x$ and \emph{puts all coordinates on a single scale}. But if the columns are age, income, and category codes, it is unclear what their sum means. Standardization does not solve this problem either. Standardization is an invertible transformation and so destroys no information, but it gives no grounds for one standard deviation of age and one standard deviation of income to carry the same weight.
+
+\paragraph{Missing values as information} In tabular data, missingness is often information rather than a defect. A tree can handle missingness naturally as a branch, but a neural network must first decide \emph{what value to fill in}.
+
+\subsection{The Geometry of Extrapolation Failure}\labsubsec{1.9.2}
+\refthm{1.7.1-ua} takes a compact domain as a condition. That is, the universal approximation theorem says something only within the bounded region where the training data lie. Outside that region the theorem is silent, but at least for ReLU networks we can answer exactly. A ReLU network is affine outside some bounded set determined by its weights. Whatever function it has learned, far enough away it extends as a line or a hyperplane.
+\begin{definition}[Convex Hull]
+	For a set of points $S\subset\bbR^d$, the smallest convex set containing $S$ is called the convex hull and is written $\operatorname{conv}(S)$.
+\end{definition}\index{convex hull}
+For training inputs $x_1,x_2,\dots,x_n$, let $\calC\triangleq\operatorname{conv}(\{x_1,\dots,x_n\})$. $\calC$ is a bounded convex polytope and the most generous definition of `where the data are.'\marginnote{In one dimension, $\calC=[\min_i x_i, \max_i x_i]$.}
+
+A piecewise linear function $f$ is written as
+\begin{equation*}
+	f(x)=c+s_0x+\sum_{j=1}^{k}(s_j-s_{j-1})\relu(x-t_j)
+\end{equation*}
+and the output of a ReLU network has exactly this form. Let the breakpoints be $t_1<t_2<\cdots<t_k$.
+
+If $x>t_k$, all ReLUs are active, so each term is linear and so is the sum. The slope is fixed at
+\begin{equation*}
+	s_0+\sum_{j=1}^{k}(s_j-s_{j-1})=s_k
+\end{equation*}
+Likewise, if $x<t_1$, all ReLUs are $0$, so the slope is fixed at $s_0$. There are finitely many kinks, so beyond the outermost kink there is nothing. If the data lie in $\calC$ and most of the kinks are placed within it, then outside the domain the function is two rays.
+
+Now let us extend this to general dimension.
+\begin{theorem}
+	Let $f:\bbR^d\to\bbR$ be the output of a network consisting of finitely many ReLU units. Then there is a partition of $\bbR^d$ into finitely many convex polyhedra such that $f$ is affine on each piece, and there exists a bounded set $B$ such that every point of $\bbR^d\setminus B$ belongs to one of the unbounded pieces. That is, outside $B$, $f$ is affine on each of finitely many unbounded convex pieces.
+	
+	In particular, for any $x_0$ and any direction $v\neq 0$, there is some $r>0$ such that $t\rightarrow f(x_0+tv)$ is affine for $t>r$.
+\end{theorem}
+\begin{proof}
+	Number all the hidden units of the network $u=1,2,\dots,U$, and let $\sigma_u(x)\in\{0,1\}$ indicate whether each unit is active.
+	
+	Fixing an activation pattern $\sigma=(\sigma_1,\sigma_2,\dots,\sigma_U)$, each ReLU is replaced by the identity or by $0$, the network becomes a composition of affine maps, and $f$ is affine.
+	
+	The preactivation of a first-layer unit, $w^\top x+b$, is affine, so the place where its sign changes is a hyperplane. The preactivation of a deeper unit is affine \emph{only on a fixed activation pattern}, but on that piece the boundary is still part of a hyperplane. Hence $\bbR^d$ is partitioned into finitely many convex polyhedra, and $f$ is affine on each piece.
+	
+	Since the number of pieces is finite, we can take a bounded set $B$ containing all the bounded pieces. Points of $\bbR^d\setminus B$ belong to unbounded pieces, and since such a piece is a convex polyhedron, $f$ is affine on it. The statement about rays follows from the fact that, as $t$ grows, $x_0+tv$ enters some unbounded piece and stays there.
+\end{proof}
+
+\begin{figure*}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=.95]
+		% ---------- left panel ----------
+		\begin{scope}
+			\clip (-0.3,-0.5) rectangle (9.3,4.6);
+			
+			% training interval
+			\fill[black!8] (2.5,-0.5) rectangle (6.5,4.6);
+			\node[slab, anchor=south, align=center] at (4.5,3.72) {Training\\interval};
+			
+			% Gaussian process uncertainty band (right)
+			\fill[okGreen, opacity=0.16]
+			plot[domain=6.5:9.2, samples=60]
+			(\x, {2.0+0.64*exp(-1.2*(\x-6.5)) + 0.12+0.62*(\x-6.5)})
+			-- plot[domain=9.2:6.5, samples=60]
+			(\x, {2.0+0.64*exp(-1.2*(\x-6.5)) - 0.12-0.62*(\x-6.5)}) -- cycle;
+			% (left)
+			\fill[okGreen, opacity=0.16]
+			plot[domain=2.5:-0.2, samples=60]
+			(\x, {2.0-0.64*exp(-1.2*(2.5-\x)) + 0.12+0.62*(2.5-\x)})
+			-- plot[domain=-0.2:2.5, samples=60]
+			(\x, {2.0-0.64*exp(-1.2*(2.5-\x)) - 0.12-0.62*(2.5-\x)}) -- cycle;
+			
+			% true function
+			\draw[black!70, dashed, line width=0.9pt]
+			plot[domain=-0.2:9.2, samples=200] (\x, {2.0+1.0*sin(70*(\x-4.5))});
+			
+			% polynomial
+			\draw[okVerm, line width=1.1pt]
+			plot[domain=-0.2:9.2, samples=200]
+			(\x, {2.0+1.0*sin(70*(\x-4.5))+0.0016*(\x-4.5)^5});
+			
+			% ReLU network: nearly matches the true function inside the interval, straight lines outside
+			\draw[okBlue, line width=1.2pt]
+			plot[domain=2.5:6.5, samples=120] (\x, {2.0+1.0*sin(70*(\x-4.5))});
+			\draw[okBlue, line width=1.2pt] (6.5,2.643) -- (9.2,{2.643-0.936*2.7});
+			\draw[okBlue, line width=1.2pt] (2.5,1.357) -- (-0.2,{1.357+0.936*2.7});
+			
+			% Gaussian process mean
+			\draw[okGreen, line width=1.0pt]
+			plot[domain=6.5:9.2, samples=60] (\x, {2.0+0.64*exp(-1.2*(\x-6.5))});
+			\draw[okGreen, line width=1.0pt]
+			plot[domain=-0.2:2.5, samples=60] (\x, {2.0-0.64*exp(-1.2*(2.5-\x))});
+			
+			\draw[black!35, line width=0.6pt] (2.5,-0.5) -- (2.5,4.6);
+			\draw[black!35, line width=0.6pt] (6.5,-0.5) -- (6.5,4.6);
+		\end{scope}
+		\draw[->, line width=0.7pt] (-0.3,-0.5) -- (9.5,-0.5) node[right] {$x$};
+		
+		\node[slab, okBlue,  anchor=west, fill=white, inner sep=1.5pt]
+		at (4.95,1.15) {ReLU network --- extends as a line};
+		\node[slab, okVerm,  anchor=west, fill=white, inner sep=1.5pt]
+		at (6.95,4.15) {Polynomial --- diverges};
+		\node[slab, okGreen, anchor=west, fill=white, inner sep=1.5pt]
+		at (-0.15,4.15) {GP --- reverts to the prior};
+		\node[slab, black!70, anchor=west, fill=white, inner sep=1.5pt]
+		at (0.65,2.95) {True function};
+		
+		% ---------- right panel: convex hull ----------
+		\begin{scope}[xshift=11.4cm, yshift=0.2cm]
+			\fill[black!5] (-0.9,-0.7) rectangle (5.4,4.3);
+			
+			\coordinate (h1) at (0.6,0.8);
+			\coordinate (h2) at (1.4,2.6);
+			\coordinate (h3) at (2.7,3.4);
+			\coordinate (h4) at (4.1,2.7);
+			\coordinate (h5) at (3.7,1.0);
+			\coordinate (h6) at (2.0,0.3);
+			
+			% fans extending outside the hull
+			\foreach \p/\dx/\dy in {h1/-1.0/-0.6, h2/-1.1/0.5, h3/-0.3/0.8,
+				h4/1.0/0.7, h5/1.0/-0.5, h6/-0.1/-1.0}{
+				\draw[black!30, line width=0.7pt] (\p) -- ($(\p)+(\dx,\dy)$);
+			}
+			
+			\fill[okSky!20] (h1) -- (h2) -- (h3) -- (h4) -- (h5) -- (h6) -- cycle;
+			\draw[okBlue, line width=1.0pt]
+			(h1) -- (h2) -- (h3) -- (h4) -- (h5) -- (h6) -- cycle;
+			
+			\foreach \q in {(0.6,0.8),(1.4,2.6),(2.7,3.4),(4.1,2.7),(3.7,1.0),
+				(2.0,0.3),(1.8,1.6),(2.6,2.0),(2.2,2.6),(3.0,1.2),
+				(1.6,1.1),(3.2,2.4)}{
+				\fill[black] \q circle (1.7pt);
+			}
+			
+			\node[slab, anchor=south, align=center] at (0.8,3.55) {Convex hull of\\the training data};
+			\node[slab, black!60, anchor=west, align=left] at (2.95,3.8) {Outside:\\piecewise linear};
+		\end{scope}		
+%		\node[slab, anchor=north west, text width=16.4cm] at (-0.3,-1.15)
+%		{\refsubsec{1.9.2} \; Outside the convex hull each activation pattern of a ReLU network is fixed, so the network
+%			\emph{necessarily} extends affinely --- this is not a learning failure but a property of the function family.
+%			\; That, of the three, \emph{only the GP tells us that the uncertainty grows}
+%			should be shown side by side in the \refsubsec{1.9.3} notebook.};
+	\end{tikzpicture}
+	\caption[{The Geometry of Extrapolation Failure}]{Far enough away, each activation pattern of a ReLU network is fixed, so the network
+		\emph{necessarily} extends affinely. This is not a learning failure but a property of the function family.}
+\end{figure*}
+
+The theorem itself says nothing about good or bad. What matters is the fact that the network extends affinely outside the data. Let us note a few points before moving on. First, (i) real phenomena usually do not extend affinely. Linear extrapolation is a particular, strong assumption, and it is the activation function that imposes it. Also, (ii) the data do not decide in which direction the extension goes. The slope outside the domain is determined by a few points at the edge of the data, and those points are usually noisy. The direction of extrapolation is decided by the least reliable data. (iii) A model not trained to output uncertainty gives no warning about extrapolation and outputs numbers that are just as confident. Finally, (iv) the geometry of extrapolation is a problem of $\calH$ and cannot be fixed by optimization or by data.
+
+\begin{exercise}
+	In \refsubsec{1.7.4}, the absolute value of the slope of $T_L$ is $2^L$ on every piece. Discuss in one paragraph what this implies for extrapolation.
+\end{exercise}
+
+\subsection{Prediction and Uncertainty outside the Training Interval}
+\labsubsec{1.9.3}
+In this experiment we observe the predictions and the uncertainty of a neural network, a polynomial, and a Gaussian process outside the training interval. \marginnote{The three obtain uncertainty in entirely different ways. The Gaussian process has a closed-form posterior variance, the polynomial has a predictive variance under the assumption that the model is correct, and the neural network has none. Gaussian processes are treated in earnest in Part 8.} The true function is set to $g(x)=\sin(2x)+0.3x$, a mixture of a periodic component and a linear trend, so that it extends naturally neither affinely nor polynomially; training uses only $[-1,1]$, but predictions are examined on $[-3,3]$. The outside behavior of the three model families can be predicted before the experiment. The ReLU network extends affinely by the theorem of \refsubsec{1.9.2}; a polynomial of degree $k$ is dominated by its leading term and so diverges like $x^k$; and a Gaussian process with an RBF kernel, whose kernel decays with distance, reverts to the prior mean while its variance grows.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_1_9_3.pdf}
+	\caption[{Prediction and Uncertainty outside the Training Interval}]{(a-c) Predictions of a ReLU network, a polynomial, and a Gaussian process outside the training data, (d) the case of no training data inside the convex hull, (e-g) changes in the results of a Gaussian process with the choice of kernel, (h) results of an ensemble of ReLU networks}
+	\labfig{1.9.3-fig1}
+\end{figure*}
+
+There are three things to read in panels (a-c) of \reffig{1.9.3-fig1}. First, outside the interval the three models all go in different directions, and the data support none of the three. What made the difference is not the data but the bias. Second, only the Gaussian process has an uncertainty band; the neural network and the polynomial draw confident lines even outside. Third, none of them gets the true function right. The Gaussian process is also wrong outside, but at least it says that it is wrong. The problem is not that the predictions are bad but that they are confident without grounds for being good. Panel (d) is an experiment with the middle of the training interval left empty. In the hole, inside the convex hull but without data, the band of the Gaussian process swells, while the neural network passes smoothly through as if nothing were happening. The theorem of \refsubsec{1.9.2} concerned the outside of the hull, but the real danger is everywhere there are no data. Panels (e-g) warn that having uncertainty does not make a model safe. \marginnote{The argument of \refsec{1.5} applies again: a kernel is also an inductive bias, and it helps only when it fits.} The band of the Gaussian process is uncertainty under the assumption that the kernel is right, so with a periodic kernel the band stays narrow while the answer is wrong. It is confidently wrong, and it is not clear that this is better than the neural network with no band at all. Finally, (h) is an ensemble that uses the spread of the predictions of several networks trained from different initializations as a proxy for uncertainty. Something like a band appears, but this too is a proxy with a different basis, and its limitations are treated in \refch{CH50}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH01/1_9_3_extrapolation.ipynb}.}.
+
+\subsection{Causes of Failure and the Role of the Model}\labsubsec{1.9.4}
+When performance in deep learning falls short of expectations, the first thing that usually comes to mind is the model. We stack more layers or choose a different architecture and hope for better performance. In light of the results of this chapter, however, this is usually the wrong order. What to change first should be decided by weighing what is often the cause, how much it costs to check, and whether it can be undone. Let us look at each step.
+
+\paragraph{Step 1: amount and range of data} Check whether there are enough data samples and whether the region you want to predict lies within the training data. In \refsubsec{1.6.1} we confirmed that only the estimation error shrinks with data and that the optimal capacity moves with the amount of training data $n$. If the amount of data is wrong, every subsequent choice is made from the wrong starting point.
+
+Check by drawing a learning curve: measure test performance while increasing $n$, and if it is still rising, data are the bottleneck.
+
+\paragraph{Step 2: preprocessing and leakage} Check whether information that must not be used for training has gotten in. If there is leakage, all subsequent diagnosis is meaningless. Check for temporal leakage, train--test overlap, group structure, and preprocessing leakage. In particular, check whether normalization, feature selection, and the like were computed with the test set included.
+
+Performance beyond domain common sense should raise suspicion of leakage. If performance is unrealistically good, be suspicious at least once and check that the problem itself has not been broken.
+
+\paragraph{Step 3: evaluation protocol} Check what the quantity you are measuring actually measures. If the way of measuring is wrong, the rankings become noise.
+
+Check the size of the test set, selection bias, and whether the metric and the comparison method are right.
+
+\paragraph{Step 4: optimization} Check whether the training loss is going down and, if so, where it stops. Measuring the optimization error alone is difficult in practice; what we observe is the sum of the three terms.
+
+If the training loss does not go down enough, the problem is one of optimization or of expressive power. Optimizing better, however, is not necessarily good. Remember that early stopping sometimes yields better test performance than exact ERM.
+
+\paragraph{Step 5: model} Check whether the inductive bias of the architecture fits the problem. Expressive power is usually not the bottleneck, and the model is the most costly thing to change. Even so, a mismatch between bias and problem can be argued from first principles, and if you can say which assumption breaks and why, you should move on to this step.
+
+Of course, these five steps are only an order, not a rule. If there is an obvious clue, steps may be skipped, and the steps are not independent of one another. Nor should one presuppose a single cause. But remember that changing the model is the most conspicuous and most expensive remedy, and often the wrong one.
+
+\subsection{Writing a Decision Checklist}\labsubsec{1.9.5}
+Now let us practice writing a decision procedure ourselves. For a given problem, we must think about which of deep learning's biases fit and which do not, and how to check that judgment.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Decision procedure for deep learning models}
+	\labtab{1.9.5-check}
+	\begin{tabular}{l|L{0.55\textwidth}}
+		\toprule
+		\bfseries Field & \bfseries What to ask\\
+		\midrule
+		\bfseries Architectural bias & Does the input have topological structure?\\
+		\bfseries Data scale & How many samples, and what do labels cost?\\
+		\bfseries Prediction region & Are deployment inputs within the training range?\\
+		\bfseries Evaluability & Can the test set measure performance honestly?\\
+		\bfseries Location of \boldmath$R^*$ & Where is the bound, and is there room to improve?\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+For each situation below, fill in the five fields of \reftab{1.9.5-check} in turn. On the basis of your answers, decide whether to use deep learning, and write down one experiment to check that judgment.
+
+\begin{exercise}[Predicting Readmission from Hospital EHRs]
+	12,000 patients, 180 features, frequent missing values, label is readmission within 30 days, positive rate 11\%
+\end{exercise}
+
+\begin{exercise}[Detecting Surface Defects on a Factory Line]
+	40,000 images, 6 defect types, defects are local and can appear anywhere, lighting conditions are fixed
+\end{exercise}
+
+\begin{exercise}[Predicting the Toxicity of Drug Candidates]
+	3,500 molecules, experimentally obtained labels, new candidates come from families whose chemical scaffolds differ from the existing ones
+\end{exercise}
+
+\begin{exercise}[Automatically Classifying Customer Inquiries]
+	900,000 inquiries, 24 categories, labels assigned by agents and of low consistency
+\end{exercise}
+
+\begin{exercise}[Predicting Response in a Small Clinical Trial]
+	240 patients, 45 features, the goal is not prediction but understanding which features are associated with the response
+\end{exercise}
+
+%\begin{center}
+%	\decorule
+%\end{center}
+
+\clearpage
+\refch{CH01} began by writing learning as an optimization problem (\refsec{1.1}). We saw that the problem has an unreachable lower bound (\refsec{1.2}), that the way the problem is set up is already a choice (\refsec{1.3}), that learning is impossible without such choices (\refsec{CH01-SEC4-hypothesis-space-and-inductive-bias}, \refsec{1.5}), and that the remaining error splits into three terms (\refsec{1.6}). Neural networks are not constrained in expressive power (\refsec{1.7}), but that expressive power is not actually used (\refsec{1.8}), and there are problems that their biases do not fit (\refsec{1.9}).
+
+\textbf{Deep learning works and fails for the same reason: what it believes before it starts.} From \refch{CH02} on, we take those beliefs apart one by one.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_1_wald.jpg}
+	\caption[Abraham Wald]{Abraham Wald}
+\end{marginfigure}
+
+\begin{kaobox}[title=The planes that did not return]
+	In 1943, the military mapped the bullet holes on returning bombers and brought the map to the Statistical Research Group at Columbia University in New York. The bullet holes were concentrated on the wings and fuselage, and the plan was to reinforce those areas with armor.
+	
+	Abraham Wald (1902--1950) gave the opposite answer. He estimated vulnerability while correcting for survivorship bias and concluded that the places without holes were the ones to reinforce. The engines and cockpits had no holes not because those places were safe, but because the planes hit there did not come back. The observed data were not the population. The sample had already been filtered down to the survivors, and the data themselves did not say so. Wald realized that fact.
+	
+	Wald was born into a Jewish family in Kolozsv\'{a}r, then part of Austria-Hungary (now Cluj-Napoca, Romania). He received his doctorate in Vienna but, because he was Jewish, could not obtain a university position. Wald escaped to the United States in 1938, but most of his family were murdered in the Holocaust. In the United States he worked on statistical decision theory. Even the name `Bayes-optimal' comes not from Bayesian statistics but from Wald's decision theory.
+	
+	He died in a plane crash in 1950 during a lecture tour of India. He was forty-eight.
+\end{kaobox}

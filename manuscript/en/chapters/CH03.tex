@@ -1,0 +1,870 @@
+% translated-from: d44eeea chapters/CH03.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Gradient-Based Optimization}\labch{CH03}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}I}{f training} ultimately means lowering the loss, how is the loss lowered? The ingredients are surprisingly simple: a single gradient, and decisions about how far to trust it and how far to step. Yet each of these decisions (learning rate, batch size, momentum, adaptivity, schedule, warmup) decides the success or failure of training, and these decisions are also what consume the most time in practice. The goal of this chapter is to carry out the calculation behind each decision, turning the memorization of recipes into an understanding of principles.\footnote{Notation in this chapter: the objective function is written $f(\theta)$ (because the loss symbol $L$ is used in this chapter for the \emph{smoothness constant}). $\eta$ is the learning rate, $B$ the batch size, $t$ the step, and $\kappa=L/\mu$ the condition number.} We treat the convergence theorems with modesty: we prove exactly what they guarantee, and at the same time we nail down the fact that those guarantees do not explain the actual success of deep learning (\refsubsec{3.2.6}). The story of landscapes and diagnostics continues in \refch{CH04}.
+
+\section{Gradient Descent and Stochastic Approximation}\labsec{3.1}
+The most common way to lower the loss in deep learning is to descend along the gradient. With large data, however, the full gradient cannot be computed at every step, so it is replaced by the gradient over a few randomly drawn samples. This section starts from the question of what stochastic properties the gradient obtained this way has.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How do the definitions of full-batch, minibatch, and online training differ?
+	\item How is the variance of the gradient estimate related to the batch size, and what does that mean?
+	\item Is the gradient direction always the steepest direction?
+\end{enumerate}
+
+\subsection{Proof That the Minibatch Gradient Estimator Is Unbiased}\labsubsec{3.1.1}
+Methods for descending the empirical risk $f(\theta)=\frac1N\sum_{i=1}^N f_i(\theta)$ divide according to how many $f_i$ they look at in one step.
+
+\begin{definition}[Three Batch Regimes]\labdef{3.1.1-batch}
+In the gradient descent update $\theta_{t+1}=\theta_t-\eta_t \hat g_t$,
+\begin{itemize}
+	\item \textbf{Full batch}: $\hat g_t=\nabla f(\theta_t)=\frac1N\sum_{i=1}^N\nabla f_i(\theta_t)$. Deterministic, with cost $O(N)$ per step.
+	\item \textbf{Minibatch}: with a sample $\calB_t$ of size $B$, $\hat g_t=\frac1B\sum_{i\in\calB_t}\nabla f_i(\theta_t)$. Stochastic, with cost $O(B)$ per step.
+	\item \textbf{Online}: $B=1$. By convention, the name stochastic gradient descent (SGD) also covers the minibatch case.
+\end{itemize}
+\end{definition}\index{gradient descent}\index{batch}\index{full batch}\index{minibatch}\index{online}
+
+\begin{proposition}[Unbiasedness of the Minibatch Estimator]\labprop{3.1.1-unbiased}
+If each element of $\calB_t$ is drawn \emph{uniformly with replacement} from $\{1,\dots,N\}$, then given $\theta_t$,
+\begin{equation*}
+	\bbE[\hat g_t|\theta_t]=\nabla f(\theta_t).
+\end{equation*}
+\end{proposition}
+\begin{proof}
+Since the sample indices $i_1,i_2,\dots,i_B$ each follow the uniform distribution on $\{1,\dots,N\}$, for any $k$ we have $\bbE[\nabla f_{i_k}(\theta_t)]=\sum_{j=1}^N\frac1N\nabla f_j(\theta_t)=\nabla f(\theta_t)$. By linearity of expectation,
+\begin{equation*}
+	\bbE[\hat g_t|\theta_t]=\frac1B\sum_{k=1}^B\bbE[\nabla f_{i_k}(\theta_t)]=\frac1B\cdot B\nabla f(\theta_t)=\nabla f(\theta_t). \qedhere
+\end{equation*}
+\end{proof}
+
+There is a reason for stating the assumption. Actual implementations do not sample with replacement; they make passes without replacement, \emph{shuffling and slicing the data every epoch}.\marginnote{Even without replacement, the estimator at each step is unbiased (a single batch, taken alone, is a uniform sample without replacement). What changes is the variance (\refsubsec{3.1.2}) and the independence \emph{between} steps. The batches within an epoch are negatively correlated, since they do not overlap, and there are analyses showing that this correlation actually helps convergence.} Unbiasedness itself is preserved, but if one confuses which sampling scheme the later variance calculations and convergence proofs assume, the constants come out wrong. The proofs in this book take sampling with replacement as the standard.
+
+Let us pin down the skeleton of minibatch SGD in pseudocode. Every algorithm in this chapter is a variation on this skeleton.
+
+\begin{lstlisting}[caption={The skeleton of minibatch SGD. Every optimizer in this chapter is a variation that swaps out only the \texttt{update}.}, language=Python, style=kaolstplain, captionpos=t]
+def sgd(theta, data, eta, B, T):
+    for t in range(T):
+	    # with-replacement or epoch shuffle
+        batch = sample(data, B)            
+        # unbiased estimate
+        g = grad_loss(theta, batch)  
+        # the update: later sections edit here      
+        theta = theta - eta(t) * g         
+    return theta
+\end{lstlisting}
+
+\subsection{The Variance of Gradient Estimates and the Batch Size}\labsubsec{3.1.2}
+Unbiasedness is a matter of direction; variance is a matter of the step. Let $\Sigma(\theta)=\operatorname{Cov}[\nabla f_i(\theta)]$ be the covariance of a single-sample gradient (with the index $i$ uniformly distributed).
+
+\begin{proposition}\labprop{3.1.2-var}
+For minibatches sampled with replacement,
+\begin{equation*}
+	\operatorname{Cov}[\hat g_t|\theta_t]=\frac{\Sigma(\theta_t)}{B},\ \bbE[\|\hat g_t-\nabla f(\theta_t)\|^2|\theta_t]=\frac{\operatorname{tr}\Sigma(\theta_t)}{B}.
+\end{equation*}
+\end{proposition}\index{minibatches sampled with replacement}
+
+\begin{proof}
+Since sampling is with replacement, $\nabla f_{i_1},\nabla f_{i_2},\dots,\nabla f_{i_B}$ are conditionally i.i.d. The covariance of a sum of independent random vectors is the sum of their covariances, so
+\begin{equation*}
+	\operatorname{Cov}\left[\frac1B\sum_{k=1}^B\nabla f_{i_k}\right]
+	=\frac{1}{B^2}\sum_{k=1}^B\operatorname{Cov}[\nabla f_{i_k}]
+	=\frac{1}{B^2}\cdot B\Sigma=\frac{\Sigma}{B}.
+\end{equation*}
+The second identity follows from $\bbE[\|X-\bbE[X]\|^2]=\operatorname{tr}\operatorname{Cov}[X]$.
+\end{proof}
+
+This one line foreshadows the latter half of this chapter.\marginnote{Without replacement, a finite-population correction appears: $\operatorname{Cov}[\hat g]=\frac{N-B}{N-1}\cdot\frac{\Sigma}{B}$. If $B\ll N$ the difference is negligible, and if $B=N$ the variance is exactly 0: the full batch.} Making the batch 4 times larger halves the standard deviation of the gradient noise. The key point is that it shrinks only as a square root. Halving the noise costs 4 times the computation, and these diminishing returns are what make the question ``how large should the batch be?'' (\refsec{3.7}, \refsec{3.8}) nontrivial. Conversely, this noise is not a pure villain. It shakes the iterate loose from saddle points (\refsubsec{4.4.2}), and the theme of \refch{CH34} is that it acts as an implicit regularization that selects flat minima.
+
+\subsection{The Descent Lemma}\labsubsec{3.1.3}
+This lemma is the most basic answer to ``how large can the learning rate be?'' Every convergence argument that follows starts from this single inequality.
+
+\begin{definition}[$L$-Smoothness]\labdef{3.1.3-smooth}
+A differentiable $f$ is {$L$-smooth} if its gradient is Lipschitz continuous:
+\begin{equation*}
+	\lVert\nabla f(\theta)-\nabla f(\theta')\rVert\leq L\lVert\theta-\theta'\rVert,\ \forall\theta,\theta'.
+\end{equation*}
+Under twice differentiability this is equivalent to $\lVert\nabla^2 f(\theta)\rVert_{\mathrm{op}}\leq L$, a global upper bound on curvature.
+\end{definition}\index{$L$-smoothness}
+
+The following theorem follows directly from $L$-smoothness.
+
+\begin{theorem}[Descent Lemma]\labthm{3.1.3-descent}
+If $f$ is $L$-smooth, then for all $\theta,\theta'$,
+\begin{equation}
+	f(\theta')\leq f(\theta)+\nabla f(\theta)^{\top}(\theta'-\theta)+\frac{L}{2}\lVert\theta'-\theta\rVert^2,
+	\labeq{3.1.3-quad}
+\end{equation}
+and substituting the gradient descent step $\theta'=\theta-\eta\nabla f(\theta)$ gives
+\begin{equation}
+	f(\theta')\leq f(\theta)-\eta\left(1-\frac{L\eta}{2}\right)\lVert\nabla f(\theta)\rVert^2.
+	\labeq{3.1.3-step}
+\end{equation}
+In particular, if $\eta\leq 1/L$, then $f(\theta')\leq f(\theta)-\frac{\eta}{2}\lVert\nabla f(\theta)\rVert^2$. As long as the gradient is not 0, the loss is guaranteed to decrease.
+\end{theorem}\index{descent lemma}
+
+\begin{proof}
+Applying the fundamental theorem of calculus on the segment $\gamma(s)=\theta+s(\theta'-\theta)$, $s\in[0,1]$, gives
+\begin{align*}
+	f(\theta')-f(\theta)&=\int_0^1\nabla f(\gamma(s))^{\top}(\theta'-\theta)\,\opd s\\
+	&=\nabla f(\theta)^{\top}(\theta'-\theta)\\
+	&\quad+\int_0^1[\nabla f(\gamma(s))-\nabla f(\theta)]^{\top}(\theta'-\theta)\,\opd s.
+\end{align*}
+Bounding the last integral with Cauchy--Schwarz and smoothness,
+\begin{align*}
+	\int_0^1\lVert\nabla f(\gamma(s))&-\nabla f(\theta)\rVert\lVert\theta'-\theta\rVert\,\opd s\\
+	&\leq\int_0^1 Ls\lVert\theta'-\theta\rVert^2\,\opd s=\frac{L}{2}\lVert\theta'-\theta\rVert^2,
+\end{align*}
+which gives \refeq{3.1.3-quad}. Substituting $\theta'-\theta=-\eta\nabla f(\theta)$,
+\begin{equation*}
+	f(\theta')\leq f(\theta)-\eta\lVert\nabla f\rVert^2+\frac{L\eta^2}{2}\lVert\nabla f\rVert^2
+	=f(\theta)-\eta\left(1-\frac{L\eta}{2}\right)\lVert\nabla f\rVert^2. \qedhere
+\end{equation*}
+\end{proof}
+
+Geometrically, \refeq{3.1.3-quad} says that ``at every point, $f$ lies below a parabola of curvature $L$,'' and $\eta=1/L$ is exactly the step that jumps to the vertex of that parabola.\marginnote{If $\eta>2/L$, the parenthesis in \refeq{3.1.3-step} becomes negative, and the upper bound permits an \emph{increase}. Indeed, on a quadratic function gradient descent diverges when $\eta>2/L$; we compute this exactly in \refsubsec{3.2.5}. Interestingly, actual deep network training often proceeds while oscillating near this boundary (the edge of stability in \refsubsec{34.2.7}).} The practical translation is this: if training diverges, the learning rate has exceeded the limit $2/L$ set by the local curvature, so reduce it. And since $L$ is not a global constant but changes with the landscape (\refsubsec{3.2.6}), the `safe learning rate' also changes throughout training. Here lies the seed of the reasons for warmup (\refsec{3.6}) and schedules (\refsec{3.5}).
+
+\subsection{Comparing Trajectories by Batch Size and Learning Rate on a Two-Dimensional Function}\labsubsec{3.1.4}
+In this experiment we watch gradient descent trajectories directly on a two-dimensional quadratic function while varying the condition number. The observational goals are the divergence when the learning rate exceeds $2/L$, the zigzag when the condition number is large, and how minibatch noise scatters the trajectory and how the $1/B$ variance reduction (\refprop{3.1.2-var}) tightens it again.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_3_1_4.pdf}
+	\caption[{Comparing Trajectories by Batch Size and Learning Rate on a Two-Dimensional Function}]{(a) Gradient descent trajectories by learning rate (on both sides of the $2/L$ boundary), (b) zigzag and convergence speed by condition number, (c) scatter of stochastic trajectories by batch size, (d) dependence of the endpoint distance on batch size, with the $1/\sqrt{B}$ scale}
+	\labfig{3.1.4-fig1}
+\end{figure*}
+
+In (a) of \reffig{3.1.4-fig1}, trajectories with $\eta<2/L$ converge, and beyond the boundary they diverge: \refthm{3.1.3-descent}, measured. In (b), as the condition number $\kappa$ grows, the zigzag becomes pronounced, oscillating along the steep axis while creeping forward along the gentle axis. The learning rate is tied to stability along the steep axis ($\eta<2/L$), while progress is set by the gentle axis ($\mu$), so the number of steps needed grows in proportion to $\kappa$. This is proved in \refsubsec{3.2.2} and is the target that the momentum of \refsec{3.3} will improve. Panels (c)--(d) are the stochastic version of the same problem. We confirm from the distribution of endpoint distances that the scatter caused by the noise tightens on the square-root scale of the batch size\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH03/3_1_4_gd_trajectories.ipynb}.}.
+
+\subsection{Gradient Directions under Different Norms}\labsubsec{3.1.5}
+The sentence ``the gradient direction is the direction of steepest descent'' is only half true. The precise statement is this: the steepest-descent direction is defined only once we measure the `steepness' of a direction $v$ by $\lim_{\epsilon\to0}\frac{f(\theta)-f(\theta+\epsilon v)}{\epsilon}$ and decide \emph{in which norm the size of $v$ is constrained to 1}, and the answer differs from norm to norm.
+\begin{itemize}
+	\item \textbf{Euclidean norm:} $\lVert v\rVert_2\leq1$: the familiar answer, steepest descent along $-\nabla f/\lVert\nabla f\rVert_2$.
+	\item \textbf{$\ell_\infty$ norm:} $\lVert v\rVert_\infty\leq1$: the steepest descent is $-\operatorname{sign}(\nabla f)$. Every coordinate moves by the same amount, looking only at its sign. This is sign gradient descent (signSGD), to which Adam degenerates when its $\beta$s are set to 0 (\refsubsec{3.4.6}).
+	\item \textbf{$\ell_1$ norm:} $\lVert v\rVert_1\leq1$: the steepest descent becomes coordinate descent that moves only the single largest component.
+\end{itemize}
+In general, constraining $\lVert v\rVert_M=\sqrt{v^{\top}Mv}\leq1$ with a metric $M\succ0$ makes the steepest descent the direction $-M^{-1}\nabla f$.\marginnote{The proof is one line of Lagrange multipliers: from the stationarity condition $\nabla f=-2\lambda Mv$ of $\min_v \nabla f^{\top}v$ s.t. $v^{\top}Mv=1$, we get $v\propto-M^{-1}\nabla f$.} That is, ``the gradient direction'' is the result of a \emph{choice} to lay a Euclidean ruler on parameter space, and in spaces where that ruler is unnatural, such as spaces of probability distributions, it may be right to lay down a different measure (such as the Fisher information $M$). That is the natural gradient, which we prove together with its reparameterization invariance in \refsubsec{4.1.3}.
+
+\subsection{The Principle of Watching Training and Validation Curves Together}\labsubsec{3.1.6}
+This whole chapter is about techniques for lowering the training loss $f$, but before closing the first section we nail down one rule. \textbf{Every conclusion drawn from the training loss curve alone is provisional.} Three things can happen while the training loss goes down: generalization improves along with it (what we want), memorization of the training set progresses (we already saw this in (b) of \refsubsec{2.9.4}), or the loss goes down while the metric we actually care about stays put (the metric mismatch of \refsubsec{2.12.3}). The only way to tell the three apart is \textbf{to overlay the validation curve on the same plot}.\marginnote{Other faces of the same principle: early stopping (\refsec{10.7}) automates this side-by-side observation, and \refsubsec{4.5.6} deals with the cost of looking at the validation curve too often. The whole diagnostic order is summarized in the table of \refsubsec{4.5.3}.} When the experiments in this chapter plot only the training loss, it is a deliberate simplification to isolate the properties of the optimization \emph{algorithm itself}, and we say so in the text each time.
+
+\subsection{Hand Calculations of Minibatch Variance and Safe Learning Rates}\labsubsec{3.1.7}
+\begin{exercise}\labexercise{3.1.7}
+	Consider the quadratic problem with $N=4$, $f_i(\theta)=\frac12\theta^{\top}H\theta-b_i^{\top}\theta$, where $H=\mathrm{diag}(4,1)$ and $b_1=(1,0)^{\top}$, $b_2=(-1,0)^{\top}$, $b_3=(0,2)^{\top}$, $b_4=(0,-2)^{\top}$.
+	\begin{enumerate}
+		\item Write out $f=\frac14\sum_i f_i$ explicitly, and give the number of $\nabla f_i$ evaluations needed per step in each of the three regimes of \refdef{3.1.1-batch}.
+		\item Show that $\Sigma=\operatorname{Cov}[\nabla f_i(\theta)]$ does not depend on $\theta$, and find $\Sigma$ and $\operatorname{tr}\Sigma$. Using \refprop{3.1.2-var}, compute $\bbE[\lVert\hat g-\nabla f\rVert^2]$ for each of $B=1,2,4$.
+		\item Find the smoothness constant $L$ of this $f$, and give the interval of $\eta$ in which the right-hand side of \refeq{3.1.3-step} guarantees a decrease. At $\theta_0=(1,1)^{\top}$ with $\eta=1/L$, compute the lower bound on the one-step decrease guaranteed by \refthm{3.1.3-descent}.
+		\item Point out where the assumption of sampling with replacement is actually used in the proof of \refprop{3.1.1-unbiased}. Check, by enumerating all six pairs, whether $\bbE[\hat g\,|\,\theta]=\nabla f(\theta)$ also holds for sampling without replacement with $B=2$.
+		\item Find the $\ell_\infty$ steepest-descent direction of \refsubsec{3.1.5} at $\theta_0=(1,1)^{\top}$, and compute the angle it makes with the Euclidean steepest-descent direction. Which way would this angle move as the condition number grows?
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Foundations of Convergence Guarantees}\labsec{3.2}
+Can we guarantee that stochastic gradient descent drives the loss to its minimum? Under assumptions such as convexity and smoothness, convergence and its rate can be proved. This section covers those proofs, together with where those assumptions break down in actual deep networks.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What inequalities do smoothness and strong convexity each guarantee?
+	\item How does the condition number determine the rate of convergence?
+	\item Why do these convergence guarantees fail to explain the actual performance of deep learning?
+\end{enumerate}
+
+\subsection{Definitions of Smoothness and Strong Convexity}\labsubsec{3.2.1}
+The two pillars of convergence theory are upper and lower bounds on curvature. The upper bound has already been defined (\refdef{3.1.3-smooth}). The lower bound is strong convexity.
+
+\begin{definition}[$\mu$-Strong Convexity]\labdef{3.2.1-strong}
+$f$ is {$\mu$-strongly convex} if $f(\theta)-\frac{\mu}{2}\lVert\theta\rVert^2$ is convex. For differentiable functions this is equivalent to the following:
+\begin{equation}
+	f(\theta')\geq f(\theta)+\nabla f(\theta)^{\top}(\theta'-\theta)+\frac{\mu}{2}\lVert\theta'-\theta\rVert^2,\ \forall \theta,\theta'.
+	\labeq{3.2.1-lower}
+\end{equation}
+\end{definition}\index{$\mu$-strong convexity}
+
+Placed side by side with smoothness (\refeq{3.1.3-quad}), the picture becomes clear. At every point, $f$ is squeezed \emph{above} a parabola of curvature $\mu$ and \emph{below} a parabola of curvature $L$. Under twice differentiability, $\mu I\preceq\nabla^2 f\preceq LI$, and the ratio of the two curvatures, $\kappa=L/\mu\geq1$, is the \textbf{condition number}. One by-product that follows directly from strong convexity is used repeatedly later.
+
+\begin{proposition}[PL Inequality]\labprop{3.2.1-pl}
+If $f^*$ is the minimum value of a $\mu$-strongly convex $f$, then
+\begin{equation}
+	\lVert\nabla f(\theta)\rVert^2\geq2\mu(f(\theta)-f^*),\ \forall\theta.
+	\labeq{3.2.1-pl}
+\end{equation}
+\end{proposition}\index{PL inequality}
+
+\begin{proof}
+Minimizing the right-hand side of \refeq{3.2.1-lower} over $\theta'$, the minimum is attained at $\theta'=\theta-\frac1\mu\nabla f(\theta)$, with value $f(\theta)-\frac{1}{2\mu}\lVert\nabla f(\theta)\rVert^2$. The minimum $f^*$ of the left-hand side also lies above this lower bound, so $f^*\geq f(\theta)-\frac{1}{2\mu}\lVert\nabla f(\theta)\rVert^2$, which rearranges to \refeq{3.2.1-pl}.
+\end{proof}
+
+\Refeq{3.2.1-pl} is called the Polyak--{\L}ojasiewicz (PL) inequality. What matters is that this inequality can hold \emph{even without convexity}. Strong convexity implies PL but not conversely, and the fact that what convergence proofs actually need is PL is the starting point of \refsubsec{4.3.2}.
+
+\subsection{Linear Convergence Rates and the Condition Number for Strongly Convex Functions}\labsubsec{3.2.2}
+\begin{theorem}[Linear Convergence]\labthm{3.2.2-linear}
+If $f$ is $L$-smooth and $\mu$-strongly convex and $\eta=1/L$, then gradient descent $\theta_{t+1}=\theta_t-\eta\nabla f(\theta_t)$ satisfies
+\begin{equation}
+	f(\theta_{t})-f^*\leq\left(1-\frac{\mu}{L}\right)^{t}(f(\theta_0)-f^*).
+	\labeq{3.2.2-rate}
+\end{equation}
+\end{theorem}\index{linear convergence}
+
+\begin{proof}
+Putting $\eta=1/L$ into the descent lemma (\refeq{3.1.3-step}),
+\begin{equation*}
+	f(\theta_{t+1})\leq f(\theta_t)-\frac{1}{2L}\lVert\nabla f(\theta_t)\rVert^2.
+\end{equation*}
+Bounding the gradient norm from below by \refeq{3.2.1-pl} (the PL inequality),
+\begin{equation*}
+	f(\theta_{t+1})\leq f(\theta_t)-\frac{2\mu}{2L}(f(\theta_t)-f^*)
+	=f(\theta_t)-\frac{\mu}{L}(f(\theta_t)-f^*).
+\end{equation*}
+Subtracting $f^*$ from both sides gives $f(\theta_{t+1})-f^*\leq(1-\frac{\mu}{L})(f(\theta_t)-f^*)$, and repeating this $t$ times gives \refeq{3.2.2-rate}.
+\end{proof}
+
+Reading the rate $(1-1/\kappa)^t$ backward from a target accuracy reveals the meaning of the condition number. The number of steps needed for $f(\theta_t)-f^*\leq\epsilon$ is
+\begin{equation}
+	t\geq\kappa\log\frac{f(\theta_0)-f^*}{\epsilon}
+\end{equation}
+\textbf{The number of steps is proportional to the condition number.}\marginnote{This uses $(1-1/\kappa)^t\leq e^{-t/\kappa}$. The zigzag picture ((b) of \reffig{3.1.4-fig1}) is the geometric face of this algebra: the learning rate is tied to $1/L$ while progress is set by $\mu$, so the progress of one step is cut down by the ratio $\mu/L$.} A problem with condition number $10^4$ is a thousand times slower than one with condition number $10$. The loss landscapes of deep learning are notorious for curvatures that differ by tens of orders of magnitude across directions (the Hessian spectrum of \refsubsec{4.4.3}), so reducing this dependence on $\kappa$ is half the history of optimization algorithm design. The list: the $\sqrt\kappa$ of momentum (\refsec{3.3}), the per-coordinate rescaling of adaptive methods (\refsec{3.4}), and the elimination of $\kappa$ by second-order methods (\refsec{4.1}).
+
+\subsection{How Fast the Gradient Norm Shrinks for Nonconvex Smooth Functions}\labsubsec{3.2.3}
+Once convexity is dropped, we cannot even say ``it goes to the minimum.'' Let us see what guarantee remains even then.
+
+\begin{theorem}[Guarantee for Nonconvex Smooth Functions]\labthm{3.2.3-nonconvex}
+If $f$ is $L$-smooth and bounded below ($f\geq f^*$), and $\eta=1/L$, then
+\begin{equation}
+	\min_{0\leq t<T}\lVert\nabla f(\theta_t)\rVert^2\leq\frac{2L(f(\theta_0)-f^*)}{T}.
+	\labeq{3.2.3-rate}
+\end{equation}
+\end{theorem}
+
+\begin{proof}
+By the descent lemma, $\lVert\nabla f(\theta_t)\rVert^2\leq 2L[f(\theta_t)-f(\theta_{t+1})]$. Summing over $t=0,1,\dots,T-1$, the right-hand side telescopes:
+\begin{equation*}
+	\sum_{t=0}^{T-1}\lVert\nabla f(\theta_t)\rVert^2\leq2L[f(\theta_0)-f(\theta_T)]\leq2L[f(\theta_0)-f^*],
+\end{equation*}
+and since the left-hand side is at least $T\cdot\min_t\lVert\nabla f(\theta_t)\rVert^2$, dividing finishes the proof.
+\end{proof}
+
+Put into words: ``within $T$ steps, the iterates pass \emph{at least once} through a point where the gradient norm is $O(1/\sqrt T)$.'' Note the three holes in this guarantee. It is not about `the minimum' but about \emph{a point with a small gradient} (saddle points included); it is not about `the last iterate' but about \emph{the best of those passed}; and it says nothing about \emph{converging} anywhere. The stochastic version adds a variance term to the same skeleton and takes the form $\min_t\bbE[\lVert\nabla f\rVert^2]=O(1/T+\sigma/\sqrt T)$\sidecite{bottou2018optimization}. That this restrained guarantee is close to all that theory can honestly promise in the nonconvex world, and that even so it falls far short of explaining success in practice, is examined in \refsubsec{3.2.6}.
+
+\subsection{The Robbins--Monro Conditions and Guidelines for Schedule Design}\labsubsec{3.2.4}
+With stochastic updates, a fixed learning rate cannot take us all the way. Even after arriving near the minimum, gradient noise (\refprop{3.1.2-var}) leaves fluctuations of size $\eta^2\operatorname{tr}\Sigma/B$, and instead of converging, the iterate \emph{wanders} around the minimum.\marginnote{Two other ways to remove this wandering: enlarge the batch to reduce $\Sigma/B$ itself (\refsec{3.8}), or take the average of the iterates (Polyak averaging). Reducing the learning rate is the cheapest of the three.} The learning rate must be reduced, and the classical answer to how fast to reduce it is the Robbins--Monro conditions\sidecite{robbins1951stochastic}:
+\begin{equation}
+	\sum_{t=1}^{\infty}\eta_t=\infty,\ \sum_{t=1}^{\infty}\eta_t^2<\infty.
+	\labeq{3.2.4-rm}
+\end{equation}
+The first condition is \emph{reachability}. If the steps sum to a finite total, a minimum lying beyond a finite distance from the initial point can never be reached. The second condition is \emph{the extinction of noise}. The fluctuations die down only if the total injected noise variance $\sum\eta_t^2\operatorname{tr}\Sigma/B$ is finite. For $\eta_t=c/t^\alpha$, any $\frac12<\alpha\leq1$ satisfies both conditions at once.
+
+The guidance these conditions give for schedule design (\refsec{3.5}) is a spirit, not a commandment. The cosine and step schedules of practice end within a finite training budget $T$, so the infinite-series conditions do not apply in the first place; it is right to read those schedules instead as implementing the same spirit, \textbf{walk far enough early on and kill the noise at the end}, within a finite horizon. If anything, the practical warning from the theory runs in the opposite direction: if the learning rate is reduced too \emph{quickly} ($\alpha>1$), the first condition breaks, and the iterate freezes short of its destination even though there is no noise. A loss curve that quietly flattens may not be evidence of convergence. The principle of \refsubsec{3.1.6} recurs here as well.
+
+\subsection{Deriving the Optimal Learning Rate for a Quadratic Function}\labsubsec{3.2.5}
+Let us derive by hand the optimal fixed learning rate for a quadratic function $f(\theta)=\frac12\theta^{\top}H\theta$ ($\mu I\preceq H\preceq LI$). The error of gradient descent evolves exactly as $\theta_{t+1}=(I-\eta H)\theta_t$, and coordinatewise in the eigenbasis of $H$ as $\theta^{(i)}_{t+1}=(1-\eta\lambda_i)\theta^{(i)}_t$. The convergence factor is $\max_i|1-\eta\lambda_i|$, and the worst eigenvalues are the two ends $\mu$ and $L$, so the problem is
+\begin{equation}
+	\min_{\eta}\max\{|1-\eta\mu|,|1-\eta L|\}
+\end{equation}
+As a function of $\eta$, $|1-\eta\mu|$ decreases and then increases, and $|1-\eta L|$ turns earlier, so the minimum is attained where the two absolute values become equal, $1-\eta\mu=\eta L-1$. Solving,
+\begin{equation}
+	\eta^*=\frac{2}{\mu+L},
+	\ 
+	\max_i|1-\eta^*\lambda_i|=\frac{L-\mu}{L+\mu}=\frac{\kappa-1}{\kappa+1}.
+	\labeq{3.2.5-opt}
+\end{equation}
+Three points are worth noting as checks. First, $\eta^*$ is larger than $1/L$ (the prescription of the descent lemma): a prescription that looks only at the upper curvature bound is conservative. Second, the convergence factor $\frac{\kappa-1}{\kappa+1}=1-\frac{2}{\kappa+1}$ is still of the form $1-O(1/\kappa)$. Even an optimally chosen learning rate leaves the dependence on the condition number intact; to change it, the algorithm itself must change (\refsec{3.3}). Third, the first divergence comes at $\eta>2/L$, not at $\eta>2/\mu$. This matches the observation of \refsubsec{3.1.4} that the \emph{steepest} direction determines stability.
+
+\subsection{Three Gaps between Convergence Guarantees and Actual Training}\labsubsec{3.2.6}
+The theorems of this section are beautiful, but the moment we try to explain the success of deep learning with them, they fail in three places. Knowing exactly where they fail is how to use the theory correctly.
+
+First, \textbf{nonconvexity}. The strong convexity assumption (\refthm{3.2.2-linear}) does not hold globally for deep networks. The loss landscape has saddle points and continents of minima created by symmetries (\refsubsec{4.3.5}, \refsec{4.4}). The only remaining guarantee is the `point with a small gradient' of \refthm{3.2.3-nonconvex}, yet the solutions that actual training finds are special ones that \emph{generalize well}, among the countless critical points that this guarantee cannot tell apart.\marginnote{Why training arrives at such solutions in particular is a question outside convergence theory (\refch{CH34}).}
+
+Second, \textbf{local variation of $L$}. The theorems assume a global constant $L$, but the actual curvature changes by factors of tens depending on the landscape and the stage of training. As with the early surge in curvature (\refsubsec{3.6.2}) and the edge-of-stability phenomenon in which curvature \emph{adapts} to the learning rate (\refsubsec{34.2.7}), what was treated as a constant is in fact a dynamic variable that interacts with the algorithm. \marginnote{This is why the prescription `$\eta\leq1/L$' cannot be used as is in practice and comes with correction devices such as warmup, schedules, and clipping.}
+
+Third, \textbf{the object of the guarantee}. The conclusion of a convergence theorem is a critical point of the training objective. What we want is a low \emph{test} risk (\refsec{1.1}), and between the two we need the bridge of generalization. There are even cases in which the two point in opposite directions. Cases in which an algorithm that minimizes the training loss faster and more accurately yields worse test performance (\refsubsec{3.4.7}, \refsubsec{3.7.4}) show that the very view of measuring the `performance' of optimization by convergence speed alone has picked the wrong object. In short, the theorems of this section are a useful map when used \emph{with an awareness of where the reach of the theory ends}.
+
+\subsection{Calculating How the Condition Number Translates into Steps}\labsubsec{3.2.7}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{3.2.7}
+	Let $f(\theta)=\frac12(\lambda_1\theta_1^2+\lambda_2\theta_2^2)$ with $\lambda_1=100$, $\lambda_2=1$, and $\theta_0=(1,1)^{\top}$.
+	\begin{enumerate}
+		\item Write down $\mu$, $L$, and $\kappa$, and compute the convergence factor given by \refeq{3.2.2-rate}. Find the number of steps needed for \refthm{3.2.2-linear} to guarantee $f(\theta_t)-f^*\leq10^{-6}$.
+		\item Compute $\eta^*$ of \refeq{3.2.5-opt} and its convergence factor $\max_i|1-\eta^*\lambda_i|$, and compare them with the same quantity at $\eta=1/L$ to find by what factor the number of steps needed shrinks.
+		\item Find the set of points at which \refeq{3.2.1-pl} of \refprop{3.2.1-pl} holds with equality for this $f$. What is the dimension of that set?
+		\item Derive the interval of $\alpha$ for which $\eta_t=c/t^{\alpha}$ satisfies both conditions of \refeq{3.2.4-rm} at once, and state which condition $\alpha=1/2$ and $\alpha=3/2$ each break, and how.
+		\item Apply \refthm{3.2.3-nonconvex} to this $f$ and write the right-hand side of \refeq{3.2.3-rate} as an expression in $T$. It is much weaker than the bound in (1); which difference between the assumptions of the two theorems produces that weakness?
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Momentum and Nesterov}\labsec{3.3}
+There are many ways to make stochastic gradient descent find solutions \emph{quickly}. The most representative and successful among them is inertia that remembers and accumulates the directions of past steps, namely momentum.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How does momentum change the dependence on the condition number?
+	\item From the viewpoint of the effective learning rate, what does the inertia coefficient mean?
+	\item Does the theoretical advantage of acceleration survive in the stochastic setting?
+\end{enumerate}
+
+\subsection{Optimal Coefficients and Convergence Rate of the Heavy-Ball Method}\labsubsec{3.3.1}
+The anatomy of the zigzag ((b) of \reffig{3.1.4-fig1}) is this: the gradient along the steep direction flips sign at every step, while the gradient along the gentle direction points the same way every time. Then \emph{accumulating the gradient over time} should cancel the flipping component and amplify the consistent one. This is the heavy-ball method\sidecite{polyak1964some}:
+\begin{equation}
+	v_{t+1}=\beta v_t+\nabla f(\theta_t),
+	\ 
+	\theta_{t+1}=\theta_t-\eta v_{t+1}.
+	\labeq{3.3.1-hb}
+\end{equation}
+
+\begin{theorem}[Acceleration on Quadratic Functions]\labthm{3.3.1-hb}
+For $f(\theta)=\frac12\theta^{\top}H\theta$, $\mu I\preceq H\preceq LI$, if the coefficients are chosen as
+\begin{equation}
+	\eta^*=\left(\frac{2}{\sqrt L+\sqrt\mu}\right)^{2},
+	\ 
+	\beta^*=\left(\frac{\sqrt\kappa-1}{\sqrt\kappa+1}\right)^{2}
+	\labeq{3.3.1-opt}
+\end{equation}
+then the convergence factor of the heavy ball is
+\begin{equation}
+	\rho=\sqrt{\beta^*}=\frac{\sqrt\kappa-1}{\sqrt\kappa+1}=1-\frac{2}{\sqrt\kappa+1}
+\end{equation}
+That is, the number of steps needed drops from $O\left(\kappa\log\frac1\epsilon\right)$ to $O\left(\sqrt\kappa\log\frac1\epsilon\right)$.
+\end{theorem}
+
+\begin{proof}
+In the eigenbasis of $H$ the coordinates decouple, so it suffices to look at the scalar iteration for a single eigenvalue $\lambda\in[\mu,L]$. Eliminating $v$ from \refeq{3.3.1-hb}\marginnote{The elimination: $\theta_{t+1}-\theta_t=-\eta v_{t+1}=-\eta(\beta v_t+\lambda\theta_t)$ and $-\eta v_t=\theta_t-\theta_{t-1}$, so $\theta_{t+1}=\theta_t-\eta\lambda\theta_t+\beta(\theta_t-\theta_{t-1})$.} gives a second-order linear recurrence:
+\begin{gather*}
+	\theta_{t+1}=(1+\beta-\eta\lambda)\theta_t-\beta\theta_{t-1}\\
+	\begin{pmatrix}\theta_{t+1}\\ \theta_t\end{pmatrix}
+	=\underbrace{\begin{pmatrix}1+\beta-\eta\lambda & -\beta\\ 1 & 0\end{pmatrix}}_{A_\lambda}
+	\begin{pmatrix}\theta_t\\ \theta_{t-1}\end{pmatrix}.
+\end{gather*}
+The rate of convergence is determined by the spectral radius of $A_\lambda$. The characteristic equation is $z^2-(1+\beta-\eta\lambda)z+\beta=0$, and if the discriminant is at most $0$, that is, if $(1+\beta-\eta\lambda)^2\leq 4\beta$, the two roots are complex conjugates, and the relation between roots and coefficients gives $|z_1||z_2|=|z|^2=\beta$, so $|z|=\sqrt\beta$ becomes \emph{independent of $\lambda$}. Solving the discriminant condition gives
+\begin{equation*}
+	(1-\sqrt\beta)^2\leq\eta\lambda\leq(1+\sqrt\beta)^2.
+\end{equation*}
+Matching the endpoints so that this interval covers all of $[\eta\mu,\eta L]$ gives $(1-\sqrt\beta)^2=\eta\mu$ and $(1+\sqrt\beta)^2=\eta L$; taking the ratio of the two gives $\frac{1+\sqrt\beta}{1-\sqrt\beta}=\sqrt\kappa$, and solving, $\sqrt{\beta^*}=\frac{\sqrt\kappa-1}{\sqrt\kappa+1}$. Adding and rearranging gives $\eta^*=(1+\sqrt{\beta^*})^2/L=4/(\sqrt L+\sqrt\mu)^2$. With this choice the convergence factors of all eigenvalues become $\sqrt{\beta^*}$ at once, which completes the proof.
+\end{proof}
+
+The change $\kappa\to\sqrt\kappa$ is the heart of this section. A condition number of $10^4$ behaves like $10^2$. That is a hundredfold acceleration, extraordinary as the reward for choosing two coefficients well. Let us also keep the intuition the proof provides: at the optimum, the convergence factors of all directions \emph{become equal}. Momentum does not make the fast directions faster; it is a device that holds down the oscillation of the fast directions with complex rotation and buys time for the slow directions to catch up.
+
+\subsection{Nesterov Acceleration and the Lower Bound for First-Order Methods}\labsubsec{3.3.2}
+The $\sqrt\kappa$ result of the heavy ball is a story about quadratic functions (and their neighborhoods). For general convex and strongly convex functions the heavy ball has counterexamples, and its place is taken by Nesterov accelerated gradient (NAG)\sidecite{nesterov1983method}:
+\begin{equation}
+	\theta_{t+1}=\vartheta_t-\eta\nabla f(\vartheta_t),
+	\ 
+	\vartheta_{t+1}=\theta_{t+1}+\beta_t (\theta_{t+1}-\theta_t).
+	\labeq{3.3.2-nag}
+\end{equation}
+Measuring the gradient at the point $\vartheta$ reached ahead of time by inertia, that is, `lookahead,' is the only difference from the heavy ball. We transcribe only the statements of the results (the proofs use the estimate sequence technique and are deferred to the literature\sidecite{nesterov2004introductory}).
+\begin{itemize}
+	\item For $L$-smooth convex functions, with a suitable sequence $\beta_t$, $f(\theta_T)-f^*=O(L\lVert\theta_0-\theta^*\rVert^2/T^2)$. This is one order faster than the $O(1/T)$ of gradient descent.
+	\item Under $\mu$-strong convexity, a fixed $\beta=\frac{\sqrt\kappa-1}{\sqrt\kappa+1}$ gives the convergence factor $1-1/\sqrt\kappa$. The $\sqrt\kappa$ holds even for general strongly convex functions that are not quadratic.
+	\item And this is \textbf{the limit}. In the regime where the dimension is sufficiently large compared with the number of steps ($d\geq 2T+1$), there are lower bounds stating that no algorithm using only gradients can be faster than $\Omega(1/T^2)$ on convex smooth problems, or faster than $(1-O(1/\sqrt\kappa))^T$ on strongly convex ones\cite{nesterov2004introductory}. Nesterov acceleration is an optimal first-order method in this regime.
+\end{itemize}
+The existence of the lower bound has a practical implication. Going beyond the $\sqrt\kappa$ wall requires information \emph{beyond} the gradient, namely curvature, and that is the justification for the cost that the second-order methods of \refsec{4.1} pay.
+
+\subsection{Momentum and the Effective Learning Rate Read as an Exponential Moving Average}\labsubsec{3.3.3}
+Unrolling the velocity of \refeq{3.3.1-hb} gives $v_{t+1}=\sum_{s\leq t}\beta^{t-s}\nabla f(\theta_s)$, an exponentially weighted sum of past gradients. Over a stretch where the gradient is roughly constant ($\nabla f\approx g$), the geometric series collapses:
+\begin{equation}
+	v_t\rightarrow\frac{g}{1-\beta},\ \theta_{t+1}-\theta_t\rightarrow-\frac{\eta}{1-\beta} g.
+	\labeq{3.3.3-efflr}
+\end{equation}
+In the steady state, momentum SGD walks like SGD with learning rate $\eta_{\mathrm{eff}}=\eta/(1-\beta)$. With $\beta=0.9$ that is 10 times the learning rate; with $\beta=0.99$, 100 times.\marginnote{Another reading of the same calculation: $v$ is a low-pass filter with a time constant of $1/(1-\beta)$ steps. With $\beta=0.9$ it averages the most recent $\approx10$ steps, so gradient components that fluctuate faster than that (zigzag, minibatch noise) are filtered out and only slow components pass.} This reading gives three practical intuitions. First, raising $\beta$ while leaving $\eta$ unchanged effectively raises the learning rate by a factor of tens: if training diverges, blame $\eta_{\mathrm{eff}}$, not $\beta$. Second, experiments comparing training with and without momentum are fair only if $\eta_{\mathrm{eff}}$ is matched. Third, minibatch noise is also averaged over $1/(1-\beta)$ steps, so momentum doubles as free variance reduction. This is close to the real reason momentum survives in the stochastic setting (\refsubsec{3.3.6}).
+
+\subsection{Oscillation and Overshoot by Inertia Coefficient in a Narrow Valley}\labsubsec{3.3.4}
+In this experiment we sweep $\beta$ from 0 to 0.99 in a two-dimensional valley with a large condition number, observing trajectories, convergence speed, and overshoot together. The observational goals are whether the optimal $\beta^*$ of \refthm{3.3.1-hb} agrees with the measured optimum, and what happens when $\beta$ is excessive.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_3_3_4.pdf}
+	\caption[{Oscillation and Overshoot by Inertia Coefficient in a Narrow Valley}]{(a) Valley trajectories by $\beta$ (zigzag, cruising, and the spiral of excess inertia), (b) convergence speed in the $\beta$ sweep and the theoretical optimum $\beta^*$, (c) a fair comparison with matched effective learning rates, (d) the same sweep under minibatch noise}
+	\labfig{3.3.4-fig1}
+\end{figure*}
+
+In (a) of \reffig{3.3.4-fig1}, as $\beta$ grows the zigzag straightens out, and past $\beta^*$ an overshoot begins in which the iterate \emph{passes} the valley floor and climbs the opposite wall. Inertia is not free; the rotation of the complex roots appears in real space as spiral oscillation. The U-shaped curve in (b) is the quantitative summary: the number of steps to convergence is minimized near $\beta^*$ and coincides with the theoretical value (dashed line). Panel (c) measures the warning of \refsubsec{3.3.3}. When $\eta_{\mathrm{eff}}$ is matched, most of the performance differences among the small $\beta$ values disappear, revealing that much of the `gain from momentum' was in fact a gain from the effective learning rate. The difference that remains is genuine acceleration. Panel (d) previews how the advantage of a large $\beta$ is blunted once noise enters (\refsubsec{3.3.6})\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH03/3_3_4_momentum_valley.ipynb}.}.
+
+\subsection{Momentum Definitions That Differ across Implementations}\labsubsec{3.3.5}
+The heavy ball of the papers (\refeq{3.3.1-hb}) and the implementations in frameworks may not be the same algorithm. Let us place two widely used definitions side by side.
+
+\begin{lstlisting}[language=Python, style=kaolstplain, caption={Same name, different update rules. If $\eta$ is constant the two codes produce the same updates, and the steady-state steps are also the same, $\eta g/(1-\beta)$ for both. The difference shows up when $\eta$ varies over time.}, captionpos=t]
+# (i) paper form (Polyak): lr enters the velocity
+v = beta * v + eta * g
+theta = theta - v
+
+# (ii) PyTorch form: velocity accumulates raw grads, lr applied last
+v = beta * v + g
+theta = theta - eta * v
+\end{lstlisting}
+
+The steady-state step looks the same, $\eta g/(1-\beta)$ for (i) and $\eta g/(1-\beta)$ for (ii), but the difference erupts in \textbf{the interaction with the learning-rate schedule}. When $\eta$ varies with $t$, in (i) past gradients accumulate with the $\eta_s$ of \emph{their own time} baked in, while in (ii) the current $\eta_t$ is applied to the whole accumulation at once. At the moment the schedule turns sharply, the velocity of (i) retains the inertia of the old learning rate and takes oversized steps for a while.\marginnote{The same holds for Nesterov. The framework option `\texttt{nesterov=True}' is an approximate implementation that rearranges \refeq{3.3.2-nag} without $\vartheta$\cite{sutskever2013importance}, and it does not imitate the theoretical $\beta_t$ sequence. When porting, compare update rules, not names.} Let us set a rule for porting code or reproducing papers: \textbf{match the update rules, not merely the name (`momentum SGD'), and convert the learning rate when the update rules differ.} Together with the normalization--decay entanglement of \refsubsec{8.5.6}, this pitfall is a leading cause of `hyperparameters that do not transfer.'
+
+\subsection{The Advantage of Acceleration Vanishes in the Stochastic Setting}\labsubsec{3.3.6}
+The $\sqrt\kappa$ of \refthm{3.3.1-hb} and \refsubsec{3.3.2} is a story about \emph{exact} gradients. Once minibatch noise enters, things change. The intuition is simple. The source of acceleration is the precise cancellation and amplification of past information, and if the past information is noise, inertia amplifies the noise along with it. Theoretically, too, there is no acceleration for the statistical error term dominated by noise (an information-theoretic lower bound of the form $\sigma^2/(Bt)$ cannot be broken whatever the algorithm), and what acceleration helps is only the deterministic contraction term that starts from the initialization. The typical picture is that the gains from momentum and Nesterov are visible in the early and middle stages of training (where the contraction term dominates), while in the final stage, once the noise floor is reached, the three methods become similar. Panel (d) of \reffig{3.3.4-fig1} is a miniature of this.
+
+So the reasons momentum survives in practice are humbler than the acceleration theorems: the low-pass filtering of \refsubsec{3.3.3} (noise averaging and amplification of the effective learning rate), and partial acceleration in the early stretch where the condition number is extreme\sidecite{sutskever2013importance}. ``Nesterov is theoretically optimal, so always turn it on'' is a weakly grounded custom, and ``it is stochastic, so it is useless'' is an exaggeration as well. Let us remember this as the first instance of a recurring pattern in this chapter: knowing, together with the conditions, what survives when theory crosses over into practice.
+
+\subsection{Calculating Inertia Coefficients and Effective Learning Rates}\labsubsec{3.3.7}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{3.3.7}
+	Run the heavy ball of \refeq{3.3.1-hb} on the quadratic function $f(\theta)=\frac12\theta^{\top}H\theta$.
+	\begin{enumerate}
+		\item For $\mu=1$ and $L=100$, find $\eta^*$ and $\beta^*$ of \refeq{3.3.1-opt} as fractions, and write down the convergence factor $\sqrt{\beta^*}$. Compute by what factor the number of steps shrinks compared with gradient descent with $\eta=1/L$ in \refthm{3.2.2-linear}.
+		\item Apply the characteristic equation $z^2-(1+\beta-\eta\lambda)z+\beta=0$ derived in the proof of \refthm{3.3.1-hb} to $H=\mathrm{diag}(0.1,1,100)$, $\eta=0.01$, $\beta=0.9$. For each of the three eigenvalues, determine whether the roots are real or complex conjugates, and find the spectral radius. Which direction determines the overall rate of convergence?
+		\item Compute $\eta_{\mathrm{eff}}$ of \refeq{3.3.3-efflr} for $\eta=0.01$ and $\beta\in\{0,0.9,0.99\}$. To keep $\eta_{\mathrm{eff}}$ fixed while raising $\beta$ from $0.9$ to $0.99$, what should $\eta$ be changed to?
+		\item For $f(\theta)=\frac12\lambda\theta^2$, $\lambda=1$, $\eta=0.1$, $\beta=0.9$, $\theta_0=1$, unroll \refeq{3.3.1-hb} and \refeq{3.3.2-nag} for two steps each to find $\theta_1,\theta_2$, and identify the first step at which the two methods part ways.
+		\item \refsubsec{3.3.6} said that the advantage of acceleration vanishes at the noise floor. Write down how the $\operatorname{tr}\Sigma/B$ term of \refprop{3.1.2-var} accumulates in the velocity $v_t$ of \refeq{3.3.1-hb}, and discuss what part of the argument in (1) that accumulation invalidates.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Adaptive Methods}\labsec{3.4}
+Besides inertia, there is another way to improve stochastic gradient descent: adjusting the scale of the step \emph{adaptively} for each coordinate, based on the sizes of the gradients so far.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How do the update rules of the four algorithms differ from one another?
+	\item Why is the bias-correction term needed, and where is it derived from?
+	\item Does ``there is a convergence proof'' mean safety?
+\end{enumerate}
+
+\subsection{Comparing Four Update Rules in a Single Notation}\labsubsec{3.4.1}
+If momentum gathered information along the \emph{time} axis, adaptive methods adjust the scale along the \emph{coordinate} axis. Gradient sizes that differ by factors of tens across coordinates are everyday life in deep networks ($W$ versus biases, embeddings versus output layers), so the idea is to step small on large coordinates and large on small ones. We write the four algorithms in a single notation. All operations are coordinatewise, and $g_t=\hat g_t$ is the minibatch gradient.
+
+\begin{table*}[!htbp]
+	\centering
+	\caption{Four adaptive methods. In each row, the \textbf{bold parts} mark what changed from the previous row. $\lambda$ is the weight-decay coefficient.}
+	\labtab{3.4.1-table}
+	\begin{tabular}{lll}
+		\toprule
+		\bfseries Method &\bfseries Accumulator &\bfseries Update rule \\
+		\midrule
+		AdaGrad\cite{duchi2011adaptive} & $s_t=s_{t-1}+g_t^2$ & $\theta_{t+1}=\theta_t-\eta g_t/(\sqrt{s_t}+\varepsilon)$ \\[2pt]
+		RMSProp\cite{tieleman2012rmsprop} & $v_t=\boldsymbol{\beta_2}v_{t-1}+\boldsymbol{(1-\beta_2)}g_t^2$ & $\theta_{t+1}=\theta_t-\eta g_t/(\sqrt{v_t}+\varepsilon)$ \\[2pt]
+		Adam\cite{kingma2015adam} & $\begin{aligned}\boldsymbol{m_t}&\boldsymbol{=\beta_1 m_{t-1}+(1-\beta_1)g_t}\\ v_t&=\beta_2 v_{t-1}+(1-\beta_2)g_t^2\end{aligned}$ & $\theta_{t+1}=\theta_t-\eta \boldsymbol{\hat m_t}/(\sqrt{\boldsymbol{\hat v_t}}+\varepsilon)$ \\[2pt]
+		AdamW\cite{loshchilov2019decoupled} & Same as Adam & $\theta_{t+1}=\theta_t-\eta \bigl[\hat m_t/(\sqrt{\hat v_t}+\varepsilon)\boldsymbol{+\lambda \theta_t}\bigr]$ \\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+The lineage can be read one row at a time. AdaGrad accumulates \emph{all} squared gradients, so the denominator increases monotonically and the learning rate keeps shrinking. This is a virtue in convex online learning (\refsubsec{3.4.2}), but in long training on nonconvex problems it becomes a defect that switches the learning rate off too early. RMSProp replaces the sum with an exponential moving average and looks only at a recent window. Adam attaches an EMA to the first moment as well, combining momentum, and adds the bias corrections $\hat m_t=m_t/(1-\beta_1^t)$, $\hat v_t=v_t/(1-\beta_2^t)$ (\refsubsec{3.4.3}). AdamW does not mix weight decay into the gradient but adds it separately in the update rule. \marginnote{Another reading of the decoupling: the decay term of AdamW can be read as a proximal operator (\refsubsec{4.2.5}), alternating a gradient step with a shrinkage step.} Putting the L2 penalty into $g_t$ means that it gets divided by $\sqrt{\hat v_t}$, so the decay strength differs from coordinate to coordinate; decoupling corrects this, and, as foreshadowed in \refsubsec{2.11.5}, this is where the equation `L2 regularization = weight decay' breaks for adaptive methods.
+
+Written out in full as pseudocode:
+
+\begin{lstlisting}[language=Python, style=kaolstplain, caption={AdamW in full. Mixing the decay term $\lambda\theta$ of the last line into \texttt{g}, rather than keeping it outside the step, gives ``Adam + L2,'' and the two are different algorithms.}, captionpos=t]
+def adamw(theta, grad_fn, eta, T, b1=0.9, b2=0.999, eps=1e-8, lam=0.01):
+    m = 0; v = 0
+    for t in range(1, T + 1):
+        g = grad_fn(theta)
+        # first-moment EMA
+        m = b1 * m + (1 - b1) * g          
+        # second-moment EMA
+        v = b2 * v + (1 - b2) * g * g    
+        # bias correction (3.4.3)  
+        m_hat = m / (1 - b1 ** t)          
+        v_hat = v / (1 - b2 ** t)
+        step = m_hat / (v_hat ** 0.5 + eps)
+        # decoupled decay
+        theta = theta - eta * (step + lam * theta)   
+    return theta
+\end{lstlisting}
+
+\subsection{The Regret Bound of AdaGrad and Its Advantage with Sparse Gradients}\labsubsec{3.4.2}
+The original stage of AdaGrad is online convex optimization. The goal is to hold down the regret, the cumulative loss difference relative to the best fixed point in hindsight, $R_T=\sum_t f_t(\theta_t)-\min_\theta\sum_t f_t(\theta)$, and the result is as follows\sidecite{duchi2011adaptive}: within a box of diameter $D_\infty$, setting the learning rate to $\eta=D_\infty/\sqrt2$ gives
+\begin{equation}
+	R_T\leq\sqrt2 D_\infty\sum_{i=1}^{d}\lVert g_{1:T,i}\rVert_2,
+	\ 
+	\lVert g_{1:T,i}\rVert_2=\left(\sum_{t=1}^T g_{t,i}^2\right)^{1/2}.
+	\labeq{3.4.2-regret}
+\end{equation}
+We sketch only the skeleton of the derivation (see \cite{duchi2011adaptive} for the full argument). Carrying out the standard regret decomposition of projected gradient descent with per-coordinate learning rates $\eta_{t,i}\propto1/\sqrt{s_{t,i}}$, the contribution of coordinate $i$ collapses to $O(D_\infty\lVert g_{1:T,i}\rVert_2)$, and the key is the inequality $\sum_t g_{t,i}^2/\sqrt{s_{t,i}}\leq2\sqrt{s_{T,i}}$. It is a structure in which the history stored in the denominator makes the sum telescope exactly.
+
+What the advantage is becomes clear when \refeq{3.4.2-regret} is compared with the bound of fixed-learning-rate SGD, $O(D_2\sqrt{T}\max_t\lVert g_t\rVert_2)$. \marginnote{The flip side is in the same formula. In dense problems, where every coordinate is always active, the sum $\sum_i\lVert g_{1:T,i}\rVert_2$ grows like $\sqrt T$ and the advantage disappears, leaving only the defect that the monotonically increasing denominator switches the learning rate off early. The EMA modification of RMSProp is the answer to that.} Because it is a \textbf{per-coordinate sum}, a coordinate that is active only rarely has a small $\lVert g_{1:T,i}\rVert_2$ and pays almost no penalty. This one line is why AdaGrad-type methods are strong on problems with sparse gradients, such as embedding learning, where most of the vocabulary does not appear in any given sentence.
+
+\subsection{Deriving the Bias-Correction Term}\labsubsec{3.4.3}
+The $1/(1-\beta^t)$ of Adam tags along like a talisman, but its origin is a one-line calculation.
+
+\begin{proposition}[Initial Bias of the EMA]\labprop{3.4.3-bias}
+For the EMA $m_t=\beta m_{t-1}+(1-\beta)g_t$ started at $m_0=0$, if the $g_t$ all have the same expectation $\bbE[g]$, then
+\begin{equation*}
+	\bbE[m_t]=(1-\beta^{ t}) \bbE[g],\ \therefore\bbE\left[\frac{m_t}{1-\beta^{ t}}\right]=\bbE[g].
+\end{equation*}
+\end{proposition}\index{EMA}
+
+\begin{proof}
+Solving the recurrence gives $m_t=(1-\beta)\sum_{s=1}^{t}\beta^{ t-s}g_s$. Taking expectations,
+\begin{equation*}
+	\bbE[m_t]=(1-\beta) \bbE[g]\sum_{s=1}^{t}\beta^{ t-s}
+	=(1-\beta) \bbE[g] \frac{1-\beta^{ t}}{1-\beta}
+	=(1-\beta^{ t}) \bbE[g]. \qedhere
+\end{equation*}
+\end{proof}
+
+An EMA started from 0 \emph{systematically underestimates} early on. This is because the total weight is $1-\beta^t<1$, and the correction merely divides by that total. Calculating for which moment it matters more: $\beta_1=0.9$ recovers to $1-\beta_1^t>0.9$ by $t\approx22$, but $\beta_2=0.999$ takes $t\approx2300$ for the same recovery. \textbf{The main target of the correction is the second moment.} If only $m$ is corrected and $v$ is not, the early $v_t$ is estimated a thousand times smaller than it really is, inflating $1/\sqrt{v_t}$ by a factor of $\sqrt{1000}\approx32$, and the first few steps become giant strides. If neither is corrected, $m_t$ is also smaller by a factor of $(1-\beta_1)$, so the first step is scaled by $(1-\beta_1)/\sqrt{1-\beta_2}\approx3.2$. The correction, however, fixes only the \emph{expectation}, not the \emph{variance}; the fact that the early $\hat v_t$ is unbiased but is an estimate from only a few samples, and therefore fluctuates strongly, is the entrance to the story of warmup (\refsubsec{3.6.1}).
+
+\subsection{Visualizing the Distribution of Effective Learning Rates by Layer}\labsubsec{3.4.4}
+In this experiment we apply various adaptive gradient methods to the same multilayer regression problem and plot, layer by layer, the distribution of the per-coordinate effective learning rates $\eta/(\sqrt{v_t}+\varepsilon)$. The goal is to see with our own eyes what `adaptation' actually does differently, that is, how far it spreads the scales of which layers.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_3_4_4.pdf}
+	\caption[{Visualizing the Distribution of Effective Learning Rates by Layer}]{(a) Gradient RMS by layer over time (the reality of the scale gap), (b) the distribution of Adam's per-coordinate effective learning rates (by layer), (c) the collapse of AdaGrad's effective learning rate versus its maintenance under RMSProp, (d) learning curves of the four methods at the same budget}
+	\labfig{3.4.4-fig1}
+\end{figure*}
+
+Panel (a) of \reffig{3.4.4-fig1} states the problem. The gradient RMS differs by orders of magnitude from layer to layer, and SGD with a fixed $\eta$ inherits this gap directly as a gap in step sizes. In (b), Adam's effective learning rates are spread out across coordinates even within a layer, and they considerably flatten the scale gap between layers. The substance of adaptation is close to ``automatically matching per-layer learning rates.'' Panel (c) is the measurement of the lineage (\reftab{3.4.1-table}): the effective learning rate of AdaGrad collapses monotonically, while RMSProp keeps a floor. Panel (d) is the honest scorecard. On this stage only Adam (the combination of adaptation, momentum, and correction) clearly beats a well-tuned SGD, while RMSProp without momentum and the prematurely aging AdaGrad actually fall behind. The sentence the measurement allows is not ``adaptation wins'' but ``the combination wins,'' and the story up to generalization continues in \refsubsec{3.4.7}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH03/3_4_4_effective_lr.ipynb}.}.
+
+\subsection{The Flaw in the Convergence Proof of the Original Adam Paper}\labsubsec{3.4.5}
+The original Adam paper contained a ``proof'' of a regret bound in the convex online setting. A few years later came a counterexample showing that one of the lemmas in the proof does not hold and, moreover, that \emph{the theorem itself is false}\sidecite{reddi2018convergence}. The counterexample is simple. In a one-dimensional convex problem, let the gradients repeat $\{+C,-1,-1\}$ with period 3 ($C>2$). When the large positive gradient arrives, $v_t$ becomes large too and the step is short; when the two small negative gradients arrive, $v_t$ has cooled and the steps are long. The net movement accumulates in the wrong direction, and Adam \emph{converges} to the worst point. The cause is that the EMA forgets its history, and the remedy (AMSGrad) is a one-line change that uses $\max_{s\leq t}\hat v_s$ in the denominator instead of $\hat v_t$.
+
+This episode is included not to disparage Adam but because it carries three lessons. First, \textbf{even a peer-reviewed proof can be wrong.} The more famous a result, the more it is cited without checking, and the later its errors are found. Second, \textbf{``there is a convergence proof'' is not a safety certificate.} The setting of the proof (convex, online) differs from actual use (nonconvex, stochastic), and Adam has worked well in practice even with a counterexample standing. Theoretical flaws and practical usefulness are separate axes. Third, the converse holds as well: AMSGrad fixed the proof, but its improvement in practical performance was marginal.\marginnote{That practitioners did not switch even after the proof was fixed is itself an honest record showing that the choice of algorithm rested on experience, not on theorems.} When reading a theorem, read its assumptions; when choosing an algorithm, distinguish the kinds of evidence.
+
+\subsection{How the Placement of \boldmath$\varepsilon$ Changes the Algorithm}\labsubsec{3.4.6}
+The $\varepsilon$ in the denominator looks like a footnote for preventing division by zero, but both its \textbf{placement} and its \textbf{size} change the algorithm.
+
+Placement: $g/(\sqrt{v}+\varepsilon)$ and $g/\sqrt{v+\varepsilon}$ are different. On coordinates with $v\ll\varepsilon^2$ (quiet coordinates), the step of the former can grow as large as $g/\varepsilon$, while the latter stops at $g/\sqrt\varepsilon$. Frameworks differ in their defaults, and the same sentence, ``Adam, $\varepsilon=10^{-8}$,'' can mean different updates. It is a usual suspect in failed reproductions, so check it when porting (a pitfall of the same kind as \refsubsec{3.3.5}).
+
+Size: enlarging $\varepsilon$ deforms the algorithm continuously. The limits reveal what it is.
+\begin{equation*}
+	\frac{g}{\sqrt{\hat v}+\varepsilon}
+	\xrightarrow[\varepsilon\gg\sqrt{\hat v}]{}
+	\frac{g}{\varepsilon},\ \frac{g}{\sqrt{\hat v}+\varepsilon}
+	\xrightarrow[\varepsilon\to0,\beta\to0]{}
+	\operatorname{sign}(g).
+\end{equation*}
+The parameter $\varepsilon$ is the knob for ``how much to trust adaptation.'' Small, and it leans toward sign gradient descent ($\ell_\infty$ steepest descent, \refsubsec{3.1.5}); large, and it leans toward SGD. The practical recipe of stabilizing training by enlarging $\varepsilon$ to around $10^{-3}$ is in fact `reducing adaptation and moving toward SGD,' and read this way, it becomes predictable when the recipe will work.
+
+\subsection{The Debate over the Generalization Gap between Adam and SGD}\labsubsec{3.4.7}
+The common belief that ``Adam is fast but generalizes worse than SGD'' mixes real observations with exaggeration. On the observation side: cases have been reported in which adaptive methods train faster yet lag in test performance, and a construction has been presented showing that on a simple overparameterized linear problem, adaptive methods converge to a \emph{different solution}, one that generalizes poorly and resembles the bias of sign gradient descent\sidecite{wilson2017marginal}. Since the optimizer also takes part in the \emph{selection} of the endpoint (which of the solutions with the same training loss it goes to; the implicit bias of \refch{CH34}), it is not strange in itself that the algorithm affects generalization.
+
+On the exaggeration side: a later large-scale reexamination showed that much of the gap was an \textbf{asymmetry in tuning budgets}\sidecite{choi2019empirical}. When hyperparameters, including $\varepsilon$, are searched equally, the gap often shrinks or disappears, and since ``Adam includes SGD'' to begin with (the large-$\varepsilon$ limit, \refsubsec{3.4.6}), there is little reason for a sufficiently tuned Adam to lose systematically. Where the practical balance currently rests is told by domain conventions: momentum SGD is the default for convolutional vision models and AdamW for transformers, and the latter is not unrelated to the fact that transformers are architectures with the large per-layer scale gaps seen in \refsubsec{3.4.4}. Three conclusions: comparisons of optimizers hold only with matched tuning budgets (\refsubsec{4.5.5}); `faster training' and `better generalization' are separate bills (\refsubsec{3.2.6}); and there is not yet a definitive verdict in this debate.
+
+\subsection{Calculating Bias Corrections and Adaptive Step Sizes}\labsubsec{3.4.8}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{3.4.8}
+	Use the notation of \reftab{3.4.1-table}, and unless stated otherwise set $\beta_1=0.9$, $\beta_2=0.999$, $\varepsilon=0$.
+	\begin{enumerate}
+		\item In \refprop{3.4.3-bias}, find the smallest $t$ with $1-\beta^{t}\geq0.9$ for each of $\beta=\beta_1$ and $\beta=\beta_2$. How does the claim in the text that the main target of the correction is the second moment follow from these two numbers?
+		\item When the gradient is a constant $g\neq0$, compute Adam's first step $|\Delta\theta_1|/\eta$ with and without bias correction, and write the ratio of the two values as an expression in $\beta_1,\beta_2$.
+		\item Write side by side the AdamW update rule of \reftab{3.4.1-table} and the update rule of ``Adam${}+{}$L2'' (the version that adds the penalty to $g_t$), and express, in terms of $\sqrt{\hat v_{t,i}}$, by what factor their decay strengths differ at coordinate $i$.
+		\item Compute the right-hand side of \refeq{3.4.2-regret} with $d=1000$, $T=10^4$, $D_\infty=1$ in two cases: (a) dense, where every coordinate is active with $|g_{t,i}|=1$ at every step; (b) sparse, where each coordinate is active with $|g_{t,i}|=1$ only $T/d=10$ times and is 0 at the remaining steps. Generalize the ratio of the two values as an expression in $d$ and $T$.
+		\item Compute the two placements of \refsubsec{3.4.6}, $g/(\sqrt{\hat v}+\varepsilon)$ and $g/\sqrt{\hat v+\varepsilon}$, at $\hat v=10^{-16}$, $\varepsilon=10^{-8}$, $g=10^{-8}$, and find by what factor they differ.
+	\end{enumerate}
+\end{exercise}
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{Learning-Rate Schedules}\labsec{3.5}
+Another important knob of stochastic gradient descent is the learning rate. Rather than keeping it constant throughout, we can adjust it to be large early on, to move widely, and reduced at the end, to move carefully near the solution. The manner of this adjustment is the learning-rate schedule.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How is each schedule specified, including its boundary conditions?
+	\item What do we see when a schedule is read as a decrease in temperature?
+	\item Is a cosine schedule with a different total number of steps the same algorithm?
+\end{enumerate}
+
+\subsection{Exact Formulas and Boundary Conditions for Three Schedules}\labsubsec{3.5.1}
+A schedule implements the spirit of Robbins--Monro (\refsubsec{3.2.4}), walk early and cool down late, within a finite budget $T$. We write the three widely used ones exactly, including their boundary conditions. Behind the function called a `cosine schedule' in a paper hide four numbers, $(\eta_{\max},\eta_{\min},T,T_w)$, and if even one is missing, the result cannot be reproduced.
+
+\begin{itemize}
+	\item \textbf{Step decay}: with milestones $0<T_1<\cdots<T_k\leq T$ and a factor $\gamma\in(0,1)$,
+	$\eta_t=\eta_{\max} \gamma^{ \#\{j: T_j\leq t\}}$. The boundary conditions are the positions and the number of the milestones. The convention is to write them as \emph{fractions}, such as the $50\%, 75\%$ points of the total budget.
+	\item \textbf{Cosine decay}\sidecite{loshchilov2017sgdr}: after a warmup period $T_w$,
+	\begin{equation}
+		\eta_t=\eta_{\min}+\frac12(\eta_{\max}-\eta_{\min})\left(1+\cos\frac{\pi (t-T_w)}{T-T_w}\right),
+		\  t\in[T_w, T].
+		\labeq{3.5.1-cos}
+	\end{equation}
+	Boundary conditions: $\eta_{T_w}=\eta_{\max}$, $\eta_T=\eta_{\min}$, and since the slope is 0 at both ends, the start and the end are gentle and the middle is steep.
+	\item \textbf{One-cycle}\sidecite{smith2019super}: the budget is split in two, \emph{raising} the rate $\eta_{\min}\to\eta_{\max}$ during the first part $pT$ and lowering it $\eta_{\max}\to\eta_{\min}$ and below during the second part (usually with a final annihilation phase at around $\eta_{\min}/10^2$). The original prescription cycles the momentum in the opposite direction.
+\end{itemize}
+
+\begin{lstlisting}[language=Python, style=kaolstplain, caption={Complete implementations of the three schedules. All are pure functions $t\mapsto\eta_t$ with no hidden state.}, captionpos=t]
+def step_decay(t, eta_max, milestones, gamma):
+    return eta_max * gamma ** sum(t >= m for m in milestones)
+
+def cosine(t, eta_max, eta_min, T, T_w):
+	# linear warmup
+    if t < T_w:                                  
+        return eta_max * t / T_w
+    s = (t - T_w) / (T - T_w)
+    return eta_min + 0.5 * (eta_max - eta_min) * (1 + cos(pi * s))
+
+def one_cycle(t, eta_max, T, p=0.3, div=25, final_div=1e4):
+	# ramp-up phase
+    if t < p * T:                                
+        s = t / (p * T)
+        return eta_max * (1 / div + (1 - 1 / div) * s)
+        # decay + annihilation phase
+    s = (t - p * T) / (T - p * T)                
+    return eta_max * (1 + cos(pi * s)) / 2 + eta_max / final_div * s
+\end{lstlisting}
+
+\subsection{Schedules as Annealing}\labsubsec{3.5.2}
+The most useful picture of why schedules help is \textbf{temperature}. In \refprop{3.1.2-var} the covariance of the minibatch gradient was $\Sigma/B$, so the noise injected by one step multiplied by the learning rate $\eta$ has covariance $\eta^2\Sigma/B$ (\refsubsec{3.2.4}). Since the fluctuation per step is proportional to $\eta$, $\eta$ is the temperature knob of the system (the precise correspondence $T_{\mathrm{eff}}\propto\eta/B$ is established in \refsec{34.8}, and the connection to the stationary distribution in \refsec{45.3}). Through this lens a schedule is annealing: explore the landscape widely at high temperature to settle into a wide, low valley basin, then lower the temperature gradually to sink precisely within that basin. Just as quenching a metal freezes in defects, lowering the learning rate too early only makes the iterate precise while it stays trapped in a bad basin.\marginnote{The practical intuition this picture gives: loss fluctuations early in training are not a disease but exploration, and the steep loss drop at the end of a schedule is not a new discovery but freezing. Reading ``it is still learning'' from the size of the late drop alone is easily a misreading.}
+
+The power of the annealing reading is that it makes predictions. If the \emph{path} by which the temperature is lowered changes the outcome (path dependence), then two schedules connecting the same $\eta_{\max}$ and $\eta_{\min}$ should be able to arrive at different solutions, which we measure in \refsubsec{3.5.4}. And if the temperature enters through the ratio $\eta/B$, then schedules and changes of batch size should be partially interchangeable; this is the root of the rules of \refsec{3.7} and of the variation ``increase the batch instead of decaying the learning rate.''
+
+\subsection{Where Restarts and Cyclical Learning Rates Meet Ensembles}\labsubsec{3.5.3}
+The original paper on cosine decay is in fact a paper about \emph{warm restarts}\sidecite{loshchilov2017sgdr}. The cosine cycle is repeated with periods $T_0, 2T_0, 4T_0,\dots$, and at the end of each cycle the learning rate bounces back to $\eta_{\max}$. In the annealing reading this is ``cool down to settle, then reheat and toss the iterate into a neighboring basin.'' The by-product of this repetition is interesting. The parameters at the end of each cycle, when the temperature is at its lowest, are \emph{distinct good solutions}, each settled in a different valley, and saving them and averaging their predictions yields an ensemble for the cost of a single training run (snapshot ensembles\sidecite{huang2017snapshot}). It is a moment when \emph{the diversity of solutions}, beyond the quality of any one solution, becomes valuable, and the quantification of that value is treated in \refsec{50.4} (deep ensembles). The cyclical learning rate and one-cycle (\refsubsec{3.5.1}) are variations of the same lineage; translated into the vocabulary of annealing, the observation that ``a phase of large learning rates acts as regularization''\sidecite{smith2019super} becomes ``the residence time at high temperature was extended.''
+
+\subsection{Final Loss Distributions by Schedule at an Equal Compute Budget}\labsubsec{3.5.4}
+In this experiment we compare final performance with the same model and the same step budget, changing only the schedule (constant, step, cosine, one-cycle). The protocol is the core of the experimental design. We run \textbf{at least 5 seeds} and compare distributions, and we tune $\eta_{\max}$ separately for each schedule (so that the schedule comparison does not secretly become a comparison of $\eta_{\max}$).
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_3_5_4.pdf}
+	\caption[{Final Loss Distributions by Schedule at an Equal Compute Budget}]{(a) Learning-rate curves of the four schedules, (b) loss trajectories (seed mean and range), (c) seed distributions of the final test loss (box plots), (d) the same cosine stopped early versus a short completed run}
+	\labfig{3.5.4-fig1}
+\end{figure*}
+
+Panels (b)--(c) of \reffig{3.5.4-fig1} are the main result. The margin by which schedules with decay beat the constant learning rate is clear, but the differences \emph{among the decaying schedules} are small enough that their seed distributions overlap. Had this been a single-seed comparison (\refsubsec{3.5.6}), the gap would have allowed either side to be declared ``the winner.'' Panel (d) measures the pitfall of the next subsection: a cosine with budget $T$ cut off at $T/2$ and a cosine completed with budget $T/2$ take the same number of steps, yet they arrive at different points, because the cut-off one is still at a high temperature\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH03/3_5_4_schedule_comparison.ipynb}.}.
+
+\subsection{Why Changing the Total Number of Steps Makes a Cosine Schedule Different}\labsubsec{3.5.5}
+In \refeq{3.5.1-cos}, $T$ enters \emph{the shape of the schedule itself}. As a result, one counterintuitive fact follows: \textbf{an intermediate checkpoint of cosine training is not a substitute for a run completed with that point's budget.} At $t=T/2$ in a run with budget $T$, the learning rate is still a hot $\approx\eta_{\max}/2$, while a run completed with budget $T/2$ has cooled to $\eta_{\min}$. This is the gap confirmed in (d) of \reffig{3.5.4-fig1}. There are three practical implications. First, judging ``how many steps are enough'' by reading intermediate performance from a single long run \emph{systematically underestimates} the performance of short budgets. Conclusions per budget come only from runs completed per budget (the scaling experiments of \refsec{38.1} stand on this protocol). Second, early stopping (\refsec{10.7}) and cosine schedules are a poor match: when the optimal stopping point arrives, training has not yet cooled. Third, to extend training, one must change $T$ and create \emph{a phase that cools down again}; tacking steps onto the end of a finished run merely appends training at a fixed $\eta_{\min}$.
+
+\subsection{The Danger of Single-Seed Comparisons}\labsubsec{3.5.6}
+Look again at (c) of \reffig{3.5.4-fig1}. The mean differences among the decaying schedules are of the same order of magnitude as the spread produced by seeds. In this situation, comparing A and B with a single seed is like tossing a coin once, getting heads, and concluding that the coin is biased toward heads. Moreover, since the randomness of initialization, batch order, and data augmentation is all tied to the seed, a `measurement' in deep learning is intrinsically a random variable. The rule is simple: \textbf{if the improvement is smaller than the seed spread, the comparison has not yet shown anything.} How many seeds are needed, how to test overlapping distributions, and how to report `not significant' are organized as a statistical protocol in \refsec{56.5}. This subsection is a preview of that protocol, and a declaration of why the experiments in every later chapter insist on multiple seeds.
+
+\clearpage
+\section{Early Curvature and Adam's Variance Estimate}\labsec{3.6}
+Warmup, which starts training with a small learning rate and gradually raises it, has become an almost standard prescription. This section examines why it is needed, centering on early curvature and Adam's second-moment estimate and dividing the reasons into four distinct grounds.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Why is the variance of the second-moment estimate large in the first few steps?
+	\item How far have the alternatives that try to eliminate warmup succeeded?
+	\item Can the reason warmup is needed be reduced to one?
+\end{enumerate}
+
+\subsection{Calculating the Variance of the Early Second-Moment Estimate}\labsubsec{3.6.1}
+Bias correction (\refprop{3.4.3-bias}) fixed the expectation of $\hat v_t$. But \emph{how many samples the early $\hat v_t$ is estimated from} is a separate question. Let us calculate the effective sample size of the EMA.
+
+\begin{proposition}[Effective Sample Size of the EMA]\labprop{3.6.1-ess}
+In the corrected estimate $\hat v_t=\frac{1-\beta_2}{1-\beta_2^t}\sum_{s=1}^{t}\beta_2^{ t-s}g_s^2$, let the $g_s^2$ be i.i.d. Since the variance of a weighted average $\sum w_s x_s$ ($\sum w_s=1$) equals that of a simple average of $N_{\mathrm{eff}}=1/\sum w_s^2$ independent samples,
+\begin{equation}
+	N_{\mathrm{eff}}(t)=\frac{\bigl(\sum_s\beta_2^{ t-s}\bigr)^2}{\sum_s\beta_2^{ 2(t-s)}}
+	=\frac{(1-\beta_2^{ t})^2}{1-\beta_2^{ 2t}}\cdot\frac{1+\beta_2}{1-\beta_2}
+	=\frac{1+\beta_2}{1-\beta_2}\cdot\frac{1-\beta_2^{ t}}{1+\beta_2^{ t}}.
+	\labeq{3.6.1-ess}
+\end{equation}
+\end{proposition}
+
+\begin{proof}
+Summing the two geometric series gives $\sum_{s=1}^t\beta_2^{ t-s}=\frac{1-\beta_2^t}{1-\beta_2}$ and $\sum_{s=1}^t\beta_2^{ 2(t-s)}=\frac{1-\beta_2^{2t}}{1-\beta_2^2}$; then taking their ratio and factoring $1-\beta_2^{2t}=(1-\beta_2^t)(1+\beta_2^t)$ gives \refeq{3.6.1-ess}.
+\end{proof}
+
+Putting in numbers shows the size of the problem. With $\beta_2=0.999$, $N_{\mathrm{eff}}(\infty)=\frac{1+\beta_2}{1-\beta_2}\approx1999$, but $N_{\mathrm{eff}}(1)=1$, $N_{\mathrm{eff}}(10)\approx10$, and $N_{\mathrm{eff}}(100)\approx100$. \textbf{In the first $t$ steps, $\hat v_t$ is effectively an estimate from $t$ samples.} A denominator $\sqrt{\hat v_t}$ estimated from a few samples fluctuates strongly, and on exactly the coordinates where it fluctuated \emph{low}, the step $\eta/\sqrt{\hat v_t}$ explodes. It is a lottery that is asymmetric in the bad direction. Suppressing the learning rate for the first few hundred steps so as not to play this lottery is the first ground for warmup.\marginnote{RAdam\cite{liu2020variance} is an attempt to replace warmup with exactly this $N_{\mathrm{eff}}$ logic (\refsubsec{3.6.3}).}
+
+\subsection{The Early Curvature Surge and the Time Variation of the Stable Learning-Rate Bound}\labsubsec{3.6.2}
+The second ground for warmup lies on the side of the landscape, independent of Adam. In the stability condition $\eta\lesssim2/L$ of the descent lemma, $L$ is not a constant; it is the curvature \emph{at the current position}. The point of random initialization is ``higher ground'' in the landscape than any point we will arrive at, and what observations consistently show is a pattern in which the curvature (the largest eigenvalue of the Hessian) \emph{shoots up once} at the very beginning of training and then settles down. Hence the stable learning-rate bound $2/L_t$ also narrows once early on and then widens. Walking at $\eta_{\max}$ from the start gets the iterate thrown out precisely in that narrow stretch (it diverges, or suffers an `early spike' in which the loss jumps by several orders of magnitude and comes back). Warmup is the simplest way to push the learning-rate curve beneath this time-dependent bound.
+
+Sometimes the architecture amplifies the problem. In a Post-LN transformer, the gradients of the layers near the output are large at initialization regardless of depth (in Pre-LN they shrink with depth), so it is common for training not to get off the ground at all without warmup, and switching to Pre-LN greatly reduces the problem\sidecite{xiong2020layer}. How well this explanation matches measurements, however, is examined in \refsubsec{7.7.4} and \refsubsec{8.4.3}. This is the optimization face of the story of normalization-layer placement (Pre-LN versus Post-LN) that we will see in \refsubsec{8.4.2}. Here the same prescription, warmup, works as `a bandage that covers an architectural defect with a schedule.'
+
+\subsection{The Logic and Limits of Warmup-Free Alternatives}\labsubsec{3.6.3}
+Warmup adds one more hyperparameter ($T_w$), so it would be good to eliminate it. The alternatives each target one ground. RAdam\sidecite{liu2020variance} computes the effective sample size of \refprop{3.6.1-ess} at every step, switching off the adaptive term early on, when $N_{\mathrm{eff}}$ is small and the variance is dangerous (walking with SGD+momentum), and switching adaptation on once the estimate has matured. It automates the principle ``do not use a high-variance tool until its variance has come down.'' In settings where Adam's variance is the main culprit it indeed achieves similar performance without warmup, but it cannot rescue \emph{settings where the curvature surge or an architectural pathology is the main culprit}, because the ground it targets is different. The same holds for the family that tries to erase the problem at its source by fixing the initialization (residual-branch scaling and the like, \refsec{7.7}): it erases the gradient pathology of Post-LN, but Adam's early variance remains.
+
+The lesson lies less in the successes and failures of the alternatives themselves than in their \emph{pattern}. Since \emph{why} warmup is needed differs from situation to situation (\refsubsec{3.6.5}), an alternative that precisely removes one particular cause replaces warmup only in situations where that cause dominates. Swapping alternatives without knowing the cause is exchanging prescriptions without a diagnosis.
+
+\subsection{Early Gradient Norms and Divergence by Warmup Length}\labsubsec{3.6.4}
+In this experiment we sweep the warmup length $T_w$ from 0, recording the trajectory of early gradient norms, spikes, and final performance together. The stage is a deep MLP with large scale gaps and no normalization, trained with aggressive Adam and cosine decay. Since the decay cools the middle and late stages, the danger is isolated precisely at the start, and we can observe which face the failure at $T_w=0$ shows: that of \refsubsec{3.6.1} (variance) or that of \refsubsec{3.6.2} (curvature).
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_3_6_4.pdf}
+	\caption[{Early Gradient Norms and Divergence by Warmup Length}]{(a) Loss trajectories by warmup length (spikes and divergence), (b) gradient norms in the early stretch, (c) the effective sample size of the early $\hat v$ and the distribution of step sizes, (d) warmup length versus final loss (the minimum needed and the cost of excess)}
+	\labfig{3.6.4-fig1}
+\end{figure*}
+
+In (a)--(b) of \reffig{3.6.4-fig1}, the shorter $T_w$ is, the larger the early spike. The failure on this stage is not a noisy divergence but \emph{silent damage}. The giant early steps kill units and scramble the scales, so that no matter how long training continues afterward, the loss stays trapped on a high plateau. Panel (c) is the measurement of \refprop{3.6.1-ess}: the tail of the early step-size distribution tightening as $N_{\mathrm{eff}}$ grows. Panel (d) is the practical summary: warmup as long as needed (tens of steps on this stage) helps dramatically, and the additional cost of longer warmup is mild. The signature of the lottery (\refsubsec{3.6.1}) is also in (d). The spread across seeds at $T_w=0$ is tens of times that with sufficient warmup; warmup is a device that buys an improvement not only in the mean but also in \emph{the variance of luck}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH03/3_6_4_warmup_sweep.ipynb}.
+}.
+
+\subsection{Four Distinct Grounds That Call for Warmup}\labsubsec{3.6.5}
+The conclusion of this section is not a single unified theory but \textbf{four parallel grounds}. The same prescription (suppressing the learning rate early on) is curing different diseases.
+\begin{enumerate}
+	\item \textbf{Adam's early variance} (\refsubsec{3.6.1}): the second-moment estimate has few effective samples, so the step becomes a lottery. This applies only to Adam-type methods and is the ground RAdam targets.
+	\item \textbf{Early curvature surge} (\refsubsec{3.6.2}): the stable learning-rate bound narrows temporarily early on. This occurs regardless of the optimizer.
+	\item \textbf{Large batches} (\refsec{3.7}): an $\eta_{\max}$ enlarged by the linear scaling rule is still dangerous on the early landscape. Warmup in large-scale training is essentially for this purpose\sidecite{goyal2017accurate}.
+	\item \textbf{Architectural pathology} (Post-LN transformers\sidecite{xiong2020layer}): the imbalance of gradient scales at initialization is circumvented through the learning rate. It disappears when the architecture is fixed.
+\end{enumerate}
+Translated into diagnostic sense: the mere fact that lengthening warmup helped does not reveal the cause. Only by looking at what improved, that is, whether the spikes disappeared (items 2 and 3), whether the tail of the step distribution over the first few hundred steps tightened (item 1), or whether the problem appeared only in deep models (item 4), can we know whether the next experiment can stand without warmup. The honest answer to this section's question, ``why is warmup needed?'', is \emph{``it differs from situation to situation, and knowing that difference is the knowledge.''}
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{The Linear Scaling Rule for Batch Size and Learning Rate}\labsec{3.7}
+Besides the learning rate, inertia, and adaptive methods, there are other factors that affect gradient descent. One of them is the batch size. Changing the batch size changes the appropriate learning rate along with it, and there is a limit to the gain obtainable by enlarging the batch.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item On what assumption is the linear scaling rule derived?
+	\item At which assumption do the square-root scaling rule and the linear scaling rule part ways?
+	\item Does the generalization gap of large batches disappear when compute budgets are matched?
+\end{enumerate}
+
+\subsection{The Total-Update Conservation Argument and the Derivation of the Linear Scaling Rule}\labsubsec{3.7.1}
+If the batch is enlarged from $B$ to $kB$, how should the learning rate change for the training to be `the same'? The classical argument\sidecite{goyal2017accurate} for the linear scaling rule $\eta\to k\eta$ is \textbf{conservation of the total update per epoch}.
+
+\begin{proposition}[Linear Scaling Rule]\labprop{3.7.1-linear}
+Suppose the gradient is approximately constant over $k$ consecutive steps with the small batch $(B,\eta)$: $\hat g_{t+j}\approx\hat g$. Then the total movement over the $k$ steps,
+\begin{equation*}
+	\Delta\theta_{\mathrm{small}}=-\eta\sum_{j=0}^{k-1}\hat g_{t+j}\approx- k\eta \hat g
+\end{equation*}
+equals in expectation the movement $- k\eta \hat g_{kB}$ of \emph{one} step with the large batch $(kB, k\eta)$ (both estimators are unbiased, \refprop{3.1.1-unbiased}). That is, the same distance is covered per amount of data consumed, so the number of epochs is preserved.
+\end{proposition}\index{linear scaling rule}
+
+Two assumptions entered explicitly. (i) The gradient does not change over the $k$ steps. This breaks if the learning rate is large or the landscape is curved. The larger $k$ is, the larger $k\eta$ becomes, breaking the assumption by itself, so the linear scaling rule is \emph{self-limiting}. (ii) Noise was not compared. The noise variance of $k$ small-batch steps is $k\eta^2\Sigma/B$, while one large-batch step gives $(k\eta)^2\Sigma/(kB)=k\eta^2\Sigma/B$; coincidentally, \emph{in this case even the noise is preserved}.\marginnote{This coincidence holds only under the `constant gradient' assumption. The next subsection shows that rederiving with noise conservation as the \emph{principle} yields a different rule.} As a practical prescription, multiplying only $\eta_{\max}$ by $k$ breaks early stability, so warmup (item 3 of \refsubsec{3.6.5}) is used along with it.
+
+\subsection{The Square-Root Scaling Rule Born of Noise-Scale Conservation}\labsubsec{3.7.2}
+A different answer to the same question, $\eta\to\sqrt k \eta$, also coexists in the literature\sidecite{hoffer2017train}. This is not a contradiction; \textbf{the quantity being conserved is different}.
+
+\begin{proposition}[Square-Root Scaling Rule]\labprop{3.7.2-sqrt}
+\emph{Fix the number of steps}, and suppose the covariance of the per-step update,
+\begin{equation*}
+	\operatorname{Cov}[\eta \hat g]=\eta^2 \frac{\Sigma}{B}
+\end{equation*}
+is conserved. For $\eta^2/B$ to stay invariant under $B\to kB$, we need $\eta\to\sqrt k \eta$.
+\end{proposition}\index{square-root scaling rule}
+\begin{proof}
+$(\sqrt k\eta)^2/(kB)=\eta^2/B$. One line. The whole argument lies in ``what is held fixed.''
+\end{proof}
+
+Let us state where the two rules part ways. The linear scaling rule \textbf{fixes the epochs (the amount of data consumed)} and conserves the deterministic part of the trajectory (the drift). It is the logic of parallelization, which seeks to cut wall-clock time with large batches. The square-root scaling rule \textbf{fixes the number of steps} and conserves the stochastic part of the trajectory (the diffusion per step). It is the logic of generalization, which seeks to preserve the implicit regularization created by noise (\refch{CH34}). In the vocabulary of temperature (\refsubsec{3.5.2}), the linear scaling rule conserves $T_{\mathrm{eff}}\propto\eta/B$, and the square-root scaling rule conserves the per-step fluctuation $\eta^2/B$. The question of which one is ``right'' is misplaced; \emph{what we want to keep the same} comes first. Empirically, it suffices to measure directly which rule's exponent the slope of the iso-loss contours follows. Let us check this directly in the next experiment.
+
+\subsection{Iso-Loss Contours in the Batch-Size and Learning-Rate Plane}\labsubsec{3.7.3}
+In this experiment we sweep the $(B,\eta)$ plane on a grid and map the final loss after the same budget. On the log--log plane, the slope of the iso-loss contours is the exponent of the effective rule: slope 1 means linear, $1/2$ means square root.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_3_7_3.pdf}
+	\caption[{Iso-Loss Contours in the Batch-Size and Learning-Rate Plane}]{(a) The $(B,\eta)$ loss map and contours for a fixed-epoch budget, (b) the same map for a fixed-step budget, (c) the optimal learning rate $\eta^*(B)$ for each batch size and the prediction lines of the two rules, (d) the loss along the optimal valley (the cost of large batches)}
+	\labfig{3.7.3-fig1}
+\end{figure*}
+
+Panel (c) of \reffig{3.7.3-fig1} is the verdict. The measured exponent on this stage (momentum SGD, fixed epochs) is $0.9$, leaning toward the linear scaling rule. And $\eta^*(B)$ rises along that prediction line and then flattens from $B\approx512$ on. The range in which the rule is valid and its breakdown point (\refsubsec{3.7.5}) fit in one figure. The contrast between (a) and (b) is the effect of the budget protocol: the very shape of the contours changes with what is held fixed and what is swept, and any sentence about ``the effect of batch size'' that does not state the budget protocol is incomplete. Panel (d) is the cost curve of large batches that remains even after optimal tuning. The debate of \refsubsec{3.7.4} is read on this curve\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH03/3_7_3_batch_lr_grid.ipynb}.}.
+
+\subsection{The Debate over the Generalization Gap of Large Batches}\labsubsec{3.7.4}
+The observation that large-batch training hurts test performance\sidecite{keskar2017large} spread widely together with the interpretation that ``large batches go to sharp minima.'' The subsequent development of this debate, however, is entangled with problems of experimental protocol. The rebuttals run along two axes. First, the early experiments compared at a fixed \emph{number of steps} or \emph{number of epochs}, and enlarging the batch at a fixed number of epochs reduces the number of steps, yielding training with less noise and less exploration time. Training longer closes much of the gap\sidecite{hoffer2017train}. Second, large-scale demonstrations followed showing that retuning the learning rate and warmup to the batch (linear scaling rule + warmup) reaches considerable batch sizes without a gap\sidecite{goyal2017accurate,shallue2019measuring}.\marginnote{The family that pushes the batch further by also enlisting layerwise adaptation (LARS\cite{you2017large}) belongs to this current as well. The reparameterization problem of the `sharpness' interpretation itself is examined separately in \refsec{34.4}.}
+
+An honest summary of where things stand: \textbf{within a moderate range the gap is closer to an artifact of tuning and budgets, while at extreme batch sizes a residual gap is observed that tuning does not close.} And the boundary of that `range' is exactly the quantity predicted by the noise scale of the next section. The methodological lesson is the real legacy of this debate. A batch-size comparison holds only when it meets three conditions, (i) a stated budget protocol, (ii) retuning for each batch size, and (iii) multiple seeds (\refsubsec{3.5.6}), and a sentence ``large batches are bad/fine'' that lacks any one of them may be a shadow of the experimental design.
+
+\subsection{The Range Where the Rule Holds and Its Breakdown Point}\labsubsec{3.7.5}
+As (c) of \reffig{3.7.3-fig1} shows, the linear scaling rule maintains iso-loss only up to some $B$; beyond it, $\eta^*(B)$ flattens and the rule breaks down. The direction of the breakdown is diagnostic: pushing $k\eta$ according to the rule tips training toward divergence. This is because large steps break the `constant gradient' assumption ((i) of \refprop{3.7.1-linear}), and because the stability bound $2/L$ stays the same regardless of the batch. Restated in the vocabulary of noise: enlarging the batch reduces the \emph{noise} of the gradient, but once the noise is already smaller than the signal, reducing it further gains nothing. The bottleneck has shifted from noise to \emph{curvature}. Answering where that transition lies, that is, ``is this training currently noise-dominated or curvature-dominated?'', with a single measurable number is the noise scale of \refsec{3.8}. A rule is an approximation valid on only part of the map, and the rule itself does not tell us its range of validity. The range is set by another theory.
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{The Gradient Noise Scale and the Critical Batch Size}\labsec{3.8}
+In the previous section we saw that batch size and learning rate are intertwined. We should then be able to ask how large the batch should be made and what sets the limit. This section covers the theoretical basis for answering that question.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item How is the noise scale defined, and how is it measured?
+	\item Is the critical batch size a fixed value throughout training?
+\end{enumerate}
+
+\subsection{The Noise Scale Defined by the Gradient Covariance}\labsubsec{3.8.1}
+Let us first calculate how much one step with batch $B$ reduces the loss. We use the true gradient $g=\nabla f$, the sample covariance $\Sigma$, and the local quadratic approximation $f(\theta-\delta)\approx f-g^{\top}\delta+\frac12\delta^{\top}H\delta$.
+
+\begin{theorem}[Batch Size and Progress per Step]\labthm{3.8.1-noise}
+When $\delta=\eta\hat g_B$, $\bbE[\hat g_B]=g$, and $\operatorname{Cov}[\hat g_B]=\Sigma/B$, the expected loss decrease per step is
+\begin{equation}
+	\bbE[\Delta f]=\eta \lVert g\rVert^2-\frac{\eta^2}{2}\left(g^{\top}Hg+\frac{\operatorname{tr}(H\Sigma)}{B}\right)
+	\labeq{3.8.1-gain}
+\end{equation}
+and optimizing over $\eta$ gives
+\begin{gather}
+	\bbE[\Delta f]^{*}=\frac{\Delta f_{\max}}{1+B_{\mathrm{noise}}/B}\labeq{3.8.1-bnoise},\\ 
+	\Delta f_{\max}=\frac{\lVert g\rVert^4}{2 g^{\top}Hg},\nonumber\\ B_{\mathrm{noise}}=\frac{\operatorname{tr}(H\Sigma)}{g^{\top}Hg}\nonumber.
+\end{gather}
+\end{theorem}
+\begin{proof}
+Substitute $\delta=\eta\hat g_B$ into the quadratic approximation and take expectations. The first-order term is $\eta \bbE[g^{\top}\hat g_B]=\eta\lVert g\rVert^2$. The second-order term is $\bbE[\hat g_B^{\top}H\hat g_B]=g^{\top}Hg+\operatorname{tr}(H \operatorname{Cov}[\hat g_B])=g^{\top}Hg+\operatorname{tr}(H\Sigma)/B$,\marginnote{This uses the identity $\bbE[x^{\top}Ax]=\bbE[x]^{\top}A \bbE[x]+\operatorname{tr}(A \operatorname{Cov}[x])$. The $\operatorname{tr}\Sigma/B$ of \refprop{3.1.2-var} has returned, weighted by the curvature $H$.} which gives \refeq{3.8.1-gain}. Substituting the optimum of this quadratic in $\eta$, $\eta^*=\lVert g\rVert^2/(g^{\top}Hg+\operatorname{tr}(H\Sigma)/B)$, gives
+\begin{equation*}
+	\bbE[\Delta f]^{*}=\frac{\lVert g\rVert^4}{2\bigl(g^{\top}Hg+\operatorname{tr}(H\Sigma)/B\bigr)}
+	=\frac{\lVert g\rVert^4/(2g^{\top}Hg)}{1+\frac{\operatorname{tr}(H\Sigma)}{B g^{\top}Hg}},
+\end{equation*}
+and reading the second term of the denominator as $B_{\mathrm{noise}}/B$ gives \refeq{3.8.1-bnoise}.
+\end{proof}
+
+Simplifying with $H\approx cI$ gives the commonly used form $B_{\mathrm{noise}}\approx\operatorname{tr}\Sigma/\lVert g\rVert^2$, that is, \textbf{the ratio of the total variance of the gradient noise to the squared signal}\sidecite{mccandlish2018empirical}. Reading \refeq{3.8.1-bnoise}: if $B\ll B_{\mathrm{noise}}$, progress is proportional to $B$ (perfect parallel efficiency, where doubling the batch doubles the progress per step: the territory of the linear scaling rule). If $B\gg B_{\mathrm{noise}}$, progress saturates at $\Delta f_{\max}$ (wasted computation, where enlarging the batch further leaves the progress per step unchanged). The noise scale $B_{\mathrm{noise}}$ is exactly the scale mark of that fork in the road.
+
+\subsection{The Pareto Curve of Step Count and Batch Size}\labsubsec{3.8.2}
+Integrating \refeq{3.8.1-bnoise} over the whole of training turns it into the language of budget planning. Consider the total number of steps $S$ needed to reach a target loss and the total number of samples (examples) $E=BS$. The sketch goes like this: dividing the total amount of loss to be reduced to reach the target by the progress per step \refeq{3.8.1-bnoise}, the number of steps needed takes the form $S(B)=S_{\min}(1+B_{\mathrm{noise}}/B)$, saturating at $S_{\min}$ (the number of steps of full-batch gradient descent) as $B\to\infty$, and the total number of samples, $E(B)=B S(B)=S_{\min}(B+B_{\mathrm{noise}})$, saturates at $E_{\min}=S_{\min}B_{\mathrm{noise}}$ as $B\to0$. Eliminating $B$ from the two expressions gives
+\begin{equation}
+	\left(\frac{S}{S_{\min}}-1\right)\left(\frac{E}{E_{\min}}-1\right)=1.
+	\labeq{3.8.2-pareto}
+\end{equation}
+This is the hyperbolic Pareto frontier between time ($S$) and data and computation ($E$)\sidecite{mccandlish2018empirical}.\marginnote{The whole derivation is a sketch resting on the assumption that $B_{\mathrm{noise}}$ is constant throughout training. In reality it changes (\refsubsec{3.8.5}), so \refeq{3.8.2-pareto} should be read as a local approximation.} Where on the frontier to sit is chosen by the circumstances of the organization. If wall-clock time is pressing, buy $S$ (beyond $B\approx B_{\mathrm{noise}}$); if computation is precious, save $E$ ($B\ll B_{\mathrm{noise}}$). The reason the knee $B\approx B_{\mathrm{noise}}$ is called the ``critical batch size'' lies in this picture: its neighborhood is the only region that respects both time and computation. Together with the budget calculator of \refsubsec{13.12.5} and the scaling laws of \refsec{38.1}, it forms the three axes of planning large-scale training.
+
+\subsection{An Estimator Using Gradient Norms at Two Batch Sizes}\labsubsec{3.8.3}
+Measuring $B_{\mathrm{noise}}\approx\operatorname{tr}\Sigma/\lVert g\rVert^2$ requires $\lVert g\rVert^2$ (the true gradient) and $\operatorname{tr}\Sigma$ (the noise), but all that is observed is $\hat g_B$. The key is the structure of the bias:
+\begin{equation}
+	\bbE\bigl[\lVert\hat g_B\rVert^2\bigr]=\lVert g\rVert^2+\frac{\operatorname{tr}\Sigma}{B}
+	\labeq{3.8.3-key}
+\end{equation}
+The squared norm of the batch gradient \emph{systematically overestimates} $\lVert g\rVert^2$, and the excess is exactly on the $1/B$ scale. Given squared norms $y_1, y_2$ measured with two different batch sizes $B_1<B_2$, the system in two unknowns can be solved:
+\begin{equation}
+	\widehat{\lVert g\rVert^2}=\frac{B_2 y_2-B_1 y_1}{B_2-B_1},
+	\ 
+	\widehat{\operatorname{tr}\Sigma}=\frac{y_1-y_2}{1/B_1-1/B_2}.
+	\labeq{3.8.3-est}
+\end{equation}
+In data-parallel training this is nearly free: it suffices to glance at the norms of the per-worker gradients ($B_1=B/W$) and of the overall average ($B_2=B$)\cite{mccandlish2018empirical}.
+
+\begin{lstlisting}[language=Python, style=kaolstplain, caption={The two-batch-size estimator. The numerator and the denominator must each be smoothed with a moving average before dividing. The ratio of instantaneous values has too much variance to be usable.}, captionpos=t]
+def noise_scale(y1, y2, B1, B2, ema=0.95, state={}):
+	# unbiased |g|^2
+    G2 = (B2 * y2 - B1 * y1) / (B2 - B1)  
+    # unbiased tr(Sigma)        
+    S  = (y1 - y2) / (1 / B1 - 1 / B2)            
+    state['G2'] = ema * state.get('G2', G2) + (1 - ema) * G2
+    state['S']  = ema * state.get('S',  S)  + (1 - ema) * S
+    # B_noise estimate
+    return state['S'] / max(state['G2'], 1e-12)   
+\end{lstlisting}
+
+There are two caveats. First, the two estimates in \refeq{3.8.3-est} are unbiased, but their \emph{ratio} is not. In particular, when the estimate of $\lVert g\rVert^2$ hovers near 0 the ratio blows up, so, as in the code, the numerator and the denominator must be smoothed separately before dividing. Second, this measurement is a simplified version that flattens the $H$ weighting of \refeq{3.8.1-bnoise} into $H\approx cI$. When the curvature is extremely anisotropic, the scale can be off.
+
+\subsection{Tracking the Noise Scale during Training and Deciding When to Enlarge the Batch}\labsubsec{3.8.4}
+In this experiment we plant the estimator of \refsubsec{3.8.3} in the training loop to track $B_{\mathrm{noise}}$ in real time, and we decide ``may the batch be enlarged now?'' Overlaying the learning curves of different fixed batch sizes, we check whether the $B_{\mathrm{noise}}$ curve predicts the actual point of diminishing returns.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_3_8_4.pdf}
+	\caption[{Tracking the Noise Scale during Training and Deciding When to Enlarge the Batch}]{(a) Tracking $B_{\mathrm{noise}}$ during training (raw estimator output and smoothed), (b) learning curves for fixed batch sizes (same sample budget), (c) the batch dependence of progress per step and the fit of \refeq{3.8.1-bnoise}, (d) a batch-growth schedule matched to the noise scale versus fixed batches}
+	\labfig{3.8.4-fig1}
+\end{figure*}
+
+Panel (a) of \reffig{3.8.4-fig1} demonstrates the tool. The instantaneous estimates fluctuate, but the smoothed curve clearly grows. Panel (c) tests the theory: at a fixed $\eta$, \refeq{3.8.1-gain} says that the progress per step has the form $a-b/B$; the measured points sit on a straight-line fit in $1/B$, and the break-even batch size at which progress becomes 0 grows the later the point in training. An independent measurement repeats the same story as the tracking in (a). Panels (b) and (d) are the practical conclusions. \marginnote{The break-even batch size (for a fixed $\eta$) and $B_{\mathrm{noise}}$ (for the optimal $\eta$) are on different scales; the former shrinks in proportion to $\eta$. Check the relation between the two numbers directly in the notebook.} The losses of fixed batches lie at both ends (small batches hit the noise floor of the fixed $\eta$; large batches suffer from too few updates), and a schedule that enlarges the batch step by step to follow the tracked value avoids both ends. That is, ``the batch size, too, is something to schedule.'' The view of \refsec{3.5}, which scheduled only the learning rate, widens by one axis\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH03/3_8_4_noise_scale_tracking.ipynb}.}.
+
+\subsection{The Critical Batch Size Grows as Training Proceeds}\labsubsec{3.8.5}
+The numerator and the denominator of $B_{\mathrm{noise}}=\operatorname{tr}\Sigma/\lVert g\rVert^2$ move together during training, but at different speeds. As the loss decreases, the true gradient $\lVert g\rVert^2$ shrinks quickly, while the disagreement among samples, $\operatorname{tr}\Sigma$, shrinks much more slowly. Even near a minimum, the gradients of individual samples each point somewhere different (the special situation in which interpolation occurs and all samples reach 0 at once is \refsubsec{4.3.3}). Since the ratio moves upward, \textbf{the critical batch size grows throughout training}. Fixing the batch for the whole of training with a $B_{\mathrm{noise}}$ measured early on amounts to leaving idle, at the end, parallel resources that have become cheap\sidecite{mccandlish2018empirical}. The practical prescription is stepwise batch growth matched to measurement, as (d) of \reffig{3.8.4-fig1} showed, and this joins exactly with the observation of \refsubsec{3.5.2} that ``lowering the learning rate at the end'' and ``enlarging the batch at the end'' are the same operation in the language of the temperature $\eta/B$.
+
+\clearpage
+Here is why this chapter closes with the batch-size question: the knobs of this chapter (learning rate, momentum, adaptation, schedule, warmup, batch) are in the end different names for adjusting two physical quantities, \emph{signal-to-noise and temperature}, and the landscape-side counterparts of those quantities (curvature and critical points) are the subject of \refch{CH04}.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_3_cauchy.jpg}
+	\caption{Augustin-Louis Cauchy}
+\end{marginfigure}
+
+\begin{kaobox}[title=The invention of gradient descent]
+	In 1847 Augustin-Louis Cauchy (1789--1857) wrote down, in a two-page note, an algorithm for solving the systems of equations arising from astronomical observations. This was gradient descent. The basic algorithm of deep learning was, nearly 180 years ago, an auxiliary tool for astronomical calculation.
+	
+	Cauchy also laid the rigorous foundations of calculus. His talent was recognized early and he devoted himself to mathematics, but when he refused to swear an oath of allegiance to the new king, Louis Philippe, who had taken the throne after the July Revolution of 1830, he lost all his professorships and went into exile abroad. He later returned and served as a professor at the Sorbonne until his death.
+	
+	From childhood Cauchy was so exclusively interested in mathematics that his father at one point even forbade him to study it. His achievements were extremely broad, and his results are used not only in mathematics but also in optics, astronomy, mechanical engineering, and other fields.
+\end{kaobox}

@@ -1,0 +1,502 @@
+% translated-from: d44eeea chapters/CH04.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{The Optimization Landscape and Diagnostics}\labch{CH04}
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}S}{tochastic} gradient descent, which relies on gradients, has proved its worth in many areas. But the gradient is only first-order information. This chapter goes two steps further. The first two sections are about methods that use \emph{more information}: second-order methods that read curvature (\refsec{4.1}), and proximal operations that handle nondifferentiable penalties and constraints (\refsec{4.2}). The last three sections are about \emph{the landscape itself}: the structure that remains where convexity has vanished (\refsec{4.3}), the actual frequency of saddle points and valleys (\refsec{4.4}), and how to diagnose training when it fails on that landscape (\refsec{4.5}).\footnote{Notation continues from \refch{CH03}: the objective function $f(\theta)$, the smoothness constant $L$, the strong convexity and PL constant $\mu$, and the Hessian $H=\nabla^2 f$. In this chapter, $J$ is the Jacobian of the outputs with respect to the parameters (outputs$\times$parameters), and $F$ is the Fisher information matrix.} Since this chapter closes Part~1, the diagnostic-order table of the last section is a page that the experiments of every later part will return to.
+
+\section{Methods That Use Curvature}\labsec{4.1}
+The gradient tells us the steepest direction from where we stand, but not how far to go. That is why we used the knob called the learning rate.
+
+Looking at the curvature gives the answer for setting the learning rate: move a lot in directions where the loss is gentle, and a little where it is steep. This view is powerful, but if the loss landscape is nonconvex, directions with negative curvature appear, and using the curvature as is becomes dangerous. In this section we look at ways to use curvature while avoiding that danger.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Why does the Newton direction become dangerous near saddle points?
+	\item Under what condition does the Gauss--Newton approximation coincide with the Fisher information matrix?
+	\item Is a method with a large gain per step always a fast method?
+\end{enumerate}
+
+\subsection{Deriving the Newton Update and the Uphill Problem at Saddle Points}\labsubsec{4.1.1}
+The dependence of first-order methods on the condition number ($\kappa$ or $\sqrt\kappa$, \refsec{3.2}--\refsec{3.3}) comes from walking every direction with a single learning rate. If we know the curvature, we can take a different step in each direction.
+
+\begin{definition}[Newton Update]\labdef{4.1.1-newton}
+Making the second-order Taylor model $\hat f(\theta+\delta)=f(\theta)+g^{ \top}\delta+\frac12\delta^{ \top}H\delta$ ($g=\nabla f(\theta)$, $H=\nabla^2 f(\theta)$) stationary in $\delta$, $\nabla_\delta\hat f=g+H\delta=0$ gives
+\begin{equation}
+	\delta_{\mathrm{N}} = - H^{-1}g.
+	\labeq{4.1.1-newton}
+\end{equation}
+\end{definition}\index{Newton update}
+
+If $H\succ0$, $\delta_{\mathrm{N}}$ is a step that jumps in one go to the unique minimizer of the second-order model, and on a quadratic function it finishes in a single step. The condition number \emph{disappears}. In the eigenbasis the reason is clear: with $H=\sum_i\lambda_iu_iu_i^{ \top}$, $\delta_{\mathrm{N}}=-\sum_i\frac{g_i}{\lambda_i}u_i$ ($g_i=u_i^{ \top}g$), so it automatically uses a per-direction learning rate $1/\lambda_i$: short steps in directions of large curvature, long steps in directions of small curvature. Yet on nonconvex landscapes this very property turns the blade around.
+
+\begin{proposition}[Going Uphill at Saddle Points]\labprop{4.1.1-saddle}
+In a direction with $\lambda_i<0$, the component of the Newton step is $-g_i/\lambda_i=+g_i/|\lambda_i|$, that is, \emph{in the same direction as the gradient}. As a result, within the range where the second-order model is accurate, the Newton update \textbf{increases} $f$ along directions of negative curvature and is drawn toward any critical point (saddle points included).
+\end{proposition}\index{saddle point}
+\begin{proof}
+\Refeq{4.1.1-newton} is a step toward a \emph{stationary point} of $\hat f$, not toward its minimizer. The only condition used in the derivation was $\nabla_\delta\hat f=0$. Coordinatewise, the section of $\hat f$ along direction $u_i$ is $g_i\delta_i+\frac{\lambda_i}{2}\delta_i^2$, with stationary point $\delta_i=-g_i/\lambda_i$. If $\lambda_i>0$ this is the minimizer of the section, but if $\lambda_i<0$ it is the \textbf{maximizer}: the section value is $-g_i^2/(2\lambda_i)=+g_i^2/(2|\lambda_i|)>0$, so in that direction the step goes up. Checking the direction of the step as well, $\delta_i=g_i/|\lambda_i|$ has the same sign as the gradient component $g_i$, violating the definition of a descent direction ($g^{ \top}\delta<0$) in that coordinate. If there is even one direction of negative curvature, the Newton update is not guaranteed to be a descent direction, and every critical point, regardless of its index, becomes an attractor of the Newton iteration.
+\end{proof}
+
+Combined with the fact that saddle points are the majority in the landscape (\refsec{4.4}), raw Newton's method on deep networks is closer to a saddle-point detector. The remedy is to deal with the sign of the curvature. \textbf{Damping} pushes the spectrum up via $H\to H+\lambda I$, turning every direction back into descent when $\lambda>|\lambda_{\min}|$ (the limit $\lambda\to\infty$ is gradient descent with learning rate $1/\lambda$, so damping is a dial between Newton and GD), and a \textbf{trust region} trusts and minimizes the second-order model only within a radius $\Delta$. Directions of negative curvature are exploited up to the boundary, but uphill leaps are blocked.\marginnote{A third way is to use a curvature \emph{surrogate} that is positive semidefinite to begin with: the Gauss--Newton of the next subsection.}
+
+\subsection{When the Gauss--Newton Approximation Coincides with the Fisher Information Matrix}\labsubsec{4.1.2}
+The loss of a deep network has the compositional structure $f(\theta)=\frac1N\sum_n\ell\bigl(z^{(n)}\bigr)$, $z^{(n)}=h_\theta(x^{(n)})$ (the network output, e.g., logits). Applying the chain rule twice splits the Hessian into two pieces:
+\begin{equation}
+	H = \frac1N\sum_n\Bigl[\underbrace{J_n^{ \top} H_\ell^{(n)} J_n}_{\text{Gauss--Newton term}}
+	 + \underbrace{\sum_k\frac{\partial\ell}{\partial z_k}(z^{(n)}) \nabla^2_\theta z^{(n)}_k}_{\text{residual term}}\Bigr],
+	\labeq{4.1.2-split}
+\end{equation}
+where $J_n=\partial z^{(n)}/\partial\theta$ is the Jacobian of the network and $H_\ell^{(n)}=\nabla^2_z\ell$ is the small Hessian in output space. The \textbf{generalized Gauss--Newton (GGN)} approximation drops the residual term:
+\begin{equation}
+	G = \frac1N\sum_n J_n^{ \top}H_\ell^{(n)}J_n.
+	\labeq{4.1.2-ggn}
+\end{equation}
+If $\ell$ is convex ($H_\ell\succeq0$, which holds for both the cross-entropy and the squared error), $G\succeq0$ is guaranteed \emph{structurally}. The saddle-point problem (\refprop{4.1.1-saddle}) disappears at the level of the approximation, and since the dropped residual term becomes smaller the more accurate the predictions are ($\partial\ell/\partial z\to0$), the approximation improves near good solutions.
+
+This $G$ turns out to be the same as the Fisher information of statistics. The properties of exponential families established in \refch{CH02} are used here.
+
+\begin{theorem}[Coincidence of the GGN and the Fisher Information]\labthm{4.1.2-fisher}
+Suppose the loss is the negative log-likelihood of an exponential-family observation model and the network output $z$ is its \emph{natural parameter} (canonical link, \refsubsec{2.6.2}): of $\ell(z)=-\log p(y|z)=A(z)-z^{ \top}T(y)$, we use the canonical form with $T(y)=y$, $\ell(z)=A(z)-y^{ \top}z$. Then
+\begin{equation*}
+	G = F \triangleq \frac1N\sum_n\bbE_{y\sim p(\cdot|z^{(n)})}[\nabla_\theta\log p(y|z^{(n)}) \nabla_\theta\log p(y|z^{(n)})^{ \top}].
+\end{equation*}
+\end{theorem}\index{generalized Gauss--Newton (GGN)}
+\begin{proof}
+In the canonical form, $\nabla_z\ell=\nabla A(z)-y$ and $H_\ell=\nabla^2 A(z)$. Using the standard identity of exponential families (the second proposition of \refsubsec{2.6.1}), $\nabla^2A(z)=\operatorname{Cov}_{y\sim p(\cdot|z)}[y]$,
+\begin{equation*}
+	G=\frac1N\sum_n J_n^{ \top} \operatorname{Cov}[y | z^{(n)}] J_n.
+\end{equation*}
+On the Fisher side, $\nabla_\theta\log p=J_n^{ \top}(y-\nabla A(z^{(n)}))$ and $\bbE[y|z]=\nabla A(z)$, so
+\begin{align*}
+	F&=\frac1N\sum_n J_n^{ \top} \bbE[(y-\bbE [y])(y-\bbE [y])^{ \top}] J_n\\
+	&=\frac1N\sum_n J_n^{ \top} \operatorname{Cov}[y | z^{(n)}] J_n=G. \qedhere
+\end{align*}
+\end{proof}
+
+Softmax + cross-entropy, identity link + squared error: the canonical pairs derived in \refch{CH02} satisfy exactly this condition. That is, as long as those pairs are used, \textbf{the convex surrogate of curvature (GGN) and the local metric of distribution space (Fisher) are the same matrix}, and second-order methods and the natural gradient of the next subsection merge into one. With non-canonical links (\refsubsec{2.6.5}), residual-dependent terms mix into $H_\ell$ and the two matrices part ways. It is a clean example of how assumptions hold up conclusions.
+
+\subsection{The Natural Gradient and Reparameterization Invariance}\labsubsec{4.1.3}
+In \refsubsec{3.1.5} we said that the steepest-descent direction depends on the choice of `the measure of distance.' If the model is a probability distribution $p_\theta$, the natural ruler is not the Euclidean distance in parameter space but \emph{the distance between distributions}. Expanding the KL divergence to second order in $\delta$,
+\begin{equation*}
+	\kl(p_\theta\|p_{\theta+\delta}) = \frac12 \delta^{ \top}F(\theta) \delta+O(\lVert\delta\rVert^3)
+	%\labeq{4.1.3-klmetric}
+\end{equation*}
+The Fisher information (\refsubsec{2.1.3}) is the local metric.\marginnote{A sketch of the expansion: Taylor-expanding $\kl(p_\theta\|p_{\theta+\delta})=-\bbE_{p_\theta}[\log p_{\theta+\delta}-\log p_\theta]$ in $\delta$, the first-order term vanishes because the expected score is 0 ($\bbE[\nabla_\theta\log p_\theta]=0$, \refsubsec{2.1.3}), and the coefficient of the second-order term, $-\bbE[\nabla^2_\theta\log p_\theta]$, equals the curvature form of the Fisher information.} Putting $M=F$ into the general formula of \refsubsec{3.1.5}, the \textbf{natural gradient}
+\begin{equation*}
+	\tilde\nabla f(\theta) = F(\theta)^{-1}\nabla f(\theta)
+	%\labeq{4.1.3-ng}
+\end{equation*}
+becomes `the direction that reduces the loss most for a fixed amount of movement of the distribution.'
+
+\begin{theorem}[Reparameterization Invariance]\labthm{4.1.3-invar}
+Let $\phi=\psi(\theta)$ be a smooth invertible reparameterization with $p_\phi\equiv p_{\theta(\phi)}$. If natural gradient updates $\theta'=\theta-\eta F_\theta^{-1}\nabla_\theta f$ and $\phi'=\phi-\eta F_\phi^{-1}\nabla_\phi f$ are taken in the respective spaces, then $\phi'=\psi(\theta')$ to first order. The two updates produce \emph{the same movement of the distribution}.
+\end{theorem}\index{reparameterization}
+\begin{proof}
+Let $S=\partial\theta/\partial\phi$ be the Jacobian. By the chain rule the gradient transforms as $\nabla_\phi f=S^{ \top}\nabla_\theta f$. Since the Fisher information is the second moment of the log-likelihood gradient, the same rule applies on both sides:
+\begin{equation*}
+	F_\phi=\bbE[\nabla_\phi\log p \nabla_\phi\log p^{ \top}]
+	=S^{ \top}\bbE[\nabla_\theta\log p \nabla_\theta\log p^{ \top}]S
+	=S^{ \top}F_\theta S.
+\end{equation*}
+Hence the natural gradient step in $\phi$-space is
+\begin{equation*}
+	F_\phi^{-1}\nabla_\phi f=(S^{ \top}F_\theta S)^{-1}S^{ \top}\nabla_\theta f
+	=S^{-1}F_\theta^{-1}S^{- \top}S^{ \top}\nabla_\theta f
+	=S^{-1} F_\theta^{-1}\nabla_\theta f,
+\end{equation*}
+that is, $\delta_\phi=S^{-1}\delta_\theta$: the same displacement, pulled back exactly by the coordinate rate of change $S^{-1}$. To first order, $\psi(\theta+\delta_\theta)=\phi+S^{-1}\delta_\theta+O(\lVert\delta\rVert^2)$, so $\phi'=\psi(\theta')+O(\eta^2)$. In contrast, the ordinary gradient update $\delta_\phi=-\eta\nabla_\phi f=-\eta S^{ \top}\nabla_\theta f$ generally differs from $S^{-1}\delta_\theta=-\eta S^{-1}\nabla_\theta f$; it depends on the coordinates for every reparameterization with $S^{ \top}\neq S^{-1}$.
+\end{proof}
+
+Placed next to \refsubsec{2.11.4}, the contrast is clear. The MAP \emph{point} gives a different answer when the coordinates change (the Jacobian distorts the density), but the natural gradient \emph{update} gives the same answer even when the coordinates change. What separates the two cases is the difference between an operation defined in distribution space and one defined in coordinate space. Coordinate invariance is not free; its price is $F^{-1}$, and the approximation that makes that price payable is K-FAC (\refsubsec{4.1.6}).
+
+\subsection{Hessian--Vector Products from Two Backpropagation Passes}\labsubsec{4.1.4}
+With a million parameters, $H$ has $10^{12}$ entries and can be neither built nor stored. But what second-order methods and spectral diagnostics actually need is mostly not $H$ itself but the \textbf{Hessian--vector product (HVP)} $v\mapsto Hv$. A single identity reduces it to first-order tools:
+\begin{equation}
+	Hv = \nabla_\theta[ \nabla_\theta f(\theta)^{ \top}v ]
+	\labeq{4.1.4-hvp}
+\end{equation}
+Form the scalar $\nabla f^{ \top}v$ (one backpropagation pass + an inner product) and differentiate it again (a second backpropagation pass)\sidecite{pearlmutter1994fast}. The cost is a constant multiple of a gradient computation (empirically 2--4 times), and the memory is a few vectors' worth. Why automatic differentiation can support such double differentiation (higher-order derivatives on the computation graph) is the subject of \refsec{5.4}, so the mechanism is treated there. The point of this subsection is the list of uses: solving $H\delta=-g$ with conjugate gradient using only HVPs gives matrix-free Newton (Hessian-free optimization), and feeding HVPs into Lanczos iteration estimates the extreme eigenvalues and the spectral density (\refsubsec{4.4.4} does exactly this). This asymmetry, ``$H$ cannot be built but $Hv$ is cheap,'' is the foundation of all large-scale second-order methods.
+
+\subsection{Hessian Eigenvalue Distributions and the Sign of the Newton Direction in a Small Network}\labsubsec{4.1.5}
+In this experiment we assemble the full Hessian of a small network with a few hundred parameters column by column via \refeq{4.1.4-hvp}, eigendecompose it directly, and observe (i) the eigenvalue distribution at each stage of training, (ii) whether the Newton direction is a descent direction, and (iii) how damping $\lambda$ fixes it. Indulging in a small network the luxury of ``seeing everything,'' impossible for large models, we create an empirical reference point for what the estimation techniques of \refsec{4.4} approximate.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_4_1_5.pdf}
+	\caption[{Hessian Eigenvalue Distributions and the Sign of the Newton Direction in a Small Network}]{(a) Hessian eigenvalue distributions by stage of training and the disappearance of negative mass, (b) the inner product of the Newton direction and the gradient near random initial points (uphill cases), (c) recovery of descent by the Newton direction with damping $\lambda$, and convergence to GD, (d) convergence curves of Newton versus GD versus damped Newton}
+	\labfig{4.1.5-fig1}
+\end{figure*}
+
+Panel (a) of \reffig{4.1.5-fig1} is a preview of \refsec{4.4}. The Hessians at early and middle points have a substantial number of negative eigenvalues, and that mass shrinks as training proceeds. Panel (b) is the measurement of \refprop{4.1.1-saddle}: cases are actually caught in which, at points with negative curvature, the Newton direction makes an acute angle with the gradient, that is, goes uphill. In (c), increasing the damping restores descent, and when the damping is very large the step converges to the gradient direction, just as the text says that $\lambda$ is a Newton--GD dial\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH04/4_1_5_hessian_spectrum.ipynb}.}.
+
+\subsection{The Kronecker Factorization Assumption behind K-FAC}\labsubsec{4.1.6}
+K-FAC (Kronecker-Factored Approximate Curvature)\sidecite{martens2015optimizing} avoids computing $F^{-1}$, the bottleneck of the natural gradient, with two approximations, one by layers and one by structure. In a fully connected layer $z=Wa$ ($a$: input activations, $g=\partial\ell/\partial z$: output gradient), the log-likelihood gradient with respect to $W$ has the form $ga^{ \top}$, so the Fisher block of that layer is
+\begin{equation}
+	F_W=\bbE[(a\otimes g)(a\otimes g)^{ \top}]
+	 \overset{\text{assumption}}{\approx}
+	\bbE[aa^{ \top}]\otimes\bbE[gg^{ \top}] = A\otimes G.
+	\labeq{4.1.6-kfac}
+\end{equation}
+Since the inverse of a Kronecker product is $ (A\otimes G)^{-1}=A^{-1}\otimes G^{-1}$, instead of the huge $F_W$ only two small matrices, of the activation size and the output size, need to be inverted. But we must not forget that the approximation in \refeq{4.1.6-kfac} rests on an \textbf{assumption}. The Kronecker factorization of the expectation holds when ``the activation $a$ and the backpropagated gradient $g$ are statistically independent,'' yet $g$ is a quantity backpropagated from the output that $a$ produced, so the two are entangled by definition. Conditions under which the approximation works well (wide layers, early training, architectures in which normalization layers break correlations) separate from conditions under which it breaks (narrow bottlenecks, late training in which the $a$--$g$ correlation has thickened), and on top of this sits a second approximation, the block-diagonal assumption that discards the blocks \emph{between} layers entirely. The sentence ``K-FAC computes the natural gradient'' is inaccurate; ``it computes the natural gradient under a particular independence assumption'' is accurate. Remember the assumption, not the name of the method.
+
+\subsection{The Gap between Gain per Step and Wall-Clock Time}\labsubsec{4.1.7}
+In the staple figure of second-order-method papers (iterations on the horizontal axis, loss on the vertical axis), Newton-type methods overwhelm SGD. What that figure hides is the \emph{price} of a step. Estimating the cost per step in units of one gradient computation: SGD 1, momentum and Adam $\approx1$ (+ state memory), K-FAC $\approx2$--$3$ (+ periodic factor updates and inversions), and Hessian-free Newton $\approx2k$, proportional to the number of CG iterations $k$. With $k=50$, that is the price of a hundred SGD steps. Redrawn on wall-clock or total-computation axes, the rankings often flip, and that is a large part of why deep network training in practice still stands on first-order methods.\marginnote{Other versions of the same pitfall: what ``fixed number of steps'' hid in batch-size comparisons (\refsubsec{3.7.4}), and budget mismatches in comparisons of search methods (\refsubsec{4.5.5}). ``What was put on the axis?'' is a question this book asks again and again.} The rule: \textbf{the horizontal axis of an optimizer comparison should be time on the same hardware or total computation, not the number of iterations}, and a figure of gain per step should be read only as a statement of an algorithm's \emph{potential}. There are certainly territories where second-order methods win: the large-batch limit, where exploiting curvature per step becomes nearly free on parallel hardware, and problems in which computing the gradient itself is extremely expensive (simulation-based losses). Set the axes right, and the borders of the territories also come into view.
+
+\subsection{Calculating the Newton Step and the Damping Constant at a Saddle Point}\labsubsec{4.1.8}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{4.1.8}
+	At some point, let $H=\mathrm{diag}(4,1,-2)$ and $g=(1,1,3)^{\top}$.
+	\begin{enumerate}
+		\item Find the Newton step $\delta_{\mathrm{N}}$ from \refeq{4.1.1-newton}. Writing $-g_i/\lambda_i$ coordinate by coordinate, confirm the statement that \refdef{4.1.1-newton} uses a per-direction learning rate $1/\lambda_i$.
+		\item Compute $g^{\top}\delta_{\mathrm{N}}$ and determine its sign. State which coordinate holds the uphill component pointed out by \refprop{4.1.1-saddle}, and how much that coordinate contributes to the inner product.
+		\item Find the lower bound on $\lambda$ for which the damping $H+\lambda I$ turns every direction back into descent, and compute the step and $g^{\top}\delta$ at $\lambda=3$. Find the limit of $\lambda\delta$ as $\lambda\to\infty$ to show the statement that damping is a Newton--gradient-descent dial.
+		\item For $f(\theta)=\frac12\theta^{\top}H\theta+b^{\top}\theta$, expand the right-hand side of \refeq{4.1.4-hvp} directly to show that it yields $Hv$, and evaluate it with the $H$ above and $v=(1,0,1)^{\top}$. Where can one see that this calculation does not build $H$?
+		\item In a problem with one sample, output dimension 2, and 3 parameters, let $J=\begin{pmatrix}1&0&2\\0&1&1\end{pmatrix}$ and $H_\ell=I_2$. Compute $G$ of \refeq{4.1.2-ggn}, and find its rank and the signs of its eigenvalues. State when the residual term of \refeq{4.1.2-split} becomes small, and which assumption of \refthm{4.1.2-fisher} breaks under a non-canonical link.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Proximal Gradient Methods and Constrained Optimization}\labsec{4.2}
+So far we have assumed that the objective function is differentiable. But that is not always the case. As in the example of \refsubsec{2.2.3}, an objective such as the absolute error can be nondifferentiable. The tool for handling such objectives is the proximal operator.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item What closed form does the proximal operator of the L1 penalty have?
+	\item How do the solutions produced by subgradient methods and proximal methods differ in sparsity?
+\end{enumerate}
+
+\subsection{The Definition of the Proximal Operator and Soft-Thresholding}\labsubsec{4.2.1}
+When the objective function has the form `smooth loss + nonsmooth penalty,' $f(\theta)+\lambda R(\theta)$ (L1 regularization (\refsubsec{2.11.1}) is the representative case), pushing ahead with the gradient alone runs into trouble at the corners of the penalty. The idea of the proximal gradient method is a division of labor: the smooth $f$ is handled by a gradient step, and the penalty $R$ by the following operator.
+
+\begin{definition}[Proximal Operator]\labdef{4.2.1-prox}
+\begin{equation}
+	\operatorname{prox}_{\alpha R}(x) = \arg\min_{z} \left[ R(z)+\frac{1}{2\alpha}\lVert z-x\rVert^2 \right]
+	\labeq{4.2.1-prox}
+\end{equation}
+that is, `the point that reduces $R$ without straying too far from $x$.' The proximal gradient update is $\theta_{t+1}=\operatorname{prox}_{\eta\lambda R}\bigl(\theta_t-\eta\nabla f(\theta_t)\bigr)$.
+\end{definition}\index{proximal operator}
+
+The proximal operator of the L1 penalty has a closed form.
+
+\begin{theorem}[The Proximal Operator of L1 and Soft-Thresholding]\labthm{4.2.1-soft}
+If $R(z)=\lVert z\rVert_1$, the proximal operator has the coordinatewise closed form
+\begin{equation}
+	[\operatorname{prox}_{\alpha\lVert\cdot\rVert_1}(x)]_i
+	 = S_\alpha(x_i)
+	 \triangleq \operatorname{sign}(x_i) \max(|x_i|-\alpha, 0)
+	\labeq{4.2.1-soft}
+\end{equation}
+that is, \textbf{soft-thresholding}. Components smaller than $\alpha$ go exactly to 0, and larger components are pulled in by $\alpha$.
+\end{theorem}\index{soft-thresholding}
+\begin{proof}
+Since the objective separates by coordinate, it suffices to solve the one-dimensional problem $\min_z |z|+\frac{1}{2\alpha}(z-x)^2$. Consider the case $x\geq0$ (the negative case is symmetric). The candidates lie in two regions. (i) $z>0$: the objective $z+\frac{1}{2\alpha}(z-x)^2$ is smooth, and setting the derivative $1+\frac{z-x}{\alpha}=0$ gives $z=x-\alpha$, but this candidate lies in the region only when $x>\alpha$. (ii) $z=0$: the subdifferential condition for optimality is $0\in\partial|z|+\frac{z-x}{\alpha}\big|_{z=0}=[-1,1]-\frac{x}{\alpha}$, that is, $\frac{x}{\alpha}\in[-1,1]$, which holds when $x\leq\alpha$. ($z<0$ is always worse than (i) when $x\geq0$, since the objective grows both in $|z|$ and in $(z-x)^2$.) The two regions split exactly at $x\gtrless\alpha$, so $z^*=\max(x-\alpha,0)$, and by symmetry we obtain \refeq{4.2.1-soft}.
+\end{proof}
+
+Part (ii) of the proof is the core mechanism of this section. \textbf{Because the subdifferential at the corner ($z=0$) is `wide,' the interval $[-1,1]$, a finite range of $x$ is absorbed wholesale into 0.} This is the algorithmic face of why the lasso produces sparse solutions (in \refsubsec{2.11.1} we read the same fact as the peakedness of the Laplace prior).
+
+\subsection{Projected Gradient Methods and Projection onto Convex Sets}\labsubsec{4.2.2}
+The case where a \emph{constraint} $\theta\in\calC$ is given instead of a penalty (a norm bound, nonnegativity, the probability simplex) is a specialization of the proximal operator. Taking $R$ to be the indicator function of $\calC$ (0 inside $\calC$, $\infty$ outside), \refeq{4.2.1-prox} becomes exactly the Euclidean projection:
+\begin{equation*}
+	\operatorname{prox}_{\alpha\iota_\calC}(x) = \arg\min_{z\in\calC}\lVert z-x\rVert = \Pi_\calC(x),
+\end{equation*}
+and the proximal gradient method becomes \textbf{projected gradient descent}, that is, ``take a gradient step and throw the iterate back onto the set.'' Frequently used projections have closed forms: onto the L2 ball $\lVert z\rVert\leq r$, only the excess over the radius is pressed down, $z=x\cdot\min(1,r/\lVert x\rVert)$; onto the box $[a,b]^d$, coordinatewise clipping; onto the probability simplex, water-filling with a single sort; and so on. \marginnote{Let us note the places where this operation hides in deep learning. Gradient clipping (\refsubsec{12.5.3}) is projection onto a ball in gradient space, the spectral norm constraint (Lipschitz control in \refsec{48.5}) is projection in weight space, and PGD for generating adversarial examples (\refsec{48.3}) is projected gradient descent by its very name. This frame, ``if there is a constraint, project,'' is one of the most reused compartments in the toolbox.}
+
+\subsection{Why Subgradients Cannot Reach Exact Zeros}\labsubsec{4.2.3}
+Let us confirm, with a one-dimensional hand calculation carried all the way through, why descending L1 without the proximal operation, using the subgradient $\partial|z|\ni\operatorname{sign}(z)$, does not work. The problem: $\min_\theta \frac12(\theta-c)^2+\lambda|\theta|$ with $0<c<\lambda$. By soft-thresholding, the true solution is $\theta^*=S_\lambda(c)=0$.
+
+The subgradient update is $\theta_{t+1}=\theta_t-\eta\bigl[(\theta_t-c)+\lambda\operatorname{sign}(\theta_t)\bigr]$. If $\theta_t>0$, the update is $-\eta(\theta_t-c+\lambda)$, and since $c<\lambda$, even near $\theta_t\to0^+$ the update stays \emph{finite} at $-\eta(\lambda-c)<0$. The iterate overshoots 0 and crosses into the negatives. On the negative side the sign flips and the update is $+\eta(\lambda+c)$, so the iterate crosses back to the positives. That is, the iterate oscillates around 0 within a band of size $\theta \in (-\eta(\lambda-c), +\eta(\lambda+c))$, and \textbf{landing exactly on 0 happens only by chance (an event of measure 0).} Reducing the learning rate only narrows the band without removing it, and driving $\eta_t\to0$ with a Robbins--Monro decay (\refsubsec{3.2.4}) does make the iterate \emph{converge} to 0, but at any finite time the component is a residual such as $10^{-7}$. Descending the same problem with the proximal update, $\theta_{t+1}=S_{\eta\lambda}(\theta_t-\eta(\theta_t-c))$ hits exactly 0 the moment it enters the thresholding window and stays there. If a `sparse solution' is the goal (whether to count zero coordinates or to save storage), a residual of $10^{-7}$ and an exact 0 are qualitatively different, and the difference comes from whether the algorithm \emph{knows} about the corner.
+
+\subsection{A Quantitative Comparison of the Sparsity the Two Methods Produce}\labsubsec{4.2.4}
+In this experiment we solve the same lasso problem with the subgradient method and with the proximal gradient method (the iterative soft-thresholding algorithm, ISTA) and compare the sparsity of the solutions, that is, the number of coordinates that are exactly 0. We check together whether the hand calculation of \refsubsec{4.2.3} is reproduced as is on a real high-dimensional problem, and whether the post-processing step `cut small values to 0' can substitute for the proximal method.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_4_2_4.pdf}
+	\caption[{A Quantitative Comparison of the Sparsity the Two Methods Produce}]{(a) Convergence curves of the objective value for the two methods, (b) trajectories of the number of exactly zero coordinates, (c) the distribution of coordinate magnitudes of the final solutions (log axis): a cloud of residuals versus exact zeros, (d) the performance of post hoc truncation by truncation threshold versus the proximal method}
+	\labfig{4.2.4-fig1}
+\end{figure*}
+
+In (a) of \reffig{4.2.4-fig1}, the fixed-step subgradient method is trapped in the oscillation band even in its objective value and fails to reach the optimum, while with an $\eta/\sqrt t$ decay, as the theory prescribes, its objective value slowly follows the proximal method. Seen only this far, it looks like `the same solution, just slower.' Panels (b)--(c) are the fork in the road: the number of zero coordinates of the proximal method climbs in steps and settles next to the true value, whereas the subgradient method has not a single exact 0 even with decay. The off-support coordinates remain as a cloud of residuals (with a fixed step the cloud has size on the order of $\eta\lambda$, exactly as in the hand calculation of \refsubsec{4.2.3}). Panel (d) is the balance sheet of a practical temptation, ``just cut off the small ones.'' On this clean stage a well-chosen threshold reaches the same support accuracy as the proximal method, but the window of effective thresholds is set by the gap between the cloud of residuals and the weakest true component, a gap that cannot be known in advance and that closes as the noise grows. An algorithm that knows about the corner absorbs that bargaining itself into a principle (the $\alpha=\eta\lambda$ of soft-thresholding)\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH04/4_2_4_sparsity_comparison.ipynb}.}.
+
+\subsection{Weight Decay Read as a Proximal Operation}\labsubsec{4.2.5}
+Let us solve the proximal operator of the L2 penalty $R(z)=\frac12\lVert z\rVert^2$ directly from \refeq{4.2.1-prox}. The objective is smooth, so setting the derivative to 0, $z+\frac{z-x}{\alpha}=0$ gives
+\begin{equation}
+	\operatorname{prox}_{\alpha\frac12\lVert\cdot\rVert^2}(x) = \frac{x}{1+\alpha} \approx (1-\alpha) x,\ \alpha\ll1
+	\labeq{4.2.5-shrink}
+\end{equation}
+that is, uniform shrinkage. Hence \textbf{weight decay}, `shrink by a factor of $(1-\eta\lambda)$ after the gradient step,' is the proximal gradient method for the L2 penalty. Strictly, the proximal step shrinks by a factor of $1/(1+\eta\lambda)$, and the conventional $(1-\eta\lambda)$ is its first-order approximation, but the difference between the two is $O((\eta\lambda)^2)$ and indistinguishable in practice. This reading makes the AdamW of \refsubsec{3.4.1} natural: the principle of the proximal gradient method is ``refine the smooth part however you like (adaptation, momentum, anything), and handle the penalty separately with the proximal operator.'' That is, AdamW's decoupling, which places the decay \emph{outside} the adaptive preconditioner, is the default from the proximal viewpoint, and it is `Adam+L2,' which mixes the L2 penalty into the gradient and divides it by $\sqrt{\hat v}$, that violates the principle. \marginnote{The full picture of when decay and regularization coincide and when they differ, including their entanglement with normalization layers, continues in \refsec{10.3} and \refsubsec{8.5.6}.}
+
+\subsection{Calculating Soft-Thresholding and Shrinkage}\labsubsec{4.2.6}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{4.2.6}
+	Compute the proximal operator \refeq{4.2.1-prox} directly, coordinate by coordinate.
+	\begin{enumerate}
+		\item For $x=(2.5,-0.7,0.4,-3.1)^{\top}$ and $\alpha=1$, find $\operatorname{prox}_{\alpha\lVert\cdot\rVert_1}(x)$ of \refeq{4.2.1-soft} and count the coordinates that become exactly 0. Apply the L2 proximal operator of \refeq{4.2.5-shrink} with $\alpha=1$ to the same $x$ to confirm that no coordinate becomes 0, and identify the step of the proof of \refthm{4.2.1-soft} at which the difference arises.
+		\item In the one-dimensional problem of \refsubsec{4.2.3}, let $c=0.3$, $\lambda=0.5$, $\eta=0.5$. Find the true solution from \refeq{4.2.1-soft}, and compute the two ends, $-\eta(\lambda-c)$ and $+\eta(\lambda+c)$, of the oscillation band produced by the subgradient update.
+		\item With the same numbers, run the proximal update $\theta_{t+1}=S_{\eta\lambda}(\theta_t-\eta(\theta_t-c))$ from $\theta_0=1$, and find the smallest number of steps to reach exactly 0. Explain with the thresholding condition why the iterate stays there after reaching 0.
+		\item Compute the projections of \refsubsec{4.2.2}: project $x=(3,4)^{\top}$ onto the L2 ball of radius 1 and onto the box $[-1,1]^2$. Explain, using the indicator function $\iota_\calC$, why both projections are specializations of \refeq{4.2.1-prox}.
+		\item In \refeq{4.2.5-shrink}, compute as a percentage the relative difference between the exact shrinkage factor $1/(1+\alpha)$ and the conventional approximation $1-\alpha$ at $\alpha=\eta\lambda=0.1$. State why placing the decay outside the adaptive preconditioner is the default from the proximal viewpoint.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{What Remains Where Convexity Has Vanished}\labsec{4.3}
+What do the tools usable on a loss landscape without convexity guarantee? In convex optimization the answer is relatively clear: every local minimum is a global minimum, duality holds, and there are theorems about convergence rates. But the loss of a neural network is not convex. Do the guarantees discussed earlier then all become meaningless?
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Which of the guarantees that convexity provided disappear?
+	\item What condition restores linear convergence even without convexity?
+	\item Can a global optimum be called `the solution'?
+\end{enumerate}
+
+\subsection{Three Things Convexity Provided and the Consequences of Losing Them}\labsubsec{4.3.1}
+Convexity grants three luxuries. First, \textbf{local is global}: a critical point is a global minimizer, so ``the gradient is small'' (all that \refthm{3.2.3-nonconvex} gives) is promoted to ``we have arrived.'' Second, \textbf{certificates}: with the duality gap one can carry around a \emph{computable upper bound} on how far the current solution is from the optimum, and decide on principle whether it is all right to stop. Third, \textbf{well-posed problems}: the set of optimal solutions is convex, and the solution responds continuously to small changes in data and hyperparameters.
+
+Neural networks lose all three. A critical point cannot testify to globality (saddle points, local minima, and plateaus are mixed together, \refsec{4.4}); with no gap certificate, ``when to stop'' passes to an \emph{empirical} device, the validation curve (\refsubsec{3.1.6}); and the solutions are not merely nonunique but form continents connected by symmetry (\refsubsec{4.3.5}). This list of losses is the map of this section. Each remaining subsection picks up one thing ``that remains nonetheless'': a condition that restores convergence guarantees (\refsubsec{4.3.2}), the special structure created by overparameterization (\refsubsec{4.3.3}), and the connectivity of the solution space (\refsubsec{4.3.4}).
+
+\subsection{Linear Convergence Restored under the PL Condition}\labsubsec{4.3.2}
+In \refprop{3.2.1-pl} we saw that strong convexity \emph{implies} the PL inequality. Now we turn the arrow around and set up PL as an \textbf{independent assumption}.
+
+\begin{definition}[PL Condition]\labdef{4.3.2-pl}
+$f$ satisfies the \textbf{PL condition} with constant $\mu>0$ if
+\begin{equation}
+	\frac12\lVert\nabla f(\theta)\rVert^2 \geq \mu (f(\theta)-f^*),\ \forall\theta
+	\labeq{4.3.2-pl}
+\end{equation}
+that is, ``the gradient is as large as the gap to the optimum.''
+\end{definition}\index{PL condition}
+
+The PL condition alone yields linear convergence.
+
+\begin{theorem}[Linear Convergence under PL]\labthm{4.3.2-linear}
+If $f$ is $L$-smooth and satisfies the PL condition, gradient descent with $\eta=1/L$ satisfies
+\begin{equation*}
+	f(\theta_t)-f^* \leq \left(1-\frac{\mu}{L}\right)^{t}(f(\theta_0)-f^*).
+\end{equation*}
+\end{theorem}
+\begin{proof}
+Rereading the proof of \refthm{3.2.2-linear}, the only place strong convexity was used was in obtaining the PL inequality. Substituting \refeq{4.3.2-pl} directly into the descent lemma $f(\theta_{t+1})\leq f(\theta_t)-\frac{1}{2L}\lVert\nabla f(\theta_t)\rVert^2$ gives $f(\theta_{t+1})-f^*\leq(1-\frac\mu L)(f(\theta_t)-f^*)$: the same conclusion stands without convexity.
+\end{proof}
+
+The point is that PL is a \emph{much weaker} assumption than convexity. Nonconvex PL functions are common. As an example visible at a glance, $f(\theta)=\theta^2+3\sin^2\theta$ is a wavy nonconvex function, yet it satisfies PL with $\mu=1/32$\sidecite{karimi2016linear}; the depth of its ripples is limited so that every critical point is a global minimizer.\marginnote{PL also differs from convexity in that it does not require \emph{uniqueness} of the optimum. The set of minima may be a connected valley (a manifold). It is a form of assumption that fits exactly with the symmetry continents of \refsubsec{4.3.5}.} The connection with deep learning: analyses showing that, for sufficiently wide networks, the loss satisfies a PL-type inequality locally near initialization are used to explain the convergence of overparameterized training (the neural tangent kernel (NTK) regime of \refsec{35.3}), and they are a counterexample to the common notion that ``it is not convex, so there is no theory at all.''
+
+\subsection{The Special Structure Created by Overparameterization and the Interpolation Condition}\labsubsec{4.3.3}
+When there are more parameters than data, it is common for zero training loss, that is, fitting all samples simultaneously (\textbf{interpolation}), to become reachable (why this does not hurt test performance is the subject of \refsec{33.5}; here we look only at the benefit to \emph{optimization}). The optimization meaning of interpolation is a change in the structure of the noise: at the optimum $\theta^*$ every sample loss is minimized simultaneously, so $\nabla f_i(\theta^*)=0 \forall i$; that is, the gradient variance $\Sigma(\theta)$ of \refprop{3.1.2-var} \textbf{vanishes at the optimum}. Since the noise switches itself off at the destination, the Robbins--Monro decay (\refsubsec{3.2.4}) becomes unnecessary: there is a result that \emph{fixed-learning-rate} SGD converges linearly (under smoothness + a PL-type condition) without variance-reduction techniques\sidecite{ma2018power}.\marginnote{The variance-reduction devices that classical stochastic optimization honed for decades became free once the problem side crossed over into the interpolation regime. It is a case that makes us ask ``a difficulty resting on which assumption?''} We have already seen one practical shadow of the same mechanism: in discussing the behavior of $B_{\mathrm{noise}}=\operatorname{tr}\Sigma/\lVert g\rVert^2$ in \refsubsec{3.8.5}, we said that the denominator (signal) shrinks faster than the numerator (disagreement), so the critical batch size grows; but in the limit of exact interpolation the numerator also goes to 0, so what happens to the ratio of the two must be examined again. Overparameterization is a regime, unforeseen by classical theory, that changes both the landscape (a wide, connected set of minima, \refsubsec{4.3.4}) and the noise (vanishing at the destination) at the same time.
+
+\subsection{The Loss along Linear Interpolation between Two Solutions and Mode Connectivity}\labsubsec{4.3.4}
+In this experiment we plot the loss along the segment $\theta(s)=(1-s)\theta_A+s\theta_B$ connecting two solutions $\theta_A,\theta_B$ trained with different seeds. The core of the design is comparing plain interpolation with interpolation after permutation alignment of the hidden neurons. What the symmetry argument of \refsubsec{4.3.5} predicts is that `a large share of the barrier is an artifact created by permutation mismatch'\footcite{entezari2022role,ainsworth2023git}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_4_3_4.pdf}
+	\caption[{The Loss along Linear Interpolation between Two Solutions and Mode Connectivity}]{(a) The loss barrier of linear interpolation between two solutions (naive versus permutation-aligned), (b) the matching strength of the permutation found by alignment, (c) the residual barrier after alignment by width (hidden dimension), (d) interpolation between two solutions in the same basin (same seed, different batch order)}
+	\labfig{4.3.4-fig1}
+\end{figure*}
+
+Panel (a) of \reffig{4.3.4-fig1} is the headline observation: at the midpoint of naive interpolation the loss rises like a mountain, but once the neuron permutations are matched, the barrier drops sharply. Much of what looked like the two runs arriving in `different valleys' was a rearrangement of the coordinates of the same function. Panel (c) is an experiment measuring the dependence on width, and here the design decides the conclusion. In a fair comparison \emph{with matched reached loss} (early stopping), the post-alignment barrier collapses to 0 as the width grows, and at the largest width even the naive barrier disappears. This is a measurement of the conjecture\sidecite{entezari2022role} that the wider the network, the more its solution space behaves effectively as a single connected basin. Doing the same sweep with a fixed step budget, by contrast, reverses the conclusion, because width also lowers the reached loss, so `the effect of training progress' gets mixed into `the effect of width'; the methodology of \refsec{4.5}, which asks whether the swept axis is really a single one, decides the conclusion in landscape experiments too. Panel (d) is the control group: two solutions starting from the same basin connect flatly even without alignment. The finding that, if curved paths are allowed, low-barrier passages exist far more generally was the starting point of research on mode connectivity\sidecite{garipov2018loss}, and this connection structure of the solution space leads to an understanding of ensembles (\refsec{50.4}) and of how fine-tuning changes representations (\refsec{24.2})\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH04/4_3_4_mode_connectivity.ipynb}.}.
+
+\subsection{The Nonuniqueness of Optima Created by Symmetry}\labsubsec{4.3.5}
+The expression `\emph{the} optimal solution' is a grammatical error for neural networks, because parameter transformations that leave the loss unchanged, that is, symmetries, are built into the architecture. Two are representative.
+
+\textbf{Permutation symmetry:} swapping neurons $i,j$ of a hidden layer wholesale (the incoming weight rows together with the outgoing weight columns) leaves the function computed by the network unchanged. A single layer of width $m$ produces $m!$ equivalent arrangements, multiplying layer by layer. One function exists as an astronomical number of copies in parameter space. This is why permutation alignment brought down the barrier in \refsubsec{4.3.4}.
+
+\textbf{Scale symmetry:} because of the positive homogeneity of ReLU, $\relu(cz)=c \relu(z)$ ($c>0$), multiplying a neuron's input weights by $c$ and its output weights by $1/c$ leaves the function invariant. Unlike permutations, this is a \emph{continuous} symmetry, so it makes the optima exist as a continuous manifold rather than as points, and, more troublesomely, it \textbf{contaminates quantities that are not symmetric}. Two representations of the same function have different gradient norms and different Hessian eigenvalues, so parameter-space measurements such as ``flat minima'' are not well defined unless the reparameterization is specified (treated head-on in \refsec{34.4}). With normalization layers, scale invariance appears in yet another form and becomes entangled with the effective learning rate (\refsec{8.5}).
+
+\textbf{A rule that doubles as a lesson:} state whether a claim about a solution is a claim about the \textbf{function} or about the \textbf{parameters}, and check parameter-space measurements first for invariance under the symmetries. Theorems that need uniqueness (e.g., the destination of convergence) should, for deep networks, be rewritten with ``a symmetry orbit'' or ``the set of minima'' as the destination, not ``a unique point.''
+
+\subsection{Calculating the Solution Sets Left by the PL Condition and Symmetry}\labsubsec{4.3.6}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{4.3.6}
+	Check by hand each of the two structures that remain after convexity is abandoned: the PL condition and symmetry.
+	\begin{enumerate}
+		\item For $f(\theta)=\theta^2+3\sin^2\theta$, find $f'$ and show that $\theta=0$ is the only critical point. Compute the left- and right-hand sides of \refeq{4.3.2-pl} at $\theta=1,2,3$ to confirm that the inequality holds with $\mu=1/32$, and discuss whether the largest possible $\mu$ for this function is larger than $1/32$.
+		\item Point out in one line exactly where the proof of \refthm{4.3.2-linear} changed the proof of \refthm{3.2.2-linear}. Show that the $f$ of (1) is not strongly convex, confirming that PL is a weaker assumption.
+		\item Write out the set of optimal solutions of $f(u,v)=\frac12(uv-1)^2$ explicitly, and show with the midpoint of two points that it is not convex. State what the scale symmetry $(u,v)\mapsto(cu,v/c)$ of \refsubsec{4.3.5} does on this set.
+		\item For the $f$ of (3), find the gradient and the Hessian at the point $(c,1/c)$ as functions of $c$, and compute the two eigenvalues of the Hessian. Compare the values at $c=1,2$ to confirm that ``curvature measurements in parameter space are not invariant under symmetry.''
+		\item Show that under the interpolation condition $\nabla f_i(\theta^*)=0\ \forall i$ of \refsubsec{4.3.3}, the $\Sigma(\theta^*)$ of \refprop{3.1.2-var} is 0. Discuss why that fact makes the second condition of \refeq{3.2.4-rm} unnecessary.
+	\end{enumerate}
+\end{exercise}
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{The Actual Frequency of Saddle Points, Plateaus, and Narrow Valleys}\labsec{4.4}
+That \emph{bad} local minima can exist in principle and that training stops because of them are separate matters. The longest-surviving misconception in deep learning came from mixing the two. In particular, the explanation that training fails because it has fallen into a bad local minimum is weakly grounded.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How are the indices of critical points distributed on high-dimensional random landscapes?
+	\item How does perturbed gradient descent escape saddle points?
+	\item May the cause of training failure be attributed to bad local minima?
+\end{enumerate}
+
+\subsection{The Distribution of Critical-Point Indices on High-Dimensional Landscapes}\labsubsec{4.4.1}
+Low-dimensional intuition leads to the conclusion that ``nonconvexity is a field of bad local minima.'' High dimensions work differently. Let us classify critical points by their \textbf{index}, the number of negative eigenvalues of the Hessian. Index 0 is a local minimizer, and $1\leq$ index $<d$ is a saddle point. Start with a heuristic count. At a critical point each of the $d$ eigenvalues has a sign, and if the signs behaved like `independent coins,' the probability of index 0 would be $2^{-d}$. With $d$ in the millions this is effectively 0, and \textbf{the overwhelming majority of critical points are saddle points}. Random landscape theory promoted this count to theorems: for Gaussian random fields and spherical spin-glass models, the joint distribution of the index and the height (the loss value) of critical points is computed, and the conclusion is that \emph{the lower the height, the lower the index}. Critical points in high-loss regions are almost all saddle points, and the local minimizers crowd into a narrow band near the global minimum.\marginnote[-2cm]{Spin glasses, the stage of this calculation, and their critical-point complexity are treated formally in \refsec{42.4}. Note that how closely deep network losses resemble these random models is itself a separate assumption; the grade of the analogy is assessed there.} Empirical evidence that the same picture is observed in deep networks pushed this view forward: examining the points where training stalled shows that they are saddle points of low loss, with directions of negative curvature remaining\sidecite{dauphin2014identifying}. The practical reading: \textbf{if the loss has stalled halfway down, the prime suspect is not a bad minimum but a saddle point (or the plateau around it)}, so the question becomes not ``is there a better valley?'' but ``why can the iterate not escape along the direction of negative curvature?'' That is the subject of the next subsection.
+
+\subsection{The Strict Saddle Property and Escape Guarantees for Perturbed Gradient Descent}\labsubsec{4.4.2}
+There are two reasons why the diagnosis that saddle points are the majority is not cause for despair. Gradient descent is a method that \emph{brushes past} saddle points \emph{without being attracted} to them, and it is proved that with a little noise it escapes in polynomial time.
+
+\begin{definition}[Strict Saddle]\labdef{4.4.2-strict}
+$f$ has the {strict saddle} property if every critical point of $f$ is either `a local minimizer, or has $\lambda_{\min}(\nabla^2 f)\leq-\gamma<0$.' Every saddle point is guaranteed an escape direction with negative curvature of magnitude at least $\gamma$.
+\end{definition}\index{strict saddle}
+
+The escape argument goes like this, in sketch. Approximating $f$ to second order near a saddle point $\theta^\dagger$, the error dynamics of gradient descent is $(1-\eta\lambda_i)^t$ coordinate by coordinate. Directions of positive curvature contract, and \textbf{directions of negative curvature expand exponentially by the factor $(1+\eta|\lambda_i|)^t$}. The only problem is when the initial component along such a direction is close to 0 (the case of approaching exactly along the stable manifold); the stable manifold has measure 0, so being `exactly on it by chance' is unlikely, but lingering near it for a long time is what stagnation really is. The remedy is \textbf{perturbation}: when the gradient becomes small, kick the iterate once by a random point in a ball of radius $r$. Isotropic noise puts a component of $\Omega(r/\sqrt d)$ on the escape direction, and that component is amplified as $(1+\eta\gamma)^t$, leaving the neighborhood of the saddle within $\tilde O(1/(\eta\gamma))$ steps. The result that makes this rigorous is the convergence theorem of perturbed gradient descent to second-order stationary points: it reaches a point `with a small gradient and no negative curvature' in polynomial time in which the dimension enters only logarithmically\sidecite{jin2017escape}. The minibatch noise of SGD (\refprop{3.1.2-var}) supplies this perturbation \emph{for free, at every step}. Noise is thus not only a regularizer but also the engine of escape from the landscape. This is the second ground for ``noise is not a pure villain,'' foreshadowed in \refsubsec{3.1.2}.
+
+\subsection{The Bulk and Outliers of the Hessian Spectrum}\labsubsec{4.4.3}
+Estimating the Hessian spectrum of actual deep networks during training (with the tools of \refsubsec{4.1.4}, HVP + Lanczos) yields a portrait observed again and again\sidecite{ghorbani2019investigation}: \textbf{a huge bulk concentrated around 0} + \textbf{a few positive outliers, on the order of the number of classes} + \textbf{a negative tail that is prominent early in training and then subsides}. Each part reads as follows. The bulk is a sea of directions to which the loss barely responds (it means that most parameters are locally `redundant,' a sign of flat manifolds and symmetries (\refsubsec{4.3.5}) and of low effective dimension). The outliers are a few steep directions; it is they that effectively determine the learning-rate bound $2/L$ (\refsubsec{3.1.3}), and it is these top eigenvalues that rise and fall in step with the learning rate at the edge of stability (\refsubsec{34.2.7}). The negative tail is a remnant of the saddle landscape, and, as already seen in the small network of (a) in \reffig{4.1.5-fig1}, its mass shrinks as training proceeds. The very shape `bulk + outliers' reads as overlapping with a universal pattern of random matrix theory (a Marchenko--Pastur bulk with signal spikes on top), and how far that correspondence is analogy and where it becomes derivation is judged in \refsec{44.4}.
+
+\subsection{Observing the Fraction of Negative Eigenvalues by Stage of Training}\labsubsec{4.4.4}
+In this experiment we follow the training trajectory of a small MLP and measure the Hessian spectrum at each checkpoint, recording (i) the top and bottom extreme eigenvalues, (ii) the fraction of negative eigenvalues, and (iii) changes in the shape of the spectrum. Since the network is small, exact eigendecomposition is possible, so we run the HVP+Lanczos estimate (\refsubsec{4.1.4}) on the same object and verify \textbf{estimate versus truth} together. For large models only estimates are possible, so we calibrate the reliability of the estimator here.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_4_4_4.pdf}
+	\caption[{Observing the Fraction of Negative Eigenvalues by Stage of Training}]{(a) Hessian spectra by stage of training (bulk, outliers, negative tail), (b) trajectories of the fraction of negative eigenvalues and of their mass, (c) Lanczos estimates versus exact extreme eigenvalues, (d) the top eigenvalue $\lambda_{\max}$ and the $2/\eta$ line (the edge of stability)}
+	\labfig{4.4.4-fig1}
+\end{figure*}
+
+Panels (a)--(b) of \reffig{4.4.4-fig1} reproduce the portrait of \refsubsec{4.4.3}: the negative mass that is pronounced early subsides as the loss falls, the bulk tightens toward 0, and a few outliers separate and remain. Panel (c) validates the tool (with what precision a few Lanczos iterations capture the extreme eigenvalues), and (d) stitches this chapter to \refch{CH03}: in full-batch GD with a large learning rate, the top eigenvalue climbs to around the $2/\eta$ boundary (in the measurement, to a height of about $15$--$20\%$ above the boundary) and hovers there, while the loss keeps going down. Where a quadratic function (\refsubsec{3.2.5}) would have diverged, the nonlinear landscape holds out by adjusting its curvature.\marginnote{This is a preview, in a small network, of the edge-of-stability picture (\refsubsec{34.2.7}) in which ``the learning rate selects the curvature.''}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH04/4_4_4_negative_eigenvalues.ipynb}.}
+
+\subsection{The Weak Grounds of the Bad-Local-Minimum Explanation and Its Replacement}\labsubsec{4.4.5}
+The sentence ``training fails because it fell into a bad local minimum'' is intuitive, old, and weakly grounded. There is evidence pointing the other way. Critical-point analysis says that high-loss local minimizers are \emph{rare} (\refsubsec{4.4.1}); actual autopsies of stagnation points reveal negative curvature or vast plateaus (the saddle family); and the solutions of wide networks are connected to one another (\refsubsec{4.3.4}), so the very picture of a `trap valley' is hard to sustain.\marginnote{Above all, this explanation is easily used as an \textbf{unfalsifiable all-purpose alibi}: it covers up any failure after the fact and prescribes no next action.}
+
+Let us replace it with a practical list of causes of failure. The great majority of actual training failures reduce to one of the following four: \textbf{divergence and instability} (problems of learning rate, initialization, and normalization; loss spikes and NaNs are the signal), \textbf{stagnation} (saddles, plateaus, dead units, inappropriate scales; gradient norms and activation statistics are the signal), \textbf{overfitting} (the training and validation curves separating), and the most common and most belatedly suspected, \textbf{data and implementation defects} (label errors, preprocessing mismatches, masking bugs: the kind we will see in \refsubsec{12.1.5} and \refsubsec{13.5.4}). Each of the four has observable signals and a first-line action, and organizing them into a single table is the job of \refsubsec{4.5.3}. Leave the conclusion ``the landscape was bad'' as a last hypothesis, allowed only after this whole list has been crossed off.
+
+\subsection{Hand Calculations of Saddle Escape Times and Index Distributions}\labsubsec{4.4.6}
+\begin{exercise}\labexercise{4.4.6}
+	For $f(\theta)=\frac12(\lambda_1\theta_1^2+\lambda_2\theta_2^2)$ with $\lambda_1=1$ and $\lambda_2=-0.1$, the origin is a strict saddle point ($\gamma=0.1$) in the sense of \refdef{4.4.2-strict}. The learning rate is fixed at $\eta=0.1$.
+	\begin{enumerate}
+		\item Using the heuristic count of \refsubsec{4.4.1}, write down the probability that a critical point has index 0 when $d=10^6$, and find its common logarithm. State why this count is a heuristic rather than a theorem, that is, which assumption is not guaranteed to hold for deep networks.
+		\item Write the coordinate dynamics of gradient descent near the origin as $(1-\eta\lambda_i)^t$, and determine which of the two coordinates contracts and which expands. Starting from $\theta_0=(1,10^{-6})^{\top}$, find the $t$ needed for the escape-direction component to reach 1.
+		\item Compute the size $r/\sqrt d$ of the component that the isotropic perturbation of \refsubsec{4.4.2} puts on the escape direction, for $d=10^6$ and $r=10^{-3}$. If there were no perturbation at all and the component were $10^{-12}$, find by what factor the number of steps in (2) would grow, and quantify with these two numbers the claim that noise is the engine of escape.
+		\item Apply the statement of \refsubsec{4.4.3} that the outlier eigenvalues set the stable learning-rate bound to $\eta=0.1$, and find the boundary $\lambda_{\max}=2/\eta$. If, as in (d) of \reffig{4.4.4-fig1}, the measurement exceeds the boundary by $15$--$20\%$, what is the range of $\lambda_{\max}$ that would be observed?
+		\item For each of the four failure types of \refsubsec{4.4.5}, give one observable signal and one first-line action. Discuss, connecting it with the count in (1), why ``a bad local minimum'' should be the last hypothesis.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Hyperparameter Search and the Diagnosis of Training Failures}\labsec{4.5}
+In this chapter we discussed what curvature means, how to handle nondifferentiable terms and what we can hold on to in the nonconvex case, and what the actual landscape looks like. What, then, should we do when training does not work? This divides broadly into two branches. The first is a problem of searching, namely hyperparameter search; the second is a problem of reading, namely the interpretation of loss curves and gradient statistics.
+
+On the searching side, one result this section establishes is counterintuitive: random search can be better than regular grid search. The reason lies in the nature of deep learning hyperparameter spaces. Even with many hyperparameters, the axes that substantially govern performance are usually few, and which of them matter cannot be known in advance (\refsubsec{4.5.2}).
+
+On the reading side, we establish a diagnostic order, deciding in advance on each problem and the action that goes with it.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Why does random search have an advantage over grid search?
+	\item By what signals are divergence, stagnation, and overfitting each distinguished?
+	\item Why is it dangerous to look at the validation set again and again?
+\end{enumerate}
+
+\subsection{Four Search Strategies and the Assumptions Each Presupposes}\labsubsec{4.5.1}
+Hyperparameter search is `the optimization of a black-box function each evaluation of which is expensive.' We list the four standard strategies together with their presupposed assumptions. Choosing a strategy is not a matter of taste but of \emph{which assumption one believes}.
+\begin{itemize}
+	\item \textbf{Grid search:} cut each axis into ticks and evaluate the entire Cartesian product. The presupposition is that all axes are similarly important and the number of axes is small. As axes are added there is exponential explosion, plus the effective-dimension problem of the next subsection.
+	\item \textbf{Random search\sidecite{bergstra2012random}:} draw each hyperparameter independently from a specified distribution (log-uniform is the convention for the learning rate). It presupposes almost nothing; that is its strength, and it parallelizes completely freely and can be stopped or extended at any time.
+	\item \textbf{Bayesian optimization\sidecite{snoek2012practical}:} build a surrogate model (a Gaussian process or the like) from the (configuration, performance) pairs so far, and choose the next candidate with an acquisition function. The presuppositions are that the objective is smooth, the number of evaluations is small ($\lesssim$ a few hundred), and sequential evaluation is affordable. In parallel and large-budget settings its advantage shrinks.
+	\item \textbf{Successive halving and ASHA\sidecite{li2018hyperband}:} run many configurations \emph{briefly}, and increase the budget only for those that survive in order of performance. The presupposition is that \textbf{early performance largely preserves the ranking of final performance}. This assumption can conflict with schedules: as seen in \refsubsec{3.5.5}, the intermediate performance of cosine training is not a proxy for the performance of a completed run, so halving strategies and schedules must be designed together.
+\end{itemize}
+
+\subsection{The Advantage of Random Search Seen through the Effective-Dimension Argument}\labsubsec{4.5.2}
+The weakness of the grid is summarized in a single picture.
+
+\begin{marginfigure}
+	\begin{tikzpicture}[scale=1.45]
+		% top: grid search
+		\node[font=\scriptsize\bfseries, anchor=west] at (0.0,2.55) {Grid};
+		\draw[->] (0,0) -- (2.25,0) node[below left, font=\scriptsize, yshift=-0.45cm] {Important axis};
+		\draw[->] (0,0) -- (0,2.25);
+		\node[font=\scriptsize, rotate=90] at (-0.25,1.1) {Irrelevant axis};
+		\foreach \x in {0.37,1.1,1.83}
+			\foreach \y in {0.37,1.1,1.83}
+				\fill[black!70] (\x,\y) circle (1.6pt);
+		\foreach \x in {0.37,1.1,1.83}
+			\draw[dashed, black!40] (\x,-0.12) -- (\x,-0.3);
+		% bottom: random search
+		\begin{scope}[yshift=-3.35cm]
+			\node[font=\scriptsize\bfseries, anchor=west] at (0.0,2.55) {Random};
+			\draw[->] (0,0) -- (2.25,0) node[below left, font=\scriptsize, yshift=-0.45cm] {Important axis};
+			\draw[->] (0,0) -- (0,2.25);
+			\node[font=\scriptsize, rotate=90] at (-0.25,1.1) {Irrelevant axis};
+			\foreach \p in {(0.21,0.55),(0.48,1.72),(0.74,0.95),(0.95,1.9),(1.18,0.28),(1.41,1.31),(1.62,0.72),(1.86,1.55),(2.05,1.05)}
+				\fill[black!70] \p circle (1.6pt);
+			\foreach \x in {0.21,0.48,0.74,0.95,1.18,1.41,1.62,1.86,2.05}
+				\draw[dashed, black!40] (\x,-0.12) -- (\x,-0.3);
+		\end{scope}
+	\end{tikzpicture}
+	\caption[{The Same Nine Evaluations}]{The same nine evaluations. The grid (top) leaves only 3 values on the important axis, while random search (bottom) leaves 9.}
+	\labfig{4.5.2-margin}
+\end{marginfigure}
+
+\begin{proposition}[Effective-Dimension Argument]\labprop{4.5.2-random}
+Suppose that, of $d$ hyperparameters, performance substantially depends on only $d_{\mathrm{eff}}<d$. With a budget of $n$ evaluations, a grid search with an equal number of ticks on each axis leaves $n^{d_{\mathrm{eff}}/d}$ distinct configurations in the important subspace, whereas random search leaves $n$ (with probability 1).
+\end{proposition}
+
+\begin{proof}
+The grid has $m=n^{1/d}$ ticks per axis, and projected onto the $d_{\mathrm{eff}}$ important axes, there are only $m^{d_{\mathrm{eff}}}=n^{d_{\mathrm{eff}}/d}$ distinct points, because the configurations lined up along the irrelevant axes overlap in the projection. Random configurations drawn independently from continuous distributions overlap with probability 0 in any coordinate projection, so all $n$ remain as distinct values.
+\end{proof}
+
+In numbers: if only $d_{\mathrm{eff}}=2$ of $d=6$ matter and the budget is $n=729$, the grid is equivalent to marking $729^{2/6}=9$ points on the important plane, while random search marks 729. That is an 81-fold waste\sidecite{bergstra2012random}. The conditions of the argument, stated honestly: if one knows \emph{in advance} which axes matter, a grid dense along only those axes wins, and if $d_{\mathrm{eff}}\approx d$ the advantage shrinks. But ``not knowing which axes matter'' is the very reason for searching, so \textbf{random (on a log scale for continuous axes) is the right default}.
+
+\subsection{The Diagnostic-Order Table for Training Failures}\labsubsec{4.5.3}
+We consolidate the failure list of \refsubsec{4.4.5} into a table with observable signals and first-line actions attached. The meaning of the order is to check from top to bottom, starting with cheap and common causes.
+
+\begin{table*}[!htbp]
+	\centering
+	\caption[{The Diagnostic-Order Table for Training Failures}]{The diagnostic-order table for training failures. The `signals' presuppose the side-by-side curves of \refsubsec{3.1.6} and logs of gradient norms and activation statistics. Move down to the next row only when the actions in a row do not resolve the problem.}
+	\labtab{4.5.3-table}
+	\begin{tabular}{L{0.22\textwidth}L{0.6\textwidth}L{0.58\textwidth}}
+		\toprule
+		\bfseries Cause &\bfseries Signals &\bfseries First-line actions \\
+		\midrule
+		Data and implementation defects & Fails to beat a random-prediction baseline; fails to overfit a small sample (e.g., 32 samples); fails shuffling, masking, or preprocessing checks & Start with baseline and overfitting checks (\refsubsec{1.9.4}); check masks and leakage (\refsubsec{12.1.5}, \refsubsec{13.5.4}) \\
+		Divergence and instability & Loss spikes, NaNs; exploding gradient norms; oscillation near $\lambda_{\max}$ ((d) of \reffig{4.4.4-fig1}) & Learning rate $\downarrow$ or warmup $\uparrow$ (\refsec{3.6}); clipping (\refsubsec{12.5.3}); check initialization and normalization (\refch{CH07}, \refch{CH08}) \\
+		Stagnation & Training loss flattens early; gradient norm $\approx0$ or only fluctuating; fraction of dead units $\uparrow$; imbalanced per-layer effective learning rates (\reffig{3.4.4-fig1}) & Learning rate $\uparrow$; consider adaptive methods (\refsec{3.4}); check activations and initialization (\refch{CH06}); if a saddle is suspected, noise and momentum (\refsubsec{4.4.2}) \\
+		Overfitting & Training and validation curves separate (\refsubsec{3.1.6}); validation declines after its peak (\refsubsec{2.9.4}) & More data, augmentation (\refsec{10.4}); regularization, early stopping (\refch{CH10}); shrinking the model comes last \\
+		Underfitting & Training and validation accuracy both low and flat; all four above ruled out & Capacity $\uparrow$; revisit architectural biases (Part~3); ``blame the landscape'' is allowed only here (\refsubsec{4.4.5}) \\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+We add just two notes on using the table. First, \textbf{why the first row is first}: empirically, the most common cause is the last to be suspected, because the hypothesis ``the model is strange'' is interesting while the hypothesis ``the data loader is strange'' is boring. Rule out the boring hypotheses first. Second, actions \textbf{one at a time}: if the learning rate, the initialization, and the normalization are changed at once, one never learns what fixed the problem, and at the next failure one walks the same table from the start again.
+
+\subsection{Distributions of Best Performance by Search Strategy at an Equal Budget}\labsubsec{4.5.4}
+In this experiment we \emph{run each of three strategies many times}, grid, random, and halving (ASHA-type), under the same evaluation budget, and compare the distributions of ``the best performance found.'' Repeated runs are the core of the design: since search is itself stochastic, comparing single runs is the same error as the single-seed comparison of \refsubsec{3.5.6}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_4_5_4.pdf}
+	\caption[{Distributions of Best Performance by Search Strategy at an Equal Budget}]{(a) The hyperparameter landscape (learning rate$\times$regularization) and the search traces of the three strategies, (b) trajectories of the best performance by budget (median and quartiles over repeated runs), (c) distributions of the best performance found by the three strategies at the same budget, (d) change in the gap between grid and random as the effective dimension is varied}
+	\labfig{4.5.4-fig1}
+\end{figure*}
+
+Panels (b)--(c) of \reffig{4.5.4-fig1} are the main result: the distributions overlap considerably. If the mean differences between strategies are on the same scale as the spread between runs, anecdotes of the ``our team switched to X and it got better'' kind are not evidence. Even within that overlap, structural differences remain: in (d) the gap between random and grid widens the lower the effective dimension (a measurement of \refprop{4.5.2-random}), and the halving strategy touches more configurations with the same budget, shrinking the tail of the distribution (unlucky runs). Note the form of the conclusion. The right sentence for comparing search strategies is not ``X is the best'' but ``under this assumption, the distribution of X shifts by this much''\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH04/4_5_4_search_strategies.ipynb}.}.
+
+\subsection{The Error of Comparing Two Methods with Different Budgets}\labsubsec{4.5.5}
+The typical narrative of a new-method paper, `our method + settings we tuned' versus `the existing method + default settings copied from its paper,' is not a comparison of methods but a \textbf{comparison of tuning budgets}. We have already seen in the optimizer debate that this error actually reverses conclusions: when retuned with equal budgets, most of the `generalization gap' of Adam versus SGD vanished (\refsubsec{3.4.7} \sidecite{choi2019empirical}), and it is also a pattern that benchmark reexaminations confirm again and again. It is not rare for years of `improvements' to disappear with a single retuning of the baseline. The minimal protocol for a fair comparison: (i) \textbf{the same search space, the same number of evaluations, and the same early-stopping rule} for all methods; (ii) if a new method \emph{adds} hyperparameters, equal budgets with those axes included in the search space (being disadvantaged at the same budget because of added degrees of freedom is part of the honest cost); (iii) results as distributions over repeated runs, as in \refsubsec{4.5.4}; (iv) the total computation spent on search stated explicitly. This protocol is completed together with statistical testing in the evaluation methodology of \refsec{56.5}.
+
+\subsection{Overfitting Created by Repeated Use of the Validation Set}\labsubsec{4.5.6}
+The last pitfall of search comes \emph{after} the search has succeeded. Choosing a configuration by validation performance is optimization over the validation set. Picking the validation best among $n$ configurations biases the selected performance estimate upward. Estimating the size: if the validation scores of $n$ configurations with the same true performance fluctuate with standard deviation $\sigma_{\mathrm{val}}$ ($\sigma_{\mathrm{val}}\approx\sqrt{p(1-p)/m}$ for a validation set of size $m$), the expected excess of the maximum is on the order of $\sigma_{\mathrm{val}}\sqrt{2\log n}$. With $m=10{,}000$, $p\approx0.9$, and $n=100$, it is about $0.9$ percentage points: an ``improvement of 0.5 percentage points on validation'' can be produced by selection bias alone.\marginnote{The same calculation is the reappearance of the winner's curse planted in \refch{CH01} ((e) of \reffig{CH01_SEC1-SUBSEC4}), and that whole benchmarks go through this process on the scale of a community is the subject of \refsec{56.1}.} The remedy is separation of roles: separate the set used for choosing (validation) from the set used for reporting (test), and open the test set \textbf{once, for a single final candidate}. The moment one looks at the test score and goes back to make fixes, the test set is demoted to a second validation set, and this demotion cannot be undone.
+
+\begin{center}
+	\decorule
+\end{center}
+
+Closing Part~1, let us write down one principle to keep in mind. If \refch{CH02} dealt with ``what to optimize'' and Chapters~\hyperref[ch:CH03]{3} and~\hyperref[ch:CH04]{4} with ``how to optimize,'' then \emph{keeping evaluation pure} throughout that whole process is a matter not of algorithms but of discipline.
+
+\vfill
+
+\begin{marginfigure}[-1.9cm]
+	\includegraphics{images/fig_4_lorenz.jpg}
+	\caption{Edward Lorenz}
+\end{marginfigure}
+
+\begin{kaobox}[title=Initial conditions and chaos theory]
+	In 1961 Edward Lorenz (1917--2008) was running a weather simulation. To rerun a simulation whose result he already knew, he entered an intermediate value, $0.506127$, simply rounded to $0.506$, and a completely different result came out. At first he suspected a vacuum-tube failure, but it was in fact the \emph{butterfly effect}, brought on by a minutely different initial value.
+	
+	Lorenz studied the effect he had discovered and, building on earlier work by Poincar\'{e} and others, laid the foundations of the field called chaos theory.
+\end{kaobox}
