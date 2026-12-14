@@ -1,0 +1,397 @@
+# 영문판 번역 기준 (초안 v0)
+
+2026-12-14 작성. 『딥러닝의 이론적 배경』 영문판을 옮길 때 지킬 기준이다. 결정이 확정되면 이 문서를 고치고, 영문 TeX 트리를 만들 때 저장소(`TB-of-DL/en/`)에도 같은 내용을 둔다.
+
+- 기준 원고: `sswu-prism-lab/TB-of-DL` main `d44eeea` (2026-12-14, #16 머지 직후)
+- 함께 쓰는 파일: `glossary.tsv` (이 폴더; 프로젝트 문서 `claude/영문판_용어집.tsv`는 같은 내용의 요약판)
+
+---
+
+## 0. 결정 사항 (2026-12-14 확정)
+
+| # | 항목 | 결정 |
+|---|---|---|
+| D1 | 책 제목 | *Theoretical Foundations of Deep Learning* |
+| D2 | 소속 | Department of AI Convergence, Sungshin Women's University |
+| D3 | 철자 | 미국식 (normalization, behavior, modeling) |
+| D4 | 라이선스 | CC BY-NC-ND 4.0 International |
+| D5 | 독자 지칭 | the reader (한국어판이 "여러분"을 "독자"로 바꾼 방침과 같게) |
+| D6 | 한국어 예문 | 한국어를 그대로 두고 로마자와 뜻을 붙임 (6절) |
+| D7 | 5권 부제 | Trustworthiness and Scope ("범위" = scope) |
+
+부·장 제목의 영문안은 7절에 있다.
+
+---
+
+## 1. 원칙
+
+1. **원문이 기준이다.** 영문은 기록해 둔 한국어 커밋에서 옮기고, 장마다 그 커밋을 파일 머리에 적는다. 한국어판이 바뀌면 `git diff 기준커밋..HEAD -- chapters/CHxx.tex`로 바뀐 문단만 다시 옮긴다.
+2. **문단을 맞춘다.** 한국어 문단 하나를 영어 문단 하나로 옮기고 순서를 바꾸지 않는다. 문단 안에서 문장을 나누거나 합치는 것은 괜찮다. 이렇게 해야 diff가 영문 위치로 그대로 이어진다.
+3. **수식은 건드리지 않는다.** 수식 원문은 한 글자도 바꾸지 않는다. 예외는 수식 안의 한글(`\text{학습}` 등, 52개 파일 393곳)뿐이며 영어로 옮긴다. 번역 중 수식 오류를 발견하면 고치지 말고 따로 적어 두었다가 한국어판에서 먼저 고친 뒤 옮긴다.
+4. **라벨과 구조는 그대로 둔다.** `\labsec`·`\labeq` 등 모든 라벨, 파일명, 그림 파일명, 장·절·항 구성을 바꾸지 않는다. 그래야 번호와 참조가 한국어판과 같다.
+5. **더하지도 빼지도 않는다.** 설명을 보태거나 줄이지 않는다. 영어 독자를 위해 꼭 필요한 조정(6절)만 한다.
+6. **확신의 강도를 그대로 옮긴다.** 이 책은 단정의 세기를 정밀하게 고른다. "우리가 아는 한 없다"는 *to our knowledge, none exists*이지 *none exists*가 아니다. "시사한다"(*suggests*)와 "보인다"(*shows*), "보장한다"(*guarantees*)를 섞지 않는다. 수치·단위·유효숫자는 원문 그대로 둔다.
+7. **정리의 가정과 증명 수준을 지킨다.** 진술의 가정, 양화사(모든·어떤·거의 모든), 부등호 방향, 증명 수준 표지를 그대로 옮긴다.
+8. **기술 서술과 규범 판단을 섞지 않는다.** 특히 8–9부에서 원문이 둘을 나눈 자리는 영문에서도 나눈다. 원문에 없는 규범 어휘(should, must 등)를 더하지 않는다.
+9. **영어 원문이 있는 인용은 원문으로 되돌린다.** 번역 인용을 다시 영어로 옮기지 말고 원문을 찾아 확인한 뒤 짧게 싣는다. 출처 표기도 함께 확인한다(10절 1번).
+10. **인용·각주·그림·정리류의 순서를 바꾸지 않는다.** 웹판과 PDF의 번호(참고문헌 번호 포함)를 한국어판의 조판 결과에서 그대로 가져오기 때문이다. 문장을 고쳐 쓰더라도 한 문단 안의 `\sidecite` 순서를 원문과 같게 둔다.
+11. **일부러 남기는 한국어는 `\korean{…}`로 감싼다.** 검사 도구가 그 밖의 한글을 모두 오류로 잡는다.
+12. **파일 첫 줄에 기준을 적는다:** `% translated-from: <커밋> chapters/CHxx.tex`.
+
+---
+
+## 2. 문체
+
+- **목소리:** 저자는 *we*, 독자는 *the reader*(D5). "…하라"는 명령형(*Show that …*, *Report …*). 축약형(*don't*)은 쓰지 않는다.
+- **시제:** 서술은 현재형. 역사 일화는 과거형.
+- **"이 장/절/항":** *this chapter / this section*. 항(N.M.K)도 보통 *this section*이라 하고, 바로 위 절과 견줄 때만 *this subsection*을 쓴다.
+- **"첫째, 둘째":** *First, … Second, …*
+- **따옴표:** TeX의 ``…''(겹), `…'(홑). 마침표와 쉼표는 닫는 따옴표 안에 둔다(미국식).
+- **대시:** 범위와 두 이름·두 개념의 짝은 `--`(5--9, Gauss--Newton, bias--variance), 삽입구는 공백 없는 `---`(미국식). 한국어판의 띄어 쓴 `---`는 붙인다. 복합 수식어는 하이픈(Hessian-vector product, K-FAC, multiply-accumulate).
+- **수:** 본문은 세 자리마다 쉼표(10,000). 수식 안의 수는 원문 그대로 둔다.
+- **한국식 큰 수:** 만·억을 서양 단위로 바꾼다(20곳 안팎). 19만 걸음 → 190,000 steps, 70억 → 7 billion, 300만 차원 → 3 million dimensions. "0만 쓴다"처럼 "만"이 '~만'(only)인 곳과 헷갈리지 않게 본다.
+- **날짜:** 2026년 12월 5일 → December 5, 2026. "1892년의 논문" → *the 1892 paper*.
+- **나이:** 한국어판은 이미 만 나이를 쓴다. 그대로 *at 23*.
+- **사람 이름:** 한글 음차를 원어 표기로 되돌린다(체비셰프 → Chebyshev, 옌센 → Jensen, 숄데초바 → Chouldechova). `\mycmt{}`에 원어가 있으면 그것을 따른다. 한국인 이름은 본인이 논문에 쓰는 로마자 표기를 따른다.
+- **강조:** 원문의 `\textbf`(원리 문장·핵심 용어)와 `\emph`를 그대로 둔다.
+- **드롭캡:** 한국어판은 첫 음절을 키운다(`\lettrine{역}{전파}`). 영문은 첫 글자와 첫 낱말의 나머지(`\lettrine{B}{ackpropagation}`).
+- **데이터:** 단수 취급 질량 명사(*the training data is*).
+
+---
+
+## 3. 고정 문구
+
+여러 번 되풀이되는 문장은 한 가지로만 옮긴다.
+
+| 한국어 (횟수) | 영어 |
+|---|---|
+| 이 절을 읽고 나면, 독자들은 아래와 같은 세/네/두 가지 질문에 답할 수 있어야 한다. (393) | After reading this section, the reader should be able to answer the following three/four/two questions. |
+| 연습문제를 직접 풀어보며 확인하자. (127) | Work through the exercises to confirm this. |
+| 결과 그림은 \reffig{…}에 있다. (61) | The results are shown in Figure~…. |
+| 순서는 이렇다. (21) | The steps are as follows. |
+| 정리하면 이렇다. (10) | In summary: |
+| 구성은 다음과 같다. (8) | The setup is as follows. |
+| 예제를 통해 확인해보자/확인하자. (14) | Let us check this with an example. |
+| 숫자를 넣어 보자. (5) | Let us put in numbers. |
+| 기제는 단순하다. (5) | The mechanism is simple. |
+| 주의할 점이 하나/둘 있다. (7) | One caveat: / Two caveats: |
+| 이 마무리는 여섯 부분이다. (4) | This closing has six parts. |
+| 흔한 오해를 먼저 적고, 왜 틀렸는지를 말한 다음, 본문의 어느 자리가 그 답인지 가리킨다. | Each entry states a common misconception, explains why it is wrong, and points to where the text answers it. |
+| 각 문항 끝의 참조가 답이 있는 자리다. | The reference at the end of each question points to its answer. |
+| 여기까지가 N부다. | This concludes Part N. |
+| 나머지는 건너뛰어도 이 다섯은 아니다. | Skip the rest if you must, but not these five. |
+
+---
+
+## 4. 장치 대응
+
+### 4.1 조판 이름 (`main.tex`, `kaotheorems.sty`, `kaorefs.sty`)
+
+| 한국어 | 영어 | 비고 |
+|---|---|---|
+| 그림 / 표 / 장 / 리스팅 / 알고리즘 | Figure / Table / Chapter / Listing / Algorithm | |
+| 입력 / 출력 / 하이퍼파라미터 | Input / Output / Hyperparameters | algorithm2e |
+| 증명 | Proof | |
+| 목차 / 그림 목차 / 표 목차 / 리스팅 목차 / 알고리즘 목차 | Contents / List of Figures / List of Tables / List of Listings / List of Algorithms | |
+| 색인 / 참고문헌 | Index / References | bibnote: "The complete list of references follows." |
+| 정리 / 명제 / 보조정리 / 따름정리 / 정의 / 가정 / 비고 / 예제 / 연습 | Theorem / Proposition / Lemma / Corollary / Definition / Assumption / Remark / Example / Exercise | |
+| 연습문제 (절 제목) | Exercises | |
+| 주석 (kaobox) | Note | |
+| 주의 (dlcaution) / 집필 규약 (dlconvention) / dlnote | Caution / Convention / Note | |
+
+### 4.2 참조 매크로
+
+| 매크로 | 한국어 출력 | 영어 출력 |
+|---|---|---|
+| `\refch` | N장 | Chapter~N |
+| `\refsec` | N.M절 | Section~N.M |
+| `\refsubsec` | N.M.K항 | Section~N.M.K (깊이는 번호가 말해 준다) |
+| `\refeq` | 식~(N) | Eq.~(N); 문장 첫머리는 Equation~(N) (`\Refeq` 추가) |
+| `\refthm` 등 | 정리~N … | Theorem~N, Proposition~N, Lemma~N, Definition~N, Remark~N, Exercise~N |
+| `\refapx` | 부록~X | Appendix~X |
+| `\refalg` | 알고리즘~N | Algorithm~N |
+| (본문에 글자로 적은 참조) | 35장, 정리 35.2.1 | Chapter 35, Theorem 35.2.1 — 웹판 자동 링크 규칙도 영어 꼴로 바꾼다 (본문의 맨 "N장" 94곳) |
+
+한국어판은 조사 때문에 참조를 괄호 안에 넣거나 조사가 바뀌지 않는 꼴로 문장을 짰다. 영어에서는 그 제약이 없으니 자연스러운 어순으로 쓴다.
+
+### 4.3 표지(標識)
+
+| 한국어 | 영어 | 쓰임 |
+|---|---|---|
+| [완전 증명] / [증명 스케치] / [문헌 이관] | [Complete proof] / [Proof sketch] / [Proof in the literature] | 증명 수준 (68/16/17회) |
+| [동일] / [유도] / [유비] | [Identical] / [Derived] / [Analogy] | 물리 유비 등급 (각 7–9회) |
+| [명세] / [개입] / [대조군] | [Specification] / [Intervention] / [Control] | 실험 서술 (각 8회) |
+| 함정 | Pitfall | 굵은 표지·비고 제목 |
+| 어디서 쓰이는가 | Where it is used | 비고 제목 (8회) |
+
+### 4.4 되풀이되는 상자 제목
+
+| 한국어 | 영어 |
+|---|---|
+| 이 절이 세우는 규범 N (20) | Norm N set by this section |
+| 서술의 규율 (15) | Reporting discipline |
+| (N)가 이 연습의 목적이다 (12) | The point of this exercise is (N) |
+| (N)의 답 | Answer to (N) |
+| 이 장을 관통하는 문장 | The sentence that runs through this chapter |
+| N장의 결론 | Conclusion of Chapter N |
+| 이 장이 남기는 것 / 이 절이 남기는 것 | What this chapter leaves us / What this section leaves us |
+| 한 문장으로 | In one sentence |
+| 여기서 자주 막힌다 | Where readers often get stuck |
+| N부를 닫는 문장 | The sentence that closes Part N |
+
+제목이 저마다 다른 상자(인물·역사 일화 등 134개)는 장을 옮길 때 함께 옮긴다.
+
+### 4.5 부 마무리
+
+| 한국어 | 영어 |
+|---|---|
+| N부 마무리 | Part N Closing |
+| 오개념 사전 다섯/8선 | Five Misconceptions / Eight Misconceptions (한국어판의 "다섯"·"8선" 혼용은 영어에서 하나로 맞춘다) |
+| 자기 점검 N문항 | N Self-Check Questions |
+| 아직 풀리지 않은 문제 / 미해결 목록 | Open Problems |
+| 추정 과제 | Estimation Exercise |
+| N부를 관통하는 네 원리 | Four Principles Running Through Part N |
+| 연결 지도 | Connection Map |
+| 이 부가 요구하는 대조군 | Controls This Part Demands |
+| 이 부의 계산 다섯 | Five Computations of This Part |
+| 대응 등급표 / 보고 규약표 / 대리 지표 지도 | Correspondence Grading Table / Reporting Protocol Table / Map of Proxy Metrics |
+
+### 4.6 그 밖의 요소
+
+- `\mycmt{원어}` (939곳): 영문판에서는 지운다. 원어가 곧 본문 낱말이 된다. 약어를 함께 단 것(neural tangent kernel; NTK)은 첫 등장에서 *neural tangent kernel (NTK)*로 쓴다.
+- `\index{}` (738곳): 용어집으로 옮긴다. 영어가 수식으로 시작하면 정렬 키를 단다(`\index{L-smoothness@$L$-smoothness}`).
+- TikZ (266개 중 253개에 한글): 본문을 옮길 때 그림 속 글자도 함께 옮긴다. `\footnotesize` 고정과 scale 금지 규약은 그대로이며, 글이 길어져 넘치면 줄을 나눈다.
+- 노트북 그림: 노트북 378개 모두 `lab(ko, en)`(`return ko if KO_FONT else en`)이 있어 영어 라벨이 이미 들어 있다(2026-12-14 전수 확인). 글꼴 감지 뒤 `KO_FONT = None`으로 두고 다시 실행하면 영문 그림이 나온다(같은 시드, torch 2스레드). 영문 그림은 같은 파일 이름으로 `en/images/`에 둔다. 영문 빌드는 그것을 먼저 쓰고 없으면 한국어 그림을 쓰며, 남은 한국어 그림은 빌드 보고서가 목록으로 낸다. 이때 한국어 그림도 함께 다시 뽑으면 그림 속 옛 용어(임계값, 분포 이동)가 정리된다. 영어 라벨이 용어집과 다르면 라벨을 고친다.
+- 알고리즘(143)·코드 리스팅(85): 키워드와 한글 주석을 옮긴다. 코드는 바꾸지 않는다.
+- 참고문헌: `main.bib` 1,054항목이 모두 영어다(한글은 주석에만 있음). 영문판도 같은 파일을 쓴다.
+- 앞붙이: 일러두기 → About This Book, 저작권 → Copyright, 제작 방식 → How This Book Was Made, 버전 → Versions. 저작권 문구는 D4에 맞춘다.
+
+---
+
+## 5. 문맥에 따라 갈리는 낱말
+
+한 한국어 낱말이 영어로는 둘 이상으로 갈리는 경우다. 용어집에는 `contested`로 표시했다.
+
+### 5.1 학습 (3,755회)
+
+한국어판이 "훈련"을 "학습"으로 통일했으므로 영어에서는 다시 갈라야 한다.
+
+- **training:** 모델에 가하는 과정. 학습 데이터/손실/정확도/집합/분포/모드, 학습 중·후, 학습 비용/시간/궤적, 대규모 학습(large-scale training), 분산 학습(distributed training), 양자화 인식 학습(quantization-aware training).
+- **learning:** 능력·분야·패러다임. 기계학습, 표현·대조·메타·지도·자기지도·강화·연속·특징·지름길·문맥 내 학습, 학습 이론, 학습 알고리즘, 학습 곡선, 학습 신호, 학습 가능한(learnable).
+- **동사:** 주어가 모델이면 *learn*(모델이 특징을 학습한다), 우리가 모델에 하면 *train*(모델을 학습시킨다/학습한다).
+- **학습된:** + 모델·망은 *trained*, + 표현·특징·가중치·함수는 *learned*.
+- **고정:** 학습률 learning rate, 사전학습 pretraining, 재학습 retraining, 유효 학습률 effective learning rate, 학습 표본 training example.
+- **게으른 학습(35장):** *lazy training*. *lazy learning*(사례 기반 학습)과 다른 개념이다.
+- **적대적 학습:** 48장(강건성)은 *adversarial training*, 28장(GAN)은 *adversarial learning*. 28장 제목은 *Adversarial Learning*으로 둔다(5부 "생성 모델" 안이라 뜻이 갈리지 않는다).
+- **학습 동역학(6부 제목 포함):** 이론적 분석은 *learning dynamics*, 특정 실행을 묘사할 때는 *training dynamics*.
+
+### 5.2 그 밖의 갈림
+
+| 한국어 | 기본 | 예외 |
+|---|---|---|
+| 계수 | rank (행렬의 계수, 저계수, 계수 붕괴, 유효 계수) | coefficient (이차항의 계수, 상관계수, 감쇠·확산·정칙화·변동계수, 용량 계수 capacity factor) |
+| 유도 | derivation (유도하다) | induction (유도 헤드·회로·점수), guided (유도 역전파), induced (유도 노름) |
+| 안내 | guidance (분류기 안내) | |
+| 표현 | representation (군 표현 포함) | express (표현할 수 있다), expressivity (표현력) |
+| 정렬 | alignment (AI 정렬, 정렬 행렬, 정렬과 균일성, 순열 정렬) | sort ("…순으로 정렬"일 때만) |
+| 추론 | inference (추론 비용·모드·시간, 변분 추론) | reasoning (LLM의 추론일 때만) |
+| 흐름 | flow (정규화·정류·기울기·확률 흐름, 흐름 정합) | |
+| 변화 | shift (분포·공변량·레이블·과제·개념 변화) | change (일반적 뜻) |
+| 이동 | translation (평행이동) | moving (이동 평균), shift (이동량, 상대 이동), transport (최적 수송 문맥) |
+| 일반화 | generalization | generalized (일반화 가우스–뉴턴, 클라크 일반화 기울기) |
+| 조기 종료 | early stopping (10·16장) | early exit (17장 조건부 계산) |
+| 지표 | metric | character (18장 군 표현론), index |
+| 기준점 | baseline (46장 귀속) | anchor (대조·삼중항 손실) |
+| 조대화 | coarse-graining (7부) | coarsening (15장 그래프) |
+| 지지집합 | support (분포) | support set (24장 메타 학습) |
+| 보존 | preservation (분산 보존 VP) | retention (14장) |
+| 분산 | variance | distributed (분산 학습·통신) |
+| 영역 | regime (게으른·풍부한 영역) | region (선형 영역), domain |
+| 대리 | proxy (대리 지표·보상) | surrogate (대리 목적함수, 대체 손실) |
+| 상 | phase (상전이, 질서 상) | image (함수의 상) |
+| 능력 | capability (56장 능력/성향) | ability (창발 능력 emergent abilities) |
+| 정규화 / 정칙화 | normalization / regularization | 한국어판이 이미 둘을 나눈다. 규제는 legal regulation |
+| 주의 / 어텐션 | caution / attention | 주의는 attention으로 옮기지 않는다 |
+| 편향 | bias (통계적 편향, 편향 항, 귀납 편향, 51장의 사회적 편향) | |
+| 심판 | judge (심판 모델 judge model) | |
+
+---
+
+## 6. 한국어 특유 서술
+
+조사해 보니 영어로 옮길 때 손볼 곳은 적다. 키워드 검사에 걸린 280줄 대부분은 "규칙으로 옮긴다", "실무 문장으로 번역하면" 같은 비유적 쓰임이었다.
+
+- **12.6.4항 정렬 행렬 예제:** 영어–한국어 번역 "the cat sat" → "고양이가 앉았다". 어순 차이가 요점이므로 한국어를 그대로 두고 로마자(*goyangi-ga anjatda*)와 낱말 대응을 붙인다(D6).
+- **32장 연습문제(220행):** "짧은 한글 문장과 같은 뜻의 영어 문장을 토크나이저로 분절해 비교하라" → *a short sentence in Korean (or another non-English language) and an English sentence with the same meaning*.
+- **32장 160행(영어 위주 토크나이저의 압축률 불균형):** 그대로 옮긴다.
+- **한국어 용어 선택을 설명하는 문장:** 이번 조사에서는 찾지 못했다. 장을 옮기다 나오면 지우고 기록한다.
+
+---
+
+## 7. 제목 영문안
+
+### 7.1 책·권
+
+- 책 제목: D1
+- 옛 부제(들어가며 본문과 표지에 남아 있음): 어떻게 만드는가 · 왜 작동하는가 · 믿을 수 있는가 → *How It Is Built · Why It Works · Whether It Can Be Trusted*
+
+| 권 | 한국어 부제 | 영어 |
+|---|---|---|
+| 1 | 학습의 정식화와 최적화 | Formalizing Learning and Optimization |
+| 2 | 뉴럴 네트워크 구조와 귀납 편향 | Network Architectures and Inductive Bias |
+| 3 | 표현과 생성 | Representation and Generation |
+| 4 | 일반화와 물리적 접근 | Generalization and Perspectives from Physics |
+| 5 | 신뢰성과 범위 | Trustworthiness and Scope |
+
+### 7.2 부
+
+| 부 | 한국어 | 영어 |
+|---|---|---|
+| 1 | 학습이라는 문제 | The Problem of Learning |
+| 2 | 신호는 어떻게 흐르는가 | How Signals Flow |
+| 3 | 구조가 만드는 귀납 편향 | Inductive Biases from Architecture |
+| 4 | 표현 | Representation |
+| 5 | 생성 모델 | Generative Models |
+| 6 | 일반화와 학습 동역학 | Generalization and Learning Dynamics |
+| 7 | 통계물리의 렌즈 | The Lens of Statistical Physics |
+| 8 | 믿을 수 있는가 | Can We Trust It? |
+| 9 | 규모, 시스템, 정렬 | Scale, Systems, and Alignment |
+| 부록 | 부록 | Appendices |
+
+### 7.3 장
+
+| 장 | 한국어 | 영어 |
+|---|---|---|
+| 00 | 들어가며 | Preface |
+| 1 | 학습의 정식화와 함수 근사 | Formalizing Learning and Function Approximation |
+| 2 | 손실 함수는 어디서 오는가 | Where Loss Functions Come From |
+| 3 | 경사 기반 최적화 | Gradient-Based Optimization |
+| 4 | 최적화의 지형과 진단 | The Optimization Landscape and Diagnostics |
+| 5 | 순전파와 역전파 | Forward and Backward Propagation |
+| 6 | 활성 함수와 비선형성 | Activation Functions and Nonlinearity |
+| 7 | 초기화와 신호 전파 | Initialization and Signal Propagation |
+| 8 | 정규화 층 | Normalization Layers |
+| 9 | 잔차와 깊이 | Residuals and Depth |
+| 10 | 정칙화 | Regularization |
+| 11 | 합성곱 | Convolution |
+| 12 | 순환과 상태 | Recurrence and State |
+| 13 | 어텐션과 트랜스포머 | Attention and Transformers |
+| 14 | 상태공간 모델 | State Space Models |
+| 15 | 그래프 | Graphs |
+| 16 | 좌표 기반 표현과 스펙트럼 편향 | Coordinate-Based Representations and Spectral Bias |
+| 17 | 조건부 계산 | Conditional Computation |
+| 18 | 대칭과 등변 신경망 | Symmetry and Equivariant Networks |
+| 19 | 표현 학습이란 무엇인가 | What Is Representation Learning? |
+| 20 | 임베딩과 거리 | Embeddings and Distances |
+| 21 | 자기지도 학습 | Self-Supervised Learning |
+| 22 | 멀티모달 | Multimodality |
+| 23 | 표현의 기하 | The Geometry of Representations |
+| 24 | 전이·연속·메타 학습 | Transfer, Continual, and Meta-Learning |
+| 25 | 생성 모델의 지형도 | A Map of Generative Models |
+| 26 | 잠재변수와 변분 추론 | Latent Variables and Variational Inference |
+| 27 | 정규화 흐름 | Normalizing Flows |
+| 28 | 적대적 학습 | Adversarial Learning |
+| 29 | 점수 기반 모델과 확산의 원리 | Score-Based Models and the Principles of Diffusion |
+| 30 | 확산 표본화와 조건부 생성 | Diffusion Sampling and Conditional Generation |
+| 31 | 흐름 정합과 정류 흐름 | Flow Matching and Rectified Flow |
+| 32 | 자기회귀 생성 | Autoregressive Generation |
+| 33 | 고전 이론이 설명하지 못하는 것 | What Classical Theory Cannot Explain |
+| 34 | 암묵적 정칙화 | Implicit Regularization |
+| 35 | 게으른 학습과 특징 학습 | Lazy Training and Feature Learning |
+| 36 | 학습의 상전이 | Phase Transitions in Learning |
+| 37 | 정보 관점 | The Information Perspective |
+| 38 | 스케일링 | Scaling |
+| 39 | 기억과 데이터 기여도 | Memorization and Data Attribution |
+| 40 | 앙상블과 자유 에너지 | Ensembles and Free Energy |
+| 41 | 최대엔트로피 | Maximum Entropy |
+| 42 | 이징 모델과 스핀 유리 | The Ising Model and Spin Glasses |
+| 43 | 평균장과 임계성 | Mean Field and Criticality |
+| 44 | 무작위 행렬 | Random Matrices |
+| 45 | 확률 과정 | Stochastic Processes |
+| 46 | 귀속과 설명 | Attribution and Explanation |
+| 47 | 기계적 해석가능성 | Mechanistic Interpretability |
+| 48 | 적대적 강건성 | Adversarial Robustness |
+| 49 | 분포 변화와 일반화 실패 | Distribution Shift and Generalization Failure |
+| 50 | 불확실성 | Uncertainty |
+| 51 | 공정성과 편향 | Fairness and Bias |
+| 52 | 프라이버시와 기억 | Privacy and Memorization |
+| 53 | 대규모 학습의 공학 | The Engineering of Large-Scale Training |
+| 54 | 효율 | Efficiency |
+| 55 | 적응과 정렬 | Adaptation and Alignment |
+| 56 | 평가 | Evaluation |
+| 57 | 배포·위험·문서화 | Deployment, Risk, and Documentation |
+| A | 선형대수 | Linear Algebra |
+| B | 확률과 정보이론 | Probability and Information Theory |
+| C | 최적화 | Optimization |
+| D | 미분 | Differentiation |
+| E | 확률 부등식 | Probability Inequalities |
+| F | 자주 쓰는 폐형식 | Frequently Used Closed Forms |
+| G | 재현성 사례집 | Reproducibility Casebook |
+| H | 멱법칙 적합·검증 절차 | Power-Law Fitting and Validation Procedures |
+| I | 표기 규약 | Notation |
+| 99 | 맺으며 | Epilogue |
+
+절(521)·항(2,780) 제목은 각 부를 옮길 때 함께 옮긴다.
+
+---
+
+## 8. 용어집 (`claude/영문판_용어집.tsv`)
+
+열: `ko`, `en`, `kind`, `st`(상태), `note`. 모두 1,370행이다.
+
+| kind | 행 수 | 내용 |
+|---|---:|---|
+| ui | 83 | 4절의 조판 이름·표지·상자 제목 (상태 F, 고정) |
+| rule | 74 | 5절의 문맥 규칙, 한 뜻에 한 행 (상태 C) |
+| (빈칸) | 1,210 | 용어 |
+| abbr | 3 | 굵은 용어 뒤에 약어만 붙은 것 |
+
+용어의 출처와 상태:
+
+- **A, 저자 원어 (708):** 원고의 `\mycmt{}`와 굵은 용어 뒤 괄호에서 자동으로 뽑은 저자의 원어다. 한국어 쪽 경계는 기계로 잡았고, 전체를 한 번 훑어 앞말이 붙거나 잘린 행 약 90개를 고치거나 뺐다. 그래도 남은 것은 장을 옮기며 바로잡는다. 영국식 철자(memorisation, dequantisation 등)와 대시 표기는 2절 기준으로 정리했다.
+- **P, 제안 (493):** 색인어 709개에 붙인 영어 가운데 저자 원어와 겹치지 않는 것이다. 겹치는 것은 A로 합쳤다.
+- **C, 갈림 (86):** 5절의 갈리는 낱말.
+
+같은 한국어 키에 영어가 여럿이던 46건을 정리했다. 대부분은 기계 추출이 앞말을 잘라 생긴 것이라 하나로 합쳤고, 뜻이 실제로 갈리는 7건(학습, 계수, 기준점, 조기 종료, 지표, 조대화, 지지집합)은 `contested`로 남겼다. 원칙은 저자의 원어를 우선하되 표준 용어와 다르면 표준을 따른 것이다(예: 모수족 → *parametric family*. 저자 원어는 *parameter family*였다).
+
+장을 옮길 때는 그 장에 나오는 용어만 뽑아 쓰고, 옮긴 뒤 각 문단에서 용어집과 다른 영어를 썼는지 기계로 검사한다.
+
+---
+
+## 9. 장마다 하는 일
+
+1. 기준 커밋 기록, 그 장의 용어집 부분 추출
+2. 문단 단위 번역(수식 무변경, 라벨 무변경, `\mycmt` 제거, `\index`·TikZ·수식 속 한글 번역)
+3. 기계 검사
+   - 구조 대조: 절·항·식·그림·표·알고리즘·정리류·증명·각주·인용·색인·라벨·참조 개수가 한국어판과 같은지
+   - 수식 대조: 수식 원문이 같은지(`\text{}` 속 한글 자리만 예외)
+   - 한글 잔존 0(허용 목록 제외)
+   - 용어 검사, 컴파일(미정의 참조·인용 0)
+4. 의미 대조: 정리의 진술·가정, 확신의 강도, 수치를 원문과 견준다
+5. PR, 보고서에 판단한 곳 목록
+
+---
+
+## 10. 한국어판에서 확인할 것 (이번에 찾음)
+
+1. **책머리 제사의 출처(`main.tex` 259행):** 튜링의 "고립된 인간은 어떤 지적 능력도 발전시키지 못한다…"를 『계산 기계와 지성』(1950)에서 왔다고 적었다. 그런데 이 대목은 1948년 보고서 "Intelligent Machinery"의 끝부분, 문화적 탐색(cultural search)을 다루는 자리에 있는 것으로 보인다. 연구 문헌도 이 말을 1948년 보고서와 함께 다룬다. 영문판은 원문을 실어야 하므로 원문을 대조해 출처를 확정해야 한다. 참고: Sterrett의 논문(https://philarchive.org/archive/STETOT-3), Floyd, "The Cultural Search: AI, Sustainability, and the Human Touch"(2024, https://hdl.handle.net/2144/50261).
+2. **색인 중복:** `PL조건`과 `PL 조건`, `f-발산`과 `$f$-발산`, `신호 대 잡음비`와 `신호--잡음비`, `로그-합-지수 트릭`과 `로그섬엑스프`.
+3. **같은 개념의 두 표기:** 대리 손실 / 대체 손실(둘 다 surrogate loss), 최소 기술 길이 / 최소 서술 길이, 볼록 집합 / 볼록집합, 차가운 사후 / 차가운 사후분포.
+4. **원어 표기:** 모수족의 `\mycmt{parameter family}` → 표준은 parametric family.
+
+---
+
+## 11. 조사 수치 (`d44eeea` 기준)
+
+| 항목 | 값 |
+|---|---:|
+| TeX 파일 / 줄 | 78 / 66,106 |
+| `\mycmt` 원어 표기 | 939 |
+| 색인 | 738 (고유 709) |
+| 정리류 제목 | 772 |
+| 장·절·항 제목 | 77 / 521 / 2,780 |
+| TikZ / 그중 한글 포함 | 266 / 253 |
+| 수식 속 한글 | 393 (52개 파일) |
+| "학습" 낱말 | 3,755 |
+| 참고문헌 | 1,054 (모두 영어) |
+| quote 환경 | 54 (대부분 책 자체의 원리 문장) |
