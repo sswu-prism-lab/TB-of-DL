@@ -1,0 +1,1312 @@
+% translated-from: d44eeea chapters/CH08.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Normalization Layers}\labch{CH08}
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}T}{he} chapter on initialization, \refch{CH07}, was a list of beautiful theories and, at the same time, a list of the premises those theories stand on: infinite width, no normalization, no residuals, the moment of initialization. This chapter removes one of them. A normalization layer readjusts, \emph{at every step}, the variance that initialization worked so hard to set. Since it is a device that does at every layer, all the time, what initialization did once at the starting line, it fixes as a constant the very quantity that the theory of \refch{CH07} tried to control. Does \refch{CH07} then become useless? No. As \refsec{8.8} shows, training with normalization removed requires redoing the analysis of \refch{CH07} by hand, and what is needed then is exactly the language of variance budgets and signal propagation.
+
+Let us state the character of this chapter in advance. The subject treated here is \textbf{the area where theory lags furthest behind}. Batch normalization was proposed in 2015 and immediately became a standard; the explanation attached by the proposing paper (internal covariate shift) was refuted experimentally in 2018; and among the alternative explanations that have appeared since, none is yet agreed upon. So this chapter does not give a single answer to why it works. Instead it teaches how to distinguish \emph{what has been refuted from what is still circumstantial}, and how to separate, even amid that uncertainty, what can be said with certainty (the identities that follow from the definitions). \refsec{8.5} and \refsec{8.6} belong to the latter, and these two sections are the most solid part of this chapter.
+
+\section{The Definition of Batch Normalization and the Asymmetry between Training and Inference}\labsec{8.1}
+Batch normalization is the most widely used and the most often misunderstood layer in deep learning. Much of the misunderstanding comes from the fact that this layer is \textbf{a different function in training and in inference}. This section derives the definition and the backpropagation completely, and points out one by one the practical pitfalls this asymmetry creates.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Why do three paths arise in the backpropagation of batch normalization?
+	\item Why are different statistics used in training and in inference?
+	\item What does batch normalization do to the independence between samples?
+\end{enumerate}
+
+\subsection{Standardization with Batch Statistics and the Asymmetry of Training and Inference Statistics}\labsubsec{8.1.1}
+Let us first look at batch normalization\sidecite{ioffe2015batch}. Suppose a minibatch $\{x_1,x_2,\dots,x_m\}$ is given, and consider one feature dimension of this batch:
+\begin{equation}
+	\begin{split}
+		&\mu=\frac1m\sum_{i=1}^m x_i\\ 
+		&\sigma^2=\frac1m\sum_{i=1}^m (x_i-\mu)^2\\
+		&\hat x_i=\frac{x_i-\mu}{\sqrt{\sigma^2+\varepsilon}}\\ 
+		&y_i=\gamma\hat x_i+\beta.
+	\end{split}\labeq{8.1.1-bn}
+\end{equation}
+\index{batch normalization}The first two lines are the \textbf{statistics}, the third the \textbf{standardization}, and the fourth the \textbf{restoration}. Let us first point out why the fourth line is needed. Standardization narrows the set of functions the layer can represent. Only values fixed at mean 0 and variance 1 are passed to the next layer, so even if one wants to use the saturation region of a sigmoid, for example, one cannot. $\gamma,\beta$ give back, through learning, the freedom to undo that constraint. With $\gamma=\sqrt{\sigma^2+\varepsilon}$ and $\beta=\mu$ it becomes the identity, so \textbf{batch normalization is a layer that contains the identity map}. This fact puts to rest in principle the worry that adding normalization reduces expressivity.
+
+Now let us look at the asymmetry that is the root of this whole chapter. The $\mu,\sigma^2$ of \refeq{8.1.1-bn} are functions of the \emph{batch}. In inference, however, it is common to feed in a single sample, and then there is no such thing as batch statistics. Even when there are, they must not be used: the moment they are, the prediction for one sample depends on the other samples that came in with it, and the model is no longer a function $x\mapsto f(x)$. So during training the population statistics are estimated with a running average and used in inference.
+\begin{equation}
+	\hat\mu\leftarrow(1-\rho)\hat\mu+\rho \mu,\ 
+	\hat\sigma^2\leftarrow(1-\rho)\hat\sigma^2+\rho \sigma^2.
+	\labeq{8.1.1-ema}
+\end{equation}
+\refalg{8.1-bn} writes the two modes in one place. Note that \textbf{the forward pass in training mode does not use the running statistics at all}. \marginnote{The running statistics have no influence on training whatsoever; they are merely observed, and they are used only in inference.} The experiment of \refsubsec{8.1.4} uses this property to make a very clean contrast.
+
+\begin{algorithm}[!htbp]
+	\caption{The Forward Pass of Batch Normalization --- Training Mode and Inference Mode}\labalg{8.1-bn}
+	\KwIn{minibatch $\{x_1,\dots,x_m\}$, parameters $\gamma,\beta$, momentum $\rho$, constant $\varepsilon$, mode}
+	\KwOut{outputs $\{y_1,\dots,y_m\}$, updated running statistics $(\hat\mu,\hat\sigma^2)$}
+	\uIf{mode $=$ training}{
+		$\mu\leftarrow\frac1m\sum_i x_i$ \tcp*[r]{batch mean}
+		$\sigma^2\leftarrow\frac1m\sum_i(x_i-\mu)^2$ \tcp*[r]{biased estimate (divided by $m$)}
+		$\hat\mu\leftarrow(1-\rho)\hat\mu+\rho\mu$ \tcp*[r]{not used in training}
+		$\hat\sigma^2\leftarrow(1-\rho)\hat\sigma^2+\rho \frac{m}{m-1}\sigma^2$ \tcp*[r]{unbiased correction only here}
+	}
+	\Else{
+		$\mu\leftarrow\hat\mu$, \quad $\sigma^2\leftarrow\hat\sigma^2$ \tcp*[r]{independent of the batch}
+	}
+	\For{$i\leftarrow1$ \KwTo $m$}{
+		$\hat x_i\leftarrow(x_i-\mu)/\sqrt{\sigma^2+\varepsilon}$, \quad $y_i\leftarrow\gamma\hat x_i+\beta$ 
+	}
+	\Return $\{y_i\}$ 
+\end{algorithm}
+
+Note the practice in \refalg{8.1-bn} of attaching $m/(m-1)$ only to $\sigma^2$. Standardization within the batch uses the biased estimate (divided by $m$), and only when feeding into the running average is it switched to the unbiased estimate. The former makes the standardization produce exactly mean 0 and variance 1 within the batch, and the latter removes the bias of the estimate of the population variance. The two purposes differ, so the two ways of counting differ. When reading an implementation, if this one line is off, a systematic training--inference gap appears at small batch sizes.
+
+\subsection{A Complete Derivation of Backpropagation through Batch Normalization}\labsubsec{8.1.2}
+What backpropagation means in this chapter is not computation but \emph{structure}. To see why three paths arise and what results from them, the derivation must be carried through to the end. Start from $g_i=\partial L/\partial y_i$. $\gamma,\beta$ are easy:
+\begin{equation*}
+	\frac{\partial L}{\partial\gamma}=\sum_{i}g_i\hat x_i,\ 
+	\frac{\partial L}{\partial\beta}=\sum_i g_i.
+\end{equation*}
+The problem is $\partial L/\partial x_i$. $x_i$ reaches the loss along three paths: (i) as itself, in the numerator $x_i-\mu$; (ii) through $\mu$, into every $\hat x_j$; and (iii) through $\sigma^2$, again into every $\hat x_j$. This is the exact content of the three paths, and \reffig{8.1.2-three} is their computational graph.
+
+\begin{marginfigure}
+	\begin{tikzpicture}[font=\footnotesize]
+		
+		\node[box, fill=okSky!14,   minimum width=1.0cm] (x)  at ( 0.0, 3.00) {$x_i$};
+		\node[box, fill=okGreen!14, minimum width=1.0cm] (mu) at (-1.90,1.70) {$\mu$};
+		\node[box, fill=okOrange!18,minimum width=1.0cm] (s2) at ( 1.90,1.70) {$\sigma^2$};
+		\node[box, fill=okPurple!14,minimum width=1.0cm] (xh) at ( 0.0, 0.40) {$\hat x_i$};
+		\node[box, fill=black!5,    minimum width=1.0cm] (L)  at ( 0.0,-0.90) {$L$};
+		
+		% x -> mu, x -> sigma^2
+		\draw[flow, okGreen]  (x) -- (mu);
+		\draw[flow, okOrange] (x) -- (s2);
+		
+		% mu -> sigma^2  (curving gently downward)
+		\draw[flow, black!50] (mu.east) to[bend right=26] (s2.west);
+		
+		% (ii), (iii)
+		\draw[flow, okGreen]  (mu) -- node[slab, okGreen!55!black, pos=0.52,
+		anchor=east, xshift=-2pt] {(ii)} (xh);
+		\draw[flow, okOrange] (s2) -- node[slab, okOrange!80!black, pos=0.52,
+		anchor=west, xshift=2pt] {(iii)} (xh);
+		
+		% (i) direct path: straight down the middle, crossing the mu->sigma^2 arc with a white outline
+		\draw[flow, okSky, preaction={draw, white, line width=2.8pt}]
+		(x) -- node[slab, okSky!55!black, pos=0.30,
+		anchor=west, xshift=3pt] {(i)} (xh);
+		
+		\draw[flow] (xh) -- (L);
+	\end{tikzpicture}
+	\caption[{The Three Paths of Batch Normalization}]{The three paths of batch normalization. $x_i$ reaches the loss as itself and twice more through $\mu$ and $\sigma^2$. The latter two paths tie together all the samples in the batch.}
+	\labfig{8.1.2-three}
+\end{marginfigure}
+
+\begin{proposition}[Backpropagation through Batch Normalization]\labprop{8.1.2-back}
+	With $s=\sqrt{\sigma^2+\varepsilon}$,
+	\begin{equation}
+		\frac{\partial L}{\partial x_i}
+		=\frac{\gamma}{m s}\left(m g_i-\sum_{j=1}^m g_j-\hat x_i\sum_{j=1}^m g_j\hat x_j\right).
+		\labeq{8.1.2-back}
+	\end{equation}
+\end{proposition}
+\begin{proof}
+	We compute the three paths in turn. First, $\partial L/\partial\hat x_i=\gamma g_i$. Next, the $\sigma^2$ path is
+	\begin{equation*}
+		\frac{\partial L}{\partial\sigma^2}
+		=\sum_j\gamma g_j\cdot(x_j-\mu)\cdot\Bigl(-\frac12\Bigr)(\sigma^2+\varepsilon)^{-3/2}
+		=-\frac{\gamma}{2s^2}\sum_j g_j\hat x_j,
+	\end{equation*}
+	where $x_j-\mu=s\hat x_j$ was used. The $\mu$ path splits into two terms, one through the numerator and the other arising because $\sigma^2$ depends on $\mu$:
+	\begin{equation*}
+		\frac{\partial L}{\partial\mu}
+		=-\frac{\gamma}{s}\sum_j g_j
+		+\frac{\partial L}{\partial\sigma^2}\cdot\frac{-2}{m}\sum_j(x_j-\mu).
+	\end{equation*}
+	The sum $\sum_j(x_j-\mu)$ in the second term is exactly 0 by the definition of $\mu$, so it vanishes. This is the place that shortens the derivation considerably. Now, gathering the chain rule,
+	\begin{align*}
+		\frac{\partial L}{\partial x_i}
+		&=\underbrace{\frac{\gamma g_i}{s}}_{\text{(i)}}
+		+\underbrace{\frac{\partial L}{\partial\mu}\cdot\frac1m}_{\text{(ii)}}
+		+\underbrace{\frac{\partial L}{\partial\sigma^2}\cdot\frac{2(x_i-\mu)}{m}}_{\text{(iii)}}\\
+		&=\frac{\gamma}{s}\left(g_i-\frac1m\sum_j g_j-\frac{\hat x_i}{m}\sum_j g_j\hat x_j\right)
+	\end{align*}
+	and factoring out $\gamma/(m s)$ gives \refeq{8.1.2-back}.
+\end{proof}
+
+Reading the inside of the parentheses of \refeq{8.1.2-back} as vectors reveals the structure. With $g=(g_1,\dots,g_m)$ and $\hat x=(\hat x_1,\dots,\hat x_m)$, $\sum_j g_j=\langle g,\mathbf 1\rangle$ and $\sum_j g_j\hat x_j=\langle g,\hat x\rangle$, and within the batch $\|\mathbf 1\|^2=m$ and $\|\hat x\|^2=m$. Then
+\begin{equation}
+	\frac{\partial L}{\partial x}=\frac{\gamma}{s}\left(g-\frac{\langle g,\mathbf1\rangle}{\|\mathbf1\|^2}\mathbf1-\frac{\langle g,\hat x\rangle}{\|\hat x\|^2}\hat x\right)
+	\labeq{8.1.2-proj}
+\end{equation}
+so \textbf{backpropagation is a projection that removes from the gradient its components along the two directions $\mathbf1$ and $\hat x$}. The $\mathbf1$ direction is the component that raises or lowers the whole batch together, and the $\hat x$ direction is the component that widens or narrows the spread of the batch together. Since normalization has nullified those two, it is natural that they are wiped out of the gradient as well. Moreover, the two directions are orthogonal ($\langle\mathbf1,\hat x\rangle=\sum_i\hat x_i=0$). Therefore \refeq{8.1.2-proj} is exactly the projection onto the orthogonal complement of a two-dimensional subspace, and the remaining degrees of freedom number $m-2$. This number leads to the extreme conclusion of the next subsection.
+
+\begin{algorithm}[!htbp]
+	\caption{Backpropagation through Batch Normalization (\refeq{8.1.2-back})}\labalg{8.1-bnback}
+	\KwIn{upstream gradients $\{g_i\}$, the $\{\hat x_i\}$ stored in the forward pass, $s=\sqrt{\sigma^2+\varepsilon}$, $\gamma$}
+	\KwOut{$\{\partial L/\partial x_i\}$, $\partial L/\partial\gamma$, $\partial L/\partial\beta$}
+	$S_0\leftarrow\sum_i g_i$ \tcp*[r]{component along $\mathbf1$}
+	$S_1\leftarrow\sum_i g_i\hat x_i$ \tcp*[r]{component along $\hat x$}
+	$\partial L/\partial\gamma\leftarrow S_1$, \quad $\partial L/\partial\beta\leftarrow S_0$ 
+	\For{$i\leftarrow1$ \KwTo $m$}{
+		$\partial L/\partial x_i\leftarrow\dfrac{\gamma}{m s}\bigl(m g_i-S_0-\hat x_i S_1\bigr)$ 
+	}
+	\Return the three gradients
+\end{algorithm}
+
+\refalg{8.1-bnback} is the actual implementation. The derivation had three paths, but the computation is finished with just two batch sums ($S_0,S_1$). This matters in practice. Naively following the computational graph would require storing the intermediate gradients of $\mu,\sigma^2$ separately, but folded into \refeq{8.1.2-back}, all that needs storing is $\hat x$ and $s$. What the fused kernels of frameworks do is exactly this folding.
+
+\subsection{Computing the Outputs and Gradients at Batch Size 2}\labsubsec{8.1.3}
+\begin{example}
+	Let the batch size be $m=2$ and $\varepsilon=0$. For two arbitrary inputs $x_1,x_2$ ($x_1\neq x_2$), find the standardized values $\hat x_1,\hat x_2$, and then, for arbitrary upstream gradients $g_1,g_2$, find $\partial L/\partial x_i$.
+\end{example}
+
+The forward pass first. Since $\mu=(x_1+x_2)/2$, $x_1-\mu=(x_1-x_2)/2$ and $x_2-\mu=-(x_1-x_2)/2$. The variance is
+\begin{equation*}
+	\sigma^2=\frac12\Bigl[\Bigl(\frac{x_1-x_2}{2}\Bigr)^2+\Bigl(\frac{x_2-x_1}{2}\Bigr)^2\Bigr]=\frac{(x_1-x_2)^2}{4}
+\end{equation*}
+so $s=|x_1-x_2|/2$, and
+\begin{equation*}
+	\hat x_1=\frac{(x_1-x_2)/2}{|x_1-x_2|/2}=\operatorname{sign}(x_1-x_2),\  \hat x_2=-\hat x_1.
+\end{equation*}
+That is, $\hat x$ is $(+1,-1)$ or $(-1,+1)$ \textbf{regardless of the values of the two inputs}. Whether the two inputs are $(0.1,0.2)$ or $(-1000,3000)$, the output takes only the two values $\pm\gamma+\beta$, and the only information left is the single bit of which of the two is larger.
+
+The backward pass is even more dramatic. Put $m=2$ and $\hat x_1=-\hat x_2=\pm1$ into \refeq{8.1.2-back}. Taking the case $\hat x_1=1$, $S_0=g_1+g_2$ and $S_1=g_1-g_2$, so
+\begin{equation*}
+	\frac{\partial L}{\partial x_1}=\frac{\gamma}{2s}\bigl(2g_1-(g_1+g_2)-1\cdot(g_1-g_2)\bigr)=\frac{\gamma}{2s}\cdot0=0
+\end{equation*}
+and by symmetry $x_2$ also gets 0. \textbf{At batch size 2, the input gradient of batch normalization is exactly 0, whatever the upstream gradient.} Seen through \refeq{8.1.2-proj}, the reason takes one line: when $m=2$, $\mathbf1$ and $\hat x$ already span all of $\bbR^2$, so subtracting the two components leaves nothing. The degrees of freedom are $m-2=0$.
+
+Two cautions here. First, this does not mean that training stops completely. The gradients of $\gamma,\beta$ are alive, and the part \emph{above} the batch normalization layer trains normally. What dies is the signal going \emph{down} through that layer. Second, in real implementations it does not become exactly 0 only because of $\varepsilon$. In the measurements of \refsubsec{8.7.4}, with $\varepsilon=0$ the gradient is of order $10^{-7}$ (floating-point zero), and with $\varepsilon=10^{-5}$ it revives to order $10^{-3}$. Training comes to depend on a single numerical-stability constant, which cannot be a good situation. This one hand computation contains the whole reason why, if one must train with batch size 2, one should use the alternatives of \refsec{8.3} rather than batch normalization.
+
+\subsection{The Training--Inference Performance Gap as a Function of the Running-Average Momentum}\labsubsec{8.1.4}
+The experiment in this subsection measures what the momentum $\rho$ of \refeq{8.1.1-ema} actually decides. First we strip away the network and run a single normalization layer to measure the estimation error; then we compare the accuracies of the two modes inside a network. The key design uses the property confirmed in \refsubsec{8.1.1}. Since the forward pass in training mode does not use the running statistics, running statistics with different momenta can be run \emph{side by side} while a single network trains. The result is a complete contrast in which the weights are literally the same and only the statistics differ. The resulting figures are in \reffig{8.1.4-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_8_1_4.pdf}
+	\caption[{The Training--Inference Performance Gap as a Function of the Running-Average Momentum}]{(a) Estimation error of the running average on a fixed population: the smaller the momentum, the more accurate, (b) a regime in which the population moves at every step: the order reverses, (c) inference accuracy of four momenta along the same weight trajectory, (d) results of evaluating a trained network with only its statistics changed}
+	\labfig{8.1.4-fig1}
+\end{figure*}
+
+Panel (a) is as expected. The mean absolute error over the last 100 steps is $0.022$ at $\rho=0.01$, $0.046$ at $0.05$, $0.065$ at $0.1$, and $0.120$ at $0.3$. A running average is an estimate whose effective sample size is roughly $1/\rho$, so a small $\rho$ wins. In (b), however, the order reverses. In a regime in which the population moves a little at every step, the same metric becomes $0.981$, $0.179$, $0.094$, and $0.121$, and $\rho=0.01$ is overwhelmingly last. An estimate that remembers the past for long cannot follow a moving target, and its bias gets locked in. \textbf{The prescription that a smaller momentum is better is only half right.} The practical implication is that the hidden-layer statistics early in training are exactly the regime of (b).
+
+Panel (c) is the controlled contrast mentioned above. The weights of the four curves are exactly the same. Around the first 40 steps, $\rho=0.01$ gives $0.302$ and $\rho=0.5$ gives $0.393$, reproducing the story of (b) as it is, and once training settles, the four curves converge. Panel (d) changes only the statistics of a trained network: batch statistics $0.709$, $\rho=0.01$ $0.721$, $\rho=0.1$ $0.732$, $\rho=0.5$ $0.716$, $\rho=0.9$ $0.672$, and statistics re-measured exactly on the whole data $0.717$. There are two things to read. First, only $\rho=0.9$ is clearly bad, and its seed spread also grows to $0.066$. Second, this measurement does not support the intuition that \emph{exact statistics are always best}: the statistics re-measured on the whole data are indistinguishable from the running average with $\rho=0.1$ within the seed spread. That the score changes without the weights ever being touched, and that a normalization layer therefore carries around \textbf{a state called statistics} besides its parameters, is the gist of this figure\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH08/8_1_4_bn_momentum_gap.ipynb}.}.
+
+\subsection{Where the Independence between Samples Breaks}\labsubsec{8.1.5}
+In a network without normalization layers, the samples of a minibatch never see one another in the forward pass. They are only averaged through the loss, and the output for sample $i$ is a function of $x_i$ alone. Batch normalization breaks this property. Since the $\mu,\sigma^2$ of \refeq{8.1.1-bn} are functions of the whole batch, the output for sample $i$ takes the form $y_i=f(x_i; x_1,\dots,x_m)$, and the loss itself no longer decomposes into a sum of per-sample losses. Let us record the consequences of this coupling on three levels.
+
+The first is \emph{the level of theory}. In \refch{CH03}, the ground for saying that the minibatch gradient is an unbiased estimator of the full gradient was that it is an average of independent samples of per-sample losses. With batch normalization this argument does not hold as it stands, because the expectation of the minibatch loss differs from the full loss. The difference is practically negligible, but it is better to know that the sentence ``SGD is an unbiased estimate of the full gradient'' is not unconditionally true.
+
+The second is \emph{the level of regularization}. Since the output for the same input changes when the batch changes, during training each sample passes through a slightly different function every time. This is noise of the same kind as dropout, and it is where the observation comes from that using batch normalization makes dropout less necessary. In \refsubsec{8.7.1} we revisit the duality of this noise: at small batch sizes it is at once a regularizer and an estimation error.
+
+The third is \emph{the level of inference}. The moment one evaluates in training mode, the predictions depend on the composition of the batch. In the measurements of \refsubsec{8.7.4}, when one sample was held fixed and only its companions in the same batch were redrawn, the fraction of samples whose predicted label changed was $0.945$ at batch size 2, $0.230$ at batch size 8, and $0.015$ at batch size 128. This is where the information-leakage debate of \refsubsec{8.7.3} begins. And of these three, the one that causes accidents in practice is overwhelmingly the third.
+
+\subsection{Symptoms and Diagnosis of a Missed Mode Switch}\labsubsec{8.1.6}
+Switching between training mode and inference mode is a single function call in a framework, and so it is easy to miss. The symptoms look unrelated to normalization: validation accuracy is strangely higher or lower than training accuracy, evaluating the same checkpoint twice gives different scores, changing the batch size changes the score, or predictions collapse when samples are fed in one at a time. All four symptoms have one cause.
+
+\begin{lstlisting}[caption={A minimal diagnosis that catches a missed mode switch --- same data, same weights, two modes}, language=Python, style=kaolstplain, captionpos=t]
+import torch
+
+def diagnose(model, x, y):
+    # 1) two modes on identical data. A large gap points at the statistics.
+    model.train()
+    with torch.no_grad():
+        acc_train_mode = (model(x).argmax(1) == y).float().mean().item()
+    model.eval()
+    with torch.no_grad():
+        acc_eval_mode = (model(x).argmax(1) == y).float().mean().item()
+
+    # 2) permutation test. In eval mode the score cannot depend on the order.
+    p = torch.randperm(len(x))
+    with torch.no_grad():
+        acc_permuted = (model(x[p]).argmax(1) == y[p]).float().mean().item()
+
+    # 3) batch-size test. In eval mode every chunk size must agree.
+    sizes, scores = [1, 8, 64, len(x)], []
+    with torch.no_grad():
+        for b in sizes:
+            c = sum((model(x[i:i+b]).argmax(1) == y[i:i+b]).sum().item()
+                    for i in range(0, len(x), b))
+            scores.append(c / len(x))
+    return acc_train_mode, acc_eval_mode, acc_permuted, scores
+\end{lstlisting}
+
+What this diagnosis tells us is this. If the two values differ a lot in the first check, the running statistics are bad or the batch is small. If the score changes in the second check when only the order was shuffled, the model is not in inference mode. If the scores differ by batch size in the third check, again it is not in inference mode. Without normalization layers, or with inference mode properly on, the second and third checks give the same values \emph{to within rounding error}. These two checks are good because they can be run with only the agreement rate of the predictions, without the correct labels, and can therefore be used as they are on deployed models.
+
+One more thing. In fine-tuning, the opposite mistake is common. If one leaves the batch normalization of a pretrained network in training mode and fine-tunes with very small batches, the well-estimated running statistics are covered with small-batch noise within a few steps. Hence the practice of freezing normalization layers in inference mode during fine-tuning. Which is right depends on how much the data distribution has changed, and \reffig{8.1.4-fig1}(b) gives the ground for that judgment. If the distribution has moved, the statistics must be relearned; if not, freezing them is better.
+
+\subsection{Why the Bias of the Layer Right before Normalization Is Meaningless}\labsubsec{8.1.7}
+If batch normalization comes right after $z=Wx+b$, $b$ is trained but does nothing. Since the batch mean is $\mu_z=W\mu_x+b$, we have $z-\mu_z=W(x-\mu_x)$, and $b$ cancels. It does not appear in the variance either. So the job the bias used to do is taken over exactly by $\beta$.
+
+This observation looks trivial but leads to three things in practice. First, the parameter count can be reduced; this is where the practice of turning off the bias in structures where normalization follows a convolution comes from. Second, it can be used for diagnosis: if the gradient of the bias is not exactly 0 but a very small value, something (an activation or a residual sum) sits in between. Third, one must know \emph{when it does not cancel}. For the bias to cancel exactly, the mean must be subtracted along an axis on which the bias is constant. Batch normalization (the batch axis) and instance normalization (the spatial axes) satisfy this. Layer normalization averages along the feature axis, so a bias vector that differs from feature to feature loses only its mean component and the rest remains; group normalization likewise cancels per-channel biases only when each group is a single channel. RMSNorm does not subtract the mean at all, so \textbf{the bias does not cancel} (\refsubsec{8.4.1}). Memorizing the rule as ``a bias before normalization is useless'' gets these exceptions wrong. The exact rule is ``a bias before a normalization that \emph{recenters} along an axis on which the bias is constant is useless.''
+
+\subsection{A Computation Reading Backpropagation at Batch Size 4 as a Projection}\labsubsec{8.1.8}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{8.1.8}
+	Let the minibatch of one feature dimension be $x=(2,4,4,6)$, with $\gamma=2$, $\beta=1$, and $\varepsilon=0$.
+	\begin{enumerate}
+		\item Using \refeq{8.1.1-bn}, find all of $\mu$, $\sigma^2$, $s=\sqrt{\sigma^2}$, $\hat x_i$, and $y_i$. Check what $\sum_i\hat x_i$ and $\frac1m\sum_i\hat x_i^2$ are.
+		\item With the upstream gradient $g=(1,2,0,1)$, find the four $\partial L/\partial x_i$ and $\partial L/\partial\gamma$, $\partial L/\partial\beta$ using \refeq{8.1.2-back}.
+		\item Check that the result of (2) is orthogonal to the two directions $\mathbf1$ and $\hat x$, as \refeq{8.1.2-proj} says. Since the degrees of freedom left by \refprop{8.1.2-back} number $m-2$, prove that $\partial L/\partial x$ is always 0 at $m=2$.
+		\item In \refeq{8.1.1-ema}, let $\hat\mu_0=0$ and let the batch mean be a constant $\mu$ at every step. Write $\hat\mu_T$ as an expression in $T$, and find the smallest $T$ with $\hat\mu_T\geq0.99\mu$ for $\rho=0.1$ and for $\rho=0.01$.
+		\item In \refalg{8.1-bn}, standardization within the batch uses the variance divided by $m$, and the running statistics use the variance multiplied by $m/(m-1)$. Compute, as a percentage, the scale error at inference that an implementation missing this one line produces at $m=4$, and state that it is a problem separate from the coupling of \refsubsec{8.1.5}.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Why Batch Normalization Works --- The Refutation of the Internal Covariate Shift Explanation}\labsec{8.2}
+The first explanation of why batch normalization works was internal covariate shift, and that explanation was later refuted by experiment. This section reproduces the refuting experiment, introduces two alternative explanations, and then records as it is the fact that \textbf{there is still no agreed single explanation}. The phenomenon of a refuted explanation living on in textbooks and papers is itself also a subject of this section.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item By what experiment was the internal covariate shift claim refuted?
+	\item What does each of the alternative explanations claim?
+	\item Why is the refuted explanation still cited?
+\end{enumerate}
+
+\subsection{The Internal Covariate Shift Claim and the Difficulty of Formalizing It}\labsubsec{8.2.1}
+The explanation of the original paper\sidecite{ioffe2015batch} goes like this. When the parameters of earlier layers change during training, the distribution of the inputs received by later layers changes. The later layers are in effect chasing a moving target, so training slows down. This phenomenon is called \textbf{internal covariate shift}\index{internal covariate shift}, and batch normalization is supposed to eliminate it by fixing the distribution of layer inputs.
+
+The explanation is intuitive and draws well in pictures, but treating it as a scientific claim requires a formalization. Here the first difficulty arises: \emph{by what should one measure that the distribution changes?} There are several candidates, and they give different answers: (i) the change in the mean and variance of the layer input, (ii) a distance between whole distributions (for example the Wasserstein distance), and (iii) the difference in the gradient this layer receives before and after the earlier layers are updated. None of the three is self-evidently right, and (i) in particular is a quantity that batch normalization makes 0 by definition, so it becomes a circular argument. Since normalization fixes the mean and variance, the value measured by that metric is naturally small. Claiming ``it works because it eliminates this'' on that basis says nothing at all.
+
+The second difficulty is causation. Even if one showed a correlation that training is slow when this quantity is large, both could be consequences of a third cause. Overcoming both difficulties together requires an intervention that \textbf{makes the quantity named as the cause large while keeping the result}. That is the next subsection.
+
+\subsection{Designing the Noise-Injection Refutation Experiment}\labsubsec{8.2.2}
+The design of Santurkar et al.\sidecite{santurkar2018how} is simple and decisive. Time-varying noise is injected \emph{after} normalization. Since a freshly drawn shift and scale are applied at every step, the mean and variance of the inputs received by later layers shake strongly at every step. That is, the very thing normalization supposedly eliminated is artificially revived. Yet the training speed is almost the same as that of the normalized version.
+
+\begin{algorithm}[!htbp]
+	\caption{The Intervention of the Refutation Experiment --- Injecting Time-Varying Noise after Normalization}\labalg{8.2-noise}
+	\KwIn{three versions (no normalization / normalization / normalization$+$noise), noise strength $\nu$, number of steps $T$, measurement period $K$}
+	\KwOut{a verdict table (training speed, distribution-shift metrics measured in two ways)}
+	\For{$t\leftarrow1$ \KwTo $T$}{
+		draw a minibatch $B_t$
+		\ForEach{normalization layer $\ell$}{
+			$u\leftarrow \mathrm{BN}_\ell(\text{input})$
+			\If{version $=$ normalization$+$noise}{
+				$a\sim\mathcal U(1-\nu, 1+\nu)$, \quad $b\sim\mathcal U(-\nu, \nu)$ \tcp*[r]{fresh at every step}
+				$u\leftarrow a\odot u+b$ \tcp*[r]{mean $\neq0$, variance $\neq1$}
+			}
+		}
+		backpropagate the loss and update
+		\If{$t \bmod K=0$}{
+			distribution metric $\leftarrow\ \|(\mu_t,\sigma_t)-(\mu_{t-K},\sigma_{t-K})\|/\|(\mu_{t-K},\sigma_{t-K})\|$
+			$G\leftarrow\nabla_{\theta_\ell}L(B_t)$ 
+			after updating only the earlier layers by one step, $G'\leftarrow\nabla_{\theta_\ell}L(B_t)$ on the same batch
+			gradient metric $\leftarrow\|G-G'\|/\|G\|$
+			undo the update
+		}
+	}
+\end{algorithm}
+
+Two things in \refalg{8.2-noise} deserve attention. First, the noise goes in \emph{after} normalization; put in before, normalization would standardize it away again and the intervention would be void. Second, the metric is measured in two ways. The distribution-based metric is intuitive but carries the risk of circularity mentioned above, while the gradient-based metric is closer to the definition used by the original paper and measures more directly the movement of the target experienced by later layers.\marginnote{Because the two metrics give the same conclusion, the refutation becomes much firmer.}
+
+\subsection{Alternative Explanation One: Smoothing of the Loss Landscape}\labsubsec{8.2.3}
+The alternative offered by the same paper is that batch normalization makes the loss landscape \textbf{smoother}. Precisely, the claim is that the Lipschitz constant of the loss and the Lipschitz constant of the gradient ($\beta$-smoothness) become smaller, and this meshes with the widely known observation that batch normalization allows larger learning rates.\marginnote{The practical consequence is that taking larger steps in the same direction is safe.}
+
+Put into a measurable form, it goes like this. From the current position, try moving by a step size $\eta$ in the direction opposite to the gradient, and plot, as functions of $\eta$, how much the loss jumps and how much the gradient direction changes. The former is how far one can walk in this direction, and the latter is how long the gradient stays valid. \refsubsec{8.2.5} measures both metrics. The appeal of this explanation is that it connects directly to what normalization does. As we will see in \refsubsec{8.5.1}, the weights before normalization are scale-invariant, and then the loss becomes a function only of the direction. A function on a bounded sphere is easier to handle than a function on an unbounded space, and this is one source of the smoothing. \marginnote{This argument, however, applies only to the weights before normalization and does not extend directly to a claim about the landscape of the whole network.}
+
+\subsection{Alternative Explanation Two: Adjusting the Effective Learning Rate}\labsubsec{8.2.4}
+The second alternative is much more concrete, and it is also the best-established story in this chapter. The weights before normalization are scale-invariant, so their norm does not change the function but does change the \emph{step size}. As \refsec{8.5} derives, the actual displacement is proportional to $\eta/\|w\|^2$, and the norm grows during training. What batch normalization then brings along is a learning rate schedule that nobody set.
+
+This explanation is strong because it \emph{yields predictions}. The way the norm grows is given by an identity (\refprop{8.6.2-grow}), the balance with weight decay sets an equilibrium norm, and then $\eta$ and $\lambda$ must act only through their product. These predictions are all measurable, and \refsubsec{8.5.5} and \refsubsec{8.6.3} actually test them.\marginnote{It is not, however, a complete answer to why training becomes faster. That a learning rate schedule determines performance and that this schedule is a \emph{good} schedule are different claims, and the latter has not yet been proved.}
+
+\subsection{A Scaled-Down Reproduction of the Refutation Experiment}\labsubsec{8.2.5}
+We run \refalg{8.2-noise} as it is, at a small scale. The resulting figures are in \reffig{8.2.5-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_8_2_5.pdf}
+	\caption[{A Scaled-Down Reproduction of the Refutation Experiment}]{(a) Training curves of the three versions: the speed is maintained even when noise is poured in, (b) distribution-shift metrics measured with two definitions: the noise version is the largest, (c) the jumpiness of the loss when walking in the gradient direction, (d) predictiveness measured by the change in the gradient direction}
+	\labfig{8.2.5-fig1}
+\end{figure*}
+
+Panel (a) is the core of the refutation. The loss at step 150 is $0.552$ with no normalization, $0.063$ with normalization, and $0.105$ with normalization$+$noise, and the final test accuracies are $0.962$, $0.988$, and $0.984$. Even though the distribution of layer inputs was shaken strongly at every step, the noise version follows the normalized version almost exactly. Measuring the metrics directly in (b) leaves the mismatch in numbers. The values measured by distribution shift are $0.476$, $0.075$, and $0.547$, and those measured by gradient change are $0.623$, $0.381$, and $1.732$: \textbf{under both definitions the noise version is the largest}. \marginnote{This one line, that the version in which the named quantity is largest runs at the same speed as the fastest version, brings down the causal claim. Not even a correlation remains.}
+
+Panels (c) and (d) are measurements on the alternative's side, and the results diverge. Pushing snapshots taken at the same step along the gradient direction, at step size $3.0$ the loss of the unnormalized version jumps up by $+17.2$, while the normalized version stops at $+0.54$ and the noise version at $+0.43$. This is a difference of more than 30 times and supports the claim of \refsubsec{8.2.3}. Yet the other metric put forward by the same subsection, the change in the gradient direction, is practically the same at intermediate step sizes: $0.605$ with no normalization and $0.599$ with normalization. \marginnote{\emph{Only one of the two grounds of the alternative explanation is reproduced at this scale.}} The conclusion of the next subsection, that the refutation is clean while the alternative is still circumstantial, lies in this asymmetry\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH08/8_2_5_ics_refutation.ipynb}.}.
+
+\subsection{The Fact That There Is Still No Agreed Single Explanation}\labsubsec{8.2.6}
+What was refuted is the claim that \emph{the stabilization of layer-input distributions is the cause of the speed}. The refutation took the form of an interventional experiment, and the intervention revived only the quantity named as the cause while keeping the result.\marginnote{This is the standard way to bring down a causal claim; no amount of correlation shown can beat this single intervention.}
+
+What has been established, on the other hand, is much less. Landscape smoothing has theoretical support and is reproduced in some metrics, but the causal link that training is faster because it is smooth has not yet been tested by an interventional experiment. The effective learning rate explanation has the highest predictive power and is tested several times in this chapter, but whether it is \emph{all} there is remains open. \marginnote{Other candidates, such as a regularization effect, an improved condition number of the optimization landscape, and interactions with the residual structure, each have their own evidence.}
+
+How should one deal with this state of affairs? Three recommendations. First, always record separately \emph{what follows from the definitions} and \emph{what is observed empirically}. The propositions of \refsec{8.5} and \refsec{8.6} belong to the former and are unconditionally true; why training is fast belongs to the latter. Second, do not be ashamed of using something without an explanation. Batch normalization works, and the ground for trusting that it works is extensive reproduction. Third, nevertheless, do not give up the search for an explanation. Without an explanation, when one tries to strip it away as in \refsec{8.8}, one cannot know what to design in its place.
+
+\subsection{The Persistence of Refuted Explanations and How to Read the Literature}\labsubsec{8.2.7}
+The internal covariate shift explanation was refuted in 2018, yet it still appears in lecture materials and textbooks of the 2020s. There are three reasons.
+
+First, \emph{the explanation is good.} It is intuitive, it draws well in pictures, and it has a name. Good explanations live longer than right ones. Second, \emph{the refutation is written in a hard way.} The original claim is two sentences, and the refutation is a whole paper. Third, \emph{the alternative is not a single one.} ``It is not A but B'' spreads easily, but ``It is not A; B, C, and D are candidates, and we do not know yet'' does not spread.
+
+From this comes a practical attitude for reading the literature: \textbf{read a technique's performance claims and its explanatory claims separately.} Performance claims are tested by reproduction and are by and large robust. Explanatory claims are the authors' hypotheses, and if the paper was accepted because of its performance, it is safer to assume that the explanation was hardly tested in review. The experiments of the batch normalization paper are still reproduced today, but its explanation has collapsed. That the two met different fates itself tells how this field runs. And this attitude applies just as well when reading this book. The propositions written in this chapter come with derivations, so they can be checked, and it is right always to read sentences such as ``and so it is fast'' with some reservation attached.
+
+\clearpage
+\section{Layer Normalization, Group Normalization, and Instance Normalization}\labsec{8.3}
+The normalization methods differ in only one thing: \emph{along which axes the mean and variance are taken}. This section organizes the four methods along that single axis of variation, and then looks in turn at the practical consequences of whether or not the batch axis is used: collapse at small batch sizes, the need for inference statistics, and independence between samples.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What single difference unifies the four normalizations?
+	\item What practical consequences does batch independence have?
+	\item When is the information that normalization discards a gain, and when a loss?
+\end{enumerate}
+
+\subsection{Unifying by the Axes along Which the Mean Is Taken}\labsubsec{8.3.1}
+Let the activation tensor of a convolutional network be $x\in\bbR^{N\times C\times H\times W}$. All four normalizations use the same three lines: fix some set of elements $\mathcal S_i$, measure the mean and variance over it, and after standardizing, restore with per-channel $\gamma,\beta$.
+\begin{equation}
+	\mu_i=\frac{1}{|\mathcal S_i|}\sum_{k\in\mathcal S_i}x_k,\ 
+	\sigma_i^2=\frac{1}{|\mathcal S_i|}\sum_{k\in\mathcal S_i}(x_k-\mu_i)^2,\ 
+	y_i=\gamma_c\frac{x_i-\mu_i}{\sqrt{\sigma_i^2+\varepsilon}}+\beta_c.
+	\labeq{8.3.1-unified}
+\end{equation}
+\textbf{The only difference among the four methods is how $\mathcal S_i$ is chosen.} For an element $i=(n,c,h,w)$,
+\begin{itemize}
+	\item Batch normalization: $\mathcal S_i=\{(n',c,h',w')\}$ --- fix channel $c$ and average over $N,H,W$\sidecite{ioffe2015batch}
+	\item Layer normalization: $\mathcal S_i=\{(n,c',h',w')\}$ --- fix sample $n$ and average over $C,H,W$\sidecite{ba2016layer}
+	\item Instance normalization: $\mathcal S_i=\{(n,c,h',w')\}$ --- fix both the sample and the channel\sidecite{ulyanov2016instance}
+	\item Group normalization: $\mathcal S_i=\{(n,c',h',w'):\lfloor c'/(C/G)\rfloor=\lfloor c/(C/G)\rfloor\}$ --- fix the sample, divide the channels into $G$ groups, and average within a group\sidecite{wu2018group}
+\end{itemize}
+\index{layer normalization}\index{group normalization}\index{instance normalization}Two things follow immediately from this definition. First, group normalization is layer normalization when $G=1$ and instance normalization when $G=C$, so it is \textbf{a single knob connecting the two extremes}. Second, only batch normalization includes $n'$ in $\mathcal S_i$. The other three average only within sample $n$, so \emph{samples do not see one another}, and therefore the coupling described in \refsubsec{8.1.5} never arises in the first place. \reffig{8.3.1-axes} shows this difference in one picture.
+
+Since \refeq{8.3.1-unified} is one, the implementation is also one. The code below covers the four methods with a single axis.
+
+\begin{lstlisting}[caption={The four normalizations are one function; only the reduce axes change}, language=Python, style=kaolstplain, captionpos=t]
+import torch
+
+def normalize(x, kind, G=1, eps=1e-5):
+    # x: (N, C, H, W). Only the reduction axes change between the four kinds.
+    N, C, H, W = x.shape
+    if kind == 'batch':
+        dims, shape = (0, 2, 3), x.shape          # share statistics across N
+    elif kind == 'layer':
+        dims, shape = (1, 2, 3), x.shape          # one sample, all channels
+    elif kind == 'instance':
+        dims, shape = (2, 3), x.shape             # one sample, one channel
+    elif kind == 'group':
+        x = x.reshape(N, G, C // G, H, W)         # split channels into G groups
+        dims, shape = (2, 3, 4), x.shape
+    mu = x.mean(dim=dims, keepdim=True)
+    var = x.var(dim=dims, unbiased=False, keepdim=True)
+    y = (x - mu) / torch.sqrt(var + eps)
+    return y.reshape(N, C, H, W)
+\end{lstlisting}
+
+The trick to reading this code is to look only at the single line \texttt{dims}. The only method whose axis list contains 0 (the batch dimension) is batch normalization, and the rest of this section all follows from that one fact. In practice, when choosing a normalization method, most decisions are settled just by asking whether the batch may enter these axes.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.62]
+		\foreach \panel/\dx/\dy/\name in {0/0/0/{Batch normalization}, 1/8.4/0/{Layer normalization}, 2/0/-5.2/{Instance normalization}, 3/8.4/-5.2/{Group normalization ($G=3$)}} {
+			\begin{scope}[xshift=\dx cm, yshift=\dy cm]
+				\foreach \n in {0,...,3} {
+					\foreach \c in {0,...,5} {
+						\pgfmathsetmacro{\sel}{
+							ifthenelse(\panel==0, ifthenelse(\c==2,1,0),
+							ifthenelse(\panel==1, ifthenelse(\n==1,1,0),
+							ifthenelse(\panel==2, ifthenelse(\n==1 && \c==2,1,0),
+							ifthenelse(\n==1 && \c>1 && \c<4,1,0))))}
+						\pgfmathsetmacro{\shade}{ifthenelse(\sel>0.5, 60, 7)}
+						\draw[fill=okSky!\shade, draw=black!45, line width=0.4pt]
+						({\n*0.86},{\c*0.55}) rectangle ({\n*0.86+0.74},{\c*0.55+0.46});
+					}
+				}
+				\draw[axis] ({-0.35},{-0.3}) -- ({3.75},{-0.3});
+				\node[slab] at ({1.7},{-0.78}) {$N$ (batch)};
+				\draw[axis] ({-0.35},{-0.3}) -- ({-0.35},{3.5});
+				\node[slab, rotate=90] at ({-0.82},{1.7}) {$C$ (channel)};
+				\node[tag] at ({1.7},{3.85}) {\name};
+			\end{scope}
+		}
+	\end{tikzpicture}
+	\caption[{Unifying by the Axes along Which the Mean Is Taken}]{The only difference among the four normalizations. One cell is one channel of one sample, that is, one $H\times W$ plane. The darkly shaded cells are the set $\mathcal S_i$ averaged together, and only batch normalization extends in the horizontal (batch) direction. Group normalization groups only part of the vertical direction, so it becomes layer normalization at $G=1$ and instance normalization at $G=C$.}
+	\labfig{8.3.1-axes}
+\end{figure}
+
+\subsection{Whether Normalization Is Batch-Independent, and Its Practical Consequences}\labsubsec{8.3.2}
+That $\mathcal S_i$ has no batch dimension is not a trivial difference of notation but a matter of \textbf{the layer's contract changing}. In a batch-independent normalization,
+
+\begin{enumerate}
+	\item training mode and inference mode are \emph{the same computation}. There is no state called running statistics at all, so the asymmetry of \refsubsec{8.1.1} does not exist.
+	\item The definition stays as it is even at batch size 1. A single sample already contains $C\cdot H\cdot W$ elements, so the statistics are well defined.
+	\item There is no coupling between samples. $y_i=f(x_i)$ is preserved, so all three levels of \refsubsec{8.1.5} disappear.
+	\item In distributed training, no communication between devices is needed. The synchronization cost to be treated in \refsubsec{8.7.2} is 0.
+	\item It fits naturally into recurrent structures. There is no problem of keeping separate batch statistics for each time step, which is the direct reason why the recurrent networks of \refch{CH12} and the transformers of \refch{CH13} use layer normalization.
+\end{enumerate}
+
+The measurements of \refsubsec{8.3.4} confirm (1) dramatically. While sweeping the batch size from 1 to 128, the difference in accuracy between training mode and inference mode for layer, group, and instance normalization was \emph{exactly} 0 at every batch size, and only batch normalization widened to $-0.220$ at batch size 2. This 0 is not an approximation but an identity that follows from the definition.
+
+The price is also clear. The noise that batch normalization used to bring along, that is, the component that \refsubsec{8.1.5} interpreted as regularization, disappears. So switching to layer normalization sometimes requires adding more dropout or data augmentation. There is also a performance problem, to be seen later. A batch-independent normalization depends on the statistics of a single sample, so in tasks where the statistics within that sample carry no meaning, it discards information wrongly (\refsubsec{8.3.5}).
+
+\subsection{A Numerical Comparison of Four Normalizations Applied to the Same Tensor}\labsubsec{8.3.3}
+\begin{example}
+	Consider the very small tensor with $N=2$, $C=4$, $H=W=1$,
+	\begin{equation*}
+		x[0,:]=(1, 3, 5, 7),\  x[1,:]=(2, 2, 2, 10)
+	\end{equation*}
+	apply the four normalizations to it ($\varepsilon=0$, $\gamma=1$, $\beta=0$, and $G=2$ for group normalization), and compare the results.
+\end{example}
+
+We start with \textbf{layer normalization}. For each sample, average over the four channels. The first sample has $\mu=4$ and $\sigma^2=\frac14(9+1+1+9)=5$, so $\sigma=\sqrt5\approx2.236$ and
+\begin{equation*}
+	y[0,:]=(-1.342, -0.447, 0.447, 1.342).
+\end{equation*}
+The second sample has $\mu=4$, $\sigma^2=\frac14(4+4+4+36)=12$, and $\sigma\approx3.464$, so $y[1,:]=(-0.577,-0.577,-0.577,1.732)$.
+
+\textbf{Batch normalization} looks at the two samples together for each channel. Channel 0 is $\{1,2\}$, so $\mu=1.5$, $\sigma=0.5$, and standardizing gives $(-1,+1)$. Channel 1 is $\{3,2\}$, so $(+1,-1)$. Channel 2 is $\{5,2\}$, so $(+1,-1)$. Channel 3 is $\{7,10\}$, so $(-1,+1)$. As seen in \refsubsec{8.1.3}, since $m=2$, every channel has only the two values $\pm1$, and the differences in size of the original values are completely erased. The $7$ and $10$ of channel 3 become $(-1,+1)$ exactly like the $1$ and $2$ of channel 0.
+
+For \textbf{instance normalization}, $H=W=1$, so $\mathcal S_i$ has only one element. Then $\mu=x_i$ and $\sigma^2=0$, and the numerator becomes 0. With $\varepsilon=0$, as this example stipulates, it is $0/0$ and the value is undefined; with $\varepsilon>0$, as real implementations always have, $\hat x_i=0/\sqrt\varepsilon=0$. In the latter case \textbf{every output is 0}, and all information disappears. This is why instance normalization cannot be used at a $1\times1$ spatial resolution, which is the same as saying it cannot be used on fully connected layers.
+
+\textbf{Group normalization} ($G=2$) divides the channels into $\{0,1\}$ and $\{2,3\}$. The first group of the first sample is $\{1,3\}$, so $\mu=2$, $\sigma=1$, and the values are $(-1,+1)$. The second group is $\{5,7\}$, so $\mu=6$, $\sigma=1$, and the values are $(-1,+1)$. For the first sample, $y[0,:]=(-1,1,-1,1)$. The information that layer normalization preserved, that channels 2 and 3 are larger than channels 0 and 1, has disappeared here.
+
+This small example shows the character of all four methods. Let us make a table.
+\begin{table*}[!htbp]
+	\centering
+	\caption[{A Numerical Comparison of Four Normalizations Applied to the Same Tensor}]{Results of applying the four normalizations to the same tensor (first sample). What information is erased differs from method to method.}
+	\labtab{8.3.3-four}
+	\begin{tabular}{L{0.27\textwidth}cL{0.5\textwidth}L{0.18\textwidth}L{0.28\textwidth}}
+		\toprule
+		\bfseries Method & \boldmath$|\mathcal S_i|$ &\bfseries Output for the first sample &\bfseries Batch-dependent &\bfseries Information erased\\
+		\midrule
+		Batch normalization & $2$ & $(-1,1,1,-1)$ & yes & size differences between samples, per channel\\
+		Layer normalization & $4$ & $(-1.342,-0.447,0.447,1.342)$ & no & overall brightness and contrast of the sample\\
+		Instance normalization & $1$ & $(0,0,0,0)$ & no & everything\\
+		Group normalization & $2$ & $(-1,1,-1,1)$ & no & size differences between groups\\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+The last column of \reftab{8.3.3-four} is the subject of \refsubsec{8.3.5}. Normalization always discards something; if what it discards is a component irrelevant to the task, it is a gain, and if it is a component the task needs, it is a loss.
+
+\subsection{Performance Curves as a Function of Batch Size and the Point of Collapse}\labsubsec{8.3.4}
+The experiment in this subsection sweeps the batch size from 1 to 128, comparing the four normalizations and no normalization. One thing was controlled in the design. Reducing the batch increases the number of steps in the same epoch, so differences in normalization would mix with differences in the number of updates. So the \emph{number of steps was fixed} and only the batch was changed. The resulting figures are in \reffig{8.3.4-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_8_3_4.pdf}
+	\caption[{Performance Curves as a Function of Batch Size and the Point of Collapse}]{(a) Test accuracy by batch size, (b) the difference in accuracy between training mode and inference mode, (c) the relative standard deviation of the variance estimate and the theoretical line $\sqrt{2/(m-1)}$, (d) results of sweeping the number of groups $G$ from 1 to $C$}
+	\labfig{8.3.4-fig1}
+\end{figure*}
+
+In (a), one thing departs from expectation. At batch size 2, batch normalization reaches $0.825$, while layer normalization reaches $0.101$ and group normalization $0.101$. Since $0.101$ is chance level for 10 classes, the two normalizations failed to train at all in this setting. To check whether the learning rate was to blame, we lowered the learning rate at batch size 2 from $0.05$ to $0.005$ and measured again: layer normalization stayed at $0.101$--$0.149$ and group normalization at $0.101$--$0.259$, while batch normalization was at $0.717$--$0.825$. This is not divergence; training barely progressed within $400$ steps, and the network without normalization is the same at $0.088$--$0.122$ (the $G=1$ of panel (d) of the same figure, measured at batch size 16, reaches $0.844$). \textbf{The common belief that batch normalization is the first to collapse at small batch sizes does not hold in this measurement.} It is true that the noise of batch statistics is large, but within the same number of steps that noise did not show up as a loss. The collapses reported in the literature were mostly measured on large data with the \emph{epochs} fixed, and here we learn that what was held fixed changes the conclusion.
+
+Panel (b) shows not a common belief but what the definition guarantees. The difference in accuracy between training mode and inference mode is nonzero only for batch normalization; for the other three it is exactly 0 regardless of batch size. Its widening to $-0.220$ at batch size 2 is the spot foretold by the hand computation of \refsubsec{8.1.3}. Panel (c) predicts the size of that noise with one line of statistics. The relative standard deviation of the variance measured with $m$ samples is $\sqrt{2/(m-1)}$ for normal samples, and the measurements overlap with it: $1.38$ at $m=2$ (theory $1.41$), $0.541$ at $m=8$ ($0.535$), and $0.255$ at $m=32$ ($0.254$). In the same place, layer normalization uses the 2048 elements within a single sample, so it is fixed at $0.031$. That is a 45-fold difference.
+
+Panel (d) also catches a common belief. At this scale the curve rises monotonically from $G=1$ ($0.928$) to $G=C$ ($0.979$), and the intermediate optimum, with the middle being best, does not appear. This seems to be because in a network with only 32 channels and an $8\times8$ space, the statistical gain from grouping channels is small. \textbf{The optimal number of groups depends on the scale, so one should not bring over someone else's setting as it is}; this is the practical lesson to take from this figure\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH08/8_3_4_batch_size_sweep.ipynb}.}.
+
+\subsection{The Information Normalization Discards and Its Gains and Losses by Task}\labsubsec{8.3.5}
+Normalization makes the mean and variance over $\mathcal S_i$ constant. Put the other way, \textbf{it discards the information contained in those two statistics}. What is discarded differs from method to method, and so the right method differs from task to task.
+
+Instance normalization is the clearest example. It erases the per-sample, per-channel mean and variance, and in images those two statistics largely correspond to \emph{style}: things like brightness, contrast, and tint. That is why instance normalization is powerful in style transfer: it is an operation that keeps the content and erases only the style. Conversely, in a classification task where brightness is a cue, the same operation destroys information. If brightness in a medical image means the concentration of a contrast agent, instance normalization amounts to erasing diagnostic information.
+
+Layer normalization erases the brightness and contrast of the whole sample. In language models this is largely harmless, because the overall scale of a token representation rarely carries meaning. In a regression task where the absolute scale of the output matters, however, one must be aware that the last normalization erases that scale.
+
+What batch normalization discards is a little different. Since it erases, per channel, the mean and variance \emph{among the samples within the batch}, the information of how bright one sample is compared with the others disappears. If the batch is drawn at random from the data distribution, this information is largely noise and may be erased. But if the batch is not random, for example if slices of the same patient are concentrated in one batch, what is erased may be signal rather than noise.
+
+In summary, there is one criterion: \textbf{do the mean and variance over $\mathcal S_i$ contain information the task needs?} If not, erasing them is better (the noise shrinks and optimization becomes easier); if so, other axes must be chosen. This question can usually be answered by looking at the data, and if it cannot, one can sweep as in \reffig{8.3.4-fig1}.
+
+\subsection{Why Layer Normalization Is Hard to Use As It Is in Convolutional Networks}\labsubsec{8.3.6}
+Layer normalization works well in fully connected layers and transformers, but in convolutional networks it is often worse than batch normalization. Several reasons overlap.
+
+First, \emph{the channels are heterogeneous}. The channels of a convolution are different feature detectors; some channels have large activations by nature and others small. Layer normalization puts all channels in one bucket and averages, crushing this heterogeneity. The learned $\gamma_c,\beta_c$ undo it to some extent, but what they undo is a \emph{fixed} scale, not a scale that differs from sample to sample. In fully connected layers the units are relatively homogeneous, so this problem is weaker.
+
+Second, \emph{space enters too}. Since $\mathcal S_i$ is all of $C\cdot H\cdot W$, in images where activations are spatially concentrated, the statistics are dominated by that concentration. If the background is wide and the object small, the statistics become in effect the statistics of the background.
+
+Third, that is why \emph{group normalization appears as a compromise}. It groups channels but not all of them, so it respects the heterogeneity to some extent, while keeping batch independence as it is. This is exactly the position reported by the original paper\sidecite{wu2018group}: when the batch is large it is similar to batch normalization, and as the batch shrinks it surpasses batch normalization. As \reffig{8.3.4-fig1}(d) shows, however, the optimal number of groups depends on the scale of the network, and in small networks an intermediate optimum may not appear at all.
+
+\subsection{Computing the Size of the Averaging Set and the Number of Statistics}\labsubsec{8.3.7}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{8.3.7}
+	Let the activation tensor be $x\in\bbR^{N\times C\times H\times W}$ with $N=8$, $C=32$, and $H=W=16$.
+	\begin{enumerate}
+		\item For the $\mathcal S_i$ of \refeq{8.3.1-unified}, find $|\mathcal S_i|$ for each of the four normalizations. Take $G=8$ for group normalization.
+		\item Count how many pairs $(\mu_i,\sigma_i^2)$ each of the four normalizations computes. Check that the product of the number of elements one statistic averages and the number of statistics is the same in all four cases, and state what that value is.
+		\item Using the definition of $\mathcal S_i$ in \refeq{8.3.1-unified}, show which normalization group normalization coincides with at $G=1$ and at $G=C$. List all the values $G$ can take at $C=32$.
+		\item Among the five consequences of \refsubsec{8.3.2}, pick those that follow directly from the mere fact that $\mathcal S_i$ has no batch axis, and state why the rest require further argument.
+		\item For inference with $N=1$, pick the normalizations among the four whose definitions hold as they are, and state what the ones that do not hold use instead. When the input is a fully connected feature vector with $H=W=1$, compute what constant map instance normalization becomes, and explain that this is the extreme of the information loss described in \refsubsec{8.3.5}.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{RMSNorm, and Pre-LN versus Post-LN}\labsec{8.4}
+Modern language models do not use layer normalization as it is. They use RMSNorm, which omits recentering, and where the normalization is placed on the residual path has also changed. This section derives each of the two changes and looks at how the difference between Pre-LN and Post-LN shows up in the size of gradients across depth and in the dependence on warmup.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What is the ground for omitting the mean subtraction?
+	\item Where does the key difference between the two placements lie?
+	\item What is the structural reason why Post-LN requires warmup?
+\end{enumerate}
+
+\subsection{The Definition of RMSNorm and the Ground for Omitting Recentering}\labsubsec{8.4.1}
+Layer normalization does recentering (subtracting the mean) and rescaling (dividing by the standard deviation) together. RMSNorm\sidecite{zhang2019root} drops the former and keeps only the latter. For $x\in\bbR^d$,
+\begin{equation*}
+	\mathrm{RMS}(x)=\sqrt{\frac1d\sum_{j=1}^d x_j^2},\ 
+	y=\gamma\odot\frac{x}{\mathrm{RMS}(x)+\varepsilon}.
+\end{equation*}
+\index{RMSNorm}The ground is twofold. The first is \emph{experimental}: the original paper turned recentering and rescaling off and on separately and showed that it is the latter that determines performance. The second is \emph{computational}: not subtracting the mean reduces the number of passes and also what must be stored for backpropagation. In structures where hundreds of normalization layers are stacked, as in large language models, this saving becomes non-negligible in size.
+
+The two operations, however, differ in their properties. Layer normalization is invariant under $x\mapsto x+c\mathbf1$, and RMSNorm is not. Both, instead, are invariant under $x\mapsto cx$. That is, \textbf{RMSNorm has only scale invariance, not shift invariance}. This difference creates the exception foretold in \refsubsec{8.1.7}: the bias before RMSNorm does not cancel, so it still has meaning. This does not mean, however, that real implementations keep the bias. Implementations that use RMSNorm and remove the bias altogether, as in the LLaMA family, are rather close to the standard, and that is a separate choice to reduce parameters and computation, not because the bias cancels.
+
+\begin{lstlisting}[caption={Layer normalization and RMSNorm --- only one line is missing, yet the invariance differs}, language=Python, style=kaolstplain, captionpos=t]
+import torch, torch.nn as nn
+
+class LayerNorm(nn.Module):
+    def __init__(self, d, eps=1e-5):
+        super().__init__()
+        self.g = nn.Parameter(torch.ones(d))
+        self.b = nn.Parameter(torch.zeros(d))
+        self.eps = eps
+    def forward(self, x):
+	    # re-centering
+        mu = x.mean(-1, keepdim=True)             
+        var = x.var(-1, unbiased=False, keepdim=True)
+        return self.g * (x - mu) / torch.sqrt(var + self.eps) + self.b
+
+class RMSNorm(nn.Module):
+    def __init__(self, d, eps=1e-5):
+        super().__init__()
+        # no beta: nothing to re-center
+        self.g = nn.Parameter(torch.ones(d))      
+        self.eps = eps
+    def forward(self, x):
+        rms = torch.sqrt(x.pow(2).mean(-1, keepdim=True))
+        return self.g * x / (rms + self.eps)
+
+# invariance check: LayerNorm ignores a constant shift, RMSNorm does not
+x = torch.randn(4, 16)
+ln, rn = LayerNorm(16), RMSNorm(16)
+print((ln(x) - ln(x + 3.0)).abs().max()) # ~0
+print((rn(x) - rn(x + 3.0)).abs().max()) # clearly nonzero
+\end{lstlisting}
+
+\subsection{Comparing the Residual Paths of Pre-LN and Post-LN}\labsubsec{8.4.2}
+There are two places to put normalization in a residual block:
+\begin{equation}
+	\begin{split}
+		&\text{Post-LN}:\ x_{\ell+1}=\mathrm{LN}(x_\ell+F_\ell(x_\ell))\\
+		&\text{Pre-LN}:\ x_{\ell+1}=x_\ell+F_\ell(\mathrm{LN}(x_\ell))
+	\end{split}
+	\labeq{8.4.2-prepost}
+\end{equation}
+The original transformer\sidecite{vaswani2017attention} used the former, and most later implementations moved to the latter\sidecite{xiong2020layer}. The difference is in one place, but the consequences are large. \reffig{8.4.2-block} shows that one place.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize,
+		op/.style   = {circle, draw, fill=white, line width=0.7pt, inner sep=1.6pt},
+		idpath/.style = {-{Stealth[length=2.6mm]}, okGreen, line width=1.5pt},
+		cut/.style    = {-{Stealth[length=2.6mm]}, okVerm,  line width=1.5pt},
+		junc/.style = {circle, fill=black, inner sep=0pt, minimum size=3.2pt}]
+		
+		\def\dx{5.20}   % spacing between the two blocks
+		\def\bx{1.75}   % horizontal position of the side branch
+		
+		% ================= Post-LN =================
+		\begin{scope}
+			\node[slab, anchor=south] at (0.85,4.52) {\textbf{Post-LN}};
+			
+			\node[box, fill=okSky!12,  minimum width=1.2cm] (pi) at (0,3.85)   {$x_\ell$};
+			\node[box, fill=okGreen!14, minimum width=1.0cm] (pf) at (\bx,3.15) {$F_\ell$};
+			\node[op]                                        (pp) at (0,2.35)   {$+$};
+			\node[box, fill=okVerm!16, minimum width=1.0cm]  (pn) at (0,1.35)   {LN};
+			\node[box, fill=okSky!12,  minimum width=1.2cm]  (po) at (0,0.45)   {$x_{\ell+1}$};
+			
+			% identity path (green): unchanged up to the addition
+			\draw[idpath] (pi.south) -- (pp.north);
+			\node[junc] at (0,3.15) {};
+			% side branch
+			\draw[flow, black!55] (0,3.15) -- (pf.west);
+			\draw[flow, black!55] (pf.south) -- (\bx,2.35) -- (pp.east);
+			% cut here (vermilion)
+			\draw[cut] (pp.south) -- (pn.north);
+			\draw[cut] (pn.south) -- (po.north);
+			
+			\node[slab, anchor=north, align=center, text width=4.0cm] at (0.85,-0.12)
+			{$x_{\ell+1}=\mathrm{LN}\big(x_\ell+F_\ell(x_\ell)\big)$ \\[1pt]
+				\textcolor{okVerm}{the identity path passes through normalization}};
+		\end{scope}
+		
+		% ================= Pre-LN =================
+		\begin{scope}[shift={(\dx,0)}]
+			\node[slab, anchor=south] at (0.85,4.52) {\textbf{Pre-LN}};
+			
+			\node[box, fill=okSky!12,  minimum width=1.2cm] (qi) at (0,3.85)   {$x_\ell$};
+			\node[box, fill=okVerm!16, minimum width=1.0cm] (qn) at (\bx,3.15) {LN};
+			\node[box, fill=okGreen!14, minimum width=1.0cm](qf) at (\bx,2.15) {$F_\ell$};
+			\node[op]                                       (qp) at (0,1.35)   {$+$};
+			\node[box, fill=okSky!12,  minimum width=1.2cm] (qo) at (0,0.45)   {$x_{\ell+1}$};
+			
+			% identity path (green): never cut
+			\draw[idpath] (qi.south) -- (qp.north);
+			\node[junc] at (0,3.15) {};
+			\draw[idpath] (qp.south) -- (qo.north);
+			% side branch
+			\draw[flow, black!55] (0,3.15) -- (qn.west);
+			\draw[flow, black!55] (qn.south) -- (qf.north);
+			\draw[flow, black!55] (qf.south) -- (\bx,1.35) -- (qp.east);
+			
+			\node[slab, anchor=north, align=center, text width=4.0cm] at (0.85,-0.12)
+			{$x_{\ell+1}=x_\ell+F_\ell\big(\mathrm{LN}(x_\ell)\big)$ \\[1pt]
+				\textcolor{okGreen!60!black}{the identity path passes straight through}};
+		\end{scope}
+		
+		\draw[black!25, dashed, line width=0.5pt] (3.45,-1.15) -- (3.45,4.60);
+		
+	\end{tikzpicture}
+	\caption[{Comparing the Residual Paths of Pre-LN and Post-LN}]{The only difference between the two placements. In Post-LN the identity path passes through normalization in every block, so factors of $1/\sigma$ multiply and accumulate in the Jacobian of backpropagation; in Pre-LN a path remains from input to output that does not go through normalization.}
+	\labfig{8.4.2-block}
+\end{figure}
+
+The decisive property of Pre-LN is that \textbf{there exists a path from input to output that passes through no operation at all}. Then $\partial x_L/\partial x_\ell=I+(\text{the rest})$, and the residual discussion of \refch{CH07} (\refsubsec{7.7.1}) applies as it is. Since there is a lower bound guaranteed by the identity, gradient vanishing across depth is blocked structurally.
+
+Post-LN has no such path. Even the identity component passes through normalization in every block, so in backpropagation
+\begin{equation*}
+	\frac{\partial x_{\ell+1}}{\partial x_\ell}=J_{\mathrm{LN}}\left(I+\frac{\partial F_\ell}{\partial x_\ell}\right),
+	\  J_{\mathrm{LN}}=\frac{1}{\sigma_\ell}\left(I-\frac{1}{d}\mathbf1\mathbf1^\top-\frac{1}{d}\hat x\hat x^\top\right)
+\end{equation*}
+and $L$ factors of $1/\sigma_\ell$ accumulate as a product. $\sigma_\ell$ is the standard deviation of the residual sum and tends to grow as the branch is added in each block, so this product is in general not 1. Note also that the inside of the parentheses of $J_{\mathrm{LN}}$ is the same projection seen in \refsubsec{8.1.2}. The backpropagation of layer normalization is also a projection that erases two directions.
+
+One more thing. In Pre-LN, the variance of the residual stream accumulates and grows block by block ($\operatorname{Var}[x_{\ell+1}]\approx\operatorname{Var}[x_\ell]+\operatorname{Var}[F_\ell]$, \refsubsec{7.7.1}). Then the $\sigma_\ell$ by which the $\mathrm{LN}$ of later blocks divides grows, and the relative contribution of the branches shrinks. \refsubsec{8.4.5} treats the price of this property.
+
+\subsection{The Scale of Initial Gradients in Post-LN and Pre-LN}\labsubsec{8.4.3}
+The quantitative result widely cited in the literature about the two placements of \refeq{8.4.2-prepost} is that of Xiong et al.\sidecite{xiong2020layer}. At initialization, the size of the gradient received by the last-layer parameters is $O(d\sqrt{\ln d})$ in Post-LN, \emph{independent of depth}, and $O(d\sqrt{\ln d/L})$ in Pre-LN, shrinking with depth. Then a deep Post-LN transformer receives excessively large updates in its early steps, and the explanation follows that this is why warmup is needed.
+
+When citing this result, honesty requires stating two things with it. First, the derivation rests on specific assumptions: the width $d$ is large, specific initializations of attention and the MLP are used, and only the moment of initialization is considered. Second, in the measurements of \refsubsec{8.4.4} this diagnosis \textbf{was not reproduced}. Measuring a chain of width-64 GELU MLP blocks at depth 24, the ratio of the maximum to the minimum of the per-block parameter gradients was $1.28$ for Post-LN and $4.08$ for Pre-LN, so it was rather the Pre-LN side that was more imbalanced. Switching to the gradient $\|\partial L/\partial x_\ell\|$ coming down the residual stream, Post-LN has a first-to-last ratio between $1.02$ and $0.99$, almost exactly 1, from depth 4 to 48, while Pre-LN grew from $1.43$ to $4.56$.
+
+Is the claim of this section wrong, then? No. As seen in \refsubsec{8.4.4}, the two versions diverge decisively in \emph{trainability}. To put it precisely: \textbf{the difference between the two placements is not visible in the single snapshot of initial gradients; the difference is made as training proceeds.}\marginnote{One must remember both that the widely cited diagnosis was derived at a specific width and a specific configuration and may not hold when carried over as it is to other settings, and that the practical conclusion (Post-LN becomes hard to train as it gets deep and requires warmup) is nevertheless robust. This is the \refch{CH08} version of the lesson of \refsubsec{7.6.3}, that symptoms and causes are different.}
+
+\subsection{Initial Gradient Norms by Depth and the Success or Failure of Warmup}\labsubsec{8.4.4}
+The experiment in this subsection tests the claims of the previous two subsections, each in a different way. It measures the initial gradients in two ways, then runs training on a depth$\times$warmup grid, and finally sweeps the safe range of learning rates. The resulting figures are in \reffig{8.4.4-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_8_4_4.pdf}
+	\caption[{Initial Gradient Norms by Depth and the Success or Failure of Warmup}]{(a) Initial per-block parameter gradients at depth 24, (b) gradients coming down the residual stream, (c) the grid of depth and warmup, (d) the safe range from sweeping the learning rate at depth 24}
+	\labfig{8.4.4-fig1}
+\end{figure*}
+
+Panels (a) and (b) are the mismatch recorded in \refsubsec{8.4.3}. Neither diagnosis points to Post-LN as the culprit; rather, the Pre-LN side is more imbalanced. This is because the identity path of Pre-LN grows by adding variance block by block, so the $\sigma$ by which the normalization of later blocks divides grows, and the gradients of the later branches are suppressed accordingly.
+
+In (c) the versions diverge. At learning rate $4\times10^{-3}$, Post-LN at depth 24 reaches $0.441$ without warmup and revives to $0.848$ with warmup. At depth 48 it dies at $0.120$ even with warmup. Pre-LN is above $0.94$ at all four depths. \textbf{Warmup buys only a little depth; it does not remove the problem.} The learning rate sweep of (d) shows the same story in terms of width of range. At depth 24, Pre-LN withstands up to $8\times10^{-2}$, while Post-LN collapses beyond $2.7\times10^{-3}$. That is a 30-fold difference, and adding warmup leaves this boundary practically where it is\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH08/8_4_4_pre_post_ln_warmup.ipynb}.}.
+
+Here the identity of warmup becomes clear. Warmup is not a device that raises final performance but a device that \emph{gets one through the initial stretch alive}. It shrinks the step size in the first few steps so that the parameters pass through the dangerous region, and once they are through, a large learning rate can be used from then on. So the length of warmup must match the length of the problematic stretch, and how long that stretch is is determined by the depth and the structure.
+
+\subsection{Compromises between Stability and Final Performance}\labsubsec{8.4.5}
+If Pre-LN is this stable, why is Post-LN still used? The reason reported is that \emph{once it trains well, Post-LN is slightly better}. The structural explanation of this phenomenon is in the last paragraph of \refsubsec{8.4.2}.
+
+In Pre-LN, the variance of the residual stream accumulates block by block, so at depth $\ell$ it grows roughly in proportion to $\ell$. Then the relative contribution that the branch of block $\ell$ adds to the stream shrinks on the scale of $1/\sqrt\ell$. That is, \textbf{the later blocks of a deep Pre-LN network do less and less work}. In the measurements of \reffig{8.4.4-fig1}(b), the size ratio of the branch to the identity path shrank from $0.624$ at depth 4 to $0.260$ at 48; this is that phenomenon. It means that stacking more layers does not increase the effective depth by as much, and this is the content of the trade-off: it becomes tamer but the gain also shrinks.
+
+The compromises aim at this spot. First, \textbf{$1/\sqrt L$ scaling} (\refsubsec{7.7.2}) suppresses the size of the initial updates of Post-LN to stabilize it. DeepNorm of DeepNet\sidecite{wang2022deepnet} aims at the same spot with a different scale: it writes the residual sum as $\alpha x_\ell+F_\ell(x_\ell)$ and, in an $N$-layer network, enlarges the identity side with $\alpha=(2N)^{1/4}$ while shrinking the initialization scale of the branch weights to $\beta=(8N)^{-1/4}$. Second, \textbf{a learnable scalar is started at 0 or a small value close to it}, so that the block is the identity or close to it at first and the branch is switched on only when training needs it. ReZero\sidecite{bachlechner2021rezero} starts at exactly 0, and LayerScale\sidecite{touvron2021going} starts at a small positive value that is not 0. Third, schemes that \textbf{put in both normalizations} (one inside the branch, one after the residual sum) are also used. Fourth, one can use Pre-LN but enlarge the initial scale of the branches to win back the gain that depth gives. None of these is free, and the choice is determined by the depth and the computational budget.
+
+In summary: \emph{Pre-LN buys stability and sells effective depth.} At shallow or intermediate depths Post-LN can be slightly better, and as networks get deeper, training does not work at all without Pre-LN. That today's large models are overwhelmingly Pre-LN is because depth has become that deep, not because Post-LN is bad in principle.
+
+\subsection{Output-Scale Divergence Caused by a Missing Final Normalization Layer}\labsubsec{8.4.6}
+The Pre-LN structure has one pitfall. Since a block is $x\mapsto x+F(\mathrm{LN}(x))$, \textbf{the output of the last block comes out unnormalized}. Since the variance of the residual stream has accumulated block by block, at depth $L$ the scale of the output has grown on the scale of $\sqrt L$.\marginnote{Fed into the classification head in that state, the logits inflate wholesale, the softmax becomes peaked, the initial loss grows, and the gradients jump.}
+
+So in the Pre-LN structure it is customary to attach \textbf{one more normalization after the last block} (the final layer norm). This one line is often missing from implementations, and the symptoms are as follows: the initial training loss is much larger than the theoretical value ($\ln K$), the initial loss grows along with the depth when the depth is increased, and training stabilizes only with a long warmup. All three symptoms point to a single cause, that the output scale grows along with the depth.
+
+The diagnosis is simple. Run the model once right after initialization and measure the standard deviation of the logits, then double the depth and measure again. With a final normalization the two values are similar; without it, the value grows by about $\sqrt2$ times. The relation between logit scale and probability calibration, to be seen in \refsubsec{8.6.5}, operates here as well. If the accuracy is fine but only the probabilities come out overconfident, it is good to suspect this spot first.
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{The Effective Learning Rate Created by Normalization and Weight Decay}\labsec{8.5}
+The scale of the weights before a normalization layer is meaningless, because doubling them leaves the output the same. The gradient, however, does depend on the scale, so the conclusion follows that \textbf{the weight norm determines the effective learning rate}. This section derives that relation and shows that in this setting weight decay is not a regularizer but a device for controlling the learning rate.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What does the scale invariance of the weights before normalization imply?
+	\item To what is the effective learning rate inversely proportional?
+	\item Is L2 on scale-invariant parameters a regularizer?
+\end{enumerate}
+
+This section and the next are the most solid part of this chapter. What appears here are not hypotheses but \emph{identities that follow from the definitions}, and therefore they are true for any data and any structure. That is also why the numerical checks of \refsubsec{8.5.5} agree exactly to four digits.
+
+\subsection{Scale Invariance of the Weights before Normalization}\labsubsec{8.5.1}
+Consider a structure in which normalization comes after $z=Wx$. It does not matter whether it is batch normalization or layer normalization. The key is the single fact that normalization divides its input by the standard deviation of that input.
+
+\begin{proposition}[Scale Invariance of the Weights before Normalization]\labprop{8.5.1-scale}
+	Let $\mathrm{N}$ be a normalization of the form $\mathrm{N}(u)=(u-\mu(u))/\sigma(u)$, and let $\varepsilon=0$. For any $c>0$,
+	\begin{equation*}
+		\mathrm{N}(cWx)=\mathrm{N}(Wx)
+	\end{equation*}
+	holds. That is, the output of normalization is invariant to the scale of the preceding weights.
+\end{proposition}\index{scale invariance}
+
+\begin{proof}
+	With $u=Wx$, the mean of $cu$ is $\mu(cu)=c\mu(u)$ and its standard deviation is $\sigma(cu)=c\sigma(u)$ (both homogeneous of degree 1). Therefore
+	\begin{equation*}
+		\mathrm{N}(cu)=\frac{cu-c\mu(u)}{c\sigma(u)}=\frac{u-\mu(u)}{\sigma(u)}=\mathrm{N}(u).
+	\end{equation*}
+	Even when the mean is not subtracted, as in RMSNorm, $\mathrm{RMS}(cu)=c \mathrm{RMS}(u)$, so the conclusion is the same.
+\end{proof}
+
+The proviso $\varepsilon=0$ here matters. If $\varepsilon>0$, the denominator becomes $\sqrt{c^2\sigma^2+\varepsilon}$, and $c$ does not cancel completely. \textbf{$\varepsilon$ is the only term that breaks the invariance}, especially when $c$ is small. In the numerical checks of \refsubsec{8.5.5}, lowering $\varepsilon$ to $10^{-12}$ and measuring in double precision drops the residual to order $10^{-10}$. Put the other way, if the weights are made very small at the default $\varepsilon=10^{-5}$, the story of this section does not hold.
+
+Let us take in exactly what the proposition says. Of the trained parameters $W$, only the \emph{direction} determines the function, and the \emph{magnitude} does not change the function at all. One dimension of parameter space is wholly redundant. The optimization algorithm, however, does not know this. It keeps moving in the redundant dimension too, and that movement affects the step size in the remaining dimensions. The rest of this section quantifies that effect.
+
+\subsection{How the Size of the Gradient Changes under Rescaling}\labsubsec{8.5.2}
+\begin{proposition}[The Gradient of a Scale-Invariant Function]\labprop{8.5.2-grad}
+	Let $f$ be a differentiable function satisfying $f(cw)=f(w)$ ($\forall c>0$). Then for all $w\neq0$ and $c>0$,
+	\begin{equation}
+		\langle\nabla f(w), w\rangle=0
+		\ \text{and}\ 
+		\nabla f(cw)=\frac1c\nabla f(w).
+		\labeq{8.5.2-two}
+	\end{equation}
+\end{proposition}
+
+\begin{proof}
+	Differentiating both sides of $f(cw)=f(w)$ with respect to $c$, the left side is $\langle\nabla f(cw),w\rangle$ and the right side is 0. Putting $c=1$ gives the first equation. For the second, differentiate with respect to $w$. The chain rule on the left side gives $c \nabla f(cw)$ and the right side gives $\nabla f(w)$, so $c \nabla f(cw)=\nabla f(w)$.
+\end{proof}
+
+Each of the two conclusions does one job. First, \textbf{the gradient is always perpendicular to the weights}. So the gradient descent update $w\mapsto w-\eta\nabla f(w)$ always moves in a direction perpendicular to $w$. This means there is no component at all that tries to increase or decrease the norm directly, and that the norm nevertheless grows is the content of \refsec{8.6}. Second, \textbf{the size of the gradient is inversely proportional to the norm}. Scaling the weights up by 10 makes the gradient one tenth. The function has not changed at all, yet the gradient has.
+
+These two properties are easy to check. In the numerical checks of \refsubsec{8.5.5}, the cosine of the orthogonality came out as $3\times10^{-12}$, and the scale law $\|\nabla f(cw)\| c/\|\nabla f(w)\|$ came out as $1.000000$ at all four values of $c$. That these are \emph{identities, not approximations} is what these numbers mean.
+
+\subsection{The Effective Learning Rate Determined by the Weight Norm}\labsubsec{8.5.3}
+Now we combine the two properties. Since only the direction determines the function, what one step actually did must be measured by how much the direction turned.
+
+\begin{proposition}[Effective Learning Rate]\labprop{8.5.3-eff}
+	Let $f$ be scale-invariant and let the gradient descent update be $w'=w-\eta\nabla f(w)$. With $\hat w=w/\|w\|$, the change in direction is approximately
+	\begin{equation}
+		\angle(w,w')\approx\frac{\eta \|\nabla f(w)\|}{\|w\|}=\frac{\eta}{\|w\|^2} \bigl\|\nabla f(\hat w)\bigr\|
+		\labeq{8.5.3-eff}
+	\end{equation}
+	That is, the \textbf{effective learning rate} of a scale-invariant parameter is proportional to $\eta/\|w\|^2$.
+\end{proposition}\index{effective learning rate}
+\begin{proof}
+	By \refprop{8.5.2-grad}, that is, the first equation of \refeq{8.5.2-two}, $\nabla f(w)\perp w$, so the update adds only a component perpendicular to $w$. In the right triangle whose perpendicular side has length $\eta\|\nabla f(w)\|$ and whose base is $\|w\|$, the included angle satisfies $\tan\theta=\eta\|\nabla f(w)\|/\|w\|$, and at small angles $\theta\approx\tan\theta$. Putting in the scale law $\nabla f(w)=\nabla f(\hat w)/\|w\|$ gives the second equality.
+\end{proof}
+
+\begin{marginfigure}
+	\begin{tikzpicture}[scale=0.95]
+		\draw[black!25, line width=0.7pt] (0,0) circle (2.1);
+		\draw[axis] (0,0) -- ({1.05},{1.82}) node[pos=0.55, left, slab] {$w$};
+		\draw[flow, okVerm] ({1.05},{1.82}) -- ++({0.95},{-0.55})
+		node[pos=1.05, right, slab, okVerm] {$-\eta\nabla f$};
+		\draw[axis, okGreen] (0,0) -- ({2.0},{1.27}) node[pos=0.62, below, slab, okGreen] {$w'$};
+		\draw[black!55] ({1.05},{1.82}) ++({0.16},{-0.09}) -- ++({-0.09},{-0.16}) -- ++({-0.16},{0.09});
+		\draw[okBlue, line width=0.9pt] ({0.62},{1.08}) arc (60:32.4:1.25);
+		\node[slab, okBlue] at ({1.15},{0.72}) {$\theta$};
+		\node[slab] at ({0},{-2.55}) {$\theta\approx\eta\|\nabla f(\hat w)\|/\|w\|^2$};
+	\end{tikzpicture}
+	\caption[{One Step of a Scale-Invariant Parameter}]{One step of a scale-invariant parameter. Since the gradient is perpendicular to $w$, the update is in the tangential direction, and all that actually happened is that the direction turned by $\theta$. The longer the base $\|w\|$, the smaller the angle made by the same step.}
+	\labfig{8.5.3-sphere}
+\end{marginfigure}
+
+\reffig{8.5.3-sphere} puts this computation into a single picture. \refeq{8.5.3-eff} is the conclusion of this section, and its implications are threefold.
+
+First, \textbf{the explicit learning rate and the actual step size differ.} Even with $\eta$ fixed, if $\|w\|$ grows, the actual displacement shrinks. In effect, a learning rate decay schedule that nobody set is running in the background.
+
+Second, \textbf{the size of the initial weights sets the learning rate.} Doubling the initialization makes the initial effective learning rate one quarter. \refsec{7.2} said that the initialization scale determines signal propagation, but once normalization comes in, normalization takes charge of signal propagation, and the initialization scale changes to the role of setting the \emph{learning rate}. The same knob comes to do an entirely different job.
+
+Third, \textbf{weight decay becomes a learning rate knob.} Decay shrinks $\|w\|$ and therefore raises the effective learning rate. If one increased the decay thinking one had raised the regularization strength when in fact one had raised the learning rate, one would interpret the cause of the observed change in exactly the opposite way. \refsubsec{8.5.6} confronts this problem head-on.
+
+\subsection{Separating Norm and Direction, and Optimization on the Sphere}\labsubsec{8.5.4}
+\begin{example}
+	Let $w\in\bbR^{d}$ be a scale-invariant parameter with $\|w\|=2$, $\|\nabla f(\hat w)\|=1$, and $\eta=0.1$. (i) Find the change in angle in one step. (ii) To obtain the same change in angle at $\|w\|=8$, what must $\eta$ be? (iii) To make the direction turn by 90 degrees over 1000 steps, what must $\eta$ be (assuming the norm is constant)?
+\end{example}
+
+(i) From \refeq{8.5.3-eff}, $\theta\approx0.1\cdot1/2^2=0.025$ radians, about $1.43$ degrees. (ii) Since $\eta/\|w\|^2$ must be the same, $\eta=0.1\times(8/2)^2=1.6$. When the norm becomes 4 times larger, the learning rate must be raised 16 times for the same movement. (iii) 90 degrees is $\pi/2\approx1.571$ radians, and per step $\theta=1.571/1000=1.571\times10^{-3}$, so $\eta=\theta\|w\|^2=6.28\times10^{-3}$.
+
+The picture this computation shows is this. Training a scale-invariant parameter is not optimization on $\bbR^d$ but \textbf{optimization on the unit sphere $S^{d-1}$}. The norm $\|w\|$ is a redundant coordinate with no effect on the objective function, and the only thing that coordinate does is set the step size on the sphere. Making this explicit is the weight normalization of \refsubsec{8.6.1}, and there are further methods that optimize directly on the sphere.
+
+Let us add one caution. That only the direction $\hat w$ remains does not make the problem easy. The sphere still has $d-1$ dimensions, and the nonconvexity of $f$ is also unchanged. What changes is the \emph{coordinate system}, and a good coordinate system makes the behavior of the algorithm easy to understand, not the problem easy to solve. Seen in this coordinate system, however, the answer to the question ``what does the learning rate do?'' becomes much sharper.
+
+\subsection{Tracking the Weight Norm and the Effective Learning Rate during Training}\labsubsec{8.5.5}
+The experiment in this subsection has two parts. First, it checks numerically the three identities of \refprop{8.5.1-scale} and \refprop{8.5.2-grad}; then it tracks $\|w\|$, $\eta/\|w\|^2$, and the per-step change in direction angle during training. Finally, it looks at whether the two knobs fold into one on an $(\eta,\lambda)$ grid. The resulting figures are in \reffig{8.5.5-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_8_5_5.pdf}
+	\caption[{Tracking the Weight Norm and the Effective Learning Rate during Training}]{(a) Trajectories of the weight norm for each decay coefficient, (b) the effective learning rate $\eta/\|w\|^2$, (c) the per-step change in direction angle, (d) $\sqrt{\eta\lambda}$ versus the measured effective learning rate}
+	\labfig{8.5.5-fig1}
+\end{figure*}
+
+The numerical checks first. With $\varepsilon=10^{-12}$ in double precision, the residual of scale invariance was of order $10^{-10}$, the cosine of the orthogonality was $3\times10^{-12}$, and the scale law was $1.000000$ at all four values. Since it has been confirmed \emph{that the identities are identities}, the rest of this section is unconditionally true.
+
+In (a), with zero decay the norm rises monotonically from $1.78$ to $5.57$. With decay, the force that raises it and the force that shrinks it balance, and it stays at some value. Panel (b) is the consequence: even though $\eta$ was fixed, the effective learning rate shrinks by nearly a factor of ten. Panel (c) measures the amount actually moved, as an angle. In a long run of 4000 steps, the average angular step per interval shrank as $2.65^\circ$, $1.25^\circ$, $0.58^\circ$, $0.32^\circ$, and $0.27^\circ$. One thing must be recorded honestly here. Over the same interval the loss also fell from $0.561$ to $0.012$, so one might suspect a share due to the gradients becoming small, but the arithmetic says the opposite. If the norm grew $3.5$-fold, the $1/\|w\|^2$ of \refeq{8.5.3-eff} alone predicts a $3.5^2\approx12$-fold slowdown, which already exceeds the observed tenfold. This slowdown is more than fully explained by norm growth, and the remaining difference means that the normalized gradient norm actually grew a little in the meantime.
+
+Panel (d) is the test of the prediction foretold by \refsubsec{8.2.4}. Plotting twelve runs that sweep $\eta$ and $\lambda$ separately as $\sqrt{\eta\lambda}$ versus the measured effective learning rate, they gather on one line in log--log, with correlation $0.914$ and slope $1.147$ (theoretical prediction 1). This means that the two hyperparameters are not independent but determine the state through a single product. \emph{Accuracy, however, did not line up by the product} (no clear trend between $0.751$ and $0.899$). That the effective learning rate folds and that performance folds are different claims, and an experiment at this scale speaks only to the former\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH08/8_5_5_effective_lr_tracking.ipynb}.}.
+
+\subsection{What L2 on Scale-Invariant Parameters Really Is}\labsubsec{8.5.6}
+Weight decay is usually introduced as regularization. Adding $\frac\lambda2\|w\|^2$ to the objective penalizes large weights, and the story goes that the model becomes simpler by as much as it is penalized. For parameters for which \refprop{8.5.1-scale} holds, however, this story collapses entirely.
+
+The reason takes one line: \textbf{since $\|w\|$ does not change the function at all, penalizing $\|w\|$ is not penalizing the complexity of the function.} The two weights $w$ and $10w$ represent exactly the same function, make the same predictions, and have the same loss. One gets a penalty of $\frac\lambda2\|w\|^2$ and the other 100 times that, yet the difference in penalties does not correspond to any difference in functions.
+
+Then what does decay do? \refprop{8.5.3-eff} answers: \emph{decay shrinks $\|w\|$ and raises the effective learning rate.} That is, L2 on scale-invariant parameters is not a regularizer but a \textbf{learning rate knob}\sidecite{vanlaarhoven2017l2, hoffer2018norm}. This viewpoint explains several things in practice.
+
+First, the observation that increasing decay \emph{speeds up training}. Strange from the regularization viewpoint, it is natural from the learning rate viewpoint. Second, the phenomenon that the optimal values of the learning rate and decay are entangled with each other. \reffig{8.5.5-fig1}(d) shows the form of that entanglement: since the effective learning rate is proportional to $\sqrt{\eta\lambda}$, doubling $\eta$ requires halving $\lambda$ to stay in the same place. Third, the practice of applying decay to the weights before normalization but not to $\gamma,\beta$ and the biases. The latter are not scale-invariant, so decay means something different for them, and it is therefore right to treat them separately.
+
+There are also points of caution. The whole network is not scale-invariant. The final classification head, $\gamma$ and $\beta$, and the weights of layers without normalization are all not invariant, and for those parameters L2 is still ordinary regularization. So the sentence ``weight decay is not regularization'' is wrong, and the exact sentence is ``weight decay \emph{on the weights before normalization} is not regularization but learning rate adjustment.''
+
+\subsection{How Training Stops When Trained without Decay}\labsubsec{8.5.7}
+What happens if decay is set to 0? As \refsec{8.6} proves, the norm grows monotonically, and so the effective learning rate shrinks monotonically. Training gets slower and slower and practically stops. The problem is that this stop \textbf{looks like convergence}.
+
+Let us place the symptoms side by side. The loss curve flattens. The parameters barely move. Raising the learning rate brings a brief response, then it flattens again. These three symptoms are the same when an optimum has been reached and when the effective learning rate has died. To distinguish the two situations, one must look at the \emph{gradient}. In convergence, $\|\nabla f(\hat w)\|$ is small; in exhaustion of the effective learning rate, $\|\nabla f(\hat w)\|$ is unchanged, but $\|w\|$ is large and only the angular step is small.
+
+\begin{lstlisting}[caption={Tracking the effective learning rate --- three numbers that distinguish convergence from exhaustion of the step size}, language=Python, style=kaolstplain, captionpos=t]
+import torch
+
+@torch.no_grad()
+def effective_lr_report(params, lr, prev=None):
+    # params: the scale-invariant weights (those feeding a normalization layer)
+    rows = []
+    for i, p in enumerate(params):
+        n = p.norm().item()
+        g = p.grad.norm().item() if p.grad is not None else 0.0
+        # gradient norm at unit scale: invariant to the redundant coordinate
+        g_unit = g * n
+        # angular step in degrees, the quantity that actually matters
+        theta = torch.rad2deg(torch.atan(torch.tensor(lr * g / max(n, 1e-12)))).item()
+        drift = None if prev is None else (n - prev[i]) / max(prev[i], 1e-12)
+        rows.append(dict(layer=i, norm=n, grad_unit=g_unit,
+                         eff_lr=lr / n ** 2, angle_deg=theta, norm_drift=drift))
+    return rows
+
+# reading the report:
+#   angle_deg falling while grad_unit stays flat  -> the step size died, not the loss
+#   angle_deg and grad_unit both falling          -> genuine convergence
+#   norm_drift positive and large                 -> consider weight decay
+\end{lstlisting}
+
+The value of this diagnosis in practice is that \emph{the prescriptions are opposite}. In convergence, one must end training or change the structure; in step-size exhaustion, one must add decay or redesign the learning rate schedule. Raising only the learning rate without distinguishing the two situations makes the exhausted case revive briefly and die again, and makes the converged case diverge.
+
+One more remark. In real training, zero decay rarely leads to catastrophe. In \reffig{8.5.5-fig1}(a), the norm grew a little over threefold during 1500 steps, and the effective learning rate shrank by about tenfold accordingly. That much rather looks like a plausible learning rate decay schedule, and it often works well in practice. \marginnote{The problem is that the schedule is only good \emph{by chance} and cannot be controlled. If the data change or the batch size changes, the speed of norm growth changes, and then the learning rate schedule changes even though nothing was changed. If one wants reproducibility, it is better to replace this chance explicitly with something controllable.}
+
+\subsection{Computing the Three Scale-Invariance Identities and the Effective Learning Rate}\labsubsec{8.5.8}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{8.5.8}
+	For $w\in\bbR^2$, let $f(w)=w_1/\lVert w\rVert$. This $f$ is the smallest specimen of the property held by the weights before normalization.
+	\begin{enumerate}
+		\item Show that $f(cw)=f(w)$ holds for all $c>0$, and compute $\nabla f(w)$ explicitly. At $w=(3,4)^{\top}$, check numerically each of the two identities of \refeq{8.5.2-two}, $\langle\nabla f(w),w\rangle=0$ and $\nabla f(cw)=\nabla f(w)/c$.
+		\item At the $w=(3,4)^{\top}$ of (1), find $\lVert\nabla f(\hat w)\rVert$. Which equality of \refprop{8.5.2-grad} finishes this computation with $\lVert\nabla f(w)\rVert$ alone?
+		\item Using \refeq{8.5.3-eff}, find the change in angle in one step, in radians and degrees, when $\lVert w\rVert=3$, $\lVert\nabla f(\hat w)\rVert=2$, and $\eta=0.05$. To obtain the same angle at $\lVert w\rVert=6$, what must $\eta$ be?
+		\item The proof of \refprop{8.5.1-scale} uses $\varepsilon=0$. Rewrite $\mathrm{N}(cWx)$ for $\varepsilon>0$ and identify the term in which $c$ does not cancel. With $\sigma(Wx)=1$ and $\varepsilon=10^{-5}$, compute the relative error for $c=10^{-2}$ and for $c=10^{2}$, and decide which one breaks the invariance badly.
+		\item Using \refeq{8.5.3-eff}, answer by what factor the initial effective learning rate changes when the initialization scale is doubled. \refsubsec{8.5.6} treats the problem of mistaking decay for a regularization knob; explain the observation that training sped up in an experiment that increased decay by two different causes, and propose one measurement that can tell the two apart.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Weight Normalization and Norm Growth}\labsec{8.6}
+Weight normalization decomposes the weights into norm and direction and trains each separately. From that structure it follows that the gradient is orthogonal to the weights, and from that the conclusion follows that the norm increases monotonically. This section establishes that this growth is a normal phenomenon and treats the wrong prescriptions that arise when it is misdiagnosed as weight explosion.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item Why does the weight norm increase monotonically under a normalization layer?
+	\item What effect does norm growth have on probability calibration?
+\end{enumerate}
+
+\subsection{The Definition of Weight Normalization and Its Relation to Batch Normalization}\labsubsec{8.6.1}
+In \refsubsec{8.5.4} we said that training a scale-invariant parameter is optimization on a sphere. Weight normalization\sidecite{salimans2016weight} reparameterizes that structure \emph{explicitly}. The weight vector $w$ is split into magnitude and direction,
+\begin{equation}
+	w=g \frac{v}{\|v\|}
+	\labeq{8.6.1-wn}
+\end{equation}
+and $g\in\bbR$ and $v\in\bbR^d$ are trained. The forward pass is the same as when using $w$, but the coordinates the optimizer sees are different.
+
+In \refeq{8.6.1-wn}, $g$ takes the magnitude and $v/\|v\|$ the direction. The relation to batch normalization is this. Batch normalization normalizes using the statistics of the \emph{data}, and weight normalization normalizes using only the norm of the \emph{weights}. So weight normalization does not depend on the batch, is cheap to compute, and fits naturally into recurrent structures. In return, it does not control the distribution of activations, so it does only part of what batch normalization did. In fact, the original paper also proposed a data-dependent initialization, which uses the first batch to set $g$ and the bias so that the initial activations have mean 0 and variance 1. \marginnote[-1.5cm]{Using data statistics only once at initialization and never afterwards is the same idea as the normalization-free designs of \refsec{8.8}.}
+
+\begin{lstlisting}[caption={Weight normalization --- training magnitude and direction separately}, language=Python, style=kaolstplain, captionpos=t]
+import torch, torch.nn as nn, torch.nn.functional as F
+
+class WNLinear(nn.Module):
+    def __init__(self, d_in, d_out):
+        super().__init__()
+        self.v = nn.Parameter(torch.randn(d_out, d_in) / d_in ** 0.5)
+        # one magnitude per unit
+        self.g = nn.Parameter(torch.ones(d_out))       
+        self.b = nn.Parameter(torch.zeros(d_out))
+    def forward(self, x):
+        w = self.g[:, None] * self.v / self.v.norm(dim=1, keepdim=True)
+        return F.linear(x, w, self.b)
+
+    @torch.no_grad()
+    def data_dependent_init(self, x):
+        # match the first batch: unit variance, zero mean per output unit
+        h = F.linear(x, self.v / self.v.norm(dim=1, keepdim=True))
+        self.g.copy_(1.0 / (h.std(0) + 1e-8))
+        self.b.copy_(-h.mean(0) / (h.std(0) + 1e-8))
+\end{lstlisting}
+
+What deserves attention in the code is that the norm of $v$ does not appear in the forward pass at all. That is, $v$ is also a scale-invariant parameter, and all the conclusions of \refsec{8.5} apply as they are. \marginnote{The reparameterization did not remove the redundant dimension; it only \emph{gave it a name}.}
+
+\subsection{Monotone Norm Growth from the Orthogonality of the Gradient}\labsubsec{8.6.2}
+\refprop{8.5.2-grad} said that the gradient is perpendicular to the weights. If updates happen only in the perpendicular direction, what happens to the norm?
+\begin{proposition}[Monotone Growth of the Norm]\labprop{8.6.2-grow}
+	If $f$ is scale-invariant and $w'=w-\eta\nabla f(w)$, then
+	\begin{equation}
+		\|w'\|^2=\|w\|^2+\eta^2\|\nabla f(w)\|^2\ \geq\ \|w\|^2,
+		\labeq{8.6.2-pyth}
+	\end{equation}
+	with equality only when $\nabla f(w)=0$. With weight decay $\lambda$, updating as $w'=(1-\eta\lambda)w-\eta\nabla f(w)$ gives
+	\begin{equation}
+		\|w'\|^2=(1-\eta\lambda)^2\|w\|^2+\eta^2\|\nabla f(w)\|^2
+		\labeq{8.6.2-decay}
+	\end{equation}
+	instead.
+\end{proposition}
+\begin{proof}
+	$\|w'\|^2=\|w\|^2-2\eta\langle w,\nabla f(w)\rangle+\eta^2\|\nabla f(w)\|^2$, and the cross term is exactly 0 by \refprop{8.5.2-grad}. The case with decay is the same: the decay term is parallel to $w$ and the gradient term is perpendicular, so the two components are orthogonal, and the Pythagorean theorem immediately gives \refeq{8.6.2-decay}.
+\end{proof}
+
+\begin{marginfigure}[-1cm]
+	\centering
+	\begin{tikzpicture}[scale=1.3]
+		\draw[axis, line width=1.0pt] (0,0) -- ({0},{2.2}) node[pos=0.5, left, slab] {$\|w\|$};
+		\draw[flow, okVerm] ({0},{2.2}) -- ({1.35},{2.2})
+		node[pos=0.5, above, slab, okVerm] {$\eta\|\nabla f\|$};
+		\draw[axis, okGreen, line width=1.0pt] (0,0) -- ({1.35},{2.2});
+		\node[slab, okGreen] at ({1.25},{1.35}) {$\|w'\|$};
+		\draw[black!55] ({0},{2.2}) ++({0.18},{0}) -- ++({0},{-0.18}) -- ++({-0.18},{0});
+		\node[slab] at ({0.7},{-0.5}) {$\|w'\|^2=\|w\|^2+\eta^2\|\nabla f\|^2$};
+	\end{tikzpicture}
+	\caption[{The Reason the Norm Grows Is Just the Pythagorean Theorem}]{The reason the norm grows is just the Pythagorean theorem. Since the gradient is perpendicular to $w$, the update becomes the base of a right triangle, and the hypotenuse is always longer than the vertical side.}
+	\labfig{8.6.2-pyth}
+\end{marginfigure}
+
+\reffig{8.6.2-pyth} summarizes it in a single picture. Three things follow from this proposition.
+
+First, \textbf{without decay the norm never shrinks.} As long as training proceeds, it grows a little at every step, by an amount proportional to the square of that step's gradient size. So the trajectory is predictable: $\|w_T\|^2=\|w_0\|^2+\eta^2\sum_{t<T}\|\nabla f(w_t)\|^2$. In the measurements of \refsubsec{8.6.3}, this prediction line and the measurements overlap with relative error below $10^{-5}$.
+
+Second, \textbf{with decay an equilibrium arises.} From \refeq{8.6.2-decay}, the condition for the norm not to change is $(1-(1-\eta\lambda)^2)\|w\|^2=\eta^2\|\nabla f(w)\|^2$; for $\eta\lambda\ll1$ the left side is $2\eta\lambda\|w\|^2$, and by \refprop{8.5.2-grad} $\|\nabla f(w)\|=\|\nabla f(\hat w)\|/\|w\|$, so
+\begin{equation}
+	\|w\|_\ast^4\approx\frac{\eta \|\nabla f(\hat w)\|^2}{2\lambda},\ \therefore\frac{\eta}{\|w\|_\ast^2}\approx\sqrt{\frac{2\lambda\eta}{\|\nabla f(\hat w)\|^2}}\ \propto\ \sqrt{\eta\lambda}
+	\labeq{8.6.2-eq}
+\end{equation}
+This is where the $\sqrt{\eta\lambda}$ law foretold by \refsubsec{8.2.4} and confirmed by \reffig{8.5.5-fig1}(d) comes from.
+
+Third, \textbf{this growth is not divergence.} Even as the norm grows, the function does not change, and since the gradient shrinks by as much as the norm grows, the speed of growth slows down by itself. Putting $\|\nabla f(w)\|=\|\nabla f(\hat w)\|/\|w\|$ into \refeq{8.6.2-pyth}, the increment of $\|w\|^2$ is $\eta^2\|\nabla f(\hat w)\|^2/\|w\|^2$, so $\|w\|^4$ grows roughly linearly. That is, $\|w\|\sim t^{1/4}$. The misdiagnosis problem of the next subsection comes from here.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_8_6_3.pdf}
+	\caption[{Monotone Norm Growth from the Orthogonality of the Gradient}]{(a) Measured per-layer norms and the Pythagorean prediction lines, (b) the speed of growth as a function of the learning rate, (c) the equilibrium created by decay, (d) accuracy, confidence, and calibration error as functions of the decay coefficient}
+	\labfig{8.6.3-fig1}
+\end{figure*}
+
+\subsection{Per-Layer Norm Growth and Its Relation to the Learning Rate and Decay}\labsubsec{8.6.3}
+The experiment in this subsection checks the prediction of \refprop{8.6.2-grow} layer by layer and separates what the learning rate and decay do to the growth. The resulting figures are in \reffig{8.6.3-fig1}.
+
+The dotted lines in (a) are not experimental results but \refeq{8.6.2-pyth} accumulated as it is. In all four layers they overlap with relative error below $10^{-5}$. That each layer reaches a different endpoint ($6.43$, $5.57$, $4.65$, $3.73$) is also within the prediction, because the growth rate is proportional to the squared gradient norm of that layer, and the gradients of layers on the input side are larger.
+
+In (b), the factor after 1500 steps is $1.86$ at $\eta=0.03$, $3.12$ at $0.1$, and $4.17$ at $0.3$. Since the cause of the growth is $\eta^2\|\nabla f\|^2$, this order is natural. In (c), decay creates an equilibrium. The exponent $1/4$ of \refeq{8.6.2-eq}, however, is only partly confirmed. When $\lambda$ is raised by a factor of 4 at a time, the predicted reduction is a factor of $4^{-1/4}=0.71$, but the measured factors were $0.81$, $0.60$, and $0.39$. On the weak-decay side the equilibrium was not reached within 1500 steps, and on the strong-decay side the norm shrank more than predicted. It is honest to record that \emph{the direction is right and the exponent is unverified}.
+
+Panel (d) is a preview of the following subsections. The stronger the decay, the more the average logit size shrinks, from $2.30$ to $1.09$, and the average confidence follows it down from $0.875$ to $0.596$. Accuracy barely moves, between $0.77$ and $0.83$. The expected calibration error is $0.084$, $0.070$, $0.060$, $0.081$, and $0.179$, best in the middle. The optimum lies somewhere between overconfidence and underconfidence, and accuracy does not tell where\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH08/8_6_3_norm_growth.ipynb}.}.
+
+\subsection{The Problem of Misdiagnosing Norm Growth as Weight Explosion}\labsubsec{8.6.4}
+When monitoring the weight norm during training, one sees it keep rising. The natural reaction is alarm: is this not a precursor of divergence, should more regularization not be added? What \refprop{8.6.2-grow} says is exactly the opposite. \textbf{The norm rising under a normalization layer is normal behavior guaranteed by an identity; it is not rising that would be strange.}
+
+We organize the criteria for avoiding the misdiagnosis into three.
+
+First, \emph{which parameter is it?} For weights before normalization, growth is normal. For layers without normalization, the final classification head, and embeddings, growth has meaning. If the two kinds are mixed together on a monitoring dashboard, judgment becomes impossible.
+
+Second, \emph{what is the form of the growth?} The last paragraph of \refsubsec{8.6.2} gave $\|w\|\sim t^{1/4}$. It does not grow exponentially but very slowly. If, plotted in log--log, the slope is near $1/4$, it is exactly what the identity predicted; if it grows exponentially, something else is going on.
+
+Third, \emph{has the function changed?} If the norm has doubled but the output for the same input is unchanged, the movement was only in the redundant coordinate. If the output has also grown along with the norm, scale invariance is broken, and then one should really worry. This can happen in low-precision training, where $\varepsilon$ becomes relatively large.
+
+Putting the three together yields one practical rule: \textbf{the norm of the weights before normalization is not a diagnostic signal in itself; the diagnostic signal is the effective learning rate $\eta/\|w\|^2$.} The code of \refsubsec{8.5.7} measures exactly that quantity.
+
+\subsection{The Effect of Norm Growth on Logit Scale and Calibration}\labsubsec{8.6.5}
+The story so far concerned the weights \emph{before} normalization, and there the norm did not change the function. At the end of the network, however, there is no normalization. The $W_{\text{head}}$ of the classification head $z=W_{\text{head}}h+b$ is not scale-invariant, and as its norm grows, the logits grow wholesale.
+
+When the logits become $c$ times larger, the softmax is the same as one scaled with temperature $1/c$. That is, the probability distribution becomes peaked. The predicted label (the largest logit) does not change, so \textbf{the accuracy stays the same while only the confidence rises}. This is one mechanical cause of overconfidence, and this relation is what was observed through decay in \reffig{8.6.3-fig1}(d): with strong decay the logits are small and the confidence low, and with weak decay the opposite.
+
+Let us distinguish two things here. First, \emph{part of the calibration error is a pure scale problem}. Dividing the logits as $z/T$ by temperature scaling and fitting $T$ on a validation set makes this component disappear. Second, \emph{the rest is not explained by scale}. A model's tendency to be especially confident about wrong predictions is not fixed by a single temperature. That the expected calibration error in \reffig{8.6.3-fig1}(d) is not monotone in decay but minimal in the middle is due to the competition between these two components: with weak decay there is overconfidence, with strong decay underconfidence, and somewhere in between they cancel.
+
+The practical implication is this. In systems that use probability values (deciding by a threshold or passing probabilities to another module), changing weight decay leaves \emph{the accuracy the same while the thresholds go off}. If one tunes the decay by looking only at accuracy and leaves the thresholds as they are, the performance of the whole system can drop. If the decay was changed, calibration must be redone too.
+
+\subsection{A Bridge to Spectral Control Techniques}\labsubsec{8.6.6}
+The normalizations of this chapter all controlled either \emph{activations} or \emph{the norms of weight vectors}. Something remains uncontrolled: the \textbf{spectrum} of the weight matrices.
+
+Why the spectrum is a problem of its own was answered by \refch{CH07}. In \refsec{7.3} we said that the singular value distribution of the Jacobian determines signal propagation, and that a variance alone cannot control that distribution. Batch normalization is the same: it only fixes the second moments of activations and does not fix the condition number of the Jacobian. Weight normalization likewise only fixes the norm of each row and does not fix the largest singular value of the whole matrix.
+
+The technique that directly controls the spectral norm $\|W\|_2=\sigma_{\max}(W)$ is spectral normalization\sidecite{miyato2018spectral}, and we have already seen in \refsubsec{7.5.3} how to implement it with power iteration. This technique bounds the Lipschitz constant of the layer directly, so its character is different: it limits not the statistics of activations but \emph{the magnification factor of the map itself}. That is why it became standard in generative adversarial networks, where a Lipschitz constraint on the discriminator appears in the theory, and that story is treated in Part~5.
+
+To summarize, the landscape of normalization techniques is this. Divided by what they fix, there are three: \emph{the statistics of activations} (batch, layer, group, and instance normalization), \emph{the norms of weight vectors} (weight normalization), and \emph{the spectrum of weight matrices} (spectral normalization). The three are not substitutes for one another but control different quantities, and in fact they are often used together. And there is one property all three share: whichever it is, the quantity it fixes becomes a redundant coordinate in optimization, and that redundant coordinate affects the step size. The line of argument learned in \refsec{8.5} is a tool that can be reused every time one meets a new normalization.
+
+\subsection{Computing the Norm-Growth Trajectory and the Equilibrium Norm}\labsubsec{8.6.7}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{8.6.7}
+	For a scale-invariant parameter, assume that $\lVert\nabla f(\hat w)\rVert=G$ stays constant throughout training, and let $\lVert w_0\rVert=1$, $\eta=0.1$, and $G=1$.
+	\begin{enumerate}
+		\item Putting $\lVert\nabla f(w)\rVert=G/\lVert w\rVert$ into \refeq{8.6.2-pyth}, set up the recurrence for $u_t=\lVert w_t\rVert^2$ and show that $u_t^2$ is approximately linear in $t$. From this, derive $\lVert w_t\rVert\sim t^{1/4}$.
+		\item Using the estimate of (1), compute $\lVert w_t\rVert$ at $t=100$ and $t=1000$. Compare with the values obtained by iterating the recurrence as it is, and check to how many digits the estimate is right.
+		\item Add decay $\lambda=10^{-3}$ and solve without approximation for the equilibrium norm at which $\lVert w'\rVert=\lVert w\rVert$ in \refeq{8.6.2-decay}. Compare with the estimate of \refeq{8.6.2-eq}, and explain the relative difference between the two values by the size of $\eta\lambda$.
+		\item At the equilibrium of (3), find the effective learning rate $\eta/\lVert w\rVert_\ast^2$ and check that it agrees with $\sqrt{2\lambda\eta}/G$. To keep the effective learning rate while making $\eta$ four times larger, to what must $\lambda$ be changed?
+		\item In the reparameterization of \refeq{8.6.1-wn}, show from the forward-pass formula that $v$ is also a scale-invariant parameter, and state that \refprop{8.6.2-grow} therefore applies to $v$ as well. Using the three criteria of \refsubsec{8.6.4}, list which parameters must be separated on a dashboard to avoid misdiagnosing a rising norm as an explosion.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{The Price of Relying on Batch Statistics}\labsec{8.7}
+The price of relying on batch statistics shows up when the batch gets small. The estimation variance grows, distributed training incurs a synchronization cost, and evaluation results come to depend on the composition of the batch. This section counts that price item by item and also treats the claim of information leakage within a batch and the experiment that refutes it.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What duality does the variance of statistic estimates have at small batch sizes?
+	\item What debate did information leakage within a batch give rise to?
+	\item If the batch composition at evaluation changes the result, what should one suspect?
+\end{enumerate}
+
+\subsection{The Estimation Variance of Small Batches and the Duality of Noise}\labsubsec{8.7.1}
+Batch statistics are estimates, and estimates have errors. The relative standard deviation of the variance measured with $m$ normal samples is
+\begin{equation}
+	\frac{\mathrm{sd}[\hat\sigma^2]}{\bbE[\hat\sigma^2]}=\sqrt{\frac{2}{m-1}}
+	\labeq{8.7.1-relsd}
+\end{equation}
+At $m=32$ it is $0.254$, at $m=8$ it is $0.535$, and at $m=2$ it is $1.414$. What the last value means matters: \textbf{at batch size 2, the fluctuation of the variance estimate is larger than the true value (about $1.4$ times).} The measurements of \reffig{8.3.4-fig1}(c) overlap exactly with this theoretical line.
+
+That the same noise has two faces is the gist of this subsection.
+
+\emph{As an estimation error}, this noise creates a mismatch between training and inference. During training each step standardizes with different (and wrong) statistics, and inference standardizes with the running average, so the two computations are systematically off. In the measurements of \refsubsec{8.3.4}, at batch size 2 the difference in accuracy between the two modes widened to $-0.220$.
+
+\emph{As regularization}, the same noise makes a sample pass through a slightly different function every time. It is a stochastic perturbation of the same character as dropout, and it can help generalization. In fact, the practice of reducing dropout in networks that use batch normalization came from here.
+
+The two faces move in opposite directions with batch size. The smaller the batch, the stronger the regularization and at the same time the larger the mismatch. Then the optimal batch size must lie somewhere in the middle, and where it lies is determined by the data and the task. In practice, however, the batch size is rarely used as a regularization knob, because it is entangled with computational efficiency, and for the same purpose it is better to use an independently adjustable knob such as the dropout rate. Let us restate here the lesson of the experiment of \refsubsec{8.3.4}: with the step budget fixed, batch normalization was better than layer normalization even at batch size 2. \emph{The common belief that the noise of small batches is simply a loss holds or fails depending on what is held fixed in the measurement.}
+
+\subsection{The Cost of Synchronizing Batch Statistics in Distributed Training}\labsubsec{8.7.2}
+In data-parallel training with several devices, each device sees only part of the minibatch. If the whole batch is 256 and there are 8 devices, each device gets 32. Then with what should the statistics of batch normalization be measured? There are two choices.
+
+\emph{Measuring separately per device} is the default. It is fast because no communication is needed, but the effective batch size becomes 32, and the noise of \refeq{8.7.1-relsd} grows accordingly. There is also one more subtle problem. Since each device uses different statistics, \emph{the same input produces different outputs depending on which device it was placed on}. In training this is just noise, but when it comes to reproducibility it is a nuisance.
+
+\emph{Synchronizing across all devices} is SyncBN. \refalg{8.7-syncbn} is the procedure, and the key is to reduce the communication to a single round. Gathering the mean and the variance separately would require two rounds, but gathering $\sum x$ and $\sum x^2$ together finishes it in one.
+
+\begin{algorithm}[!htbp]
+	\caption{SyncBN --- Synchronizing Batch Statistics across Devices}\labalg{8.7-syncbn}
+	\KwIn{devices $d=1,\dots,D$, per-device partial batches $B_d$ ($|B_d|=m_d$), constant $\varepsilon$}
+	\KwOut{outputs standardized with the same $(\mu,\sigma^2)$ on all devices}
+	\ForEach{device $d$ (in parallel)}{
+		$s_d\leftarrow\sum_{x\in B_d}x$, \quad $q_d\leftarrow\sum_{x\in B_d}x^2$ \tcp*[r]{form only the two sums}
+	}
+	$(S,Q,M)\leftarrow\textsc{AllReduce}\bigl(\textstyle\sum_d s_d,\ \sum_d q_d,\ \sum_d m_d\bigr)$ \tcp*[r]{one round of communication}
+	$\mu\leftarrow S/M$ 
+	$\sigma^2\leftarrow Q/M-\mu^2$ \tcp*[r]{a numerically dangerous form}
+	\ForEach{device $d$ (in parallel)}{
+		$\hat x\leftarrow(x-\mu)/\sqrt{\sigma^2+\varepsilon}$, \quad $y\leftarrow\gamma\hat x+\beta$ 
+	}
+	\Return $\{y\}$ 
+\end{algorithm}
+
+Let us point out why a comment is attached to the line computing $\sigma^2$ in \refalg{8.7-syncbn}. $\sigma^2=\bbE[x^2]-\mu^2$ is the difference of two large numbers, so it is vulnerable to catastrophic cancellation. If $\mu$ is large and the variance small, the number of significant digits drops sharply, and in half precision it can even come out negative. Real implementations accumulate in single precision or higher, or use the shifted form $\sum(x-\bar x_0)^2$. This one line is the ground for the practice of keeping only the normalization layers in single precision in low-precision training.
+
+The costs are of two kinds. First, \emph{communication}. A global reduction enters once per normalization layer, so with many layers it accumulates. This latency is hard to overlap with computation, because the next operation waits for the result. Second, \emph{synchronization}. All devices must meet at one point, so the slowest device holds up the whole. So SyncBN is used only when the batch is small and the statistics are really bad (tasks such as object detection and segmentation, with a couple of samples per device); otherwise it is better to switch to a batch-independent normalization. The zero communication cost of item (4) of \refsubsec{8.3.2} pays off here.
+
+\subsection{The Claim of Information Leakage within a Batch and the Experiment That Refutes It}\labsubsec{8.7.3}
+If samples are tied together, can the prediction for one sample peek at the \emph{correct answer} of another? In supervised classification it cannot, because what normalization sees is only activations, and the labels enter only the loss function. In self-supervised learning, however, the situation differs. In contrastive learning, if two augmentations of the same image enter one batch together, the information that my partner is in this batch flows through the batch statistics, creating a shortcut that solves the problem with statistics rather than representations. This is the background against which countermeasures such as shuffling BN and per-device separation appeared.
+
+The point where the debate arose is the claims extending this phenomenon to supervised learning: stories to the effect that batch normalization leaks label information within the batch, so validation performance is inflated. How should an experiment that adjudicates such a claim be designed? Two things are needed.
+
+First, \textbf{coupling and leakage must be distinguished.} Coupling is the fact that predictions depend on the batch composition; leakage is the claim that this dependence carries information about the correct answers. The former follows from the definition and is true without even needing measurement; the latter needs separate evidence. In the measurements of \refsubsec{8.7.4}, at batch size 2, $94.5\%$ of the samples had their predicted labels changed depending on their companions. This is the size of the coupling, not evidence of leakage.
+
+Second, there must be \textbf{a label-randomization control}. If there were leakage, performance should drop when the labels of the batch companions are randomized. But at inference time in supervised learning, labels are not input at all, so this control cannot even be constructed. What remains is the story at training time, and even then labels enter only the loss and normalization does not see them. So claims of label leakage in supervised classification by and large do not hold.
+
+Then why are cases of inflated validation performance reported? The causes usually lie elsewhere: validation was run in training mode (\refsubsec{8.1.6}), the running statistics were updated with the validation data, or validation batches were fed sorted by class. All three change the score through coupling, but none of them is label leakage, and all three are fixed by correcting the code. The lesson of this subsection is that \textbf{naming a phenomenon accurately is half of fixing it}.
+
+\subsection{Measuring the Training--Inference Gap at Small Batch Sizes}\labsubsec{8.7.4}
+The experiment in this subsection checks the hand computation of \refsubsec{8.1.3} numerically and measures what batch size and batch composition do to the score. The resulting figures are in \reffig{8.7.4-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_8_7_4.pdf}
+	\caption[{Measuring the Training--Inference Gap at Small Batch Sizes}]{(a) The relative standard deviation of the variance estimate and the singular point at $m=2$, (b) accuracy of the two modes as a function of training batch size, (c) results of fixing one network and changing only the evaluation batch size and composition, (d) the fraction of samples whose prediction changes with their batch companions}
+	\labfig{8.7.4-fig1}
+\end{figure*}
+
+First, the check of the hand computation. At batch size 2 the standardized values were exactly the two values $\{-1,+1\}$, whatever scales the five features had (15 values at $m=3$ and 40 at $m=8$). The gradient with respect to the input, in the ideal computation with $\varepsilon=0$, is $9.5\times10^{-7}$, that is, floating-point zero ($11.8$ at $m=3$ and $2.8$ at $m=8$). With $\varepsilon=10^{-5}$ it revives to $1.1\times10^{-3}$. This is exactly as \refsubsec{8.1.3} foretold.
+
+In (b), the smaller the training batch, the more the two modes diverge. At batch size 2 there is a 12-point difference, inference mode $0.840$ versus training mode $0.718$, and from batch size 32 up it closes to within $0.003$. Panel (c) is the most useful for practitioners. Fixing \emph{one} network trained with batch size 64 and changing only the batch size at evaluation moves the score from $0.773$ (batch size 2) to $0.992$ (the whole set). Moreover, even at the same batch size, feeding the test set sorted by class gives yet other scores: $0.169$ at batch size 2 and $0.701$ at batch size 64. The inference-mode baseline is $0.990$. \textbf{There is one network and one dataset, yet there are many scores.}
+
+Panel (d) is the reason. When the same sample was held fixed and only its batch companions were redrawn 20 times, the fraction of samples whose predicted label changed was $0.945$ at batch size 2, $0.550$ at batch size 4, $0.230$ at batch size 8, $0.060$ at batch size 32, and $0.015$ at batch size 128. A network in training mode is not $f(x)$ but $f(x;\text{batch})$, and the smaller the batch, the larger the influence of the second argument\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH08/8_7_4_small_batch_gap.ipynb}.}.
+
+\subsection{Adjudicating When Evaluation Results Depend on the Batch Composition}\labsubsec{8.7.5}
+What should one do upon meeting the situation shown by (c) of the previous subsection, that is, a situation in which the same model has several scores? There is an order.
+
+\begin{algorithm}[!htbp]
+	\caption{A Procedure for Adjudicating When Evaluation Scores Depend on the Batch}\labalg{8.7-diag}
+	\KwIn{model $f$, validation set $\mathcal V$, reported score $a_{\text{reported}}$}
+	\KwOut{diagnosis of the cause and prescription}
+	\textbf{Step 1.} Leaving the evaluation code as it is, evaluate with each batch size $b\in\{1,8,64,|\mathcal V|\}$
+	\uIf{the four scores are all the same}{
+		normalization is innocent; look at other causes (data leakage, seeds, preprocessing)
+	}
+	\Else{
+		\textbf{Step 2.} Put $f$ explicitly in inference mode and measure again. If the scores gather into one, the evaluation code was missing the mode switch, so fix it. If they still diverge, look for operations that depend on the batch even in inference mode
+	}
+	\textbf{Step 3.} Shuffle the order of the validation set randomly three times and evaluate each
+	\If{the scores fluctuate}{
+		check whether the running statistics are being updated during validation
+	}
+	\textbf{Step 4.} Evaluate with the validation set sorted by class
+	\If{the score drops sharply}{
+		check whether the batch composition of the real service is close to sorted
+	}
+	\textbf{Step 5.} Re-estimate the running statistics on the whole training data and evaluate
+	\If{the score rises}{
+		adjust the running-average momentum or the training batch size (\refsubsec{8.1.4})
+	}
+	\Return the earliest step that fails is the cause
+\end{algorithm}
+
+\refalg{8.7-diag} has an order because later steps presuppose the results of earlier ones. Tuning the running-average momentum while the mode switch is missing is meaningless.
+
+And adjudication has one principle: \textbf{the score to report must be measured under the same conditions as deployment.} If the service processes samples one at a time, evaluation must be with batch size 1; if it processes them grouped into batches, evaluation must be with that batch composition. If a paper reports a score measured by feeding the whole data at once while actual deployment is per sample, the two numbers differing is not a bug; they \emph{measured different things}. Let us also remember once more that using a batch-independent normalization makes this worry disappear altogether.
+
+\subsection{Typical Situations in Which Batch Normalization Causes Problems}\labsubsec{8.7.6}
+We organize the story so far into a practical list. In the situations below, it is better to think once more before using batch normalization.
+
+\emph{Tasks with very small batches per device.} In object detection and semantic segmentation, the input resolution is large, so a couple of samples per device is common. This runs right into the boundary of \refsubsec{8.1.3}, and it is why group normalization became the standard in this spot.
+
+\emph{When the batch is not random.} Pipelines that cut time series in chronological order, or in which pieces of the same patient or the same document cluster in one batch, belong here. The premise that batch statistics are estimates of population statistics breaks.
+
+\emph{When the training and deployment distributions differ.} The running statistics are the statistics of the training data. If the deployment distribution differs, standardization goes off, and performance drops even though the weights are fine. The fine-tuning dilemma seen in \refsubsec{8.1.6} sits in this spot.
+
+\emph{Generative models and contrastive learning.} The coupling between samples breaks theoretical properties. There are many reports of batch normalization destabilizing training in the discriminators of generative adversarial networks, and the shortcut problem of contrastive learning was seen in \refsubsec{8.7.3}.
+
+\emph{Recurrent structures.} Statistics must be kept separately for each time step, which is hard to manage when sequence lengths vary. This is the direct reason why layer normalization became standard in recurrent networks.
+
+\emph{Reinforcement learning.} As the policy changes, the data distribution changes, so the running statistics always chase a lagging target. It is as if the moving regime of \reffig{8.1.4-fig1}(b) persisted throughout training.
+
+One question runs through the list: \textbf{is this batch drawn at random from the population, and will batches of the same kind exist at deployment time?} If either answer is no, it is better to consider a batch-independent normalization first.
+
+\clearpage
+\section{Training without Normalization}\labsec{8.8}
+Can a deep network be trained without using normalization layers at all? The answer is ``yes,'' but doing so requires designing by hand what normalization used to do automatically. This section follows the path of budgeting variance with signal propagation analysis and attaching adaptive gradient clipping, and makes clear that the purpose of this work is not performance but \emph{finding out what was needed}.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item What must be designed in its place to strip away normalization?
+	\item Is the purpose of removing normalization performance, or removing a dependence?
+\end{enumerate}
+
+\subsection{Designing the Variance Budget by Hand with Signal Propagation Analysis}\labsubsec{8.8.1}
+Take out the normalization layers and \refch{CH07} comes back. The device controlling the per-layer variance is gone, so it must be set directly through initialization and structure. Let us call this work \textbf{variance budget} design. The procedure is \refalg{8.8-budget}.
+
+\begin{algorithm}[!htbp]
+	\caption{Designing the Variance Budget of a Network without Normalization}\labalg{8.8-budget}
+	\KwIn{network structure (number of layers $L$, fan-in $n_\ell$ of each layer, activation $\phi$, whether residual), target variance $v^\ast$}
+	\KwOut{per-layer weight initializations and scale factors}
+	\textbf{Step 1.} Compute the gain of the activation, $g=\bbE[\phi(z)^2]/\operatorname{Var}[z]$ (\refeq{7.1.1-gain})
+	\textbf{Step 2.} Set the per-layer weight variance to $v_\ell=1/(n_\ell g)$ \tcp*[r]{forward preservation}
+	\textbf{Step 3.} If weight standardization is used, normalize at every forward pass as $\hat w=(w-\bar w)/(s_w\sqrt{n_\ell g})$
+	\ForEach{residual block $\ell$}{
+		\textbf{Step 4.} Multiply the branch by $\alpha_\ell=1/\sqrt L$ or by a learnable $\alpha_\ell$ (starting at 0) \tcp*[r]{Section 7.7}
+	}
+	\textbf{Step 5.} Right after initialization, actually measure the per-layer activation variance and compare it against the budget
+	\If{it deviates greatly from the budget}{
+		find the cause: zero-padding boundaries, pooling, asymmetry of the activation, input scale
+	}
+	\textbf{Step 6.} After training for a little while, repeat Step 5 \tcp*[r]{design does not guarantee maintenance}
+	\Return the initializations and scale factors
+\end{algorithm}
+
+Steps 5 and 6 are the core of this procedure, and at the same time they reveal the fundamental difference from normalization: \textbf{normalization enforces at every step, while design only sets things once at the starting line.} As training proceeds, the weights change and the budget starts to drift. Weight standardization prevents that drift to some extent, because it renormalizes the filters at every forward pass and thus comes close to enforcing at every step. Still, those are only the statistics of the weights, not those of the activations.
+
+The measurements of \refsubsec{8.8.3} show what comes out of Step 5. In the network with normalization simply removed, the activation variance collapsed by five orders of magnitude across six layers, from $0.037$ to order $10^{-6}$, while in the designed network it only shrank 12-fold, from $0.061$ to $0.005$. \emph{The designed network is not perfectly flat either.} The main cause appears to be the reduction of the effective fan-in at zero-padding boundaries, but training still went well. This passage shows that the goal of budget design is not keeping exactly 1 but \textbf{preventing exponential collapse}.
+
+\subsection{The Difference between Adaptive Gradient Clipping and Absolute Norm Clipping}\labsubsec{8.8.2}
+Remove normalization and training becomes unstable at large learning rates. One of the countermeasures is gradient clipping, and there are two schemes.
+
+\textbf{Absolute norm clipping} scales down the whole gradient by the ratio by which its norm exceeds a threshold $\tau$. We have already seen it in \refsubsec{7.6.5}, and we will see it again in \refch{CH12} when treating the exploding gradients of recurrent networks. The problem is that $\tau$ is a quantity with dimensions. When the number of parameters, the number of layers, the batch size, or the scale of the loss changes, the good $\tau$ changes too.
+
+\textbf{Adaptive gradient clipping}\sidecite{brock2021high} clips $\|g\|/\|w\|$ per parameter unit. This quantity is dimensionless, and it directly measures how much this step changes the weights relatively. Note that it is the same quantity as the effective learning rate of \refprop{8.5.3-eff}. Adaptive clipping is a device that \emph{puts an upper bound on the effective learning rate}, and the procedure is \refalg{8.8-agc}.
+
+\begin{algorithm}[!htbp]
+	\caption{Adaptive Gradient Clipping (AGC)}\labalg{8.8-agc}
+	\KwIn{set of parameters $\{w_k\}$, gradients $\{g_k\}$, threshold $\tau$, floor $\epsilon_0$}
+	\KwOut{clipped gradients $\{g_k\}$}
+	\ForEach{parameter $w_k$ (e.g., a layer's weight matrix or one row of it)}{
+		$n_k\leftarrow\max\bigl(\|w_k\|,\ \epsilon_0\bigr)$ \tcp*[r]{guard against division by 0}
+		$r_k\leftarrow\|g_k\|/n_k$ \tcp*[r]{dimensionless ratio}
+		\If{$r_k>\tau$}{
+			$g_k\leftarrow g_k\cdot\dfrac{\tau n_k}{\|g_k\|}$ \tcp*[r]{set the ratio to exactly $\tau$}
+		}
+	}
+	\Return $\{g_k\}$ 
+\end{algorithm}
+
+\begin{lstlisting}[caption={Implementations of the two clippings. Whether the clipped quantity has dimensions is the only difference}, language=Python, style=kaolstplain, captionpos=t]
+import torch
+
+@torch.no_grad()
+def clip_global_norm(params, tau):
+    # one threshold for the whole model: tau carries units
+    total = torch.sqrt(sum((p.grad ** 2).sum() for p in params if p.grad is not None))
+    if total > tau:
+        for p in params:
+            if p.grad is not None:
+                p.grad.mul_(tau / (total + 1e-12))
+
+@torch.no_grad()
+def clip_adaptive(params, tau, eps0=1e-3):
+    # per-parameter threshold on ||g|| / ||w||, a dimensionless ratio
+    for p in params:
+        if p.grad is None:
+            continue
+        wn = p.norm().clamp_min(eps0)
+        gn = p.grad.norm()
+        if gn > tau * wn:
+            p.grad.mul_(tau * wn / (gn + 1e-12))
+\end{lstlisting}
+
+Here the measurements of \refsubsec{8.8.3} trip up a common belief. In the network used in the experiment, the safe ranges of the two schemes were equally wide (the number of threshold cells achieving at least $90\%$ of the best performance was $6/8$ for each). The diagnosis tells why: the ratio of the maximum to the minimum of the per-layer $\|g\|$ was $1.6$ at step 200 and that of $\|g\|/\|w\|$ was $1.8$, so \emph{the spreads of the two quantities were almost the same}. All the layers have the same shape, so $\|w\|$ is uniform, and then the two rules become the same rule differing only by a constant factor. \textbf{The advantage of adaptive clipping appears in networks whose layers differ greatly in scale, not everywhere.} The networks treated in the original paper have widths that differ greatly from layer to layer and are also much deeper.
+
+\subsection{Designing and Training a Network without Normalization Yourself}\labsubsec{8.8.3}
+The experiment in this subsection compares three versions: a baseline with batch normalization, a version with normalization simply removed, and a version whose budget is set with \refalg{8.8-budget}. The resulting figures are in \reffig{8.8.3-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_8_8_3.pdf}
+	\caption[{Designing and Training a Network without Normalization Yourself}]{(a) Training curves of the three versions, (b) per-layer activation variance right after initialization, (c) threshold sweeps of the two clippings at a large learning rate and the per-layer spread (inset), (d) learning rate sensitivity}
+	\labfig{8.8.3-fig1}
+\end{figure*}
+
+In (a), simply removing normalization leaves training practically not working ($0.115$), while setting the budget brings it to the same place as batch normalization ($0.990$ versus $0.992$). Panel (b) is the reason, which we already read in \refsubsec{8.8.1}. Panel (c) is the clipping comparison treated in the previous subsection.
+
+Panel (d) is the conclusion of this section. At a well-tuned spot, the difference between batch normalization at $0.997$ and the designed normalization-free version at $0.985$ is not large. What differs is \textbf{how easy it is to find that spot}. The number of learning rate cells achieving at least $90\%$ of the best performance was $8/8$ for batch normalization, $4/8$ for the designed version, and $1/8$ for the version with normalization simply removed. Working well in eight of eight cells and working well in only four is an entirely different story when the experimental budget is limited\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH08/8_8_3_normalizer_free.ipynb}.}.
+
+\subsection{The Problem of Mistaking Performance for the Purpose of Removing Normalization}\labsubsec{8.8.4}
+Reading normalization-free research as a performance competition misses the point. The real motivation lies in removing the \emph{dependences} listed in \refsec{8.7}.
+
+First, \textbf{batch dependence}. Without relying on batch statistics, the batch size and batch composition do not change performance, training mode and inference mode become the same computation, and distributed training needs no synchronization. This gain does not show up in performance figures, but it simplifies the whole system design.
+
+Second, \textbf{computational cost}. Normalization layers have almost no parameters, but they use a lot of memory bandwidth. The tensor must be read twice, statistics made, and the result written back, so it is an operation of low arithmetic intensity. In large models, the share of time taken by normalization layers is sometimes not negligible.
+
+Third, \textbf{intelligibility}. With normalization, there is no need to ask why the per-layer variances are what they are. Without it, one must ask, and asking makes one actually use the tools of \refch{CH07}. Steps 5 and 6 of \refalg{8.8-budget} are a diagnostic routine, not a design routine. In that it makes one keep checking what the network is doing, normalization-free design is a method \emph{only those who understand the network can use}.
+
+So when reading a report that a normalization-free network beat batch normalization, the question to ask is not by how much it won but \textbf{what was tuned, and how much, in order to win}. And this question is not to be asked only of normalization-free methods. Fairness requires that any new technique face the same question.
+
+\subsection{Increased Hyperparameter Sensitivity and Distinguishing Two Claims}\labsubsec{8.8.5}
+Closing this chapter, we leave one distinction. The sentence ``technique $A$ performs the same as technique $B$'' can mean two different things.
+
+\emph{The peak claim}: the best performance reached when each is tuned sufficiently is the same.
+
+\emph{The width claim}: similar performance comes out even when the hyperparameters are set roughly.
+
+\reffig{8.8.3-fig1}(d) shows the two claims parting ways. The peaks are almost the same at $0.997$ and $0.985$, but the numbers of good learning rate cells are $8/8$ and $4/8$, a twofold difference. Papers usually report peaks, and practitioners want width. That mismatch explains much of the common experience that something works in the paper but not on our data.
+
+Measuring width is also simple. Sweep the hyperparameter on a logarithmic scale and count the cells achieving at least a certain fraction (say $90\%$) of the best performance. If one is sweeping anyway, there is no extra cost. And this metric is directly tied to \emph{the expected performance under a limited tuning budget}, so it is a number closer to practice than the peak.
+
+\begin{center}
+	\decorule
+\end{center}
+
+Finally, let us summarize this whole chapter in one line. \textbf{Of what normalization layers do, what follows from the definitions is certain, and why it is good is not yet certain.} To the former belong the training--inference asymmetry (\refsec{8.1}), the batch independence produced by the choice of axes (\refsec{8.3}), scale invariance and the effective learning rate (\refsec{8.5}), and the monotone growth of the norm (\refsec{8.6}). To the latter belongs a single question, why training is fast, and what we know about it is only that the widely known explanation is wrong, plus a few candidates. The next chapter moves on to the problem that makes deep networks hard to train even after both the variance controlled by this chapter and the signal propagation controlled by \refch{CH07} are in place, and to its prescription, the residual connection.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_8_gosset.jpg}
+	\caption{William Sealy Gosset}
+\end{marginfigure}
+
+\begin{kaobox}[title=A paper published under a pseudonym]
+	In 1908 a paper titled ``The Probable Error of a Mean'' appeared in a journal. The author's name was `Student'. The writer of this paper was William Sealy Gosset (1876--1937), and he was not an academic but a technician at the Guinness brewery. The company prohibited its employees from publishing papers, so he had to use a pseudonym.
+	
+	His problem came from practice. He had to compare barley varieties and judge the quality of hops, but since there is only one harvest a year, he could not gather many samples. With few samples the true standard deviation is unknown, so one must divide by a value estimated from the data, and then the distribution of the result is no longer normal. What he derived is today's `Student's $t$-distribution'.
+	
+	And he did not trust the derivation but checked it himself. There were no computers, so he copied data onto paper cards, shuffled them, and drew four at a time, over and over, countless times. He overlaid the distribution thus made by hand on the theoretical curve. It was a Monte Carlo experiment in 1908.
+	
+	A normalization layer subtracts from the activations the mean estimated from the batch and divides by the standard deviation. When the batch is small the estimate is unstable, and which samples came into a batch changes individual predictions. And since batch statistics are used in training and running averages in inference, the two disagree. That is, \emph{estimating a scale from few samples and dividing by it is unstable}.
+		
+	Gosset stayed at Guinness all his life. In 1935 he became the head of the new brewery in London, and his main occupation to the end was brewing.
+\end{kaobox}

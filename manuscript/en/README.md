@@ -20,6 +20,8 @@ en/
     sync_status.py      한국어판이 바뀐 뒤 다시 옮길 문단 찾기
     glossary_subset.py  한 장에 필요한 용어만 뽑기
     shadow_sty.py       kaotheorems·kaorefs 의 영문 사본 생성 (빌드가 자동으로 부른다)
+    make_en_figs.py     노트북 그림의 영문판 생성 (images/ 에 같은 이름으로)
+    check_en_figs.py    영문 그림 검사 (글꼴에 없는 글자의 빈 상자, 남은 한글, 가장자리에서 잘린 글자)
     pseudo.py           파이프라인 시험용 가짜 번역 (결과를 chapters/ 에 넣지 말 것)
 ```
 
@@ -45,7 +47,7 @@ KO_AUX_DIR=/path/to/korean/build/chapters ./build-en.sh draft CH06   # 4) PDF �
 ```
 
 `audit_tr.py`가 잡는 오류: 기준 줄 없음, `\korean{}` 밖의 한글, 남은 `\mycmt`, 환경·절·라벨·인용 키·그림·각주·색인의
-순서나 개수 차이, 수식 차이(`\text{…}` 속 글자는 비교하지 않음), 문단 수 차이, 수식 매크로 블록 차이.
+순서나 개수 차이, 수식 차이(`\text{…}` 묶음은 통째로 빼고 비교한다. 한국어 조사가 영어로 바뀌며 위치가 달라지기 때문이다. 수식에 붙은 가운뎃점(`$\cdot1/\sqrt L$`)과 기호를 가운뎃점으로 이은 나열(`$Q\cdot K\cdot V$` → `$Q$`, `$K$`, `$V$`)은 같은 것으로 본다. 낱말 나열 뒤에 붙은 가운뎃점(`$\cdot\omega_0\cdot$`의 앞뒤)도 뗀다. `$25$만`처럼 수식 뒤에 한국어 큰 수 단위가 붙은 것은 영어에서 숫자로 풀리므로 비교에서 뺀다), 문단 수 차이, 수식 매크로 블록 차이.
 경고: 문단 안 참조 차이, 영어 문단에 없는 숫자, 용어집과 다른 낱말.
 
 ## 빌드
@@ -59,8 +61,23 @@ KO_AUX_DIR=/path/to/korean/build/chapters ./build-en.sh draft CH06   # 4) PDF �
 ./build-en.sh all              # 전 장이 번역된 뒤 → out/main-en.pdf
 ```
 
-보고서에 한국어 그림을 쓴 목록이 나온다. 영문 그림은 노트북을 영문 라벨로 다시 실행해 같은 이름으로 `images/`에 넣는다
-(노트북의 `lab(ko, en)`이 이미 영어 라벨을 갖고 있다).
+보고서에 한국어 그림을 쓴 목록이 나온다.
+
+## 영문 그림
+
+```bash
+pip install -r ../../requirements.txt        # 노트북을 만든 버전 (그림의 수치가 본문과 같게)
+python3 tools/make_en_figs.py CH06 --skip fig_6_4_4 --log out/figlogs   # --log: 노트북 출력(본문 수치 대조용)
+python3 tools/check_en_figs.py CH06
+```
+
+노트북은 그대로 두고 `KO_FONT = None`(영어 라벨), `SAVE_PDF = True`로 실행하며, 글꼴(NanumGothic)과 크기(580.9×364.9 pt)를
+한국어 그림에 맞춘다. 그 전에 그 장 노트북의 `lab(ko, en)` 영어 쪽을 한국어 라벨의 번역으로 고친다(한국어 출력은 바뀌지 않는다).
+만든 그림은 한국어 그림과 곡선·수치를 대조하고, 노트북이 본문의 수치를 재현하지 못하는 그림은 만들지 않고 한국어 그림을 둔다.
+`check_en_figs.py`는 세 가지를 본다. ① 빈 상자(`¤`): 글꼴에 없는 글자다. koreanize-matplotlib에 든 NanumGothic에는 U+2212(마이너스)가
+없어 로그 눈금 `10^{-5}`가 `10¤5`로 찍혔다. `make_en_figs.py`가 DejaVu Sans의 마이너스를 더한 글꼴 사본을 쓰도록 고쳤다.
+② 남은 한글. ③ 가장자리에 닿은 글자: 영어 축 이름이 길면 그림 밖으로 나가 잘린다(pdftotext는 잘린 글자를 조용히 버린다).
+잘리면 라벨을 두 줄로 나누거나 줄인다.
 
 ## 한국어판이 바뀌었을 때
 

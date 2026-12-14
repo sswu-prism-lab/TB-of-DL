@@ -1,0 +1,883 @@
+% translated-from: d44eeea chapters/CH14.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{State Space Models}\labch{CH14}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}T}{he} recent history of sequence modeling can be summarized as follows. Recurrence did not parallelize, so people chose parallelization for performance, and for parallelization they abandoned the state. Attention rereads the entire past at every time step and so has no summary bottleneck, but in return its state at inference (the KV cache) grows in proportion to the sequence length. The protagonist of this chapter, the state space model, gives a third answer: \textbf{keep a state but restrict its update to be linear, and you get a recurrence that also trains in parallel.} Linearity was a lack of expressive power in \refch{CH12}, but here it becomes the key that unlocks the computational structure. That a single linear system has three faces, the recurrent form (inference, state $O(1)$), the convolutional form (training, fully parallel), and the spectral form (FFT), is the fact that supports this whole chapter\footnote{This chapter draws on \refsec{12.3} (the spectrum of repeated products), \refsec{12.4} (gating), \refsec{12.7} (the asymmetry of parallelization), and \refsubsec{13.7.2} (linear attention). In this chapter $L$ is the sequence length (the same role as $T$ in \refch{CH13}), $N$ the state dimension, and $\Delta$ the discretization step. The input is written $u$ and the state $x$ (corresponding to the input $x$ and state $h$ of Chapters~\hyperref[ch:CH12]{12} and~\hyperref[ch:CH13]{13}, following the convention of control theory). This clashes with $L$ being the number of layers in \refch{CH13}, so in this chapter the number of layers is either not used or distinguished explicitly.}.
+
+The first half (\refsec{14.1}--\refsec{14.3}) deals with how the classical theory of linear time-invariant systems becomes a sequence layer: the discretization of continuous systems, the HiPPO initialization that compresses the past into polynomials, and the diagonal structure that makes the computation feasible come in turn. The second half (\refsec{14.4}--\refsec{14.7}) is the story of abandoning time invariance. The selective SSM, whose coefficients change with the input, loses the convolutional representation but gains content-dependent memory, and the parallel prefix scan is what rescues its computation. The last two sections place this chapter and \refch{CH13} in a single coordinate system: the equivalence that linear attention is a state update, and the fundamental trade-off between a fixed-size state and a length-proportional state.
+
+\section{Continuous-Time SSMs and Discretization}\labsec{14.1}
+The state space model is not an invention of deep learning. It imports as a sequence layer the linear time-invariant system that control theory has used for more than half a century. Being an import, two things must be sorted out first: how the notation of the place of origin corresponds to that of deep learning, and what must be done to use a system defined in continuous time on discrete sequences. The key calculation of this section is a single discretization, and the key observation is that the discretized system has three equivalent representations.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Where does the zero-order hold discretization formula $\bar{A}=e^{A\Delta}$ come from?
+	\item Why is the same system computed both as a recurrence and as a convolution?
+	\item Why is the step size $\Delta$ a learned parameter rather than a hyperparameter?
+\end{enumerate}
+
+\subsection{Definition of the Continuous-Time SSM and Its Correspondence with Control Theory}\labsubsec{14.1.1}
+\begin{definition}[Continuous-Time State Space Model]\labdef{14.1.1-ssm}
+	For an input signal $u(t)\in\bbR$, state $x(t)\in\bbR^{N}$, and output $y(t)\in\bbR$,
+	\begin{equation}
+		x'(t)=Ax(t)+Bu(t),\  y(t)=Cx(t)+Du(t)
+		\labeq{14.1.1-ct}
+	\end{equation}
+	is called a state space model. $A\in\bbR^{N\times N}$ is the state transition, $B\in\bbR^{N\times1}$ the input projection, $C\in\bbR^{1\times N}$ the output projection, and $D\in\bbR$ the feedthrough term.
+\end{definition}\index{state space model}\index{SSM}
+
+The roles of the four matrices are exactly parallel to the recurrent neural network of \refch{CH12}: $A$ is $W_h$ (what the state does to itself), $B$ is $W_x$ (the door through which the input enters the state), and $C$ is the readout. There are two differences: time is continuous, and \textbf{there is no nonlinearity $\phi$}. The $D$ term is a shortcut sending the input straight to the output, but in deep learning implementations a residual connection does the same job, so setting $D=0$ is a common convention. This chapter does the same.
+
+The SSM layer of deep learning places \refeq{14.1.1-ct} \emph{once per channel}. For a layer of width $d$, $d$ scalar input-output systems are placed in parallel, and mixing between channels is handled by linear layers outside the SSM. The separation of spatial mixing and channel mixing seen in \refsubsec{11.4.1} reappears here as the separation of time mixing (SSM) and channel mixing (linear layers). So most of this chapter's analysis can concentrate on a single system with scalar input and output and an $N$-dimensional state.
+
+\begin{table}[!htbp]
+	\centering
+	\small
+	\caption{Notational correspondence between control theory and deep learning}
+	\labtab{14.1.1-notation}
+	\begin{tabular}{L{0.22\textwidth}L{0.22\textwidth}L{0.42\textwidth}}
+		\toprule
+		\bfseries Object & \bfseries Control theory & \bfseries This chapter\\
+		\midrule
+		input & control $u(t)$ & one channel of the token sequence $u_1,\dots,u_L$\\
+		state & state $x(t)$ & hidden state $x_k\in\bbR^{N}$\\
+		output & observation $y(t)$ & one channel of the layer output $y_1,\dots,y_L$\\
+		$A,B,C,D$ & system matrices & learned parameters\\
+		stability & $\operatorname{Re} \lambda_i(A)<0$ & structural enforcement of \refsubsec{14.3.7}\\
+		transfer function & $C(sI-A)^{-1}B$ & spectral representation (\refsubsec{14.1.3})\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\subsection{Derivation of the Zero-Order Hold Discretization}\labsubsec{14.1.2}
+Sequence data is discrete, so \refeq{14.1.1-ct} must be discretized with a step $\Delta>0$. The whole derivation is a single solution formula for linear ODEs.
+
+\begin{proposition}[Variation-of-Constants Solution of a Linear ODE]\labprop{14.1.2-varconst}
+	The solution of \refeq{14.1.1-ct} is, for any $t_0\leq t$,
+	\begin{equation*}
+		x(t)=e^{A(t-t_0)}x(t_0)+\int_{t_0}^{t}e^{A(t-s)}Bu(s)\,\opd s
+	\end{equation*}
+	where $e^{M}\triangleq\sum_{j\geq0}M^{j}/j!$ is the matrix exponential.
+\end{proposition}
+\begin{proof}
+	Setting $z(t)\triangleq e^{-At}x(t)$ gives $z'(t)=-Ae^{-At}x+e^{-At}(Ax+Bu)=e^{-At}Bu(t)$. Integrating both sides from $t_0$ to $t$ gives $z(t)-z(t_0)=\int_{t_0}^{t}e^{-As}Bu(s)\opd s$, and returning to $x(t)=e^{At}z(t)$ gives the formula above.
+\end{proof}
+
+\begin{theorem}[Zero-Order Hold Discretization]\labthm{14.1.2-zoh}
+	Suppose the input is constant on each interval, that is, $u(t)=u_k$ $(t\in[k\Delta,(k+1)\Delta))$ (zero-order hold). Writing $x_k\triangleq x(k\Delta)$,
+	\begin{equation}
+		x_{k}=\bar{A}x_{k-1}+\bar{B}u_{k},\ 
+		\bar{A}=e^{A\Delta},\ 
+		\bar{B}=A^{-1} (e^{A\Delta}-I)B
+		\labeq{14.1.2-zoh}
+	\end{equation}
+	(when $A$ is invertible; if it is not, $\bar{B}=\left(\int_{0}^{\Delta}e^{As}\opd s\right)B$ is left as it is).
+\end{theorem}\index{zero-order hold}
+\begin{proof} 
+	Substitute $t_0=(k-1)\Delta$, $t=k\Delta$ into \refprop{14.1.2-varconst}. The first term is $e^{A\Delta}x_{k-1}$. In the second term $u(s)=u_k$ is constant and comes out of the integral, and substituting $\sigma\triangleq k\Delta-s$ gives
+	\begin{equation*}
+		\int_{(k-1)\Delta}^{k\Delta}e^{A(k\Delta-s)}B\,\opd s
+		=\left(\int_{0}^{\Delta}e^{A\sigma}\opd \sigma\right)B
+	\end{equation*}
+	Integrating the power series term by term gives $\int_{0}^{\Delta}e^{A\sigma}\opd \sigma=\sum_{j\geq0}\frac{A^{j}\Delta^{j+1}}{(j+1)!}$, and if $A$ is invertible this equals $A^{-1}(e^{A\Delta}-I)$ (multiply both sides by $A$ and compare the power series).
+\end{proof}
+
+The same problem has other answers too. The forward Euler method, $\bar{A}=I+\Delta A$, cuts the exponential off at first order, and the bilinear (Tustin) transform,
+\begin{equation*}
+	\bar{A}=\left(I-\frac{\Delta}{2}A\right)^{-1}\left(I+\frac{\Delta}{2}A\right),\ 
+	\bar{B}=\left(I-\frac{\Delta}{2}A\right)^{-1}\Delta B
+\end{equation*}
+corresponds to trapezoidal integration. The difference among the three is not accuracy but \textbf{the preservation of stability}. When the continuous system is stable ($\operatorname{Re} \lambda<0$), ZOH and the bilinear transform guarantee $|\bar{\lambda}|<1$, but Euler requires $|1+\Delta\lambda|<1$ and so diverges once $\Delta$ is even slightly large\marginnote{It is the same calculation as gradient descent diverging at $\eta>2/\lambda_{\max}$ in \refsubsec{3.2.2}. Gradient descent is the Euler discretization of gradient flow, and its stability condition was the upper limit on the learning rate. The same disease recurs here as a choice of structure.}. That the S4 family uses ZOH or the bilinear transform is not a matter of taste but of this stability.
+
+\subsection{Three Equivalent Representations}\labsubsec{14.1.3}
+Solving \refeq{14.1.2-zoh} out from $x_{0}=0$ yields the central fact of this chapter.
+
+\begin{proposition}[Recurrent, Convolutional, and Spectral Forms]\labprop{14.1.3-three}
+	The discretized system $x_k=\bar{A}x_{k-1}+\bar{B}u_k$, $y_k=Cx_k$ produces the same output in the following three ways.
+	\begin{align}
+		&\text{(recurrent)}\quad x_k=\bar{A}x_{k-1}+\bar{B}u_k,\quad y_k=Cx_k,\labeq{14.1.3-rec}\\
+		&\text{(convolutional)}\quad y_k=\sum_{j=0}^{k-1}K_{j} u_{k-j},\  K_{j}\triangleq C\bar{A}^{j}\bar{B},\labeq{14.1.3-conv}\\
+		&\text{(spectral)}\quad y=\operatorname{iFFT}\bigl(\operatorname{FFT}(K)\odot\operatorname{FFT}(u)\bigr)\ \text{(zero-padded to $2L$)}.\notag
+	\end{align}
+\end{proposition}
+\begin{proof} 
+	Unrolling the recurrence gives $x_k=\sum_{j=0}^{k-1}\bar{A}^{j}\bar{B}u_{k-j}$ (one line of induction), and multiplying by $C$ gives \refeq{14.1.3-conv}. This is the causal convolution of the kernel $K=(K_0,\dots,K_{L-1})$ with the input, so by the convolution theorem (the margin note of \refsubsec{11.1.1}) it is computed as the elementwise product of FFTs after zero padding.
+\end{proof}
+
+The three faces of the same operation each take charge of a different phase. \textbf{Training uses the convolutional form}. The whole sequence is given, so once the kernel $K$ is built the $L$ positions are fully parallel, and with FFT it is $O(L\log L)$ (measured in \refsubsec{14.3.5}). \textbf{Inference uses the recurrent form}. When generating tokens one at a time, holding just the state $x_k\in\bbR^{N}$ yields the next output at a cost independent of $L$ (a matrix--vector product $O(N^2)$ for a general $\bar{A}$, $O(N)$ for the diagonal $\bar{A}$ of \refsec{14.3}), so there is no memory that grows like the KV cache of \refch{CH13}. Remembering that in \refsubsec{12.7.1} the impossibility of parallelizing recurrence was the cause of its downfall, linearity has lifted exactly that curse. The recurrence of \refch{CH12} had $\phi$ in it, so unrolling it did not yield a convolution.
+
+\begin{figure*}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize]
+		% central system box
+		\node[box, fill=okBlue!14, minimum width=3.3cm, minimum height=1.05cm] (sys) at (0,0)
+			{$x_k=\bar{A}x_{k-1}+\bar{B}u_k$};
+		\node[slab, anchor=south] at (0,0.62) {a single linear system};
+		% three faces
+		\node[box, fill=okSky!16, minimum width=3.5cm, align=center] (rec) at (-6.0,-2.2)
+			{recurrent\\[1pt]{\scriptsize state $O(N)$, $O(N^2)$ per token ($O(N)$ for diagonal $\bar{A}$)}};
+		\node[box, fill=okGreen!14, minimum width=3.5cm, align=center] (conv) at (0,-2.2)
+			{convolutional\\[1pt]{\scriptsize $y=K*u$, fully parallel}};
+		\node[box, fill=okOrange!16, minimum width=3.5cm, align=center] (spec) at (5.0,-2.2)
+			{spectral\\[1pt]{\scriptsize $O(L\log L)$ by FFT}};
+		\draw[flow] (sys.south west) ++(0.3,0) -- (rec.north);
+		\draw[flow] (sys.south) -- (conv.north);
+		\draw[flow] (sys.south east) ++(-0.3,0) -- (spec.north);
+		% usage labels
+		\node[slab, okSky!60!black, anchor=north] at (rec.south) {used in inference};
+		\node[slab, okGreen!60!black, anchor=north] at (conv.south) {used in training};
+		\node[slab, okOrange!60!black, anchor=north] at (spec.south) [align=center]{implementation of the\\convolution for long kernels};
+		% equivalence brace
+		\draw[gap] (rec.east) -- (conv.west) node[midway, slab, anchor=south, align=center]{same\\output};
+		\draw[gap] (conv.east) -- (spec.west) node[midway, slab, anchor=south, align=center]{same\\output};
+	\end{tikzpicture}
+	\caption[{Three Equivalent Representations}]{The three faces of \refprop{14.1.3-three}. Whichever representation is computed, the output is the same, so the representation favorable to each phase is chosen: training is parallel (convolution, FFT), inference uses constant memory (recurrence). The recurrence of \refch{CH12} had only the left box because of its nonlinearity, and that was the identity of its impossibility of parallelization.}
+	\labfig{14.1.3-three}
+\end{figure*}
+
+In pseudocode, the two phases side by side look as follows.
+
+\begin{lstlisting}[language=Python, style=kaolstplain, caption={The two phases of an SSM. Same parameters, different computational paths.}, captionpos=t]
+# u: (L,)  parallel over positions
+def ssm_train(u, Abar, Bbar, C):        
+	# K[j] = C @ Abar^j @ Bbar
+    K = kernel(Abar, Bbar, C, L=len(u)) 
+    # O(L log L), no state needed
+    return causal_conv_fft(K, u)        
+
+# one token at a time
+def ssm_generate(u_k, x, Abar, Bbar, C):  
+	# O(N^2), constant in L
+    x = Abar @ x + Bbar * u_k  
+    # output and carried state           
+    return C @ x, x                       
+\end{lstlisting}
+
+\subsection{Computing a Scalar System: Exponentially Decaying Memory}\labsubsec{14.1.4}
+\begin{example}
+	Discretize the scalar system with $N=1$, $A=a<0$, $B=C=1$ with step $\Delta$ and find its kernel.
+\end{example}
+
+From \refthm{14.1.2-zoh}, $\bar{a}=e^{a\Delta}$, $\bar{b}=(e^{a\Delta}-1)/a$, and the kernel is
+\begin{equation*}
+	K_{j}=\bar{a}^{j}\bar{b}=\frac{e^{a\Delta}-1}{a} e^{a\Delta j}
+\end{equation*}
+The output is an exponentially weighted average of past inputs, that is, an exponential moving average with time constant $\tau=-1/a$. Let us read off three things. First, the momentum of \refsubsec{3.3.1} and the second-moment estimate of \refsubsec{3.4.1} were exactly this kernel: the EMA of an optimizer is an SSM with a one-dimensional state. Second, $a$ sets the length of the memory. The smaller $|a|$, the longer the kernel stretches and the more distant the past it remembers. Third, if the state is $N$-dimensional, the kernel becomes a combination of $N$ exponentials (\refsubsec{14.3.4}) and can take shapes far richer than a single exponential. Which exponentials should be combined to make `a good memory' is precisely the question of the next section.
+
+\subsection{Checking the Numerical Agreement of the Three Representations}\labsubsec{14.1.5}
+The experiment in this subsection checks, for a randomly drawn stable system, that the outputs of the three implementations, recurrent, convolutional, and spectral, agree to the level of floating-point precision, and measures the running time of the three implementations as $L$ grows. Alongside, it also confirms that Euler discretization actually diverges at large $\Delta$. The results are shown in \reffig{14.1.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH14/14_1_5_three_representations.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_14_1_5.pdf}
+	\caption[{Checking the Numerical Agreement of the Three Representations}]{(a) Agreement of the outputs of the three representations (maximum relative error below $10^{-12}$), (b) running time: the recurrent loop is $O(L)$ but the Python loop constant is large, and FFT is the fastest at $O(L\log L)$, (c) spectral radius by discretization scheme: for the same continuous system, only the Euler side crosses the threshold ($\Delta\approx0.93$) and breaks through 1, (d) the time scale created by $\Delta$: even with the same $A$, the memory length of the kernel varies with $\Delta$.}
+	\labfig{14.1.5-fig1}
+\end{figure*}
+
+\subsection{$\Delta$ Is a Learned Parameter}\labsubsec{14.1.6}
+Read as the sampling interval of the data, the discretization step $\Delta$ looks like a hyperparameter. But as the hand calculation of \refsubsec{14.1.4} showed, what sets the time axis of the kernel is only the product $A\Delta$, and $\Delta$ otherwise remains only as an overall scale factor, so changing $\Delta$ is the same as \textbf{changing the time scale of the system}. That is why the S4 family keeps one $\Delta$ per channel and learns it. After training, some channels have a large $\Delta$ (short memory, fast components) and others a small $\Delta$ (long memory, slow components), so a single layer covers several time scales at once\sidecite{gu2022efficiently}. It is the same story as the observation that the ability of recurrent networks to warp time comes from their gates\sidecite{tallec2018can}, and the moment $\Delta$ is promoted to a function of the input, this adjustment of time scale becomes content-dependent. That is the selectivity of \refsec{14.4}.
+
+\subsection{The Discretization Scheme Decides Stability}\labsubsec{14.1.7}
+Let us promote the stability discussion of \refsubsec{14.1.2} to a warning. With the same continuous system and the same parameters, if the discretization is done by Euler, the moment $\Delta$ grows during training $|\bar{\lambda}|>1$ results and the state diverges exponentially: the explosion seen in \refsubsec{12.3.2}, reproduced by a single implementation detail. Some of the training instabilities of early SSM implementations were problems not of the model but of discretization, and they disappeared just by switching to ZOH or the bilinear transform. The recurring theme of this chapter, \textbf{that the mathematics of an algorithm and the numerics of its implementation cannot be separated}, appears here for the first time (we meet it twice more, in \refsubsec{14.4.6} and \refsubsec{14.5.7}).
+
+\subsection{Discretizing a Scalar SSM and Computing Its Three Representations}\labsubsec{14.1.8}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{14.1.8}
+	In \refeq{14.1.1-ct}, discretize the scalar system with $N=1$, $A=a=-1$, $B=C=1$, $D=0$ with step $\Delta=\ln2$.
+	\begin{enumerate}
+		\item Find $\bar{a}$ and $\bar{b}$ by \refeq{14.1.2-zoh}, and write the kernel $K_j$ of \refeq{14.1.3-conv} as fractions for $j=0,1,2,3$. Confirm that this kernel is the exponential moving average described in \refsubsec{14.1.4}, and write its time constant $\tau$.
+		\item For the input $u=(1,0,0,0)$, compute $y_1,\dots,y_4$ with the recurrent form of \refeq{14.1.3-rec}, recompute the same values with the convolutional form of \refeq{14.1.3-conv}, and so confirm the equivalence of \refprop{14.1.3-three} numerically. Count the number of multiplications each calculation takes.
+		\item Find $\bar{a}$ when the same system is discretized by the forward Euler method, and compare it with the $\bar{a}$ of ZOH. Keeping $a=-1$ fixed, find for each scheme the threshold of $\Delta$ at which $|\bar{a}|<1$ breaks, and explain the warning of \refsubsec{14.1.7} by the difference between these two thresholds.
+		\item Confirm from \refeq{14.1.2-zoh} that the shape of the kernel depends on $a$ and $\Delta$ only through the product $a\Delta$, with $\Delta$ remaining separately as an overall scale factor. At $a=-1$, find the $\Delta$ that makes the half-life of the memory exactly $10$ steps, that is, $\bar{a}^{10}=1/2$, and state how this calculation meshes with the claim of \refsubsec{14.1.6} that ``$\Delta$ is the knob of the time scale.''
+		\item For the degenerate system $A=0$, state why the $\bar{B}=A^{-1}(e^{A\Delta}-I)B$ of \refthm{14.1.2-zoh} becomes unusable, and compute $\bar{B}$ directly starting from the integral of \refprop{14.1.2-varconst}. Confirm that the result is $\Delta B$, and describe what shape this limit gives the kernel.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{HiPPO: Compressing the Past into Polynomials}\labsec{14.2}
+\refsec{14.1} showed that a linear state holds an exponentially weighted summary of the past. But the lesson of \refch{CH12} was that \emph{what to remember} is the problem. As long as the state dimension $N$ is finite, the entire past cannot be held, so the question must be changed to this: \textbf{compress the past signal into $N$ numbers, but compress it optimally in what sense?} HiPPO (high-order polynomial projection operator) answers this question with `into polynomial coefficients,' and shows that this answer is, surprisingly, implemented by a linear ODE with particular $A, B$\sidecite{gu2020hippo}. That long-memory tasks on which random initialization failed became solvable with this one matrix opened the road to S4.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item In `the optimal compression of the past,' optimal with respect to what?
+	\item From what calculation is the HiPPO matrix derived?
+	\item Is HiPPO a theory of initialization or a theory of trained models?
+\end{enumerate}
+
+\subsection{Formulating the Problem: The Measure Comes First}\labsubsec{14.2.1}
+View the input $u(s)$ $(s\leq t)$ up to time $t$ as a function, and approximate it by a polynomial of degree less than $N$. Measuring the approximation error requires an inner product, and fixing the inner product requires a weighting that decides \textbf{how important each point of the past is}, that is, a measure $\mu_t$.
+
+\begin{definition}[Optimal Polynomial Projection]\labdef{14.2.1-proj}
+	Given a measure $\mu_t$ at time $t$ and a polynomial basis $\{p_n\}_{n=0}^{N-1}$ orthonormal with respect to it, the compression of the past $u_{\leq t}$ is the vector $c(t)\in\bbR^{N}$ of projection coefficients
+	\begin{equation*}
+		c_n(t)\triangleq\int u(s) p_n(s;t)\,\opd \mu_t(s),\  n=0,1,\dots,N-1
+	\end{equation*}
+	It is the coefficient vector of the polynomial of degree less than $N$ closest to $u_{\leq t}$ in $L^2(\mu_t)$ (the projection theorem of Appendix B.2).
+\end{definition}\index{optimal polynomial projection}
+
+The definition is already half of the design, because choosing the measure is choosing the character of the memory. Choosing the uniform measure on a window of length $\theta$ (looking uniformly at only the most recent $\theta$) gives a sliding-window memory; choosing an exponentially decaying measure gives a recency-biased memory; and choosing the uniform measure on the whole interval $[0,t]$ (the window grows with time) gives a scale-invariant memory. They are called LegT, LagT, and LegS, respectively, and are compared in \refsubsec{14.2.3}.
+
+\subsection{The Time Derivative of the Coefficients Becomes a Linear ODE}\labsubsec{14.2.2}
+The theorem of HiPPO is that this coefficient vector evolves as \emph{a linear function of itself}. We complete the derivation for the sliding-window (LegT) case.
+
+\begin{theorem}[HiPPO-LegT]\labthm{14.2.2-legt}
+	Use the uniform measure on the window $[t-\theta,t]$ and the Legendre polynomial basis translated and scaled to that window. With the coefficients taken in the normalization of the original paper (see the proof),
+	\begin{equation}
+		\begin{split}
+			c'(t)&=\frac{1}{\theta} A c(t)+\frac{1}{\theta} B u(t)\\
+			A_{nk}&=-(2n{+}1)\begin{cases}(-1)^{n-k}&k\leq n\\1&k>n\end{cases}\\
+			B_{n}&=(2n{+}1)(-1)^{n}
+		\end{split}
+		\labeq{14.2.2-legt}
+	\end{equation}
+	holds for the coefficient vector $c(t)$.
+\end{theorem}\index{HiPPO}
+\begin{proof} 
+	The Legendre polynomials $P_n$ are orthogonal on $[-1,1]$ with $\int_{-1}^{1}P_n^2=\frac{2}{2n+1}$. Using the coordinate $z(s)=\frac{2(s-t)}{\theta}+1$ that sends the window $[t-\theta,t]$ to $[-1,1]$, the orthonormal basis is $p_n(s;t)=\sqrt{2n{+}1} P_n \bigl(z(s)\bigr)$ ($\mu_t$ being the uniform probability measure on the window), and writing $a_n$ for the coefficients with respect to this basis,
+	\begin{equation*}
+		a_n(t)=\frac{\sqrt{2n{+}1}}{\theta}\int_{t-\theta}^{t}u(s) P_n \bigl(z(s)\bigr)\opd s
+	\end{equation*}
+	Differentiating with respect to $t$ (the Leibniz rule) yields three terms: $u(t)P_n(1)$ from the upper limit of the integral, $-u(t-\theta)P_n(-1)$ from the lower limit, and inside the integral the term $\partial_t P_n(z(s))=P_n'(z)\cdot\partial_t z=-\frac{2}{\theta}P_n'(z)$:
+	\begin{align*}
+		a_n'(t)=&\frac{\sqrt{2n{+}1}}{\theta}[u(t)P_n(1)-u(t-\theta)P_n(-1)]\\
+		&\quad-\frac{2\sqrt{2n{+}1}}{\theta^{2}}\int_{t-\theta}^{t}u(s) P_n'(z(s))\opd s.
+	\end{align*}
+	Now we use three ingredients. (i) $P_n(1)=1$, $P_n(-1)=(-1)^n$. (ii) The expansion of the derivative, $P_n'=\sum_{k<n,\ n-k\ \text{odd}}(2k{+}1)P_k$; with this the last integral becomes again a linear combination of the coefficients $a_k(t)$. (iii) What remains is the $u(t-\theta)$ of the boundary term, a value the state does not know, so we use the approximation that replaces the signal outside the window by the current approximation, $u(t-\theta)\approx\sum_k a_k(t) p_k(t-\theta;t)=\sum_k\sqrt{2k{+}1}(-1)^k a_k(t)$. Substituting the three ingredients and simplifying gives, in this orthonormal coordinate,
+	\begin{equation*}
+		a'(t)=\frac{1}{\theta}\hat A a(t)+\frac{1}{\theta}\hat B u(t),\quad \hat A_{nk}=-\sqrt{(2n{+}1)(2k{+}1)}\begin{cases}1&k\leq n\\(-1)^{n-k}&k>n\end{cases},\quad \hat B_n=\sqrt{2n{+}1}
+	\end{equation*}
+	For the terms with $k<n$ and $n-k$ odd, the $-1$ of the boundary term and the $2$ of the integral term add up to $1$, so the side $k\leq n$ is bundled into a single form. \refeq{14.2.2-legt} writes the same dynamics in the coordinate in which the coefficients are retaken, as in the original paper, as $c_n=(-1)^n\sqrt{2n{+}1}\,a_n$. Under this diagonal transformation $\Lambda=\operatorname{diag}\bigl((-1)^n\sqrt{2n{+}1}\bigr)$ we have $A=\Lambda\hat A\Lambda^{-1}$, $B=\Lambda\hat B$, so the two matrices are similar and have the same eigenvalues and stability. The index bookkeeping is mechanical, and the reader is encouraged to check it directly at $N=2$ (\refsubsec{14.2.8}).
+\end{proof}
+
+What to remember from the derivation is not the numbers of the resulting matrix but the order of the logic. \textbf{Fix the measure, fix the basis, and the dynamics of the coefficients comes out by calculation.} If you have confirmed that $A$ is not a magic matrix fallen from the sky but the product of the Leibniz rule and the Legendre recurrence, and that an approximation enters exactly once (the boundary term) during the derivation, the purpose of this section is achieved. The derivation of LegS, which looks at the whole interval $[0,t]$, follows the same procedure, and the result has the form
+\begin{equation*}
+	c'(t)=-\frac{1}{t}A c(t)+\frac{1}{t}B u(t),\ 
+	A_{nk}=\begin{cases}\sqrt{(2n{+}1)(2k{+}1)}&k<n\\ n{+}1&k=n\\ 0&k>n\end{cases},\ 
+	B_n=\sqrt{2n{+}1}
+\end{equation*}
+\sidecite{gu2020hippo}. Note the coefficient $1/t$. The system slows down with time, so strictly speaking it is time-varying, but this time variation is a deterministic schedule independent of the input, a different kind from the input-dependent time variation of \refsec{14.4}.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize, scale=0.92]
+		% signal
+		\draw[axis] (-0.2,0) -- (5.9,0) node[slab, anchor=north west]{$s$};
+		\draw[thick, okBlue] plot[smooth, samples=60, domain=0:5.5]
+			(\x, {0.85 + 0.55*sin(\x*137) + 0.25*sin(\x*310+40)});
+		\node[slab, okBlue, anchor=south west] at (0.0,1.6) {past signal $u_{\leq t}$};
+		\draw[dashed] (5.5,-0.15) -- (5.5,1.9) node[slab, anchor=south]{$t$};
+		% window
+		\fill[okOrange, opacity=0.12] (2.5,-0.05) rectangle (5.5,1.75);
+		\draw[gap] (2.5,-0.35) -- (5.5,-0.35) node[midway, slab, anchor=north]{range seen by the measure $\mu_t$};
+		% arrow to coefficients
+		\draw[flow, okVerm] (5.8,0.9) -- (7.0,0.9);
+		\node[slab, okVerm, anchor=south, align=center] at (6.4,1.05) {projection};
+		% coefficient vector
+		\foreach \n/\yy/\hh in {0/0/0.52, 1/0.62/0.34, 2/1.24/-0.2, 3/1.86/0.12}{
+			\draw[fill=okGreen!30] (7.2,{0.15+\n*0.5}) rectangle (7.75,{0.15+\n*0.5+0.36});
+		}
+		\node[slab, anchor=west] at (7.85,1.2) {$c(t)\in\bbR^{N}$};
+		\node[slab, anchor=west, text width=3.1cm] at (7.85,0.45) {time evolution of the\\coefficients is a linear ODE};
+	\end{tikzpicture}
+	\caption[{The Time Derivative of the Coefficients Becomes a Linear ODE}]{The picture of HiPPO. The past in the range set by the measure is projected onto a polynomial basis and carried as $N$ coefficients. The content of \refthm{14.2.2-legt} is that maintaining this coefficient vector does not require the entire past: it becomes a linear dynamics closed in itself and the current input alone.}
+	\labfig{14.2.2-hippo}
+\end{figure}
+
+\subsection{The Choice of Measure Is the Character of the Memory}\labsubsec{14.2.3}
+\begin{table*}[!htbp]
+	\centering
+	\caption{The three HiPPO measures and their memories}
+	\labtab{14.2.3-measures}
+	\begin{tabular}{L{0.12\textwidth}L{0.38\textwidth}L{0.38\textwidth}L{0.38\textwidth}}
+		\toprule
+		\bfseries Name & \bfseries Measure & \bfseries Character of the memory & \bfseries Corresponding structure\\
+		\midrule
+		LegT & uniform on $[t-\theta,t]$ & sliding window of width $\theta$ & similar to finite-window attention\\
+		LagT & exponential decay on $(-\infty,t]$ & recency bias, smooth forgetting & generalization of EMA and gates\\
+		LegS & uniform on $[0,t]$ (window grows) & scale invariant, whole interval & position-independent summary\\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+The scale invariance of LegS has practical implications. The window grows with $t$, so there is no hyperparameter for the sequence length (such as $\theta$), and stretching the time axis (playing the input slowly) leaves the representation the same. This is why S4 uses the LegS family by default. Conversely, the explicit window of LegT suits tasks that need ``exactly the most recent $\theta$.'' \textbf{The choice of measure is a design decision standing in the same place as the kernel size of \refch{CH11} and the positional encoding of \refch{CH13}}, and the theme of Part~3, that structure carries assumptions, appears here under the word measure.
+
+\subsection{A Hand Calculation Compressing a Signal with a Low-Order Basis}\labsubsec{14.2.4}
+\begin{example}
+	Approximate $u(z)=z^3$ on $[-1,1]$ by its Legendre expansion of degree less than $3$ ($N=3$), and find the error.
+\end{example}
+
+$P_0=1$, $P_1=z$, $P_2=\frac12(3z^2-1)$, $P_3=\frac12(5z^3-3z)$. $z^3$ is an odd function, so its inner products with the even basis elements are $0$, and only the $P_1$ component remains:
+\begin{equation*}
+	\langle z^3,P_1\rangle=\int_{-1}^{1}z^4\opd z=\frac{2}{5},\ 
+	\hat{u}(z)=\frac{\langle z^3,P_1\rangle}{\lVert P_1\rVert^2} P_1(z)=\frac{2/5}{2/3} z=\frac{3}{5}z.
+\end{equation*}
+The residual $z^3-\frac35 z=\frac25 P_3(z)$ lies exactly on the next-order basis element, and the error norm is $\frac25\sqrt{2/7}\approx0.214$. Raising $N$ by one represents this signal exactly. The sense that a finite $N$ is the budget for ``how winding a past can be remembered,'' and the sense that each coefficient takes charge of a particular component of the signal (trend, bend, oscillation), are the gains of this hand calculation.
+
+\subsection{One Initialization Decides Success or Failure}\labsubsec{14.2.5}
+The experiment in this subsection compares HiPPO initialization and random initialization on a delayed recall task (restoring the input signal $\tau$ time steps later). It is a controlled experiment that keeps the state dimension and the training steps identical and changes only the initial value of $A$. The results are shown in \reffig{14.2.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH14/14_2_5_hippo_vs_random.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_14_2_5.pdf}
+	\caption[{One Initialization Decides Success or Failure}]{(a) Learning curves of delayed recall: same model, same optimizer, only the initialization changed, (b) final error by delay $\tau$, (c) shape of the kernel $K_j$ before training: HiPPO has structure inside the window from the start, (d) the kernel of random initialization is trapped in a short exponential decay and does not reach the distant past.}
+	\labfig{14.2.5-fig1}
+\end{figure*}
+
+\subsection{HiPPO Is a Theory of Initialization}\labsubsec{14.2.6}
+\refthm{14.2.2-legt} is a story about before training. Once training starts, $A$ moves along the gradient, and nothing guarantees that the interpretation as polynomial projection is maintained. In fact the learned $A$ departs from HiPPO, and yet the performance is maintained or improves. The right reading is the same as for the initialization theories of \refsubsec{7.3.6}: \textbf{HiPPO provides a good starting point from which training can begin, that is, an initial condition in which gradients flow and long-range signals are alive.} Describing the trained model as ``a device that compresses the past into polynomials'' is an overinterpretation that projects a property of the initialization onto the finished product.
+
+\subsection{This Derivation Holds Only for Time-Invariant Systems}\labsubsec{14.2.7}
+The whole derivation of the theorem leans on $A, B$ being constant (precisely, independent of the input). The moment $B, C, \Delta$ become functions of the input in \refsec{14.4}, the very question ``optimal projection under what measure?'' loses its closed-form answer. What remains in the selective SSM is not a guarantee of optimal compression but \emph{the freedom to change the compression rule according to content}, and why that trade is a gain is shown by the counterexample of \refsubsec{14.4.4}. This warning is placed in advance because descriptions claiming that the elegant derivation of HiPPO also applies to selective SSMs appear not infrequently in the literature. It does not apply.
+
+\subsection{Low-Order Entries of the HiPPO Matrix and a Check of the Derivation's Premises}\labsubsec{14.2.8}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{14.2.8}
+	We treat the result of \refthm{14.2.2-legt} by hand in the smallest case, $N=2$.
+	\begin{enumerate}
+		\item Substitute $n,k\in\{0,1\}$ into the formula of \refeq{14.2.2-legt} and write the four entries of $A$ and the two entries of $B$. Compute the trace and determinant of $A$, and confirm that the eigenvalues are a conjugate pair with negative real part. Which row of \reftab{14.1.1-notation} does this sign correspond to?
+		\item Repeat the calculation of \refsubsec{14.2.4} with an even function. Approximate $u(z)=z^2$ on $[-1,1]$ by its Legendre expansion of degree less than $2$ ($N=2$), and find the coefficients and the residual $z^2-\hat{u}(z)$. Identify on which basis element the residual lies exactly, and compute its norm.
+		\item Organize, using the three entries of \reftab{14.2.3-measures}, what changes when the measure in \refdef{14.2.1-proj} is changed. Separate, by the criterion of \refsubsec{14.2.7}, the fact that the coefficient $1/t$ of LegS makes the system time-varying from the fact that this time variation is a different kind from that of \refsec{14.4}.
+		\item In the proof of \refthm{14.2.2-legt}, an approximation enters in exactly one place. Identify that place, and compute at $N=2$ how accurate the approximation is when the input is the constant $u(s)\equiv1$. Discuss qualitatively what error arises when the input changes abruptly outside the window.
+		\item \refsubsec{14.2.6} says to read HiPPO as a theory of initialization. Design what would have to be measured to refute this claim. State concretely what quantity you would compare for $A$ before and after training, and how it would have to come out to support ``the trained model is also a polynomial projection.''
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Diagonal and Low-Rank Structure and Computable Kernels}\labsec{14.3}
+\refsec{14.1} said that training uses the convolutional form. For that, the kernel $K=(C\bar{B}, C\bar{A}\bar{B},\dots,C\bar{A}^{L-1}\bar{B})$ must actually be built, and with a general $A$ this is the bottleneck. This section deals with the identity of that bottleneck and the two stages (DPLR, diagonal) that resolve it by constraining the structure. To state the conclusion first, modern SSMs almost all use \textbf{a diagonal $A$}.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Why is computing the kernel of a general $A$ $O(N^2L)$?
+	\item How does diagonalization change the kernel computation?
+	\item How is stability $|\bar{\lambda}|<1$ enforced structurally?
+\end{enumerate}
+
+\subsection{Why Computing the Kernel of a General Matrix Is the Bottleneck}\labsubsec{14.3.1}
+Building $K_j=C\bar{A}^{j}\bar{B}$ for $j=0,\dots,L-1$ requires repeated multiplication by $\bar{A}$. Updating the vector $\bar{A}^{j}\bar{B}$ step by step costs a matrix--vector product $O(N^2)$ per step and $O(N^{2}L)$ in total. Already at $N=64$, $L=16{,}384$, this preprocessing becomes more expensive than the forward pass of one layer. Moreover, this computation is sequential in $j$, so the parallelization problem of \refsec{12.7} recurs at the kernel-generation stage. If the convolutional form was chosen to avoid recurrence but building the kernel needs recurrence, nothing has been gained.
+
+\subsection{Diagonalization Turns the Kernel into a Vandermonde Product}\labsubsec{14.3.2}
+Suppose $A$ is diagonalizable, so that $\bar{A}=V\Lambda V^{-1}$, $\Lambda=\operatorname{diag}(\lambda_1,\dots,\lambda_N)$. Then $\bar{A}^{j}=V\Lambda^{j}V^{-1}$, so changing coordinates by $\tilde{C}\triangleq CV$, $\tilde{B}\triangleq V^{-1}\bar{B}$ gives
+\begin{equation}
+	K_j=\tilde{C}\Lambda^{j}\tilde{B}=\sum_{n=1}^{N}\tilde{C}_n\tilde{B}_n \lambda_n^{ j}
+	\labeq{14.3.2-vand}
+\end{equation}
+The kernel becomes \textbf{a weighted sum of $N$ exponentials}, and the matrix $[\lambda_n^{ j}]_{n,j}$ is a Vandermonde matrix, so the whole kernel comes out of $O(NL)$ multiplications. Both the repeated products and the sequentiality have disappeared.\marginnote{Measurements in \refsubsec{14.3.5} show that this advantage in operation count does not carry straight over to CPU wall-clock time. The substance of the gain of orders of magnitude is that the sequential depth $L$ shrinks to $1$, making parallelization possible.} From the viewpoint of parameterization, this is the same as setting $A$ diagonal from the start and learning $\tilde{B},\tilde{C}$ directly, so a diagonal SSM has a little over $3N$ parameters per channel ($6N$ if complex).
+
+\subsection{DPLR and S4, and the Observation That Diagonal Alone Suffices}\labsubsec{14.3.3}
+One problem remains. The HiPPO matrix of \refsec{14.2} is not a normal matrix and so cannot be stably diagonalized. The technical contribution of S4 was the observation that the HiPPO matrix decomposes as \textbf{normal + low rank}, hence in the diagonal plus low-rank (DPLR) form $\Lambda-pq^{*}$, and an algorithm that, in that structure, reduces the kernel computation to a Cauchy kernel computation of scale $O((N{+}L)\log^2(N{+}L))$\sidecite{gu2022efficiently}. \marginnote{The derivation requires intricate algebra combining the Woodbury identity (Appendix A.6) and generating functions.} Shortly afterward it was confirmed that throwing away the low-rank term altogether and \textbf{just choosing a good diagonal initialization} (a diagonal imitating the eigenvalue structure of HiPPO) gives nearly the same performance\sidecite{gupta2022diagonal, gu2022parameterization}. The elaborate DPLR machinery was replaced by the diagonal parameterization of S4D, which became the standard of the literature that followed. It is a case, executed at the level of architecture, of the lesson this book has stressed again and again: \textbf{before concluding that a complex structure is the source of performance, check the control that ablates that structure}.
+
+\subsection{Hand Calculation of a Diagonal Kernel}\labsubsec{14.3.4}
+\begin{example}
+	Find the first four values of the kernel when $N=2$, $\lambda_1=0.9$, $\lambda_2=-0.5$, $\tilde{B}=\tilde{C}^\top=(1,1)$.
+\end{example}
+
+From \refeq{14.3.2-vand}, $K_j=0.9^{j}+(-0.5)^{j}$, so $K_{0}=2$, $K_1=0.4$, $K_2=1.06$, $K_3=0.604$. Monotone decay (positive $\lambda$) and sign alternation (negative $\lambda$) mix to give a shape that no single exponential can make. With a complex conjugate pair $\lambda=re^{i\omega}$, the components become damped oscillations of the form $r^{j}\cos(\omega j)$, and as $N$ grows the kernel's expressive power grows like ``a Fourier series with exponential decay.'' The rippling shape of the HiPPO kernel seen in panel (c) of the figure in \refsubsec{14.2.5} is exactly a sum of these damped oscillations.
+
+\subsection{Measuring FFT Convolution}\labsubsec{14.3.5}
+The experiment in this subsection measures three things: the running time of kernel generation (repeated products versus Vandermonde) and of convolution (direct versus FFT), and whether the stable parameterization of \refsubsec{14.3.7} actually prevents divergence during training. In \reffig{14.3.5-fig1} the second and third questions are answered as the theory says, but \textbf{the first betrays the theory}. Kernel generation, which by operation count should differ by a factor of $N=256$, is instead reversed in CPU measurements. Repeated products ride on BLAS matrix--vector products whose cost per operation is extremely low, while Vandermonde rides on transcendental functions ($e^{j\ln r}$, $\cos j\theta$). Counting only the number of operations and not their unit price, such reversals cannot be predicted. It is a case of the same kind as seen in \refsubsec{11.5.5} and \refsubsec{13.7.8}, and the accurate statement is that the real gain of diagonalization is not a wall-clock constant but \textbf{the elimination of sequential depth} (depth $L$ for repeated products, depth $1$ for Vandermonde), which is why it becomes decisive on parallel accelerators\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH14/14_3_5_fft_kernel.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_14_3_5.pdf}
+	\caption[{Measuring FFT Convolution}]{(a) Kernel generation: a $256$-fold difference in operation count is reversed in wall-clock time (see the text), (b) convolution splits into $O(L^2)$ versus $O(L\log L)$ as the theory says, (c) at the same learning rate, the unconstrained $\rho$ diverges within seventeen steps while the $\exp(-\exp)$ parameterization converges to the end, (d) the cause of the divergence: the moment the spectral radius of the unconstrained side exceeds $1$ ($\max|\bar\lambda|=1.11$) coincides with the spike in (c).}
+	\labfig{14.3.5-fig1}
+\end{figure*}
+
+\subsection{Real Matrices May Not Be Diagonalizable}\labsubsec{14.3.6}
+We said that the expressive power of a diagonal SSM comes from complex eigenvalues, but the complex eigenvalues of a real matrix necessarily come in conjugate pairs. Implementations use one of two conventions: keep the state complex and take the real part at the end ($y_k=\operatorname{Re}(\tilde{C}\Lambda^k\tilde{B})$), or bundle each conjugate pair into a $2\times2$ real rotation--scaling block. They are mathematically the same but differ in numerics and speed, and it is also worth remembering that matrices that cannot be diagonalized at all (those with Jordan blocks) lie outside this parameterization from the start. The diagonal SSM is a family not of ``all linear systems'' but of \emph{diagonalizable linear systems}, and the empirical observation of S4D is that in practice the loss does not matter.
+
+\subsection{Enforcing Stability Structurally}\labsubsec{14.3.7}
+Whatever gradients arrive during training, $|\bar{\lambda}_n|<1$ must be maintained for the state not to diverge. The standard prescription is a parameterization that forces the real part of the continuous-time eigenvalues to be negative:
+\begin{equation*}
+	\lambda_n^{\text{cont}}=-\exp(\alpha_n)+i \omega_n
+	\Longrightarrow
+	|\bar{\lambda}_n|=|e^{\lambda^{\text{cont}}_n\Delta}|=e^{-\exp(\alpha_n)\Delta}<1
+\end{equation*}
+Since the inequality holds whatever real number $\alpha_n$ is, stability becomes \emph{not a constraint but an identity}. If the clipping of \refsec{12.5} was a prescription that cuts off explosions after the fact, this is a prescription that makes explosions unrepresentable. Let us also write down the price clearly. The neighborhood of $|\bar{\lambda}|=1$ (perfect memory without decay) can be approached only asymptotically, so in tasks that need exact lossless memory this parameterization itself can become the bottleneck.
+
+\clearpage
+\section{The Selective Scan}\labsec{14.4}
+The SSMs so far have been time-invariant. Once the parameters $(A,B,C,\Delta)$ are fixed by training, the past is weighted by the same kernel whatever input arrives. This section abandons that premise. The selective SSM introduced by Mamba to choose what to remember according to input content makes $B, C, \Delta$ \textbf{functions of the input}\sidecite{gu2024mamba}, and at that moment two things happen at once: the ability to remember and forget according to content is born, and the convolutional representation of \refsec{14.1} disappears. Entering exactly in the ledger what was gained and what was lost is the work of this section.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Exactly what change in the formulas is selectivity, and what is its price?
+	\item Why can a time-invariant system not solve the selective copying task in principle?
+	\item How does the selection of Mamba differ from the selection of attention?
+\end{enumerate}
+
+\subsection{Definition: The Coefficients Move with the Input}\labsubsec{14.4.1}
+\begin{definition}[Selective SSM]\labdef{14.4.1-selective}
+	For an input sequence $u_1,\dots,u_L$, set the step, input projection, and output projection at each position to
+	\begin{equation*}
+		\Delta_k=\operatorname{softplus}(w_\Delta^\top u_k+b_\Delta),\ 
+		B_k=W_B u_k,\ 
+		C_k=W_C u_k
+	\end{equation*}
+	and call the time-varying recurrence discretized at each position with its own $\Delta_k$,
+	\begin{equation}
+		\begin{split}
+			x_k&=\bar{A}_k x_{k-1}+\bar{B}_k u_k\\
+			\bar{A}_k&=e^{A\Delta_k}\\
+			\bar{B}_k&=A^{-1}(e^{A\Delta_k}-I)B_k\\
+			y_k&=C_k^\top x_k
+		\end{split}\labeq{14.4.1-sel}
+	\end{equation}
+	a selective SSM ($A$ is diagonal, and the per-channel configuration is as in \refsubsec{14.1.1}). Here the $u_k$ that produces $\Delta_k, B_k, C_k$ is the token vector $u_k\in\bbR^{d}$ at position $k$, while the $u_k$ entering $\bar{B}_ku_k$ in the recurrence is, as in \refsec{14.1}, the scalar component of that token in the corresponding channel.
+\end{definition}\index{selective SSM}\index{Mamba}
+
+Looking only at the formulas, all that happened is that a few subscripts $k$ were attached. But the structural consequences are large.
+
+\subsection{The Loss of the Convolutional Representation and the Necessity of the Scan}\labsubsec{14.4.2}
+\begin{proposition}[Loss of the Convolutional Representation]\labprop{14.4.2-noconv}
+	Unrolling the output of \refeq{14.4.1-sel} gives
+	\begin{equation*}
+		y_k=\sum_{j=1}^{k}C_k^\top\left(\prod_{i=j+1}^{k}\bar{A}_i\right)\bar{B}_j u_j
+	\end{equation*}
+	and the weight of $u_j$ depends not only on the lag $k-j$ but on \emph{all the inputs in between}, $u_{j+1},\dots,u_k$. Therefore in general it cannot be written as a convolution of the form $y=K*u$, and the convolutional and spectral computational paths of \refprop{14.1.3-three} disappear.
+\end{proposition}
+\begin{proof} 
+	The unrolled expression is the same induction as in the proof of \refprop{14.1.3-three}, except that the coefficients differ by position. For a convolution, the coefficient of $u_j$ would have to be a function of $k-j$ alone, but each factor of the transition product $\prod_{i=j+1}^{k}\bar{A}_i$ depends on the intermediate inputs through $\Delta_i(u_i)$, so this fails unless $\Delta$ is constant.
+\end{proof}
+
+From the standpoint of computation this is a loss. The two paths that parallelized training are closed, so a way other than running the recurrent form sequentially is needed. That other way is the parallel prefix scan of \refsec{14.5}, and in the selective SSM the scan is \textbf{not an option but a condition of survival}. Let us make the chain of logic clear: introducing selectivity $\rightarrow$ time variation $\rightarrow$ no convolution or FFT $\rightarrow$ the parallel scan is indispensable.
+
+\subsection{Reading It as the Continuous-Time Version of Gating}\labsubsec{14.4.3}
+Setting $A=\operatorname{diag}(-a_n)$, $a_n>0$ and looking at one component of \refeq{14.4.1-sel},
+\begin{equation*}
+	\bar{a}_k=e^{-a\Delta_k}\in(0,1),\ 
+	x_k=\bar{a}_k x_{k-1}+\bar{b}_k u_k
+\end{equation*}
+If $\Delta_k$ is large, $\bar{a}_k\to0$ and $\bar{b}_k$ grows: the state is erased and the current input is written. If $\Delta_k$ is close to $0$, $\bar{a}_k\to1$, $\bar{b}_k\to0$: the input is ignored and the state is kept as it is. That is, $\Delta_k$ is the forget gate and the input gate of \refsec{12.4} \textbf{bundled into a single knob}, and in that the two gates are coupled through the discretization formula as $f_k=e^{-a\Delta_k}$, $i_k\approx\Delta_k$, it is closer to the convex-combination constraint of the GRU (\refsubsec{12.4.3}) than to the LSTM. In \refsec{12.4} we summarized gating as ``let the data decide the decay rate,'' and the selective SSM rederives exactly that prescription in continuous time. The difference is that there is still no nonlinearity $\phi$, and so the parallel scan is possible.
+
+\begin{figure*}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize]
+		% ---- left: LTI fixed kernel ----
+		\begin{scope}[shift={(0,0)}]
+			\node[slab, anchor=west] at (-0.3,2.15) {time-invariant: the kernel is fixed};
+			\draw[axis] (0,0) -- (4.6,0);
+			\foreach \j/\hh in {0/1.0, 1/0.72, 2/0.52, 3/0.37, 4/0.27, 5/0.19, 6/0.14, 7/0.10}{
+				\draw[okSky, line width=2.6pt] ({4.2-\j*0.55},0) -- ({4.2-\j*0.55},{\hh*1.5});
+			}
+			\node[slab, anchor=north] at (2.3,-0.12) {past $\leftarrow$ lag $\rightarrow$ present};
+			\node[slab, okSky!60!black, anchor=west, text width=4.3cm] at (0,-1)
+				{the same decay whatever content comes;\\only the lag matters.};
+		\end{scope}
+		% ---- right: selective gating ----
+		\begin{scope}[shift={(7.3,0)}]
+			\node[slab, anchor=west] at (-0.3,2.15) {selective: the gate follows the content};
+			\draw[axis] (0,0) -- (4.6,0);
+			% input tokens: marked ones orange
+			\foreach \j/\hh/\cc in {0/0.16/black!25, 1/0.16/black!25, 2/1.45/okOrange, 3/0.16/black!25, 4/0.16/black!25, 5/1.45/okOrange, 6/0.16/black!25, 7/0.16/black!25}{
+				\draw[\cc, line width=2.6pt] ({4.2-\j*0.55},0) -- ({4.2-\j*0.55},{\hh});
+			}
+			\node[slab, okOrange, anchor=south] at (3.1,1.5) {$\Delta_k$ large: write};
+			\node[slab, black!55, anchor=north] at (2.3,-0.12) {$\Delta_k\approx0$: keep the state};
+			\node[slab, okVerm, anchor=west, text width=4.3cm] at (0,-1.3)
+				{only marked tokens enter the state, the rest pass through; content, not lag, decides};
+		\end{scope}
+	\end{tikzpicture}
+	\caption[{Reading It as the Continuous-Time Version of Gating}]{The difference between time-invariant and selective. The time-invariant system on the left weights the past by a function of the lag alone (a fixed kernel), so it has no way of knowing which tokens matter. In the selective system on the right, the gate $\Delta_k$ opens and closes by looking at the input, so the state is updated only at important tokens and noise is let through. The price of this ability is the loss of the convolutional representation (\refprop{14.4.2-noconv}).}
+	\labfig{14.4.3-gate}
+\end{figure*}
+
+\subsection{Why a Time-Invariant System Cannot Solve Selective Copying}\labsubsec{14.4.4}
+Let us check this directly with an example.
+\begin{example}
+	Given a sequence in which marked tokens are placed at random positions among noise tokens, the system must output at every time step the value of the most recent marked token (a minimal version of selective copying). Argue that a time-invariant SSM cannot solve this task.
+\end{example}
+
+The output of a time-invariant system, $y_k=\sum_j K_j u_{k-j}$, is a linear function of the input with \emph{fixed coefficients}. The goal is to read some inputs with coefficient $1$ and others with coefficient $0$ according to whether they are marked, but the positions of the marked tokens differ from sequence to sequence, so the required arrangement of coefficients also differs from sequence to sequence. A single fixed kernel that is right on one sequence is wrong on another, and the optimal kernel becomes an average over the distribution of marker positions, that is, a compromise that reads in the noise as well. As long as the noise tokens have variance, the error cannot be $0$\marginnote{Feeding a marker channel into the input as well leads to the same conclusion. A time-invariant system is linear, so the contribution of the marker channel is merely \emph{added} to that of the value channel; a marker \emph{multiplicatively} adjusting the weight of a value cannot be represented. Gating is essentially multiplication (\refsec{12.4}).}. The selective system, on the other hand, implements exactly ``write/keep'' by opening $\Delta_k$ wide only at the markers. This argument is the answer to what \refsubsec{14.2.7} foretold, namely what is gained in exchange for the optimal compression of HiPPO losing its answer under selectivity.
+
+\subsection{Measuring Time-Invariant versus Selective}\labsubsec{14.4.5}
+The experiment in this subsection turns the argument above into an experiment as it is. In the same diagonal SSM structure, a model with $\Delta$ constant (a learned time-invariant one) and a model with it as a function of the input are trained on the same budget and compared, and we check whether the learned gate actually opens at the markers and what breaks down when the marker spacing is lengthened beyond the training distribution. The results are shown in \reffig{14.4.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH14/14_4_5_selective_vs_lti.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_14_4_5.pdf}
+	\caption[{Measuring Time-Invariant versus Selective}]{(a) Learning curves of the selective keeping task: the time-invariant model stops at the floor created by the noise variance, and the selective one breaks through that floor, (b) output trace on one test sequence: the time-invariant model leaks values between markers, while the selective one keeps the staircase, (c) the learned gate $\bar a_k$: it opens only at marker positions (content dependence actually learned), (d) a test with the marker spacing doubled from training: the selective model keeps a low error, and the time-invariant one is already at the floor of the target-variance level, with no room to get worse.}
+	\labfig{14.4.5-fig1}
+\end{figure*}
+
+\subsection{Without a Hardware-Aware Implementation It Is Slow}\labsubsec{14.4.6}
+The scan of a selective SSM creates an intermediate tensor of the size of the state, $(B,L,d,N)$. Implemented naively, every element travels back and forth to high-bandwidth memory, giving the typical \textbf{memory-bandwidth bottleneck} in which the computation is small but the time is long. One of the key contributions of the Mamba implementation is not an algorithm but kernel fusion: discretization, scan, and output projection are bundled into a single kernel so that the intermediate tensor stays only in on-chip SRAM, and the activations for backpropagation are recomputed instead of stored\sidecite{gu2024mamba}. It is exactly the same kind of rearrangement as FlashAttention (\refsubsec{13.7.3}), and it is turned into a principle under the name of arithmetic intensity in \refch{CH53}. To write the lesson here in one sentence: \textbf{in this family, the asymptotic complexity of the algorithm and the memory traffic of the implementation cannot be evaluated separately} (the recurring theme of \refsubsec{14.3.5} and \refsubsec{14.5.7}).
+
+\subsection{Selection Is Not Attention}\labsubsec{14.4.7}
+Because of the name ``selective,'' descriptions that read the gate of Mamba as another implementation of attention are common, but the two operations differ in form. The selection of attention is \textbf{per token pair}: it builds every time a matrix $\alpha_{ij}$ of how much position $i$ reads position $j$, and the entire past remains a candidate. The selection of Mamba is \textbf{a scalar per time step and per channel}: a single gate for how much of the currently arriving token to mix into the state, and the past, once mixed into the state, cannot be taken out again individually. The former is lookup and the latter is filtering. This distinction foretells the gap in recall ability of \refsec{14.7}, where the two operations are placed in the same coordinate system (state size).
+
+\clearpage
+\section{The Parallel Prefix Scan}\labsec{14.5}
+The selective SSM has only the recurrent form left. Recurrence was a byword for impossible parallelization in \refsec{12.7}, but that diagnosis came with a proviso: what blocks parallelization is not recurrence itself but recurrence \emph{with a nonlinearity in it}. A linear recurrence turns into a prefix computation of a binary operation with the associative law, and for prefix computations there is a classical algorithm of depth $O(\log L)$. This section derives that algorithm, the parallel prefix scan\sidecite{blelloch1990prefix, martin2018parallelizing}. The seed planted in \refsubsec{12.7.2} comes to completion here.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Of which binary operation is a linear recurrence the prefix computation, and why does that operation satisfy the associative law?
+	\item From what structure does the depth $O(\log L)$ come, and what is its price?
+	\item What are the numerical and memory pitfalls of scan implementations?
+\end{enumerate}
+
+\subsection{Turning a Linear Recurrence into a Binary Operation}\labsubsec{14.5.1}
+The object is the time-varying linear recurrence
+\begin{equation*}
+	h_k=a_k h_{k-1}+b_k\ (k=1,\dots,L,\ h_0=0)
+\end{equation*}
+(component by component, \refeq{14.4.1-sel} of the selective SSM has exactly this form, with $\bar{B}_ku_k$ in the place of $b_k$). Each step is an affine map $f_k(h)=a_kh+b_k$, and $h_k=(f_k\circ\cdots\circ f_1)(0)$. The composition of affine maps is again an affine map, so representing a map by its coefficient pair $(a,b)$ turns composition into a binary operation.
+
+\begin{proposition}[Associative Operator]\labprop{14.5.2-assoc}
+	Defining $(a_1,b_1)\oplus(a_2,b_2)\triangleq(a_1a_2,\ a_2b_1+b_2)$ (the composition with $f_1$ first and $f_2$ after), $\oplus$ satisfies the associative law:
+	\begin{equation*}
+		((a_1,b_1)\oplus(a_2,b_2))\oplus(a_3,b_3)
+		=(a_1,b_1)\oplus((a_2,b_2)\oplus(a_3,b_3)).
+	\end{equation*}
+	Therefore $h_k$ is the second component of $(a_1,b_1)\oplus\cdots\oplus(a_k,b_k)$, and these prefix values are the same however the parentheses are grouped in computing them.
+\end{proposition}\index{associative operator}
+\begin{proof} 
+	Expanding the left side: $(a_1a_2,a_2b_1+b_2)\oplus(a_3,b_3)=(a_1a_2a_3,a_3(a_2b_1+b_2)+b_3)=(a_1a_2a_3,a_2a_3b_1+a_3b_2+b_3)$. Expanding the right side: $(a_1,b_1)\oplus(a_2a_3,a_3b_2+b_3)=(a_1a_2a_3,a_2a_3b_1+a_3b_2+b_3)$. The two results are the same. It is merely the associative law of function composition, $(f_3\circ f_2)\circ f_1=f_3\circ(f_2\circ f_1)$, transcribed into coefficients, so it is short, and short as it is, the whole second half of this chapter stands on these four lines.
+\end{proof}
+
+Why the associative law is the key to parallelization becomes clear if we recall the prefix sums of addition. Adding $s_8=x_1+\cdots+x_8$ sequentially takes depth $7$, but grouping in pairs like $(x_1{+}x_2)+(x_3{+}x_4)$ finishes in depth $3$. The associative law is exactly a license that says ``the order of grouping may be changed,'' and since $\oplus$ holds that license, a linear recurrence is computed by the same tree.
+
+\subsection{The Blelloch Scan: Deriving Depth $O(\log L)$}\labsubsec{14.5.2}
+The standard algorithm that obtains \emph{all} the prefixes ($h_1,\dots,h_L$) by a tree is the Blelloch scan. It consists of two stages.
+
+\begin{itemize}
+	\item \textbf{Up-sweep}: group adjacent pairs with $\oplus$ to make an array of half the size, and repeat this $\log_2L$ times. At the end, each internal node of the tree holds the combined value of its interval.
+	\item \textbf{Down-sweep}: put the identity $(1,0)$ at the root and, coming down, pass the parent's value to the left child and the parent's value $\oplus$ the up-sweep value of the left sibling to the right child. On reaching the leaves, each position holds its \emph{exclusive} prefix (the combination up to just before itself), and applying $\oplus$ with its own term once more gives $h_k$.
+\end{itemize}
+
+Each stage has $\log_2L$ levels, so the total depth is $2\log_2L$, and the total number of operations is $L-1$ in the up-sweep and $L-1$ in the down-sweep, $O(L)$. It does the same scale of work as the sequential computation and only reduces the depth from $L$ to $\log L$\marginnote{If not all the prefixes but only the last $h_L$ is needed, the up-sweep alone suffices. Training needs the outputs at all positions, so both stages are used.}. The other classical scan, the Hillis--Steele method, halves the depth to $\log_2L$ but raises the total operations to $O(L\log L)$, so it is advantageous only when processors are plentiful. Depth and work trade off against each other.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\scriptsize, scale=0.88]
+		% leaves
+		\foreach \i in {1,...,8}{
+			\node[box, fill=black!5, minimum width=0.72cm, inner sep=2pt] (l\i) at ({(\i-1)*1.05},0) {$g_{\i}$};
+		}
+		% level 1
+		\foreach \i/\a/\b in {1/1/2, 2/3/4, 3/5/6, 4/7/8}{
+			\node[box, fill=okSky!18, minimum width=0.95cm, inner sep=2pt] (m\i) at ({(\a-1)*1.05+0.525},1.15) {$g_{\a:\b}$};
+			\draw[flow] (l\a) -- (m\i);
+			\draw[flow] (l\b) -- (m\i);
+		}
+		% level 2
+		\node[box, fill=okSky!30, minimum width=1.2cm, inner sep=2pt] (t1) at (1.575,2.3) {$g_{1:4}$};
+		\node[box, fill=okSky!30, minimum width=1.2cm, inner sep=2pt] (t2) at (5.775,2.3) {$g_{5:8}$};
+		\draw[flow] (m1) -- (t1); \draw[flow] (m2) -- (t1);
+		\draw[flow] (m3) -- (t2); \draw[flow] (m4) -- (t2);
+		% root
+		\node[box, fill=okOrange!25, minimum width=1.4cm, inner sep=2pt] (rt) at (3.675,3.45) {$g_{1:8}$};
+		\draw[flow] (t1) -- (rt); \draw[flow] (t2) -- (rt);
+		\node[slab, anchor=west, text width=2.75cm] at (8.45,3.05) {up-sweep: rises by grouping pairs (depth $\log_2 L$)};
+		\node[slab, anchor=west, text width=2.75cm] at (8.45,1.15) {the down-sweep comes back down the same tree and distributes the prefixes};
+		\node[slab, anchor=west, text width=2.75cm] at (8.45,-0.5) {$g_k=(a_k,b_k)$, every grouping is $\oplus$};
+	\end{tikzpicture}
+	\caption[{The Blelloch Scan: Deriving Depth $O(\log L)$}]{The Blelloch scan tree for $L=8$ (up-sweep). The leaves $g_k=(a_k,b_k)$ rise as they are grouped in pairs by the $\oplus$ of \refprop{14.5.2-assoc}. The groupings within any one level are independent of one another and so are computed simultaneously, which is why the depth becomes the number of levels, $\log_2L$.}
+	\labfig{14.5.2-tree}
+\end{figure}
+
+Written in pseudocode, it is as follows. Even when the steps are vector-valued ($a_k$ a diagonal matrix, $b_k$ a vector), the code is the same, component by component.
+
+\begin{lstlisting}[language=Python, style=kaolstplain, caption={The Blelloch scan. \texttt{op} is the associative operator of \refprop{14.5.2-assoc}.}, captionpos=t]
+# (a1,b1) o (a2,b2)
+def op(g1, g2):                       
+    a1, b1 = g1; a2, b2 = g2
+    return (a1 * a2, a2 * b1 + b2)
+
+# g: list of (a_k, b_k), len L = 2^m
+def blelloch_scan(g):                 
+    tree = [list(g)]
+    # up-sweep: pair and combine
+    while len(tree[-1]) > 1:          
+        prev = tree[-1]
+        tree.append([op(prev[2*i], prev[2*i+1]) for i in range(len(prev)//2)])
+    # down-sweep: exclusive prefixes
+    pref = [(1.0, 0.0)]               
+    for level in reversed(tree[:-1]):
+        nxt = []
+        for i, p in enumerate(pref):
+	        # left child: parent prefix
+            nxt.append(p)             
+            # right child: parent o left sibling
+            nxt.append(op(p, level[2*i]))  
+        pref = nxt
+    # inclusive h_k
+    return [op(p, gk)[1] for gk, p in zip(g, pref)]   
+\end{lstlisting}
+
+\subsection{Quantifying the Work--Depth Trade-Off}\labsubsec{14.5.3}
+Putting the three in one table makes the trade-off clear.
+
+\begin{table}[!htbp]
+	\centering
+	\small
+	\caption{Three methods of prefix computation. $P$ is the number of processors that can be used simultaneously}
+	\labtab{14.5.3-workdepth}
+	\begin{tabular}{L{0.20\textwidth}L{0.17\textwidth}L{0.14\textwidth}L{0.33\textwidth}}
+		\toprule
+		\bfseries Method & \bfseries Total operations & \bfseries Depth & \bfseries When it is advantageous\\
+		\midrule
+		sequential loop & $L$ & $L$ & $P=1$, token generation in inference\\
+		Blelloch & $2L$ & $2\log_2L$ & $P\gtrsim L/\log L$, the standard for training\\
+		Hillis--Steele & $L\log_2L$ & $\log_2L$ & $P\geq L$ and depth dominates\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The way to read it is the same as in \refsubsec{12.7.1}. Wall-clock time is roughly on the scale of $\max(\text{total operations}/P,\ \text{depth})$, so on an accelerator with enough processors the depth dominates and the scan wins. With a single processor the total operations dominate and the sequential loop wins. The division of labor in which inference (one token at a time) uses the recurrent form and training (the whole sequence) uses the scan comes from this table.
+
+\subsection{Tracing the $L=8$ Tree by Hand}\labsubsec{14.5.4}
+\begin{example}
+	With $a_k=\frac12$, $b_k=1$ $(k=1,\dots,8)$, walk through the up-sweep of \reffig{14.5.2-tree} by hand and find $h_8$.
+\end{example}
+
+The leaves are all $(\frac12,1)$. One $\oplus$ gives $(\frac12,1)\oplus(\frac12,1)=(\frac14,\frac32)$, the second level $(\frac14,\frac32)\oplus(\frac14,\frac32)=(\frac1{16},\frac{15}8)$, and the root $(\frac1{16},\frac{15}8)\oplus(\frac1{16},\frac{15}8)=(\frac1{256},\frac{255}{128})$. The second component $h_8=\frac{255}{128}$ agrees exactly with the result of eight steps of the sequential computation $h_k=\frac12h_{k-1}+1$ ($2-2^{-7}$, approaching the fixed point $2$ exponentially). Dispatching eight steps with three $\oplus$ is all there is to the tree.
+
+\subsection{Measuring Sequential versus Scan}\labsubsec{14.5.5}
+The experiment in this subsection measures the running time of the sequential loop and the vectorized scan as a function of $L$, confirms that the results agree, and actually observes the underflow of \refsubsec{14.5.6} and fixes it by accumulating in log space. The results are shown in \reffig{14.5.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH14/14_5_5_scan_timing.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_14_5_5.pdf}
+	\caption[{Measuring Sequential versus Scan}]{(a) Running time of the sequential loop versus the scan: both are $O(L)$ work, but the scan runs in $\log_2L$ vector operations and so is faster by orders of magnitude even on a CPU, (b) agreement of the outputs of the two methods (relative error on the scale of $10^{-15}$), (c) underflow of the cumulative product of gates: in float32, once $\bar a^k$ falls below the lower limit of normal numbers, $10^{-38}$, it enters the subnormal range and freezes at the smallest subnormal number ($\approx10^{-45}$), contaminating all subsequent prefixes, (d) accumulation in log space keeps finite values over the same range.}
+	\labfig{14.5.5-fig1}
+\end{figure*}
+
+Let us record one thing honestly. The victory in (a) is not a victory of parallel processors. The reason the scan is fast in CPU measurements is that vector operations remove the interpreter constant of the Python sequential loop, which is a different kind of gain from that of depth $\log L$. The real gain of depth appears on accelerators where thousands of processors actually run at the same time.
+
+\subsection{A Numerical Pitfall: Accumulation in Log Space}\labsubsec{14.5.6}
+The first component of the scan builds the cumulative product of the gates, $\prod_i a_i$. Since $a_i\in(0,1)$, this product becomes exponentially small, and the moment it leaves the representable range of float32 the computation silently goes astray. In the measurements of \reffig{14.5.5-fig1}, the cumulative product of $\bar a=0.9$ loses its true value from $k\approx970$ on, and it does not become $0$ but \emph{freezes} at the smallest subnormal number ($\approx10^{-45}$): a failure harder to detect than $0$, in which a value hundreds of orders of magnitude larger than the true value remains in the computation without any error signal. For long sequences this is not the exception but the rule. The standard prescription is to turn the product into a sum of logarithms. Scanning prefix sums in $\log$ space and taking the exponential only where needed represents the same quantity without underflow. It is the same spirit as the log-sum-exp of \refsubsec{2.3.5}, and this book's numerical principle, \textbf{carry exponentially small quantities as logarithms}, reappears in the scan.
+
+\subsection{Theoretical Depth Does Not Guarantee Measured Speed}\labsubsec{14.5.7}
+The depth $O(\log L)$ of the scan is a number that counts only the dependencies between operations. On an actual accelerator, the down-sweep must read the results of the up-sweep again from memory, and the upper levels of the tree have only a few active processors left, leaving the hardware idle. So practical implementations are not pure trees but block-wise hybrids: the sequence is cut into blocks, computed sequentially within each block (inside registers), and joined by a scan only between blocks. Following \refsubsec{11.5.5}, \refsubsec{13.7.8}, and \refsubsec{14.3.5}, we have arrived at the same principle again: \textbf{theoretical complexity is only a proxy for speed}. This principle has now been repeated enough, so it is formalized in \refch{CH53} in the language of arithmetic intensity and memory bandwidth.
+
+\subsection{Algebraic Properties of the Scan Operator and the Numerical Budget}\labsubsec{14.5.8}
+\begin{exercise}\labexercise{14.5.8}
+	We treat the operation $(a_1,b_1)\oplus(a_2,b_2)=(a_1a_2,\ a_2b_1+b_2)$ of \refprop{14.5.2-assoc} by hand.
+	\begin{enumerate}
+		\item Find the identity element $(a_e,b_e)$ of $\oplus$ that works on both sides. Then combine $(1/2,1)$ and $(1/3,1)$ in the two orders to show that $\oplus$ does not satisfy the commutative law, and state why the associative law of \refprop{14.5.2-assoc} alone nonetheless justifies the tree computation.
+		\item At $L=4$, let $a_k$ be $1/2$ for odd $k$ and $1/3$ for even $k$, with $b_k=1$. Find $h_4$ by the sequential recurrence $h_k=a_kh_{k-1}+b_k$ ($h_0=0$), find the same value again with a two-level binary tree, and so repeat the check of \refsubsec{14.5.4}. Count how many times $\oplus$ or multiplication was used in each method.
+		\item Fill in the three methods of \reftab{14.5.3-workdepth} with numbers at $L=1024$. Estimating wall-clock time as $\max(\text{total operations}/P,\ \text{depth})$, find the number of processors $P$ at which Blelloch breaks even with the sequential loop, and write the estimated times of the three methods side by side at $P=1024$.
+		\item Confirm the underflow of \refsubsec{14.5.6} by calculation. For $\bar{a}=0.9$, find the smallest $k$ at which $\bar{a}^k$ drops below the lower limit of float32 normal numbers, $1.18\times10^{-38}$, and the smallest $k$ at which it drops below the smallest subnormal number, $1.4\times10^{-45}$. Decide which of the two the $k\approx970$ reported in the text is closer to, and state why.
+		\item Count the block hybrid of \refsubsec{14.5.7}. When $L=4096$ is cut into blocks of size $64$, computed sequentially within blocks and joined by a scan only between blocks, find the dependency depth and compare it with the depth of a pure Blelloch scan. Explain why the side with the larger depth can actually be faster, together with where the computation of \refeq{14.4.1-sel} is placed.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{The Equivalence of Linear Attention and SSMs}\labsec{14.6}
+In \refsubsec{13.7.2} we met linear attention, which replaces softmax with an inner product of feature maps. There it was placed in the position of an approximation of attention, but this section offers a different reading. \textbf{Linear attention can be rewritten as a state-update equation, and written that way it becomes a linear recurrence with a (matrix-valued) state, that is, a relative of the SSM.} The conclusion of this section is that \refch{CH13} and \refch{CH14} are not separate worlds but two coordinates of a single design space\sidecite{katharopoulos2020transformers, dao2024transformers}.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item What is the state of linear attention, and what does its update equation look like?
+	\item On what coordinate axes are attention, linear attention, SSMs, and recurrent networks placed in one table?
+\end{enumerate}
+
+\subsection{Linear Attention Is a Linear Recurrence with a Matrix State}\labsubsec{14.6.1}
+\begin{theorem}[Recurrent Form of Linear Attention]\labthm{14.6.1-linattn}
+	Causal linear attention with a feature map $\phi$,
+	\begin{equation*}
+		y_t=\frac{\sum_{j\leq t}\phi(q_t)^\top\phi(k_j) v_j}{\sum_{j\leq t}\phi(q_t)^\top\phi(k_j)}
+	\end{equation*}
+	is equal to the recurrence of a matrix state $S_t\in\bbR^{d_k\times d_v}$ and a vector state $z_t\in\bbR^{d_k}$,
+	\begin{equation}
+		S_t=S_{t-1}+\phi(k_t)v_t^\top,\ 
+		z_t=z_{t-1}+\phi(k_t),\ 
+		y_t=\frac{S_t^\top\phi(q_t)}{z_t^\top\phi(q_t)}
+		\labeq{14.6.1-rec}
+	\end{equation}
+	The computation per token is $O(d_kd_v)$, independent of the sequence length.
+\end{theorem}
+\begin{proof} 
+	In the numerator $\phi(q_t)$ does not depend on $j$, so it comes out of the sum. Placing the scalar $\phi(q_t)^\top\phi(k_j)$ in front of $v_j$ and rearranging gives
+	\begin{equation*}
+		\sum_{j\leq t}\phi(q_t)^\top\phi(k_j) v_j=\bigl(\sum_{j\leq t}\phi(k_j)v_j^\top\bigr)^{ \top}\phi(q_t)
+	\end{equation*}
+	Calling the sum in parentheses, $\sum_{j\leq t}\phi(k_j)v_j^\top$, $S_t$, the relation $S_t=S_{t-1}+\phi(k_t)v_t^\top$ holds by definition, and by the same logic the denominator becomes $z_t$. The observation of \refsubsec{13.7.2} was that in softmax attention the $q_t$ and $k_j$ of $\exp(q_t^\top k_j)$ are entangled inside the exponential, making this separation impossible.
+\end{proof}
+
+Let us engrave the implication of this theorem. Linear attention is not ``fast attention'' but \textbf{a linear recurrent network with state dimension $d_k\times d_v$}. Its update is purely additive and forgets nothing, so once the state saturates, interference accumulates. Putting forgetting into it is the decay of the next subsection, and making that decay input-dependent brings us back to the same place as the selectivity of \refsec{14.4}.
+
+\subsection{Adding Decay Puts It in the Lineage of SSMs}\labsubsec{14.6.2}
+Putting a scalar decay $\gamma\in(0,1)$ into the update of \refeq{14.6.1-rec} gives
+\begin{equation*}
+	S_t=\gamma S_{t-1}+\phi(k_t)v_t^\top
+\end{equation*}
+and the forgetting used by the retention of RetNet is this decay\sidecite{sun2023retentive}. RetNet itself, though, applies a complex rotation to the queries and keys without a feature map $\phi$ and multiplies in the power decay of $\gamma$, so what matches the formula above is the decay part. Component by component, it is a linear recurrence with $a_t=\gamma$ (constant) and $b_t=[\phi(k_t)v_t^\top]$, that is, a time-invariant diagonal SSM. Promoting the decay to a function of the input, $\gamma_t=\gamma(u_t)$, gives gated linear attention (GLA)\sidecite{yang2024gated}, which is a time-varying linear recurrence just like the selective SSM and so uses the scan of \refsec{14.5} for training. Mamba-2 raised this correspondence to the level of a theorem, showing that a class of selective SSMs and a class of masked linear attention are \emph{two notations of the same operation} (structured state space duality)\sidecite{dao2024transformers}. Whether the name came from attention or from control theory, only three design axes remain: \textbf{the size of the state, the rule of forgetting, and the rule of reading.}
+
+\subsection{One Table: The Design Space of Sequence Layers}\labsubsec{14.6.3}
+\begin{table*}[!htbp]
+	\centering
+	\small
+	\caption[{One Table: The Design Space of Sequence Layers}]{Sequence layers arranged along three axes. $d$ is the model width, $N$ the SSM state dimension, and $t$ the current length}
+	\labtab{14.6.3-unified}
+	\begin{tabular}{L{0.25\textwidth}L{0.20\textwidth}L{0.31\textwidth}L{0.20\textwidth}L{0.32\textwidth}}
+		\toprule
+		\bfseries Layer & \bfseries State and size & \bfseries Update (forgetting rule) & \bfseries Read & \bfseries Training parallelization\\
+		\midrule
+		recurrent network (\refch{CH12}) & $h_t\in\bbR^{d}$ & $\phi(W_hh+W_xu)$, nonlinear & $h_t$ as is & impossible (nonlinear recurrence)\\
+		LSTM (12.4) & $c_t,h_t\in\bbR^{d}$ & gate $f_t\odot c_{t-1}+\cdots$ & $o_t\odot\tanh c_t$ & impossible\\
+		S4 family (14.1--14.3) & $x_t\in\bbR^{dN}$ & $\bar Ax$, time-invariant linear & $Cx_t$ & convolution, FFT\\
+		Mamba (14.4) & $x_t\in\bbR^{dN}$ & $\bar A_tx$, input-dependent linear & $C_t^\top x_t$ & parallel scan\\
+		linear attention & $S_t\in\bbR^{d_kd_v}$ & additive (no forgetting) & $S_t^\top\phi(q_t)$ & masked matrix form\\
+		RetNet, GLA & $S_t\in\bbR^{d_kd_v}$ & $\gamma$ or $\gamma_t$ decay & $S_t^\top q_t$ & scan and chunk hybrid\\
+		softmax attention (\refch{CH13}) & KV cache $\bbR^{2td}$ & \textbf{grows} (discards nothing) & softmax lookup & matrix product (fully parallel)\\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+Noticing in the table that only the softmax attention row has $t$ in its state size, and that only that row has no ``forgetting rule,'' already finishes half of \refsec{14.7}. Attention is not a limit within this frame but \textbf{a being outside the frame}, because it cannot be represented by a fixed-size state, and in return it loses no part of the past.
+
+\subsection{Numerical Check of the Recurrent and Parallel Forms}\labsubsec{14.6.4}
+\begin{example}
+	With $T=2$, $d_k=d_v=1$, $\phi=\operatorname{id}$, and inputs $(q_1,k_1,v_1)=(1,2,3)$, $(q_2,k_2,v_2)=(2,1,1)$, walk through the two paths of \refthm{14.6.1-linattn} by hand.
+\end{example}
+
+In the parallel form at $t=2$, the scores $(q_2k_1, q_2k_2)=(4,2)$ give $y_2=(4\cdot3+2\cdot1)/(4+2)=\frac{14}{6}$. In the recurrent form, from $S_1=k_1v_1=6$, $z_1=2$ we get $S_2=6+1=7$, $z_2=3$, so $y_2=S_2q_2/(z_2q_2)=14/6$. The two paths arrive at the same number, and panel (a) of \reffig{14.6.5-fig1} shows that this check holds as the scale grows (relative error on the scale of $10^{-16}$).
+
+\subsection{Measuring What the State Size Determines}\labsubsec{14.6.5}
+The experiment in this subsection measures, on an associative recall task, how the recall accuracy of linear attention changes with the state size $d_k$, how the decay $\gamma$ erases old pairs, and why softmax attention is accurate on the same task regardless of state size. The results are shown in \reffig{14.6.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH14/14_6_5_linear_attention_state.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_14_6_5.pdf}
+	\caption[{Measuring What the State Size Determines}]{(a) Parallel versus recurrent form of linear attention: the outputs agree to machine precision, (b) associative recall accuracy versus state dimension $d_k$: as the number of stored pairs approaches the state size, it collapses under interference, (c) recall rate by age of pair under RetNet-style decay $\gamma$: the stronger the decay, the earlier the old pairs are erased, (d) softmax attention on the same task: in exchange for a growing cache, accuracy is $1$ in every setting.}
+	\labfig{14.6.5-fig1}
+\end{figure*}
+
+\subsection{Softmax Attention Does Not Fit in This Frame}\labsubsec{14.6.6}
+Let us promote the observation of \reftab{14.6.3-unified} to a warning. The statement ``attention is in the end a kind of SSM too'' is true only of \emph{linear} attention. The state of softmax attention (the KV cache) grows in proportion to the length and is not replaced by any fixed-size summary. What the duality theorems (\refsubsec{14.6.2}) connect is masked \emph{linear} attention and selective SSMs, not softmax. Quoting the title ``Transformers are SSMs'' from the literature without this proviso makes a false sentence.
+
+\subsection{Formal Equivalence Is Not Equivalence of Performance}\labsubsec{14.6.7}
+Being placed in the same frame is different from learning the same thing. Even if linear attention and diagonal SSMs can pass mathematically into each other, different parameterizations have different gradient geometries (in the language of \refsec{4.1}, different coordinate systems on the same function family), different effective time scales of initialization (\refsec{14.2}), and different hardware traffic (\refsubsec{14.4.6}). In measurements, too, two parameterizations with the same state size do not give the same performance. An equivalence theorem is a map of the design space, not a prediction of performance, and this distinction is of exactly the same kind as that of \refsubsec{11.8.5} (representability versus learnability).
+
+\subsection{Computing the Capacity of the Linear Attention State and Its Decay}\labsubsec{14.6.8}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{14.6.8}
+	Extend the example of \refsubsec{14.6.4} by one time step: with $T=3$, $d_k=d_v=1$, $\phi=\operatorname{id}$, let $(q_t,k_t,v_t)$ be in turn $(1,2,3)$, $(2,1,1)$, $(1,3,2)$.
+	\begin{enumerate}
+		\item Compute $y_3$ by each of the two paths of \refthm{14.6.1-linattn}. In the parallel form, write all three scores $q_3k_j$; in the recurrent form, update the $S_t$ and $z_t$ of \refeq{14.6.1-rec} at $t=1,2,3$. Confirm that the two values are equal.
+		\item Put in the decay of \refsubsec{14.6.2}, changing to $S_t=\gamma S_{t-1}+k_tv_t$, $z_t=\gamma z_{t-1}+k_t$, and recompute $y_3$ at $\gamma=0.9$. State in which direction and by how much it differs from the value of (1), and find the upper limit of $\gamma$ at which the contribution of the oldest pair falls below $10\%$ of that of the newest pair.
+		\item Count the numbers held in the state of a linear attention head with $d_k=d_v=64$, and find the $T$ at which this equals the key--value cache $2Td$ maintained by softmax attention of the same width. Fill these two values into the corresponding two rows of \reftab{14.6.3-unified}, and state in one sentence why only the softmax row in that table contains the length $t$.
+		\item Transcribe the recurrence with constant decay $\gamma$ into the notation of \refeq{14.1.2-zoh}, matching what $\bar{A}$ and $\bar{B}$ correspond to. Find the product $a\Delta$ of the continuous-time $a$ and the step $\Delta$ that yields $\gamma=0.9$, and confirm that this correspondence is the precise content of ``puts it in the lineage of SSMs'' in \refsubsec{14.6.2}.
+		\item Try the step of pulling $\phi(q_t)$ out of the sum in the proof of \refthm{14.6.1-linattn} on softmax attention as it is, and write as a formula exactly where it gets stuck. Explain with this obstruction why \refsubsec{14.6.6} said that quoting the title ``Transformers are SSMs'' without the proviso is wrong.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Attention versus SSMs}\labsec{14.7}
+The sequence journey of Part~3 converges here on a single opposition: \textbf{a fixed-size state, or a state that grows in proportion to the length?} The lineage of \refch{CH12} and \refch{CH14} chose the former, and \refch{CH13} the latter. This section computes what that choice means in cost and in capability, introduces hybrid structures as a compromise, and closes with a methodological caution for reading this debate.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How are the per-token inference cost and memory computed in each of the two families?
+	\item Why is the recall capacity of a fixed-size state limited in principle?
+	\item When reading an experiment comparing the two families, what should be checked first?
+\end{enumerate}
+
+\subsection{Formulating the Fundamental Opposition: A Cost Table}\labsubsec{14.7.1}
+With width $d$, SSM state $N$, and current length $t$, the cost of generating one token is as follows.
+
+\begin{table}[!htbp]
+	\centering
+	\small
+	\caption{Time and memory of inference (per token). Per layer, constants omitted}
+	\labtab{14.7.1-cost}
+	\begin{tabular}{L{0.26\textwidth}|L{0.31\textwidth}L{0.29\textwidth}}
+		\toprule
+		 & \bfseries Softmax attention & \bfseries SSM and linear family\\
+		\midrule
+		state memory & KV cache $O(td)$: \textbf{grows} & $O(dN)$: fixed\\
+		time per token & lookup of the whole cache $O(td)$ & state update $O(dN)$\\
+		total generation of length $t$ & $O(t^2d)$ & $O(tdN)$\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The per-token cost of attention grows as the sentence lengthens, while for an SSM the first token and the ten-thousandth token cost the same. The economics of long-context inference is decided by this one table, and the whole set of KV cache management techniques of \refsec{54.6} is an effort to reduce the $O(td)$ of the left column. Then why does everyone not switch to SSMs? Because the fixed $O(dN)$ of the right column is also \emph{an upper limit on capability}.
+
+\subsection{The Upper Bound on the Recall Capacity of a Fixed State}\labsubsec{14.7.2}
+\begin{proposition}[Information Argument for Recall Capacity]\labprop{14.7.2-capacity}
+	Suppose a model receives $m$ key--value pairs over a vocabulary of size $V$ in its context and must answer exactly the value for any key. For any model whose state is represented by $D$ real numbers of $b$ bits per component, solving this task for every arrangement of pairs requires
+	\begin{equation*}
+		m\log_2V\ \lesssim\ D b
+	\end{equation*}
+	That is, the number of pairs that can be recalled reliably is bounded linearly by the state size.
+\end{proposition}
+\begin{proof}
+	We give only a rough sketch of the proof. The arrangements of values number $V^m$, and different arrangements demand different answers to some query, so the state at query time must be able to distinguish the arrangements. The state can represent at most $2^{Db}$ distinguishable values, so $V^m\leq2^{Db}$, and taking logarithms gives the formula above. The assumption of finite precision is substantive: real numbers of infinite precision can in principle hold infinite information, but in actual computation with gradient learning and noise the effective bits are finite.
+\end{proof}
+
+Softmax attention lies outside this argument. Its cache grows with $m$, so the $D$ of the bound itself grows. Measurements point the same way. On associative-recall-type tasks, the performance of fixed-state models collapses the moment the state size falls short of the number of pairs\sidecite{arora2024zoology}, and on context-copying tasks the gap between transformers and SSMs is reproduced as the theory predicts\sidecite{jelassi2024repeat}. In \refsubsec{12.6.1} we called the bottleneck of recurrence `the curse of the fixed summary,' and linearization and selectivity solved only the \emph{computational} problem of that curse, inheriting the \emph{capacity} problem as it was.
+
+\subsection{The Logic of Hybrid Structures}\labsubsec{14.7.3}
+When the opposition is clear, the form of the compromise is clear too: keep most layers as SSMs to fix the per-token cost, and \textbf{insert only a few attention layers} to leave a channel for exact recall. The design hypothesis is that recall is not a capability needed in every layer, so a few lookup windows suffice, and hybrid models with a ratio of attention to SSM layers on the scale of $1{:}7$ report an advantage over pure configurations on the quality--cost curve\sidecite{lieber2024jamba}. The KV cache also grows only by the number of attention layers, so the memory budget is saved as well.\marginnote{The choice of structure has become not all-or-nothing but a matter of \emph{allocation}, and this sense is extended in the conditional computation of \refch{CH17}.}
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize]
+		% SSM stack with sparse attention layers
+		\foreach \i in {0, 1, 2, 3, 4, 6, 7}{
+			\node[box, fill=okSky!16, minimum width=2.9cm, minimum height=0.42cm] (b\i) at (0,{\i*0.62}) {\scriptsize SSM};
+		}
+		\foreach \i in {5}{
+			\node[box, fill=okOrange!25, minimum width=2.9cm, minimum height=0.42cm] (b\i) at (0,{\i*0.62}) {\scriptsize attention};
+		}
+		\draw[flow] (0,-0.55) -- (b0.south);
+		\draw[flow] (b7.north) -- ++(0,0.45);
+		% annotations
+		\node[slab, okSky!60!black, anchor=west, text width=3.6cm] at (2.2,1.3)
+			{many SSM layers: $O(dN)$ per token, fixed state};
+		\node[slab, okOrange!80!black, anchor=west, text width=3.6cm] at (2.2,3.2)
+			{a few attention layers: windows for exact recall; only these layers' caches grow};
+	\end{tikzpicture}
+	\caption[{The Logic of Hybrid Structures}]{The picture of a hybrid structure. Efficiency (fixed state) and recall (growing state) are allocated layer by layer. The ratio is a design hyperparameter, and the cited implementations place attention at a scale of one in eight layers.}
+	\labfig{14.7.3-hybrid}
+\end{figure}
+
+\subsection{Computing the Number of Pairs That Fit in a State}\labsubsec{14.7.4}
+\begin{example}
+	A linear attention layer holds a state $S\in\bbR^{64\times64}$ with $d_k=d_v=64$ in fp16. Up to how many key--value pairs over a vocabulary of $V=2^{16}$ can it recall reliably?
+\end{example}
+
+The state has $D=64\times64=4{,}096$ components, and taking the effective bits of fp16 generously as $b\approx11$ (a $10$-bit mantissa + sign) gives $Db\approx45{,}000$ bits. One pair demands $\log_2V=16$ bits, so the upper bound is $m\lesssim45{,}000/16\approx2{,}800$ pairs. But this is the ceiling of information theory, and as the interference calculation of \refsubsec{13.10.3} showed, what linear superposition of random keys actually reaches is on the scale of $m\sim d_k$, that is, errors already begin at a few dozen pairs. This gap between ceiling and reality (two orders of magnitude) is measured in \reffig{14.7.5-fig1}. The bound calculation should be read as a tool that answers not ``up to how many pairs does it work'' but \textbf{``where is the line that no improvement can cross.''}
+
+\subsection{A Map of Recall Success and Failure}\labsubsec{14.7.5}
+The experiment in this subsection stores $m$ pairs in a linear associative memory of random keys (exactly the state of \refeq{14.6.1-rec}), reads them with argmax, and draws a map of recall accuracy on the grid of state dimension $d_k$ and number of pairs $m$. It changes the vocabulary size to see the boundary move, and completes the opposition by overlaying the baseline of softmax attention. The results are shown in \reffig{14.7.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH14/14_7_5_recall_capacity_map.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_14_7_5.pdf}
+	\caption[{A Map of Recall Success and Failure}]{(a) Map of recall accuracy on the grid of state dimension $\times$ number of stored pairs: the boundary between success (bright) and failure (dark) follows the diagonal, that is, $m\propto d_k$, (b) cross-sections of the boundary: the $m^{*}$ at which accuracy halves is linear in $d_k$ and moves down as the vocabulary grows, (c) folding the axis into $m/d_k$ makes the curves collapse onto one (the signal-to-noise of interference is the governing variable), (d) on the same task softmax attention has accuracy $1$ over the whole range: in exchange for a growing cache it has no capacity boundary.}
+	\labfig{14.7.5-fig1}
+\end{figure*}
+
+\subsection{Equal Perplexity Does Not Mean Equal Recall}\labsubsec{14.7.6}
+The language modeling loss is an average over a great many predictions, and the positions that need exact recall are a small minority of them. So a fixed-state model can give \emph{the same perplexity} as attention and yet lag far behind on recall-type tasks, and this is in fact what is measured\sidecite{arora2024zoology}. It is a representative case of an aggregate metric hiding a difference in capability, and this distinction (average performance versus a particular capability) is promoted to a principle of evaluation in \refsec{56.3}. Here lies the reason a decision to switch model families must not be made on perplexity alone.
+
+\subsection{The Choice of Benchmark Decides the Conclusion}\labsubsec{14.7.7}
+The last thing to learn from the opposition of this section is a habit of reading the debate. Experiments in which SSMs beat attention and experiments in which they were routed coexist, and mostly they are not contradictions but \textbf{differences in the choice of tasks}. Benchmarks dominated by average prediction produce the former, and benchmarks dominated by exact recall and copying produce the latter. When reading a comparison of the two families, the first question should be not the score but ``how much recall does this task need,'' and when designing one's own experiments, both types must be included. The sentence of Part~3, that the choice of a structure is a choice of what to throw away, applies here to the choice of evaluation as well.
+
+\begin{center}
+	\decorule
+\end{center}
+
+This chapter dealt with structure on the time axis. The next chapter goes to data that has no axis at all, namely graphs. What the assumptions of structure become where there is neither order nor grid is the question of \refch{CH15}.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_14_kalman.jpg}
+	\caption{Rudolf E. K\'{a}lm\'{a}n}
+\end{marginfigure}
+
+\begin{kaobox}[title=When the whole past cannot be carried along]
+	In 1960 the idea of Rudolf E. K\'{a}lm\'{a}n (1930--2016) met a cold reception in the electrical engineering community, and he had to publish his first result in a mechanical engineering journal. The standard of signal estimation at the time was Wiener's frequency-domain method, and the time-domain, state-based description that Kalman proposed was unfamiliar. Kalman's idea was simple: instead of keeping all past observations, summarize what has been learned so far into a single `state' and update that state whenever a new observation arrives.
+	
+	Among the places that adopted this approach was NASA's Ames Research Center, and the method was used for orbit determination in the Apollo program. With the memory of the guidance computers of the time, storing all past observations and solving again was practically impossible. But the Kalman filter needs to remember only a single state, so it was usable even on low-performance computers.
+	
+	Recently the same problem has returned. Attention must carry the entire past, while the state space model compresses it into a fixed-size state. Only the computer's memory has changed, from units of KB to units of GB.
+\end{kaobox}

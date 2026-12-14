@@ -13,7 +13,11 @@ Errors (exit code 1):
   * different sequence of environments, sectioning commands, labels, citation keys,
     included graphics, footnotes, index entries or lettrines
   * a math span that differs (text inside \\text{...} etc. is ignored), or a different
-    number of math spans
+    number of math spans. When the paragraphs are aligned the spans are compared as a
+    multiset per paragraph (English word order may move a span within its paragraph);
+    otherwise as one sequence. A bare $\\cdot$ between words is the Korean interpunct,
+    not mathematics, and is left out (English writes "and", a comma or a slash there). So is a
+    number followed by a Korean large-number unit ($25$만), which English writes out (250,000).
   * a different number of paragraphs (the translation is paragraph-aligned)
   * the shared macro block of en/main.tex differs from ../main.tex
 Warnings:
@@ -97,6 +101,7 @@ def remove_groups(s, cmd_regex, keep=''):
 
 
 KOREAN_CMD = re.compile(r'\\korean\s*\{')
+MYCMT = re.compile(r'\\mycmt\s*\{')   # author glosses; dropped in the English edition
 
 
 def math_spans(s):
@@ -120,10 +125,15 @@ def math_spans(s):
             i += 2; continue
         if c == '$' and free(i):
             j = i + 1
+            depth = 0   # a '$' inside braces (e.g. \text{$L$ times}) does not close the span
             while j < len(s):
                 if s[j] == '\\':
                     j += 2; continue
-                if s[j] == '$':
+                if s[j] == '{':
+                    depth += 1
+                elif s[j] == '}':
+                    depth -= 1
+                elif s[j] == '$' and depth <= 0:
                     break
                 j += 1
             spans.append((i, j + 1, s[i + 1:j]))
@@ -134,7 +144,13 @@ def math_spans(s):
 
 
 def norm_math(m):
-    m = remove_groups(m, TEXT_IN_MATH, keep='\\text{T}')
+    # Korean percentage-point unit inside math ($0.9\%p$) is translated as words
+    # ("$0.9$ percentage points", STYLE.md), so the unit is not part of the comparison
+    m = re.sub(r'\\%p(?![A-Za-z])', '', m)
+    # words inside math (\text{...}) are translated, and Korean postpositions split them around
+    # the symbols differently from English word order (f\text{는 }x_k\text{에서 미분 가능} ->
+    # f\text{ is differentiable at }x_k), so the groups are dropped, not just their contents
+    m = remove_groups(m, TEXT_IN_MATH, keep='')
     m = remove_groups(m, KOREAN_CMD, keep='T')
     m = re.sub(r'\\(refeq|Refeq|refsec|refsubsec|refch|refthm|refdef|refprop|reflemma|refapx)\{[^{}]*\}', 'R', m)
     return re.sub(r'\s+', '', m)
@@ -236,20 +252,51 @@ def audit(unit, glossary):
             errors.append(f'{name} differ: Korean {len(a)}, English {len(b)}; first difference at #{i + 1}: '
                           f'{a[i] if i < len(a) else "-"} vs {b[i] if i < len(b) else "-"}')
 
-    # math
-    km, em = [norm_math(x[2]) for x in math_spans(k)], [norm_math(x[2]) for x in math_spans(e)]
-    if len(km) != len(em):
-        errors.append(f'math spans: Korean {len(km)}, English {len(em)}')
-    bad = [(i, a, b) for i, (a, b) in enumerate(zip(km, em)) if a != b]
-    for i, a, b in bad[:10]:
-        errors.append(f'math span #{i + 1} differs: {a[:70]!r} vs {b[:70]!r}')
-    if len(bad) > 10:
-        errors.append(f'... {len(bad) - 10} more math differences')
-
     # paragraphs
     kpar, epar = paragraphs(k), paragraphs(e)
     if len(kpar) != len(epar):
         errors.append(f'paragraphs: Korean {len(kpar)}, English {len(epar)} (translation must stay paragraph-aligned)')
+
+    # math (a bare \cdot between words is the Korean interpunct, not mathematics)
+    def spans_of(t):
+        t = remove_groups(t, MYCMT)   # math inside a dropped gloss (\mycmt{$k$-means}) has no English counterpart
+        out = []
+        for x in math_spans(t):
+            m = norm_math(x[2])
+            if m == '\\cdot':
+                continue
+            if re.match(r'\s*[만억]', t[x[1]:x[1] + 3]) and re.fullmatch(r'[\d.,{}]+', m):
+                continue     # $25$만: English converts the Korean large-number unit (250,000)
+            if m.startswith('\\cdot') and m[5:] and not m[5].isalpha():
+                m = m[5:]    # an interpunct fused with the math after it ($\cdot1/\sqrt L$)
+            if m.endswith('\\cdot') and m[:-5].strip():
+                m = m[:-5]   # ... or with the math before it ($\cdot\omega_0\cdot$ in a list of words)
+            parts = m.split('\\cdot')
+            if len(parts) > 1 and all(re.fullmatch(r'[A-Za-z]', p) for p in parts):
+                out.extend(parts)   # a list of symbols joined by interpuncts ($Q\cdot K\cdot V$ -> $Q$, $K$, and $V$)
+                continue
+            out.append(m)
+        return out
+    km, em = spans_of(k), spans_of(e)
+    if len(km) != len(em):
+        errors.append(f'math spans: Korean {len(km)}, English {len(em)}')
+    if len(kpar) == len(epar):
+        nbad = 0
+        for n, (kp_, ep_) in enumerate(zip(kpar, epar), 1):
+            a, b = Counter(spans_of(kp_)), Counter(spans_of(ep_))
+            if a != b:
+                nbad += 1
+                if nbad <= 10:
+                    errors.append(f'paragraph {n}: math differs: Korean-only {[x[:50] for x in (a - b).elements()][:3]} / '
+                                  f'English-only {[x[:50] for x in (b - a).elements()][:3]}')
+        if nbad > 10:
+            errors.append(f'... {nbad - 10} more paragraphs with math differences')
+    else:
+        bad = [(i, a, b) for i, (a, b) in enumerate(zip(km, em)) if a != b]
+        for i, a, b in bad[:10]:
+            errors.append(f'math span #{i + 1} differs: {a[:70]!r} vs {b[:70]!r}')
+        if len(bad) > 10:
+            errors.append(f'... {len(bad) - 10} more math differences')
 
     # macro drift
     if shared_macros(MAN / 'main.tex') != shared_macros(EN / 'main.tex'):

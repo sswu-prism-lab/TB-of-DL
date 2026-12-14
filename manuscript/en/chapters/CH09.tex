@@ -1,0 +1,903 @@
+% translated-from: d44eeea chapters/CH09.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Residuals and Depth}\labch{CH09}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}E}{ven} with all the \emph{devices that withstand depth (activation functions, initialization, normalization)} in place, a problem remains. As the experiment of \refsubsec{9.1.4} shows, even with normalization keeping the gradients alive and clipping preventing explosion, a plain network of 56 blocks cannot fit \emph{even the training data}. Training accuracy goes from 0.993 at 16 blocks down to 0.205 at 56. It is not overfitting, and it is not gradient vanishing. This chapter starts from that remaining problem and the one-line structural change that removed it.
+
+The one line is $y=x+f(x)$. This chapter follows how far that one line goes: an identity is added to the Jacobian (\refsec{9.2}); the network then unfolds into $2^L$ paths (\refsec{9.3}); blocks can be skipped stochastically (\refsec{9.4}); sending the block spacing to 0 gives a differential equation (\refsec{9.5}); backpropagation can then be replaced by integration (\refsec{9.6}); and the whole network can be viewed as a dynamical system (\refsec{9.7}). The further we go, the more beautiful the theory becomes and the less practical, and recording that exchange accurately is another goal of this chapter.
+
+\section{The Definition of Residual Connections and the Identity Path}\labsec{9.1}
+There was a phenomenon in which stacking more layers raised even the training error. Since expressivity did not shrink, the cause lay in optimization, and residual connections were the prescription aimed at that problem. This section first sets up the definition and then, by revealing \textbf{why representing the identity map is a hard task for optimization}, pins down the real motivation of residual connections.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How does the degradation problem differ from overfitting or gradient vanishing?
+	\item Why is it hard to make an identity map with ordinary layers?
+	\item What may be inserted into the identity path?
+\end{enumerate}
+
+\subsection{The Definition of Residual Connections and Handling Dimension Mismatch}\labsubsec{9.1.1}
+A residual block\index{residual connection} is
+\begin{equation}
+	y=x+f(x)
+	\labeq{9.1.1-res}
+\end{equation}
+It does not matter what $f$ is. It may be two convolutions, attention and an MLP, or something with normalization in it. What matters is the single fact that $x$ is added \emph{untouched}. Let us call this untouched passage the \textbf{identity path}.
+
+For \refeq{9.1.1-res} to hold, $x$ and $f(x)$ must have the same shape. Where the number of channels or the spatial resolution changes, they do not, and there are three ways to handle it.
+
+\emph{Zero padding}: fill the missing channels with 0. The parameter count does not increase and the identity path is preserved as it is, which is an advantage; in return, the new channels must be made by the residual branch alone. \emph{$1\times1$ projection}: insert a learned linear map $P$ and set $y=Px+f(x)$. Expressivity increases, but parameters enter the identity path, and if those parameters are bad, the whole path becomes bad. \emph{Projections on every connection}: a version that puts projections even where the dimensions match. In Table 3 of the original paper\sidecite{he2016deep}, this version was in fact marginally the best (top-1 error of ResNet-34, $24.19\%$). It nevertheless did not become the standard because the gain is that small while parameters and computation increase.
+
+The priority among the three comes from the principle of \refsubsec{9.1.6}: \textbf{insert as little as possible into the identity path.} So if the dimensions match, do nothing, and use a minimal projection only where they unavoidably change.
+
+\subsection{The Degradation Problem and the Real Motivation of Residual Connections}\labsubsec{9.1.2}
+A common explanation is that residual connections were introduced because they prevent gradient vanishing. Historically, this is not accurate. The motivation given by the original paper\sidecite{he2016deep} was \textbf{degradation}\index{degradation problem}.
+
+Degradation is defined as follows. Suppose there is a network $N_1$ that trains well, and we make $N_2$ by attaching more layers after it. In principle $N_2$ cannot be worse than $N_1$, because if the newly attached layers are identity maps, $N_2$ and $N_1$ represent the same function. So the \emph{training} error of $N_2$ must be at most that of $N_1$. In reality, however, it is higher. This is degradation.
+
+Let us distinguish three things. In \emph{overfitting}, the training error goes down and only the test error rises; in degradation the training error rises. In \emph{gradient vanishing}, the gradients die; degradation occurs even when the gradients are alive. In \emph{insufficient capacity}, the model cannot fit because it is small; in degradation the model was enlarged and still cannot fit.
+
+Then what is the cause? Only one answer remains: \textbf{optimization fails.} It cannot find its way to a function it can represent. The next subsection looks at the structure of that failure.
+
+\subsection{The Optimization Difficulty of Representing the Identity Map}\labsubsec{9.1.3}
+\begin{example}
+	Let a block be $x\mapsto\mathrm{ReLU}(Wx)$, and let all components of the input $x$ be nonnegative. (i) Find a $W$ for which this block becomes the identity map. (ii) Is such a $W$ unique? (iii) Discuss why it is hard for gradient descent started from a random initialization to reach that $W$.
+\end{example}
+
+(i) If $W=I$, then $\mathrm{ReLU}(Ix)=\mathrm{ReLU}(x)=x$. The last equality holds because $x\geq0$. Therefore \textbf{the identity is representable}. In the experiment of \refsubsec{9.1.4}, passing through 40 blocks using this construction as it is gave a maximum output change of $0.000$, an exact identity without even floating-point error.
+
+(ii) It is not unique. If $x$ lies only within some subspace, it suffices to be the identity on that subspace, so freedom remains. But to be the identity for \emph{all} $x\geq0$, it must be $W=I$. That is, the solution set is very thin.
+
+(iii) This is the point. $W\in\bbR^{n\times n}$ is $n^2$-dimensional, and the identity is a single point in it. He initialization gives a random matrix with mean-zero entries, so $\|W-I\|_F^2\approx\|W\|_F^2+n$, and the distance between the starting point and the target is on the scale of $\sqrt n$. Moreover, the loss does not directly say that $W$ should be the identity. The loss looks only at the final output, and the identity is just one of many ways to achieve that goal. That \textbf{getting gradient descent to ``do nothing'' is harder than getting it to ``do something''} is what degradation really is.
+
+What residual connections do can now be written in one line: \emph{they move the starting point to the identity.} In $y=x+f(x)$, if the parameters of $f$ are 0, the block is exactly the identity, and under random initialization the output of $f$ is small, so the starting point is near the identity. What must be found becomes not ``the identity'' but ``the \emph{difference} from the identity,'' and if that difference is small, a small update reaches it. This is why it is called a residual.
+
+\subsection{Reproducing Degradation as a Function of Depth}\labsubsec{9.1.4}
+The experiment in this subsection tests the claims of the previous three subsections one by one. It compares four versions while increasing the number of blocks from 2 to 56, with normalization inserted to prevent gradient vanishing in advance and clipping applied to prevent explosion as well. What still remains is degradation. The resulting figures are in \reffig{9.1.4-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_9_1_4.pdf}
+	\caption[{Reproducing Degradation as a Function of Depth}]{(a) Training loss as a function of the number of blocks, (b) training accuracy (dashed) and test accuracy (solid), (c) training curves of the deepest version, (d) per-block gradient norms right after initialization}
+	\labfig{9.1.4-fig1}
+\end{figure*}
+
+Panel (a) is degradation itself. The plain network fits well up to 16 blocks with training loss $0.041$, then collapses to $1.347$ at 32 and $32.4$ at 56. In terms of training accuracy it is $0.993\to0.496\to0.205$. The point is that it cannot fit the \emph{training} data, and in (b) the training and test curves falling together confirms that this is not overfitting. The version with residuals has training loss $0.001$ and training accuracy $1.000$ even at 56, so \textbf{degradation does not appear at all}.
+
+Panel (d) supports the distinction of \refsubsec{9.1.5}. Since there is normalization, the gradients did not die. On the contrary, the initial gradient norm of the input-side block is $14612$ and that of the output side is $0.55$, so it is \emph{explosion, not vanishing}, with a ratio of 26657. The residual version is $13.8$ versus $1.20$, only 11.5 times. And even with clipping holding down the explosion, the plain network still degrades. Since there is degradation without vanishing, degradation cannot be explained by vanishing. Clipping, however, only holds down the size of the total norm and leaves the imbalance between layers (26657 times) as it is, so this experiment alone does not allow us to go so far as to say that degradation is entirely unrelated to gradient problems.
+
+Then what is the problem? The identity-initialized version of \refsubsec{9.1.3} gives the answer. Starting the same structure from $W=I$ gives training accuracy $0.995$ even at depth 56, while starting it from He initialization gives $0.421$. That it fails \textbf{not because it cannot represent but because it cannot find its way from a random starting point}, and that what residual connections do is exactly to start from the identity, is contained in this contrast\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH09/9_1_4_degradation.ipynb}.}.
+
+\subsection{Distinguishing the Degradation Problem from Gradient Vanishing}\labsubsec{9.1.5}
+Let us write the two problems side by side.
+
+\emph{Gradient vanishing} is a problem of signals. Going back up through the layers, the gradient shrinks exponentially, so the front layers are not updated. The diagnosis is to measure per-layer gradient norms, and the prescriptions are initialization (\refch{CH07}), choice of activation (\refch{CH06}), normalization (\refch{CH08}), and residual connections.
+
+\emph{Degradation} is a problem of search. Even when the gradients are normal, optimization fails to find a good solution. The diagnosis is to measure the \emph{training} error as a function of depth, and the prescription is to move the starting point to a good place.
+
+There is also a place where the two problems overlap: residual connections work on both. The identity term is added to the Jacobian and creates a lower bound on the gradient (\refsec{9.2}), and at the same time it moves the starting point to the identity. But \textbf{working on something and having been made because of it are different.} In the literature the two are often mixed up, and when they are, one cannot answer questions such as why residuals are still needed when normalization has been added. \reffig{9.1.4-fig1} is the answer to that question: normalization prevents vanishing and residuals prevent degradation, and the two are different jobs.
+
+\subsection{The Order of Activation Placement and the Principle of Preserving the Identity Path}\labsubsec{9.1.6}
+Several choices are possible for where to put normalization and activation within a residual block. Let us write the two representatives:
+\begin{align*}
+	&\text{post-activation:}\ y=\phi\bigl(x+f(x)\bigr)\\ 
+	&\text{pre-activation:}\ y=x+f\bigl(\phi(x)\bigr)
+\end{align*}
+The original ResNet used the former, and a follow-up paper\sidecite{he2016identity} reported that the latter is better. The reason takes one line: \textbf{in the former the identity path passes through $\phi$, and in the latter it does not.} If $\phi$ is ReLU, it cuts off negative values, so the identity path is no longer an identity.
+
+\reffig{9.1.6-paths} draws the paths of the two cases. Written as a rule, it is this.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize,
+		op/.style     = {circle, draw, fill=white, line width=0.7pt, inner sep=1.6pt},
+		idpath/.style = {-{Stealth[length=2.6mm]}, okGreen, line width=1.5pt},
+		cut/.style    = {-{Stealth[length=2.6mm]}, okVerm,  line width=1.5pt},
+		junc/.style   = {circle, fill=black, inner sep=0pt, minimum size=3.2pt}]
+		
+		\def\dx{4.80}\def\bx{1.75}
+		
+		% ---- post-activation ----
+		\begin{scope}
+			\node[slab, anchor=south] at (0.85,4.52) {\textbf{post-activation}};
+			\node[box, fill=okSky!12,  minimum width=1.0cm] (a1) at (0,3.85)   {$x$};
+			\node[box, fill=okGreen!14, minimum width=1.0cm](af) at (\bx,3.15) {$f$};
+			\node[op]                                       (ap) at (0,2.35)   {$+$};
+			\node[box, fill=okVerm!18, minimum width=1.0cm] (aa) at (0,1.35)   {$\phi$};
+			\node[box, fill=okSky!12,  minimum width=1.0cm] (ao) at (0,0.45)   {$y$};
+			
+			\draw[idpath] (a1.south) -- (ap.north);
+			\node[junc] at (0,3.15) {};
+			\draw[flow, black!55] (0,3.15) -- (af.west);
+			\draw[flow, black!55] (af.south) -- (\bx,2.35) -- (ap.east);
+			\draw[cut] (ap.south) -- (aa.north);
+			\draw[cut] (aa.south) -- (ao.north);
+			
+			\node[slab, anchor=north, align=center, text width=3.6cm] at (0.85,-0.12)
+			{$y=\phi\big(x+f(x)\big)$ \\[1pt]
+				\textcolor{okVerm}{the identity path is cut}};
+		\end{scope}
+		
+		% ---- pre-activation ----
+		\begin{scope}[shift={(\dx,0)}]
+			\node[slab, anchor=south] at (0.85,4.52) {\textbf{pre-activation}};
+			\node[box, fill=okSky!12,  minimum width=1.0cm] (b1) at (0,3.85)   {$x$};
+			\node[box, fill=okVerm!18, minimum width=1.0cm] (ba) at (\bx,3.15) {$\phi$};
+			\node[box, fill=okGreen!14, minimum width=1.0cm](bf) at (\bx,2.15) {$f$};
+			\node[op]                                       (bp) at (0,1.35)   {$+$};
+			\node[box, fill=okSky!12,  minimum width=1.0cm] (bo) at (0,0.45)   {$y$};
+			
+			\draw[idpath] (b1.south) -- (bp.north);
+			\node[junc] at (0,3.15) {};
+			\draw[idpath] (bp.south) -- (bo.north);
+			\draw[flow, black!55] (0,3.15) -- (ba.west);
+			\draw[flow, black!55] (ba.south) -- (bf.north);
+			\draw[flow, black!55] (bf.south) -- (\bx,1.35) -- (bp.east);
+			
+			\node[slab, anchor=north, align=center, text width=3.6cm] at (0.85,-0.12)
+			{$y=x+f\big(\phi(x)\big)$ \\[1pt]
+				\textcolor{okGreen!60!black}{the identity path is intact}};
+		\end{scope}
+		
+		\draw[black!25, dashed, line width=0.5pt] (3.20,-1.05) -- (3.20,4.60);
+	\end{tikzpicture}
+	\caption[{The Order of Activation Placement and the Principle of Preserving the Identity Path}]{Merely placing the same parts differently splits the fate of the identity path. In the pre-activation arrangement, a passage remains from input to output that goes through no operation at all.}
+	\labfig{9.1.6-paths}
+\end{figure}
+
+\begin{quote}
+	\textbf{The principle of preserving the identity path.} When designing a residual block, arrange the parts so that a passage remains from input to output that \emph{goes through no operation at all}. Activations, normalization, dropout, and scaling all go inside the branch.
+\end{quote}
+
+Note that this principle is the same as the Pre-LN versus Post-LN discussion of \refch{CH08} (\refsubsec{8.4.2}). There the thing inserted into the identity path was layer normalization and here it is an activation, but the principle and the consequences are the same. Once the principle is learned, there is a single thing to ask every time one sees a new block: \emph{can one go from input to output unclothed?}
+
+Let us attach one proviso. This principle comes from the viewpoint of optimization, and from the viewpoint of expressivity it may be better to insert something into the identity path. It is like the cases seen in \refsubsec{8.4.5} where Post-LN is slightly better once it trains. The principle is a default, not a prohibition.
+
+\subsection{Computing the Distance to the Identity and Handling Dimension Mismatch}\labsubsec{9.1.7}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{9.1.7}
+	In the block of \refeq{9.1.1-res}, let $f$ be $\mathrm{ReLU}(Wx)$ with a single $n\times n$ weight, and let all components of the input be nonnegative.
+	\begin{enumerate}
+		\item When $W\in\bbR^{n\times n}$ is drawn by He initialization, find $\bbE\lVert W-I\rVert_F^2$ as an expression in $n$. At $n=256$, compute that value and an estimate of $\bbE\lVert W-I\rVert_F$, and check that this is the distance between the starting point and the target described in \refsubsec{9.1.3}.
+		\item Turning the same block into the residual form of \refeq{9.1.1-res}, the block becomes exactly the identity when the parameters of $f$ are 0. State what the distance corresponding to (1) changes into, and compare the two distances.
+		\item Where the channels change as $64\to128$, count the number of parameters added by zero padding and by a $1\times1$ projection. According to the principle of \refsubsec{9.1.6}, which is the default, and what exactly does that principle prohibit?
+		\item \refsubsec{9.1.2} distinguished degradation from overfitting, gradient vanishing, and insufficient capacity. Using only three observations, namely training and test error, per-layer gradient norms, and parameter count, design as a table a decision procedure that separates the four phenomena.
+		\item Let the block be not $\mathrm{ReLU}(Wx)$ but the two-layer $\mathrm{ReLU}(W_2\mathrm{ReLU}(W_1x))$. Show that the set of $(W_1,W_2)$ representing the identity is not unique, and discuss why the conclusion of \refsubsec{9.1.3} nevertheless remains as it is.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{What the Identity Path Does to Gradient Flow}\labsec{9.2}
+What residual connections do to gradients is immediately visible when the cumulative product of Jacobians is expanded. One identity component survives in each factor of the product, and short paths carry the gradient through intact. This section organizes that expansion and also confirms why divergence that residual connections alone cannot prevent remains.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item How does the identity term survive when Jacobians are multiplied cumulatively?
+	\item Can residual connections alone prevent gradient explosion?
+\end{enumerate}
+
+\subsection{Survival of the Identity Term in the Cumulative Product of Jacobians}\labsubsec{9.2.1}
+\begin{proposition}[Survival of the Identity Term]\labprop{9.2.1-survive}
+	With $J_\ell=\partial f_\ell/\partial x_\ell$ the Jacobian of the residual block $x_{\ell+1}=x_\ell+f_\ell(x_\ell)$,
+	\begin{equation}
+		\frac{\partial x_L}{\partial x_0}=\prod_{\ell=L-1}^{0}\bigl(I+J_\ell\bigr)
+		=I+\sum_{\ell}J_\ell+\sum_{\ell<m}J_mJ_\ell+\cdots+J_{L-1}\cdots J_0
+		\labeq{9.2.1-expand}
+	\end{equation}
+	In particular, since the identity term $I$ is always present, the gradient does not die even if every $J_\ell$ is 0. In a plain network $x_{\ell+1}=f_\ell(x_\ell)$, the cumulative product is $\prod J_\ell$, and if $\|J_\ell\|\leq\sigma<1$, then $\|\partial x_L/\partial x_0\|\leq\sigma^L\to0$.
+\end{proposition}
+
+\begin{proof}
+	By the chain rule $\partial x_{\ell+1}/\partial x_\ell=I+J_\ell$, and the cumulative product is their product. Expanding the product yields every way of choosing $I$ or $J_\ell$ from each factor, giving $2^L$ terms, and the term choosing $I$ everywhere is $I$. The upper bound for the plain network follows immediately from the submultiplicativity of the norm.
+\end{proof}
+
+Be careful not to exaggerate what this proposition says. That the identity term is present means there is a \textbf{lower bound}, not that the product is near 1. For random Jacobians $\bbE[\|(I+J)v\|^2]=(1+\sigma^2)\|v\|^2$ (if $J$ has mean 0, the cross term vanishes), so the amplification factor \emph{grows} as $(1+\sigma^2)^{L/2}$. The measurements of \refsubsec{9.2.4} agree with this prediction to three digits. The price of gaining a lower bound was losing the upper bound, and this is the subject of \refsubsec{9.2.5}.
+
+\subsection{Path Expansion and the Binomial Distribution of Path Lengths}\labsubsec{9.2.2}
+Look again at the expansion of \refeq{9.2.1-expand}. Each term corresponds to one subset of $\{0,\dots,L-1\}$, meaning that $J$ was chosen in those blocks and $I$ in the rest. Let us call this subset a \textbf{path} and its size the \textbf{path length}. Then
+
+\begin{itemize}
+	\item there are $2^L$ paths in all;
+	\item there are $\binom{L}{k}$ paths of length $k$;
+	\item if $\|J_\ell\|\approx\sigma$, a single path of length $k$ has size on the scale of $\sigma^k$;
+	\item therefore the total contribution of the paths of length $k$ is on the scale of $\binom{L}{k}\sigma^k$.
+\end{itemize}
+
+\reffig{9.2.2-paths} puts that count into a picture. The last line is the harvest of this section. The \emph{number} of paths grows with $k$ as a binomial coefficient, and the \emph{size} of a path shrinks as $\sigma^k$. Where the two forces compete, the length at which the total contribution is maximal is $k^\ast\approx\frac{L\sigma}{1+\sigma}$. With $\sigma=0.5$ and $L=24$, $k^\ast=8$. In the measurements of \refsubsec{9.2.4}, the contribution-weighted mean path length came out as $7.83$, and the maximum length capturing 90\% of the contribution as 11.
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[scale=1.2]
+		\foreach \i in {0,1,2,3} {
+			\node[pt] (n\i) at ({\i*1.1},{0}) {};
+			\node[slab] at ({\i*1.1},{-0.42}) {\scriptsize $x_\i$};
+		}
+		\foreach \i/\j in {0/1,1/2,2/3} {
+			\draw[flow, okGreen] (n\i) -- (n\j);
+			\draw[flow, okVerm] (n\i) to[bend left=65] node[above, slab, okVerm] {\scriptsize $J_\i$} (n\j);
+		}
+		\node[slab, okGreen] at ({1.65},{-0.7}) {\scriptsize choosing the identity $I$};
+		\node[slab] at ({1.65},{1.25}) {\scriptsize two ways per block $\Rightarrow$ $2^3=8$ paths};
+	\end{tikzpicture}
+	\caption[{Path Expansion}]{Path expansion. Choosing either the identity or the branch at each block makes one path, and there are $\binom{L}{k}$ paths of length $k$.}
+	\labfig{9.2.2-paths}
+\end{marginfigure}
+
+\subsection{Listing All Paths at a Small Depth}\labsubsec{9.2.3}
+\begin{example}
+	For a residual network with $L=3$, write out the whole expansion of \refeq{9.2.1-expand} and classify the terms by length. Then compute the total contribution by length when $\|J_\ell\|=\sigma$, and compare which length dominates at $\sigma=0.5$ and at $\sigma=1.5$.
+\end{example}
+
+The expansion is $(I+J_2)(I+J_1)(I+J_0)$, and eight terms come out:
+\begin{equation*}
+	\underbrace{I}_{k=0}
+	+\underbrace{J_0+J_1+J_2}_{k=1}
+	+\underbrace{J_1J_0+J_2J_0+J_2J_1}_{k=2}
+	+\underbrace{J_2J_1J_0}_{k=3}.
+\end{equation*}
+The counts are $1,3,3,1$, matching $\binom{3}{k}$. Note the order of the products: the smaller subscript is on the right, because the signal starts from $x_0$ and passes through $J_0$ first.
+
+The total contribution by length is $\binom{3}{k}\sigma^k$. At $\sigma=0.5$ it is $1,\ 1.5,\ 0.75,\ 0.125$, so length 1 is the largest and most of the total lies at lengths 0 and 1. At $\sigma=1.5$ it is $1,\ 4.5,\ 6.75,\ 3.375$, so length 2 is the largest. Putting these into the formula for the maximum, $k^\ast=L\sigma/(1+\sigma)$, gives $1.0$ and $1.8$ respectively, which agree.
+
+There are two things to read here. First, when $\sigma$ is small, \emph{short paths dominate}, so the network effectively behaves shallowly. Second, when $\sigma$ is large, long paths dominate, but then the total size can explode with the upper bound $(1+\sigma)^L$ obtained by adding the norms of the path contributions as they are (the $(1+\sigma^2)^{L/2}$ of \refsubsec{9.2.1} is the expected amplification factor for random Jacobians and is smaller than this upper bound). That \textbf{short effective depth and stability are two sides of the same knob} is the bridge to \refsec{9.3}.
+
+\subsection{Gradient Norms by Depth with and without Residuals}\labsubsec{9.2.4}
+The experiment in this subsection tests the predictions of the previous three subsections in turn. It starts with random Jacobian chains, moves on to real networks, and finally draws the divergence boundary. The resulting figures are in \reffig{9.2.4-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_9_2_4.pdf}
+	\caption[{Gradient Norms by Depth with and without Residuals}]{(a) Amplification factors of random Jacobian chains and the theoretical prediction lines, (b) the distribution of contributions by path length, (c) gradient norms reaching the input in real networks, (d) how fast residual chains grow}
+	\labfig{9.2.4-fig1}
+\end{figure*}
+
+In (a), both predictions of \refprop{9.2.1-survive} are confirmed. The amplification factor of the residual chain follows $(1+\sigma^2)^{L/2}$ (at $\sigma=0.3$ and $L=64$, measured $14.9$ versus theoretical $15.8$), and the plain chain dies following $\sigma^L$ (measured $1.87\times10^{-34}$ versus theoretical $3.43\times10^{-34}$). The plain chain with $\sigma=1.0$ has an amplification factor that stays near 1; this is the place of critical initialization discussed in \refch{CH07}.
+
+Panel (b) is the computation of \refsubsec{9.2.2}. The measured total contributions by length almost overlap with $\binom{L}{k}\sigma^k$ ($11.9$ versus $12.0$ at $k=1$, $657$ versus $664$ at $k=4$). The contribution-weighted mean length at depth 24 is $7.83$. \textbf{The depth is 24, yet most of the gradient comes from paths of length around 8.}
+
+Panel (c) is a real network and (d) its implication. The residual version does not die but instead grows with depth, and it lies flat once $1/L$ or $1/\sqrt L$ scaling is added. The contour lines of (d) show where in the $(\sigma,L)$ plane the amplification factor becomes $10,10^3,10^5$; even at just $\sigma=0.6$ it exceeds $10^2$ at depth 32. The dashed lines are the contours with $1/\sqrt L$ scaling added, and they lie much further to the right\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH09/9_2_4_path_expansion.ipynb}.}.
+
+\subsection{Divergence That Residuals Alone Cannot Prevent, and the Need for Scaling}\labsubsec{9.2.5}
+\refprop{9.2.1-survive} should not be read as ``residual connections solve the gradient problem.'' The exact statement is this:
+
+\begin{quote}
+	Residual connections structurally prevent gradient \textbf{vanishing}. They do not prevent gradient \textbf{explosion}; on the contrary, they encourage it.
+\end{quote}
+
+The reason is symmetry. By the same token by which the identity term creates a lower bound in $\prod(I+J_\ell)$, all $2^L$ terms are added, so there is no upper bound. The amplification factor $(1+\sigma^2)^{L/2}$ is large when $L$ is large, however small $\sigma$ is. With $\sigma=0.3$ and $L=1000$, it is $(1.09)^{500}\approx10^{18}$.
+
+The prescription was already seen in \refch{CH07}: multiply the branch by $\alpha$, setting $x+\alpha f(x)$, and take $\alpha$ to be $1/\sqrt L$ or $1/L$ (\refsubsec{7.7.2}), or make $\alpha$ a learnable scalar started at 0 (\refsubsec{7.7.3}). Then the amplification factor becomes $(1+\alpha^2\sigma^2)^{L/2}$, and with $\alpha=L^{-1/2}$ it converges to $(1+\sigma^2/L)^{L/2}\to e^{\sigma^2/2}$, a constant \emph{independent of depth}. The two flat curves of \reffig{9.2.4-fig1}(c) are the measurement of this computation.
+
+In summary, residual connections fix only one of two knobs. The lower bound is set by the identity and the upper bound by $\alpha$. Both are needed.
+
+\subsection{How the Analysis Changes with the Placement Order of Residuals and Normalization}\labsubsec{9.2.6}
+The analysis so far assumed no normalization. When normalization comes in, the conclusion changes depending on where it comes in.
+
+In \emph{Pre-LN} ($x+f(\mathrm{LN}(x))$), the analysis of this section remains valid as it is. There is nothing on the identity path, so $\partial x_{\ell+1}/\partial x_\ell=I+J_\ell$, and normalization goes inside $J_\ell$. Since normalization holds down the size of the branch, $\sigma$ becomes smaller, and explosion is delayed accordingly.
+
+In \emph{Post-LN} ($\mathrm{LN}(x+f(x))$), the Jacobian becomes $J_{\mathrm{LN}}(I+J_\ell)$, and $1/\sigma_\ell$ is multiplied in every block (\refsubsec{8.4.2}). The identity term is still inside the parentheses, but the outside factors accumulate as a product, so the lower-bound argument of this section does not hold as it stands.
+
+And with no normalization at all, the only thing controlling $\sigma$ is initialization, so the divergence boundary of \reffig{9.2.4-fig1}(d) comes much closer. This is why the normalization-free designs of \refsec{8.8} require residual scaling as a must.
+
+Let us leave one tip for reading: \textbf{when you meet a residual structure, first trace the identity path by hand.} If there is an untouched passage from input to output, this section applies; if not, the analysis of \refch{CH08} is needed. This single check determines the rest.
+
+\subsection{Computing Path Contributions by Length and the Effect of Scaling}\labsubsec{9.2.7}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{9.2.7}
+	In a residual chain with $L=6$, let $\lVert J_\ell\rVert=\sigma=0.4$ for all $\ell$.
+	\begin{enumerate}
+		\item Count how many terms \refeq{9.2.1-expand} has in all, and compute the total contribution $\binom{6}{k}\sigma^k$ for each length $k=0,\dots,6$. Check that the sum of the seven values agrees with $(1+\sigma)^6$.
+		\item Find the length at which the contribution in (1) is maximal and compare it with the estimate $k^\ast=L\sigma/(1+\sigma)$ of \refsubsec{9.2.2}. What value comes out when the contribution-weighted mean path length is computed directly?
+		\item For the same $\sigma$ and $L$, write the upper bound on the cumulative product of a plain network $x_{\ell+1}=f_\ell(x_\ell)$ using \refprop{9.2.1-survive}. Compared with the lower bound 1 of the residual chain, how many orders of magnitude apart are they?
+		\item For random Jacobians $J_\ell$ with mean 0, derive that the amplification factor is $(1+\sigma^2)^{L/2}$ by expanding $\bbE[\lVert(I+J)v\rVert^2]$, and compute its value at $\sigma=0.4$ and $L=64$.
+		\item Replacing each block by $x+f_\ell(x)/\sqrt L$ changes $\sigma$ into $\sigma/\sqrt L$. Find the value to which the amplification factor of (4) converges as $L\to\infty$, and compare it with its value at $L=64$. Which part of this computation corresponds to what \refsubsec{9.2.5} said residuals alone cannot prevent?
+	\end{enumerate}
+\end{exercise}
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{Reading Residual Networks as Ensembles of Shallow Networks}\labsec{9.3}
+There is a viewpoint that reads a residual network not as ``one deep network'' but as ``a collection of paths of different lengths.'' Since path lengths follow a binomial distribution, most of the gradient comes from short paths. This section tests that viewpoint with block-deletion experiments and asks how to reconcile two results: \emph{short effective depth} and \emph{the expressivity gain of depth}.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item From paths of what length does the gradient contribution mainly come?
+	\item What do block-deletion experiments show?
+	\item How far is the expression ``ensemble'' a metaphor?
+\end{enumerate}
+
+\subsection{The Effective Path Length Distribution and Gradient Contributions}\labsubsec{9.3.1}
+We rewrite the computation of \refsubsec{9.2.2}. Since the total contribution of paths of length $k$ is $\binom{L}{k}\sigma^k$, normalizing it gives the \textbf{effective path length distribution}. This distribution is the binomial distribution $\mathrm{Bin}(L,p)$ with success probability $p=\sigma/(1+\sigma)$, with mean $Lp$ and standard deviation $\sqrt{Lp(1-p)}$.
+
+Let us put in numbers. With $L=24$ and $\sigma=0.5$, $p=1/3$, the mean is 8, and the standard deviation is $2.3$. The measurements of \refsubsec{9.2.4} were a mean of $7.83$ and a 90\% upper limit of 11, so they agree with the prediction. What Veit et al.\sidecite{veit2016residual} reported for a 110-layer ResNet has the same shape: most of the gradient comes from paths of length between 10 and 34, and the contribution of paths passing through all 110 layers is practically 0.
+
+The expression that comes out of this is \textbf{effective depth}. The nominal depth of the network is $L$, but the depth through which the gradient actually flows is on the scale of $Lp$. And since $p$ is set by $\sigma$, \emph{making the branches stronger increases the effective depth, and making them weaker decreases it}. What was said in \refsubsec{8.4.5}, that the branch contribution of Pre-LN shrinks with depth, becomes in this language: as the network gets deeper, $p$ gets smaller, so the effective depth does not increase as much as the nominal depth.
+
+\subsection{Block-Deletion Experiments and the Contrast with Plain Networks}\labsubsec{9.3.2}
+The path distribution is a computation at initialization. The way to check whether the same picture holds in a trained network is \textbf{block deletion} (lesion): delete one block from a trained network and measure the performance.
+
+The prediction is this. Deleting block $i$ in a residual network changes $x+f_i(x)$ into $x$, which corresponds in the path expansion to \emph{deleting every path that passes through block $i$}. $2^{L-1}$ paths remain. If performance is maintained even though half disappear, it means that the remaining paths substantially take over the role of the deleted ones.
+
+In a plain network the situation is different. Deleting block $i$ changes $f_i(x)$ into $x$, but the output distribution of $f_i$ and its input distribution are entirely different, so the signals received by the later layers are completely off. It amounts to cutting the one path in a structure that has only one.
+
+\subsection{Block-Removal Experiments on Trained Residual Networks}\labsubsec{9.3.3}
+The experiment in this subsection checks the prediction of the previous subsection. After training a 16-block residual network and a plain network under the same conditions, it deletes blocks one at a time, deletes several at once, and even shuffles their order. The resulting figures are in \reffig{9.3.3-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_9_3_3.pdf}
+	\caption[{Block-Removal Experiments on Trained Residual Networks}]{(a) Accuracy when one block is deleted, (b) when $k$ blocks are deleted at random, (c) when the block order is shuffled, (d) the size each block adds to the residual stream}
+	\labfig{9.3.3-fig1}
+\end{figure*}
+
+The contrast in (a) is dramatic. The plain network, from a baseline accuracy of $0.969$, collapses to a median of $0.094$ whichever single block is deleted. Since random guessing gives $0.1$, it is practically completely broken. The residual network goes from a baseline of $0.951$ to a median of $0.951$, and $0.941$ even in the worst case. In (b), even with several deleted, the residual network maintains $0.940$ at $k=8$ (half of all blocks), while the plain network is already at $0.098$ at $k=2$. In (c), even with the block order shuffled at random, the residual network gives $0.949$ and the plain network $0.097$.
+
+The three results say the same thing: \textbf{in a residual network the blocks do largely overlapping jobs and do not depend strongly on order.} Panel (d) shows part of the reason. The size of the branch output relative to the residual stream is $0.664$ at the first block and shrinks to $0.092$ at the last. The further back a block is, the smaller its job, so deleting it shows less\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH09/9_3_3_block_lesion.ipynb}.}.
+
+\subsection{Paths That Share Parameters versus Independent Ensembles}\labsubsec{9.3.4}
+Summarizing the results of the previous subsection as ``a residual network is an ensemble of shallow networks'' is a widespread expression. As a metaphor it is good; read literally, it is wrong. Let us distinguish three things.
+
+First, \textbf{the paths share parameters completely.} Paths of length $k$ and of length $k+1$ use the same blocks. In an independent ensemble each member has its own parameters, so changing one leaves the rest as they are; here, changing one block changes every path through that block at once.
+
+Second, \textbf{the paths are trained together.} The gain of an ensemble comes when the members' errors are independent of one another. There is no reason for the errors of paths grown together with the same data, the same loss, and the same updates to be independent.
+
+Third, \textbf{the scale of deletion differs.} In \refsubsec{9.3.3}, deleting one block deletes $2^{15}=32768$ of the $2^{16}=65536$ paths, that is, exactly half. Removing one member from an independent ensemble loses $1/16$. That performance is maintained even after losing half is not \emph{because the paths are independent} but \emph{because they are heavily redundant}.
+
+Is the metaphor then useless? No. Behind it is the quantitative computation of the effective path length distribution, and that computation yields predictions and is tested. The metaphor becomes dangerous when one forgets the computation and uses only the name. Treating this as the same thing as the deep ensembles of \refch{CH50} leads to serious errors in uncertainty estimation.
+
+\subsection{How to Reconcile Short Effective Depth with the Expressivity Results on Depth}\labsubsec{9.3.5}
+A tension remains. \refsubsec{9.3.1} says that the effective depth is much shorter than the nominal depth. Yet \refch{CH01} said that depth gives an exponential gain in expressivity (\refsubsec{1.8.2}), and in practice deep networks are better than shallow ones. How should the two be reconciled?
+
+Several answers have been put forward as candidates. One: \emph{the distribution at initialization and the distribution after training differ}. $\sigma$ is a trained quantity, and a deep network can activate long paths through training. Two: \emph{the tail matters}. Even if most of the contribution comes from short paths, what is needed to solve hard examples may be the small contribution of long paths. There is no guarantee that the mean determines performance. Three: \emph{effective depth also grows in proportion to depth}. $Lp$ is proportional to $L$, so it is only shorter than the nominal depth, not a constant. Doubling $L$ doubles the effective depth too.
+
+All three are plausible, and which is right has not been settled. This book does not give an answer here and \textbf{leaves it as an open question}. There is a reason for leaving it. Without recognizing this tension, one would believe both ``residual networks are actually shallow'' and ``depth matters'' without feeling any contradiction. Being able to ask oneself in what sense the two sentences are compatible is itself what to take away from this section.
+
+\clearpage
+\section{Stochastic Depth, Highway Networks, and DenseNet}\labsec{9.4}
+The idea of residual connections has been extended in three directions: skipping layers stochastically, controlling the amount passed through with gates, and connecting all layers to one another. This section places the three side by side and computes what each one buys. In particular, from the fact that the ``parameter efficiency'' of dense connections becomes exactly the opposite in activation memory comes the discipline that \textbf{the word ``efficiency'' must be used together with its axis}.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How does stochastic depth differ from dropout?
+	\item As what special case of gating can residuals be read?
+	\item Why are parameter efficiency and memory efficiency different axes?
+\end{enumerate}
+
+\subsection{The Definition of Stochastic Depth and the Expected Effective Depth}\labsubsec{9.4.1}
+In \refsubsec{9.3.3} we saw that a residual network holds up even when blocks are deleted. Then what if blocks are deleted deliberately during training? This scheme is exactly stochastic depth\sidecite{huang2016deep}\index{stochastic depth}.
+
+\begin{algorithm}[!htbp]
+	\caption{Stochastic Depth --- Training and Inference}\labalg{9.4-sd}
+	\KwIn{blocks $f_1,\dots,f_L$, survival probabilities $p_1,\dots,p_L$, mode}
+	\KwOut{output $x_L$}
+	\For{$\ell\leftarrow1$ \KwTo $L$}{
+		\uIf{mode $=$ training}{
+			$b_\ell\sim\mathrm{Bernoulli}(p_\ell)$\;
+			$x_\ell\leftarrow x_{\ell-1}+b_\ell\,f_\ell(x_{\ell-1})$ \tcp*[r]{if $b_\ell=0$, skip the computation itself}
+		}
+		\Else{
+			$x_\ell\leftarrow x_{\ell-1}+p_\ell\,f_\ell(x_{\ell-1})$ \tcp*[r]{expectation correction}
+		}
+	}
+	\Return $x_L$\;
+\end{algorithm}
+
+Two things in \refalg{9.4-sd} deserve attention. First, in training mode, if $b_\ell=0$, $f_\ell$ is \emph{not computed at all}. Dropout computes and then multiplies by a mask, but here the computation is skipped. This difference shows up in \refsubsec{9.4.5} as a difference in wall-clock time. Second, multiplying by $p_\ell$ at inference is to match the expectation. Since the expected contribution of a block during training is $p_\ell f_\ell(x)$, it is matched that way at inference too. This is the same logic as the standard dropout of \refsubsec{10.1.1} (the variant that multiplies at inference). If one scales by $1/p_\ell$ during training, as in inverted dropout, nothing needs to be done at inference.
+
+The expected effective depth is $\bbE[\sum_\ell b_\ell]=\sum_\ell p_\ell$. This quantity determines the \emph{amount of computation}, and in the measurements of \refsubsec{9.4.5} it agrees with the prediction to the second decimal place.
+
+Let us summarize the difference from dropout. Dropout switches off \emph{units} and has the effect of reducing the width of a layer; stochastic depth switches off \emph{blocks} and has the effect of reducing the depth of the network. And stochastic depth is possible thanks to the residual structure. Skipping a block in a plain network makes the network collapse, as seen in \refsubsec{9.3.3}.
+
+\subsection{The Gates of Highway Networks and Residuals as a Specialization}\labsubsec{9.4.2}
+What came out a little before residual connections is the highway network\sidecite{srivastava2015training}. With a gate $T(x)\in(0,1)$, it mixes
+\begin{equation}
+	y=T(x)\odot f(x)+\bigl(1-T(x)\bigr)\odot x
+	\labeq{9.4.2-highway}
+\end{equation}
+This carries the gates of the LSTM (\refsubsec{12.4.1}) over to the depth direction, and since $T$ is learned, the network decides for itself, layer by layer, how much to use this block.
+
+Residual connections can be read as the special case obtained by fixing $T\equiv\tfrac12$ here and multiplying by a constant. Precisely, setting $T$ to a constant $\tau$ in \refeq{9.4.2-highway} gives $y=\tau f(x)+(1-\tau)x$, and with $\tau=1/2$ it becomes $y=\tfrac12(x+f(x))$, which is the same as a residual apart from the scale.
+
+Then why did residuals win when gates are more general? Three reasons are cited. First, \emph{parameters}: making the gates costs extra parameters in every layer. Second, \emph{the identity path}: while $T$ is being learned, the coefficient $1-T$ of the identity path also wavers, so the principle of \refsubsec{9.1.6} breaks. Third, \emph{optimization}: when $T$ saturates at 0 or 1, the gradient dies. The saturation of gates seen in \refch{CH06} appears here not as a feature but as a problem.
+
+The gate lineage has not disappeared, however. The learnable scalar $\alpha$ of \refsubsec{7.7.3} is in effect a gate with one entry per layer, and setting its initial value to 0 avoids the third problem. This is usually how good ideas survive: by giving up a little generality and fixing the part that caused the problem.
+
+\subsection{The Parameter Efficiency of Dense Connections and the Explosion of Activation Memory}\labsubsec{9.4.3}
+DenseNet\sidecite{huang2017densely} goes in another direction. Instead of adding, it \emph{concatenates}:
+\begin{equation*}
+	x_\ell=f_\ell\bigl([x_0,x_1,\dots,x_{\ell-1}]\bigr).
+\end{equation*}
+Block $\ell$ sees all the preceding outputs. The number of connections is $O(L^2)$, hence the name dense.
+
+The \textbf{parameter efficiency} is good, because the number of new channels made per block (the growth rate $g$) can be small. Previous features need not be remade but only referenced, so the same performance costs fewer parameters. This is the point the original paper put forward.
+
+The \textbf{memory efficiency}, however, is bad. Let us compute. The number of input channels of block $\ell$ is $c_0+(\ell-1)g$, so the total size of the activation tensors is $\sum_\ell (c_0+(\ell-1)g)\cdot HW=O(L^2 g\,HW)$. For a residual network it is $O(L\,c\,HW)$. Moreover, every intermediate feature must be kept alive until backpropagation, so during training the activation memory overwhelms the parameter memory. In fact, early implementations were hard to use because of memory, and memory-efficient implementations followed that share the concatenated tensor instead of remaking it every time.
+
+Here comes the lesson of this section: \textbf{the word ``efficiency'' must be used together with its axis.} \refsubsec{9.4.7} promotes this discipline to a rule.
+
+\subsection{Computing the Expected Effective Depth under Linearly Decaying Survival Probabilities}\labsubsec{9.4.4}
+\begin{example}
+	Apply the linear decay rule $p_\ell=1-\frac{\ell}{L}(1-p_L)$ to a network with $L$ blocks. (i) Find the expected effective depth $\sum_\ell p_\ell$. (ii) Find its value at $L=32$ and $p_L=0.5$, and what $p$ must be for the constant rule $p_\ell=p$ to give the same expected depth. (iii) If training time is proportional to the expected effective depth, what is the saving?
+\end{example}
+
+(i) Add directly:
+\begin{equation*}
+	\sum_{\ell=1}^{L}p_\ell=\sum_{\ell=1}^{L}\Bigl[1-\frac{\ell}{L}(1-p_L)\Bigr]
+	=L-\frac{1-p_L}{L}\cdot\frac{L(L+1)}{2}
+	=L-\frac{(1-p_L)(L+1)}{2}.
+\end{equation*}
+For large $L$, it is $\approx\frac{L}{2}(1+p_L)$.\marginnote{Even if the two rules give the same expected depth, they are not the same network. Linear decay almost always keeps the front blocks alive and frequently switches off the back ones. It is a design that relies on the observation that the front makes more basic features, and it is also the ground on which the original paper reported it to be better than the constant rule. This comparison may, however, depend on scale.}
+
+(ii) With $L=32$ and $p_L=0.5$, it is $32-\frac{0.5\cdot33}{2}=32-8.25=23.75$. The measurement of \refsubsec{9.4.5} was $23.82$, so it agrees. To obtain the same value with the constant rule, $32p=23.75$ gives $p=0.742$.
+
+(iii) Since $23.75/32=0.742$, the saving is about 26\%. In the measurements, the wall-clock time fell 21\%, from $7.0$ seconds to $5.5$ seconds, so allowing for the fixed costs outside the block computations, it agrees with the prediction.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.4\textwidth]{images/fig_9_4_5.pdf}
+	\caption[{Computing the Expected Effective Depth under Linearly Decaying Survival Probabilities}]{(a) The shape of the linear decay rule, (b) accuracy as a function of $p_L$, with and without correction, (c) the number of blocks computed and the wall-clock time, (d) the contrast between block-level and unit-level dropping}
+	\labfig{9.4.5-fig1}
+\end{figure*}
+
+\subsection{The Trade-off between Accuracy and Training Time as a Function of the Survival Probability}\labsubsec{9.4.5}
+The experiment in this subsection sweeps $p_L$ and measures accuracy, amount of computation, and wall-clock time together. It also contrasts what happens when the inference correction is left out, and unit-level dropout. The resulting figures are in \reffig{9.4.5-fig1}.
+
+In (b), expectations miss twice. First, even lowering $p_L$ from $1.0$ to $0.1$, the accuracy does not move from between $0.979$ and $0.984$ (seed spread $\pm0.005$). At this scale, \textbf{no effect as a regularization strength is detected.} Second, leaving out the correction that multiplies by $p_\ell$ at inference makes almost no difference ($0.979$ versus $0.973$ at $p_L=0.1$ is the largest gap). In dropout, the same mistake puts the second moment of the hidden output off by a factor of $1/q$ (\refsubsec{10.1.4}; $3.33$ times at $q=0.3$), but not here. The reason lies in the structure. The residual stream is dominated by the identity path and the share of the branches is small (in \reffig{9.3.3-fig1}(d) the ratio of the back blocks was $0.09$), so getting wrong the constant multiplying the branch does not shake the stream as a whole much.
+
+In (c), conversely, the prediction is exactly right. The number of blocks computed per step is $32.00$, $30.35$, $27.94$, $23.82$, $20.51$, and $17.16$, overlapping with the predictions of $\sum_\ell p_\ell$ to within $0.1$, and the wall-clock time fell 39\%, from $7.0$ seconds to $4.3$ seconds. That \textbf{the sure gain of stochastic depth is not regularization but faster training} is the conclusion of (b) and (c) combined.
+
+Panel (d) confirms the source of that gain. At the same expected survival ratio, dropout \emph{increases} the wall-clock time from $6.6$ seconds to $9.7$ seconds. Switching off at the unit level leaves the tensor shapes as they are, so computation does not shrink, and making and multiplying the masks is added on top\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH09/9_4_5_stochastic_depth.ipynb}.}.
+
+\subsection{The Need for Expectation Correction at Inference}\labsubsec{9.4.6}
+The measurements of the previous subsection said that the effect of the correction is small, but that should not be read as ``it need not be corrected.'' Let us distinguish three things.
+
+First, \emph{in principle it is necessary}. The expected contribution of a block during training is $p_\ell f_\ell(x)$, and using $f_\ell(x)$ at inference systematically enlarges the amount added to the residual stream. The more blocks there are, the more this deviation accumulates.
+
+Second, \emph{the size of the effect is determined by the structure}. If the identity path dominates, it is small; if the share of the branches is large, it is large. In the network of \refsubsec{9.4.5}, the branch ratio of the front blocks was $0.66$ but that of the back was $0.09$, and the low $p_\ell$ are attached exactly at the back, so the deviation became even smaller. The linear decay rule happens to reduce this error.
+
+Third, \emph{leaving it out makes things silently wrong}. It shows up as a slight drop in performance, so it is easy to misdiagnose as another cause. The diagnostic principle of \refsubsec{8.1.6} applies here too: measure both modes on the same data, and if they differ, suspect the state.
+
+\subsection{Why the Word ``Efficiency'' Must Be Used with Its Axis}\labsubsec{9.4.7}
+The techniques of this section are each efficient along a different axis. Let us organize them in a table.
+
+\begin{table*}[!htbp]
+	\caption[{Why the Word ``Efficiency'' Must Be Used with Its Axis}]{Comparison of the depth techniques of this section. Arrows mean favorable ($\uparrow$) and unfavorable ($\downarrow$) on that axis (in the parameter and memory columns, $\uparrow$ means the amount decreases)}
+	\centering
+	\begin{tabular}{L{0.2\textwidth}C{0.2\textwidth}C{0.2\textwidth}C{0.2\textwidth}C{0.2\textwidth}L{0.22\textwidth}}
+		\toprule
+		\bfseries Technique &\bfseries Parameters &\bfseries Training compute &\bfseries Inference compute &\bfseries Activation memory &\bfseries Main gain\\
+		\midrule
+		Residual & --- & --- & --- & --- & optimization\\
+		Stochastic depth & --- & $\uparrow$ & --- & $\uparrow$ & faster training\\
+		Highway & $\downarrow$ & $\downarrow$ & $\downarrow$ & --- & (historical)\\
+		DenseNet & $\uparrow$ & --- & --- & $\downarrow\downarrow$ & parameter savings\\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+$\uparrow$ means better and $\downarrow$ means worse. The row of DenseNet is the point: it gains in parameters and loses heavily in activation memory. Lumping the two axes together and calling it efficient hides this exchange.
+
+Let us write it down as a rule: \textbf{when speaking of efficiency, say what was reduced.} Parameter count, training FLOPs, inference FLOPs, training activation memory, inference memory, wall-clock time, energy. These are different quantities, and they often have low correlation. This discipline becomes necessary again when evaluating neural ODEs in \refsubsec{9.5.5}.
+
+\subsection{Computing Survival Probability Rules and the Memory of Dense Connections}\labsubsec{9.4.8}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{9.4.8}
+	Apply the stochastic depth of \refalg{9.4-sd} to a residual network with $L=48$ blocks, with the linear decay rule $p_\ell=1-\frac{\ell}{L}(1-p_L)$ and $p_L=0.4$.
+	\begin{enumerate}
+		\item Find the expected effective depth $\sum_\ell p_\ell$, and compute the $p$ of the constant rule $p_\ell\equiv p$ giving the same expected depth. If training time is proportional to the expected effective depth, what percentage is saved?
+		\item Suppose the line multiplying by $p_\ell$ in the inference branch of \refalg{9.4-sd} has been left out. State the expected output of the $\ell$th block in training and in inference, and compute, for the rule of (1), how the mismatch grows with $\ell$.
+		\item State what \refeq{9.4.2-highway} becomes when $T$ is fixed to a constant $\tau$, and find for what value of $\tau$ it equals the residual of \refeq{9.1.1-res} apart from scale. What does the block become as $\tau\to0$ and as $\tau\to1$?
+		\item Following the count of \refsubsec{9.4.3}, find the total number of activation elements of a DenseNet with $c_0=32$, growth rate $g=16$, 24 blocks, and $HW=32\times32$. Compare with the value for a residual network of the same depth with 128 channels and compute the ratio.
+		\item Following the discipline of \refsubsec{9.4.7}, name the axis of efficiency under which you would call the saving of (1) and the increase of (4), respectively. Construct one setting of a network using both techniques in which none of parameter count, activation memory, and training time improves monotonically.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{The Continuous Limit of Depth}\labsec{9.5}
+The residual update $x_{t+1}=x_t+f(x_t)$ has the same form as the forward Euler method. Taking the limit in which the number of layers grows without bound gives an ordinary differential equation, and at that moment the whole theory of differential equations becomes available. This section clarifies the conditions under which that limit is justified and also looks at the constraint on expressivity created by the property that trajectories cannot cross one another.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What conditions are needed to justify the continuous limit?
+	\item What constraint on expressivity does the non-crossing of trajectories create?
+	\item What do continuous-time models actually gain?
+\end{enumerate}
+
+\subsection{The Continuous Limit of the Residual Update and the Conditions for Its Justification}\labsubsec{9.5.1}
+Let us make the step size $h$ explicit in the residual update:
+\begin{equation*}
+	x_{\ell+1}=x_\ell+h\,f(x_\ell,\theta_\ell).
+\end{equation*}
+This is literally the same as one step of Euler's method for the ordinary differential equation $\dot x=f(x,\theta)$. So one can consider the limit $h\to0$ with the number of layers $L=T/h\to\infty$, and that limit is
+\begin{equation}
+	\frac{\opd x(t)}{\opd t}=f\bigl(x(t),t,\theta\bigr),\  x(0)=x_{\text{input}}
+	\labeq{9.5.1-node}
+\end{equation}
+The output is $x(T)$, and this is the neural ordinary differential equation (neural ODE)\sidecite{chen2018neural}\index{neural ODE}.
+
+Let us state exactly when this limit is justified. Three conditions are needed.
+
+\emph{First, the parameters must change smoothly along the layers.} If they vary independently from layer to layer, the limit does not exist. If $\theta_\ell$ is independent for each layer, the number of parameters diverges as $L\to\infty$. Conversely, if $\theta_\ell$ is a smooth curve $\theta(t)$ sampled at $t=\ell/L$, the limit exists as the time-varying ODE $\dot x=f(x,\theta(t))$. That is why \refeq{9.5.1-node} \emph{shares} $\theta$ across layers and gives the time $t$ as an input. Here lies the first substantive difference between residual networks and neural ODEs: the number of parameters becomes independent of depth.
+
+\emph{Second, $f$ must be Lipschitz continuous in $x$.} Only then does a solution exist and is it unique (\refsubsec{9.5.2}). A neural network is Lipschitz if its activations are Lipschitz and its weights are bounded, so this is usually satisfied.
+
+\emph{Third, the error of the Euler approximation must go to 0 as $h\to0$.} This follows from the second condition, but how large the error is at a \emph{finite} $h$ is a separate problem. Real residual networks have $h=1$, and there is no guarantee that Euler's method with $h=1$ is a good approximation of the differential equation. Therefore \textbf{``a residual network is a discretization of an ODE'' is a metaphor, not a theorem.} A real residual network whose parameters do not connect smoothly from layer to layer is not a discretization of \refeq{9.5.1-node} in the first place.
+
+\subsection{The Existence and Uniqueness Theorem and the Consequences of the Non-Crossing of Trajectories}\labsubsec{9.5.2}
+\begin{proposition}[Non-Crossing of Trajectories]\labprop{9.5.2-nocross}
+	Let $f(x,t)$ be Lipschitz continuous in $x$. Then the solution of \refeq{9.5.1-node} is unique for each initial value, and two trajectories starting from different initial values \textbf{never meet at any time}. Hence the flow up to time $T$, $\Phi_T:x(0)\mapsto x(T)$, is injective, continuous, and has a continuous inverse (a homeomorphism).
+\end{proposition}
+
+\begin{proof}
+	Existence and uniqueness are the Picard--Lindel\"of theorem. Non-crossing follows from uniqueness. Suppose two trajectories $x(\cdot)$ and $y(\cdot)$ meet at some time $t_0$, that is, $x(t_0)=y(t_0)$. Then both are solutions of the same initial value problem with initial condition $z(t_0)=x(t_0)$, and by uniqueness $x(t)=y(t)$ for all $t$. That is, the two trajectories were the same from the start. Taking the contrapositive, different trajectories do not meet. The same argument applies in the reverse direction, so $\Phi_T$ is injective, and reversing time gives the inverse map, which is also continuous.
+\end{proof}
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[font=\scriptsize,
+		ax/.style   = {-{Stealth[length=1.9mm]}, black!65, line width=0.55pt},
+		traj/.style = {line width=1.1pt},
+		ttl/.style  = {font=\scriptsize, inner sep=0pt, anchor=south west},
+		alab/.style = {font=\scriptsize, inner sep=1.5pt}]
+		
+		% ================= top: flow (no crossing) =================
+		\begin{scope}[yshift=3.15cm]
+			\draw[ax] (0,0) -- (4.25,0) node[alab, anchor=west] {$t$};
+			\draw[ax] (0,-1.00) -- (0,1.00);
+			\node[alab, anchor=south west] at (0.06,0.96) {$x$};
+			
+			\draw[traj, okGreen]
+			(0,0.85) .. controls (1.49, 0.72) and (2.64, 0.55) .. (3.90, 0.45);
+			\draw[traj, okGreen]
+			(0,0.15) .. controls (1.49,-0.05) and (2.64,-0.35) .. (3.90,-0.55);
+			\fill[okGreen] (0,0.85) circle (1.5pt);  \fill[okGreen] (3.90, 0.45) circle (1.5pt);
+			\fill[okGreen] (0,0.15) circle (1.5pt);  \fill[okGreen] (3.90,-0.55) circle (1.5pt);
+			
+			\node[ttl, okGreen!55!black] at (0,1.44) {flow trajectories --- no crossing};
+		\end{scope}
+		
+		% ================= bottom: x -> -x (crossing required) =================
+		\begin{scope}
+			\draw[ax] (0,0) -- (4.25,0) node[alab, anchor=west] {$t$};
+			\draw[ax] (0,-1.00) -- (0,1.00);
+			\node[alab, anchor=south west] at (0.06,0.96) {$x$};
+			
+			\draw[traj, okVerm, densely dashed]
+			(0,-0.85) .. controls (1.38,-0.78) and (2.52, 0.78) .. (3.90, 0.85);
+			\draw[traj, okVerm, densely dashed]
+			(0, 0.85) .. controls (1.38, 0.78) and (2.52,-0.78) .. (3.90,-0.85);
+			\fill[okVerm] (0,-0.85) circle (1.5pt); \fill[okVerm] (3.90, 0.85) circle (1.5pt);
+			\fill[okVerm] (0, 0.85) circle (1.5pt); \fill[okVerm] (3.90,-0.85) circle (1.5pt);
+			
+			% crossing point: the x control points (0,1.38,2.52,3.90) are symmetric about 1.95, so it is exactly (1.95,0)
+			\draw[okVerm!85!black, line width=0.7pt] (1.95,0) circle (3.2pt);
+			
+			\node[ttl, okVerm!85!black] at (0,1.44) {$x \mapsto -x$ --- requires crossing};
+		\end{scope}
+	\end{tikzpicture}
+	\caption[{Top: The Trajectories of a Continuous Flow Cannot Meet, Because Solutions Are Unique}]{Top: the trajectories of a continuous flow cannot meet one another because the solution is unique. Bottom: to make $x\mapsto-x$ a flow in one dimension, two trajectories would have to meet somewhere (marked with a circle), and uniqueness forbids that. Adding dimensions lets the trajectories pass around one another.}
+	\labfig{9.5.2-nocross}
+\end{marginfigure}
+
+The consequence of the proposition is a constraint on expressivity: \textbf{the maps a neural ODE can represent are only homeomorphisms isotopic to the identity.} Concretely, maps that cut or glue the input space or reverse its orientation cannot be made. The point is that being a homeomorphism is not enough. In one dimension, $x\mapsto-x$ is itself a homeomorphism, but it is not isotopic to the identity and so cannot be made into a flow; the next subsection shows this smallest counterexample.
+
+Let us add one remark. This constraint does not disappear however large $f$ is made. It is a problem not of capacity but of \emph{structure}. And residual networks do not have this constraint, because an Euler step with $h=1$ lets trajectories jump over one another. It is a rare example in which the discretization is more expressive than the continuous limit.
+
+\subsection{Maps a Flow Cannot Make in Low Dimensions}\labsubsec{9.5.3}
+\begin{example}
+	Can a one-dimensional neural ODE represent $g(x)=-x$? If not, explain why using \refprop{9.5.2-nocross}, and show how it becomes possible when lifted to two dimensions.
+\end{example}
+
+We have $g(-1)=1$ and $g(1)=-1$. The trajectory with initial value $x(0)=-1$ must reach $x(T)=1$, and the one with $x(0)=1$ must reach $x(T)=-1$. At $t=0$ the two trajectories are at $-1$ and $1$, respectively, and at $t=T$ their order is reversed. The continuous real function $x_1(t)-x_2(t)$ is negative at $t=0$ and positive at $t=T$, so by the intermediate value theorem it becomes 0 at some $t_0$. That is, the two trajectories meet. \refprop{9.5.2-nocross} forbids this, so \textbf{$-x$ is impossible in one dimension}.
+
+In two dimensions it is possible. Lift $x$ to $(x,0)$ and set $\dot z=Az$ with
+\begin{equation*}
+	A=\frac{\pi}{T}\begin{pmatrix}0&-1\\1&0\end{pmatrix}
+\end{equation*}
+then $\Phi_T=\exp(TA)$ is a rotation by the angle $\pi$, so $(x,0)\mapsto(-x,0)$. The trajectories go around the origin and pass by one another. What was blocked in one dimension is resolved by giving one more dimension.
+
+Here the prescription comes out: \textbf{dimension augmentation}\sidecite{dupont2019augmented}. Attaching extra dimensions filled with 0 to the input and defining the flow in that space, one can use the extra dimensions to make maps that look like crossings in the original space. We revisit this in \refsubsec{9.5.6}.
+
+\subsection{Solver Choice and Tracking the Number of Function Evaluations}\labsubsec{9.5.4}
+The experiment in this subsection implements the solvers directly, compares Euler, RK4, and an adaptive solver, and tracks the number of function evaluations (NFE). The resulting figures are in \reffig{9.5.4-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_9_5_4.pdf}
+	\caption[{Solver Choice and Tracking the Number of Function Evaluations}]{(a) Training curves by solver, (b) NFE rising as training proceeds, (c) the trade-off between tolerance and NFE, (d) accuracy against wall-clock time}
+	\labfig{9.5.4-fig1}
+\end{figure*}
+
+What stands out in (a) is that \textbf{one Euler step is the best} ($0.980$). One Euler step is practically a single residual block, and for this task that is enough. It is the first signal that precise integration does not mean a good model.
+
+Panel (b) is the most important observation of this section. The NFE of the adaptive solver rises as training proceeds: at tolerance $10^{-3}$ it was $55.2$ at first and becomes $114.0$ at the end. This is because training makes $f$ wilder and wilder, and it means that \textbf{the computational cost is determined not by a hyperparameter but as a result of training}. In (c), tightening the tolerance from $10^{-1}$ to $10^{-3}$ raises the average NFE from 36 to near 100, while the accuracy rises only a little, from $0.929$ to $0.942$.
+
+Panel (d) is the ground for \refsubsec{9.5.5}. The residual network of depth 4 reaches $0.972$ in $1.0$ second, while the neural ODE with the adaptive solver takes $9.4$ seconds and reaches $0.950$. In return, the neural ODE has $6666$ parameters, the residual network of depth 4 has $19178$, and that of depth 8 has $35946$\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH09/9_5_4_node_solvers.ipynb}.}.
+
+\subsection{Gains That Come from Structure, Not Speed}\labsubsec{9.5.5}
+We apply the discipline of \refsubsec{9.4.7} here. Let us write down the gains of neural ODEs axis by axis.
+
+\emph{Speed}: bad. In \reffig{9.5.4-fig1}(d), the same accuracy takes several times the time. With an adaptive solver the NFE grows during training, making it worse.
+
+\emph{Parameters}: good. A single $f$ suffices regardless of depth. In the experiment above it was a little over a third.
+
+\emph{Memory}: very good. With the adjoint method of \refsec{9.6}, activation storage is $O(1)$.
+
+\emph{Structure}: this is the main body. Continuous-time models handle \emph{observations at irregular times} naturally. Even if a time series is not evenly spaced, $t$ can be put in as it is. Also, the invertibility of \refprop{9.5.2-nocross} comes for free, so they become the foundation of normalizing flows (\refch{CH27}) and continuous-time generative models (\refch{CH31}).
+
+So neural ODEs should not be introduced as better residual networks. The accurate introduction is this: \textbf{a model that moves the residual network into continuous time, gaining invertibility and constant memory at the price of speed, where that exchange pays off in generative models and irregular time series.}
+
+\subsection{Circumventing the Non-Crossing Constraint by Dimension Augmentation}\labsubsec{9.5.6}
+We generalize the prescription of \refsubsec{9.5.3}. Attach $a\in\bbR^p$ to the input $x\in\bbR^d$, define the flow on $(x,a)\in\bbR^{d+p}$, and usually set $a(0)=0$. The output reads only the $x$ components or the whole.
+
+Let us state exactly what this manipulation buys. The flow is still non-crossing on $\bbR^{d+p}$, but \emph{its shadow projected onto $\bbR^d$} can cross, because two trajectories can separate in the extra dimensions and pass by each other. The rotation of \refsubsec{9.5.3} is exactly such an example.
+
+There is also a price. More dimensions mean more computation, and what to set as the initial value of the extra dimensions becomes a new design decision. And this prescription does not \emph{remove} the expressivity constraint but \emph{moves} it: on $\bbR^{d+p}$ one can still make only homeomorphisms isotopic to the identity.
+
+There is one practical observation. What the original paper\sidecite{dupont2019augmented} reported is not only that expressivity increases but that \emph{training becomes stable and the NFE decreases}. Since the flow no longer needs to twist trajectories forcibly, $f$ becomes tamer, and a tame $f$ is easy to integrate. It is a story on the same axis as the NFE increase of \reffig{9.5.4-fig1}(b).
+
+\subsection{Where Continuous Flows Are Presupposed Later}\labsubsec{9.5.7}
+Let us note in advance where the tools of this section are used again.
+
+\emph{Continuous normalizing flows} (Section~27.4). When a probability density is transported by a flow, the change of the log-determinant becomes a \emph{trace}, $\frac{\opd}{\opd t}\log p=-\operatorname{tr}(\partial f/\partial x)$. That what required computing a determinant in discrete flows turns into a trace is the gift of the continuous limit, and it presupposes the invertibility of \refprop{9.5.2-nocross}.
+
+\emph{Score-based models and diffusion} (\refch{CH29}). The process of adding and removing noise is written as a stochastic differential equation, and its deterministic counterpart is an ordinary differential equation. Sampling is integration, so the solver story of this section carries over as it is.
+
+\emph{Flow matching} (\refch{CH31}). A velocity field connecting two distributions is learned directly by regression, and what that velocity field defines is the flow of \refeq{9.5.1-node}.\marginnote{In all three places, neural ODEs are used not as \emph{classifiers} but as \emph{components of generative models}, because, as said in \refsubsec{9.5.5}, that is where the gains are.}
+
+\subsection{Computing the Constraints on One-Dimensional Flows and Dimension Augmentation}\labsubsec{9.5.8}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{9.5.8}
+	We follow the flow $\Phi_T:x(0)\mapsto x(T)$ of \refeq{9.5.1-node} by hand in low dimensions.
+	\begin{enumerate}
+		\item Check that $\Phi_T(x)=e^{aT}x$ when $d=1$ and $f(x,t)=ax$. Choose $a$ so that $\Phi_T(x)=3x$ at $T=1$, and answer whether an $a$ exists that makes $\Phi_T(x)=-x$ in the same way.
+		\item Using \refprop{9.5.2-nocross}, show that a flow $\Phi_T$ with $d=1$ is always a strictly increasing function. From this, state in one sentence the characteristic of the maps a one-dimensional neural ODE cannot represent.
+		\item For the two-dimensional linear flow $\dot z=Az$ with $T=1$ and $A=\pi\begin{pmatrix}0&-1\\1&0\end{pmatrix}$, compute $\exp(TA)$ and state where $(x,0)^{\top}$ goes. Contrasting with the conclusion of \refsubsec{9.5.3}, explain what one dimension bought.
+		\item In the dimension augmentation of \refsubsec{9.5.6}, the flow on $\bbR^{d+p}$ is still non-crossing, but its projection onto $\bbR^d$ can cross. Project the trajectories of (3) onto the $x$-axis and confirm this statement concretely.
+		\item \refsubsec{9.5.1} said that the continuous limit is justified only under three conditions. Identify which of them a real residual network with different parameters in each layer violates, and compare how well Euler steps with $h=1$ approximate the $\Phi_T$ of (1) by computing for $a=\ln3$ at $L=1,2,4$.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{The Adjoint Method and Constant-Memory Backpropagation}\labsec{9.6}
+One substantive gain of the continuous limit is memory. Instead of storing intermediate states, integrating again in the backward direction yields the gradient with constant memory independent of depth. This section derives the equation of the adjoint state and also treats its price: the accumulation of numerical error and the explosion of function evaluations on stiff problems.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What differential equation does the adjoint state follow?
+	\item What is constant memory traded for?
+	\item Why can the gradient of the adjoint method become inaccurate?
+\end{enumerate}
+
+\subsection{The Definition of the Adjoint State and the Derivation of the Backward Equation}\labsubsec{9.6.1}
+We solved \refeq{9.5.1-node} up to $T$ to obtain $x(T)$ and computed the loss $L(x(T))$. The standard way to get the gradient is to put every step of the solver into the computational graph and backpropagate, but then the memory is proportional to the number of steps. The adjoint method\index{adjoint method} instead solves \emph{another differential equation}.
+
+\begin{proposition}[The Adjoint Equation]\labprop{9.6.1-adjoint}
+	With $a(t)=\partial L/\partial x(t)$ the adjoint state,
+	\begin{equation}
+		\frac{\opd a(t)}{\opd t}=-a(t)^{\top}\frac{\partial f(x(t),t,\theta)}{\partial x},
+		\  a(T)=\frac{\partial L}{\partial x(T)}
+		\labeq{9.6.1-adj}
+	\end{equation}
+	and the parameter gradient is given by
+	\begin{equation}
+		\frac{\partial L}{\partial\theta}=-\int_{T}^{0}a(t)^{\top}\frac{\partial f(x(t),t,\theta)}{\partial\theta}\,\opd t
+		\labeq{9.6.1-par}
+	\end{equation}
+	in terms of the adjoint state.
+\end{proposition}
+
+\begin{proof}
+	Consider a time interval of length $\varepsilon$. Since $x(t+\varepsilon)=x(t)+\int_t^{t+\varepsilon}f\,\opd s$, the chain rule gives
+	\begin{equation*}
+		a(t)=a(t+\varepsilon)^{\top}\frac{\partial x(t+\varepsilon)}{\partial x(t)}
+		=a(t+\varepsilon)^{\top}\Bigl(I+\varepsilon\frac{\partial f}{\partial x}+O(\varepsilon^2)\Bigr).
+	\end{equation*}
+	Note that the $I$ inside the parentheses is the same as the identity term of \refprop{9.2.1-survive}. Now
+	\begin{equation*}
+		\frac{a(t+\varepsilon)-a(t)}{\varepsilon}
+		=-a(t+\varepsilon)^{\top}\frac{\partial f}{\partial x}+O(\varepsilon)
+	\end{equation*}
+	and as $\varepsilon\to0$ this becomes \refeq{9.6.1-adj}. For the parameter gradient, regard $\theta$ as a state that is constant in time, put it into the augmented state, and do the same computation; \refeq{9.6.1-par} comes out.
+\end{proof}
+
+\refalg{9.6-adj} turns \refprop{9.6.1-adjoint} into a procedure. The key is to bundle $x$, $a$, and $\partial L/\partial\theta$ into a single \textbf{augmented state} and integrate it backward all at once. The reason for carrying $x$ along is that the right side of \refeq{9.6.1-adj} needs $x(t)$, which was not stored. This one line that remakes what was not stored gives rise to all the problems of \refsubsec{9.6.5}.
+
+\begin{algorithm}[!htbp]
+	\caption{Backpropagation by the Adjoint Method (Constant Memory)}\labalg{9.6-adj}
+	\KwIn{$f$, parameters $\theta$, input $x(0)$, interval $[0,T]$, solver}
+	\KwOut{$\partial L/\partial\theta$}
+	$x(T)\leftarrow$ forward integration $\int_0^T f\,\opd t$ \tcp*[r]{intermediate states are not stored}
+	$a(T)\leftarrow\partial L/\partial x(T)$, \quad $g\leftarrow0$\;
+	augmented state $s\leftarrow\bigl(x(T),\,a(T),\,g\bigr)$\;
+	\For{$t\leftarrow T$ \KwTo $0$ (backward)}{
+		$\dot x\leftarrow f(x,t,\theta)$ \tcp*[r]{revive $x(t)$}
+		$\dot a\leftarrow-a^{\top}\partial f/\partial x$ \tcp*[r]{one vector--Jacobian product}
+		$\dot g\leftarrow-a^{\top}\partial f/\partial\theta$ \tcp*[r]{together in the same backward pass}
+		$s\leftarrow$ one solver step$(s,\dot s)$\;
+	}
+	\Return $g$\;
+\end{algorithm}
+
+\subsection{The Integral Representation of the Parameter Gradient and the Augmented State}\labsubsec{9.6.2}
+Let us point out how the integral of \refeq{9.6.1-par} is computed. It is not carried out as a separate integration; $g$ is put into the augmented state, and $\dot g=-a^\top\partial f/\partial\theta$ is integrated along with it. Then all three come out in a single backward pass.
+
+Let us count the computational cost. In \refalg{9.6-adj}, the three lines integrating the adjoint state and the parameter gradient are all obtained from \emph{one} vector--Jacobian product of $f$, because automatic differentiation can compute $a^\top\partial f/\partial(x,\theta)$ in one go. So the backward cost per step is similar to the forward one, and the total NFE is roughly double. In the measurements of \refsubsec{9.6.4}, it came out as exactly $2.0$ times.
+
+Let us also note how this structure differs from the backpropagation of \refch{CH05}. Backpropagation goes back up reading the intermediate values it \emph{stored}, while the adjoint method goes back up using intermediate values it \emph{remakes}. \marginnote{It solves an equation instead of storing the computational graph, and the checkpointing of \refsec{5.6} is the midpoint between the two extremes.}
+
+\subsection{The Exchange between Memory and Recomputation Cost}\labsubsec{9.6.3}
+Let us compare three schemes. Let $N$ be the number of forward steps.
+
+\emph{Full storage} (standard backpropagation): memory $O(N)$, no recomputation.
+\emph{Checkpointing} (\refsec{5.6}): memory $O(\sqrt N)$, about twice the forward computation.
+\emph{Adjoint method}: memory $O(1)$, about twice the forward computation, and accuracy is lost.
+
+The last phrase of the third line matters. The first two give \emph{exact} gradients; only the adjoint method is approximate. Reading a stored value gives that value exactly, but a remade value carries integration error. Buying memory with computation is common to the first two as well, but the adjoint method throws accuracy into the bargain.
+
+So a selection criterion follows. If memory is the real bottleneck (a very long integration interval, a very large state) and a small error in the gradient can be tolerated, use the adjoint method. Otherwise checkpointing is usually better. What is widely used in practice is also a mixture of the two: divide the interval into several pieces, store the state only at the boundaries, and use the adjoint method within each piece.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_9_6_4.pdf}
+	\caption[{The Exchange between Memory and Recomputation Cost}]{(a) Relative error of the gradient as a function of the number of backward steps, (b) the exchange between storage and NFE, (c) reconstruction error as a function of the integration interval, (d) NFE as stiffness increases}
+	\labfig{9.6.4-fig1}
+\end{figure*}
+
+\subsection{A Numerical Comparison of the Gradients from the Adjoint Method and Direct Backpropagation}\labsubsec{9.6.4}
+The experiment in this subsection computes both gradients for the same model and compares them directly. The resulting figures are in \reffig{9.6.4-fig1}.
+
+Panel (a) is the core. The gradient of the adjoint method is \textbf{not the same} as that of direct backpropagation. With the backward integration done coarsely in 4 steps, the relative error is $5.5\times10^{-7}$, and it shrinks 16-fold each time the steps are doubled, following exactly the fourth-order convergence of RK4. After falling to $6.9\times10^{-12}$ at 64 steps, it reaches the floor of double precision. The numbers here look small because this experiment is in double precision; in the single or half precision used in real training they are several orders of magnitude larger.
+
+Panel (b) is what the exchange really is. At 256 forward steps, direct backpropagation stores 257 states and the adjoint method stores 1. In return, the NFE is exactly $2.0$ times larger. Panel (c) shows where the error of (a) comes from. Solving forward and then backward again does not return exactly to the starting point, and lengthening the interval $T$ from $0.5$ to 8 makes the reconstruction error of the 16-step version grow by seven orders of magnitude, from $5.5\times10^{-13}$ to $3.5\times10^{-6}$. Panel (d) shows the NFE growing from 72 to 3864 when the stiffness coefficient is raised from 1 to 1000\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH09/9_6_4_adjoint_gradient.ipynb}.}.
+
+\subsection{Numerical Error Accumulated by Backward Reintegration}\labsubsec{9.6.5}
+Let us organize the phenomenon shown by \reffig{9.6.4-fig1}(c). The adjoint method revives $x(t)$ by backward integration, and solving a differential equation backward is not the same problem as solving it forward.
+
+There are two reasons. First, \emph{the solver errors differ}. An adaptive solver chooses different step sizes forward and backward, so it discretizes differently, and then it does not return exactly to the original trajectory. Second, \emph{stability is reversed}. Directions that contract forward expand backward. Solving backward two trajectories that drew close to each other forward makes small errors grow exponentially. In the language of the three regimes of \refsubsec{9.7.1}, a system that is stable forward is unstable backward.
+
+What makes this problem nasty is that it is \textbf{silent}. Even if the gradient is a little wrong, training proceeds and the loss goes down. Convergence is just a little slower or the final performance a little lower, and it is easy to misdiagnose that as the fault of the learning rate or the structure.
+
+There are three practical prescriptions. One: tighten the tolerance, which costs computation. Two: mix with checkpointing, dividing the interval and restoring the exact $x$ at the boundaries. Three: use an \emph{invertible} structure in the first place; then $x$ can be revived exactly and there is no integration error. The third leads to \refsubsec{9.7.2}.
+
+\subsection{The Failure Mode of Exploding Function Evaluations on Stiff Problems}\labsubsec{9.6.6}
+Stiffness is a state in which the solution mixes very fast components with very slow ones. An explicit solver must shrink its step size to the time scale of the fastest component, so it ends up using far more steps than the time needed to follow the slow components.
+
+\reffig{9.6.4-fig1}(d) shows what that looks like. Raising $k$ from 1 to 1000 in $\dot x=-kx$ increases the NFE for integrating over $[0,1]$ from 72 to 3864. It is not that training slows down a little; \textbf{one step becomes so long it practically never ends}. The route by which this happens in neural ODEs is this: training makes $f$ sharper and sharper (\reffig{9.5.4-fig1}(b)), at some moment the eigenvalues of the Jacobian split far apart, and from then on the adaptive solver starts shrinking its step size.
+
+The prescription is regularization that keeps $f$ tame. Widely used are the \emph{velocity penalty} and the \emph{Jacobian penalty}\sidecite{finlay2020train}. Adding $\int\|f\|^2\opd t$ or $\int\|\partial f/\partial x\|_F^2\opd t$ to the objective straightens the trajectories and smooths the flow. The penalties cut performance a little but reduce the NFE greatly, so they pay off in \emph{time per unit of accuracy}.
+
+Here comes one lesson of this section: \textbf{in neural ODEs, regularization is used not only for generalization but also for computability.} Remembering this usage when treating regularization in \refch{CH10} makes it a little clearer why regularization terms are used for such varied purposes.
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{Architecture Design from the Viewpoint of Stability}\labsec{9.7}
+Viewing a deep network as a discrete dynamical system translates design problems into stability problems. If the spectral radius is less than 1, perturbations shrink; if greater, they grow; and near that boundary, information is carried the farthest. This section reads invertible structures and Lipschitz-constrained structures from that viewpoint and distinguishes \textbf{how far the dynamical-system metaphor is an explanation and where it becomes a figure of speech}.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What does each of the three regimes of the spectral radius mean?
+	\item Why do invertible structures not require storing activations?
+	\item Why are stability and expressivity in a trade-off?
+\end{enumerate}
+
+\subsection{Three Regimes of Deep Networks Viewed as Discrete Dynamical Systems}\labsubsec{9.7.1}
+Let us view a deep network as a discrete dynamical system $x_{\ell+1}=F_\ell(x_\ell)$. The concern is how small differences in initial conditions grow with depth, and what determines that is the spectrum of the Jacobian. With $\rho$ the typical amplification factor of a layer map, there are three regimes.
+
+\emph{$\rho<1$: contractive}. Perturbations shrink exponentially. Differences between inputs are erased with depth, so it is stable, but even the inputs that need to be distinguished get squashed together.
+
+\emph{$\rho=1$: isometric}. Perturbations are maintained. This is the same condition as the dynamical isometry of \refch{CH07} (\refsubsec{7.3.1}), and information is preserved through depth.
+
+\emph{$\rho>1$: expansive}. Perturbations grow exponentially. Expressivity is large, but the network is vulnerable to small changes in the input and training is unstable.
+
+Note that this trichotomy lies on \emph{the same axis} as the order--chaos phase transition of \refsec{7.4}. There it was written with the fixed point of the correlation map and $\chi=1$, and here with the Jacobian spectrum. Only the language differs; the quantity is the same, and being able to move between the two languages makes the literature much easier to read.
+
+The measurements of \refsubsec{9.7.4} confirm the three regimes, and one mismatch comes out with them. Setting the nominal per-layer amplification factor $\rho$ to $0.9$ gives an amplification of $2.8\times10^{-2}$ at depth 64, which corresponds to an effective per-layer factor of $0.946$. At $\rho=1.1$ it is $54.2$, an effective $1.064$. \textbf{Both are pressed toward 1.} This is because the slope of the activation changes as the state grows or shrinks, and it is one example of how linear predictions go off in nonlinear chains.
+
+\subsection{Invertible Structures and Backpropagation without Storing Activations}\labsubsec{9.7.2}
+In \refsubsec{9.6.5} we said that the problem of the adjoint method lies in not reviving $x(t)$ exactly. Then we can make a structure that revives it exactly. That is the reversible residual block\sidecite{gomez2017reversible}.
+
+Split the input into two pieces and set
+\begin{equation}
+	y_1=x_1+F(x_2),\  y_2=x_2+G(y_1)
+	\labeq{9.7.2-rev}
+\end{equation}
+Then the inverse exists in closed form:
+\begin{equation*}
+	x_2=y_2-G(y_1),\  x_1=y_1-F(x_2).
+\end{equation*}
+The point is that it does not matter what $F$ and $G$ are. Computing the inverse function does not need the inverses of $F,G$, \emph{only their forward evaluation}.
+
+\begin{marginfigure}
+	\begin{tikzpicture}[scale=1.32]
+		\node[box, fill=okSky!12, minimum width=0.75cm] (x1) at ({0},{2.6}) {$x_1$};
+		\node[box, fill=okGreen!12, minimum width=0.75cm] (x2) at ({2.4},{2.6}) {$x_2$};
+		\node[box, fill=okOrange!16] (F) at ({1.2},{1.6}) {$F$};
+		\node[pt] (p1) at ({0},{0.7}) {};
+		\node[box, fill=okSky!12, minimum width=0.75cm] (y1) at ({0},{-0.2}) {$y_1$};
+		\node[box, fill=okPurple!16] (G) at ({1.2},{-1.1}) {$G$};
+		\node[pt] (p2) at ({2.4},{-1.9}) {};
+		\node[box, fill=okGreen!12, minimum width=0.75cm] (y2) at ({2.4},{-2.8}) {$y_2$};
+		\draw[flow] (x2) -- (F);
+		\draw[flow] (F) -- (p1);
+		\draw[flow] (x1) -- (p1);
+		\draw[flow] (p1) -- (y1);
+		\draw[flow] (y1) -- (G);
+		\draw[flow] (G) -- (p2);
+		\draw[flow] (x2) to[bend left=18] (p2);
+		\draw[flow] (p2) -- (y2);
+		\node[slab, align=left] at ({1.2},{-3.5}) {\scriptsize reversible without\\[-1pt]\scriptsize inverting $F,G$};
+	\end{tikzpicture}
+	\caption[{Reversible Block}]{Reversible block. Since the two pieces are updated alternately, the input can be restored exactly from the output, and so the activations of the forward pass need not be stored.}
+	\labfig{9.7.2-rev}
+\end{marginfigure}
+
+The consequence is memory. What backpropagation needs is the input of each block, and since it can be recomputed from the output, it need not be stored. \textbf{Activation memory becomes independent of depth.} In the check of \refsubsec{9.7.4}, passing through 24 blocks and reversing gave a restoration error of $2.0\times10^{-6}$ in single precision and $3.6\times10^{-15}$ in double precision.
+
+Comparing with the adjoint method makes the character clear. The adjoint method obtains constant memory by accepting \emph{integration error}, and the invertible structure obtains it with \emph{an exact inverse function}. In return, the invertible structure constrains the architecture: the form of \refeq{9.7.2-rev} must be kept, so not just any block can be used. And at low precision the restoration error grows, so in half-precision training this advantage is not simply given.
+
+\subsection{Lipschitz-Constrained Architectures and Their Applications}\labsubsec{9.7.3}
+The most direct way to control $\rho$ is to bound the Lipschitz constant of each layer from above. The spectral normalization of \refsubsec{7.5.3} is the tool, and applied to a residual block it gives
+\begin{equation*}
+	\mathrm{Lip}\bigl(x\mapsto x+f(x)\bigr)\leq1+\mathrm{Lip}(f)
+\end{equation*}
+so bounding $\mathrm{Lip}(f)\leq\kappa$ makes the whole block at most $1+\kappa$. At depth $L$, the whole network is at most $(1+\kappa)^L$, and setting $\kappa=c/L$ makes it at most $e^c$, independent of depth.
+
+This construction is used in three places. In \emph{certified defenses} (Section~48.5), the Lipschitz constant itself is the guarantee against adversarial perturbations, so the upper bound is the goal itself. In \emph{normalizing flows} (\refch{CH27}), $\mathrm{Lip}(f)<1$ guarantees that $x+f(x)$ is invertible (by the Banach fixed-point theorem), so it becomes a means of making flows\sidecite{behrmann2019invertible}. In \emph{generative adversarial networks} (\refch{CH28}), the Lipschitz constraint on the discriminator appears in the theory.
+
+In all three places, the Lipschitz upper bound is imposed \emph{not for performance but for guarantees}. The next subsection measures its price.
+
+\subsection{Sensitivity to Input Perturbations as a Function of the Spectral Radius}\labsubsec{9.7.4}
+The experiment in this subsection measures the three regimes, checks the reversible block, and sweeps the Lipschitz upper bound. The resulting figures are in \reffig{9.7.4-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_9_7_4.pdf}
+	\caption[{Sensitivity to Input Perturbations as a Function of the Spectral Radius}]{(a) Perturbation amplification with depth for each spectral radius, (b) sensitivity near 1, (c) the activation storage and restoration error of the invertible structure, (d) the Lipschitz upper bound and training accuracy}
+	\labfig{9.7.4-fig1}
+\end{figure*}
+
+Panels (a) and (b) were already read in \refsubsec{9.7.1}. Panel (c) is the check of \refsubsec{9.7.2}. In (d), an expectation is overturned once.
+
+\textbf{In the residual structure, tightening the Lipschitz upper bound by a factor of 100 barely reduces training accuracy}: $0.988$ at an upper bound of $3.0$ and $0.986$ at $0.01$. Since the identity path carries the signal, however hard the branches are suppressed, the whole network is not disabled. In contrast, the plain network with only the identity path removed from the same blocks collapses completely at upper bounds of $0.3$ and below ($0.101$, chance level). It is true that stability and expressivity are in a trade-off, but \textbf{the steepness of that trade-off is determined by the structure}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH09/9_7_4_stability_spectrum.ipynb}.}.
+
+\subsection{The Trade-off between Stability and Expressivity}\labsubsec{9.7.5}
+Let us generalize the result of the previous subsection. The logic of the trade-off is this. A function with Lipschitz constant $K$ cannot stretch distances between inputs by more than a factor of $K$. So separating two very close inputs into different classes requires $K$ to be large. If the minimum distance between classes is $\delta$ and a margin $m$ is to be secured at the output, $K\geq m/\delta$ is needed. This is a lower bound, and pressing $K$ below it for the sake of stability creates problems that cannot be solved in principle.
+
+What \refsubsec{9.7.4} showed, however, is that this lower bound belongs to \emph{the whole network}, not to \emph{a block}. In a residual structure the Lipschitz constant of the network is only bounded from above as $\mathrm{Lip}\leq\prod(1+\kappa_\ell)$, so even if the $\kappa$ of each block is small, increasing depth enlarges that upper bound. Depth compensates for the constraint on the blocks. In a plain network, by contrast, the upper bound is $\prod\kappa_\ell$, so if $\kappa<1$, it actually shrinks as depth increases.
+
+So a practical guideline follows: \textbf{if you must impose a Lipschitz constraint, impose it in a residual structure.} The same constraint hurts much less. It is no accident that Lipschitz-constrained architectures are mostly of residual form.
+
+\subsection{Distinguishing the Dynamical-System Metaphor from Empirical Questions}\labsubsec{9.7.6}
+Closing this chapter, let us record the range of the metaphor. The viewpoint of deep networks as dynamical systems ran through \refsec{9.5} to \refsec{9.7} and actually produced several results. But this viewpoint presupposes certain things.
+
+\emph{Parameters must be shared across layers} for it to be a time-invariant dynamical system. Real residual networks have different parameters in each layer, so strictly they are time-varying systems, and the word ``trajectory'' comes close to being a metaphor. \emph{The step size must be small} for the discretization to approximate a continuous flow; real residual networks have $h=1$. \emph{The same thing must be repeated} for the notion of stability to have meaning. Saying that something grows exponentially in a network of depth 12 refers to 12 multiplications, which is not the same as an asymptotic notion over infinite time. Is this viewpoint then useless? No. The measurements of \refsubsec{9.7.4} actually distinguished the three regimes, and invertible structures and Lipschitz constraints are practical tools. But one must be careful about \textbf{drawing prescriptions directly from the metaphor}. The statement ``this network is chaotic'' prescribes nothing by itself. To become a prescription, it must come with which quantity to measure how, and what happens when what is changed.
+
+\clearpage
+Residual connections are a one-line structural change, yet from them came path expansion, the ensemble interpretation, stochastic depth, the continuous limit, the adjoint method, and the dynamical-system viewpoint, one after another. Each is beautiful and each explains something, but none is \emph{everything}. The next chapter approaches from the opposite direction: instead of changing the structure, it looks at what can be gained by changing the objective function and the training procedure.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_9_kowalewskaja.jpg}
+	\caption{Sofya Kovalevskaya}
+\end{marginfigure}
+
+\begin{kaobox}[title=A wall covered in calculus]
+	When Sofya Kovalevskaya (1850--1891) was a child, her family's house was being repaired and there was not enough wallpaper for one of the rooms. Calculus lecture notes from the storeroom were pasted on its walls, and for several years she grew up looking at that wall. At the time, an unmarried woman in Russia could not leave the country without her father's permission. At eighteen she entered into a sham marriage and left for Germany. Kovalevskaya received her doctorate in 1874, but she could not obtain a position anywhere in Europe and spent six years writing fiction and theater criticism.
+		
+	The problem Kovalevskaya solved after returning to mathematics was the motion of a spinning rigid body. The equations of motion of a body rotating about a fixed point are a system of nonlinear ordinary differential equations, and cases that can be solved explicitly are extremely rare. After Euler and Lagrange, a hundred years later, in 1888, she found the third, and it was later proved that there are no others.
+	
+	Differential equations are used today to design neural networks of a new kind. The whole network becomes a single trajectory, and the questions to ask then are the same as the questions of her time: \emph{does a solution exist, and is it unique?}
+	
+	Kovalevskaya pursued mathematics and literature side by side all her life, and she left the words ``it is impossible to be a mathematician without being a poet in soul.''
+\end{kaobox}

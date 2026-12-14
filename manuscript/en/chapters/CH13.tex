@@ -1,0 +1,1206 @@
+% translated-from: d44eeea chapters/CH13.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Attention and Transformers}\labch{CH13}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}W}{e saw} attention being born in the bottleneck of recurrence. This chapter promotes that first aid to the leading role. The claim of 2017 was simple: \textbf{clear away recurrence altogether; a single operation that at every time step looks up the entire past by content is enough}. The work of this chapter is to dissect that claim component by component: exactly what operation attention is (a relaxation of dictionary lookup), why we divide by $\sqrt{d}$ (one variance calculation), what multiple heads divide (a rearrangement of dimensions), where order information comes from (positional encoding), and why the transformer block assembled from these parts looks the way it does today. The last three sections are the shadows of this structure: the structural pathology of softmax (attention sinks), the temptation to read attention weights as explanations, and the habit of computing parameters, computation, and memory by hand\footnote{This chapter draws on \refsec{2.3} (cross-entropy and log-sum-exp), \refsec{2.4} (softmax and temperature), \refsec{12.6} (the origin of attention), and \refsec{12.7} (the asymmetry of parallelization). The notation follows Appendix I, and in this chapter $T$ is the sequence length, $d$ the model width (the embedding dimension), and $h$ the number of heads. Temperature is not written as $T$, so there is no clash over $T$ (Appendix I.10).}\footnote{In this chapter `token' is used as the customary word for an element of a sequence. For text a subword, for images a patch (\refsubsec{11.8.6}) is a token. Tokenization itself is the subject of \refch{CH19}.}.
+
+\section{Query, Key, Value: Differentiable Soft Retrieval}\labsec{13.1}
+In \refsubsec{12.6.2} attention was born as the prescription `look up on demand instead of a fixed summary,' and the three roles of query, key, and value have already appeared. This section promotes those roles to a formal definition and establishes two properties that follow directly from the definition, namely permutation equivariance and the correspondence with kernel smoothing. These two properties become the starting points of \refsec{13.4} (why positional encoding is indispensable) and \refsec{13.2} (the reading of $\sqrt{d}$ as a kernel width), respectively.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Attention is a relaxation of which discrete operation?
+	\item How does self-attention respond to the order of the input?
+	\item How do the three projections take on different roles?
+\end{enumerate}
+
+\subsection{Attention Read as a Relaxation of Dictionary Lookup}\labsubsec{13.1.1}
+A dictionary (hash map) in programming compares a query $q$ with stored keys $k_1,\dots,k_T$ and returns the value of the key that \emph{matches exactly}. Loosening the match into the maximum of a similarity gives
+\begin{equation*}
+	\text{output}=v_{j^*},\ j^*=\arg\max_j\ q^\top k_j
+\end{equation*}
+but $\arg\max$ is not differentiable, so as it stands this cannot be used for learning. Since we saw in \refsubsec{2.4.3} that softmax is a smooth relaxation of $\arg\max$, the prescription is settled: instead of picking a single maximum, take a weighted average in proportion to the similarity.
+
+\begin{definition}[Scaled Dot-Product Attention]\labdef{13.1.1-attn}
+	For a query $q\in\bbR^{d}$, keys $k_1,k_2,\dots,k_T\in\bbR^{d}$, and values $v_1,v_2,\dots,v_T\in\bbR^{d_v}$, scaled dot-product attention is
+	\begin{equation}
+		\operatorname{Attn}(q,\{k_j\},\{v_j\})=\sum_{j=1}^{T}\alpha_j v_j,\ 
+		\alpha_j=\frac{\exp(q^\top k_j/\sqrt{d})}{\sum_{j'=1}^{T}\exp(q^\top k_{j'}/\sqrt{d})}
+		\labeq{13.1.1-attn}
+	\end{equation}
+	Self-attention is the case in which all three ingredients are obtained from learned projections of the same input $X=[x_1,\dots,x_T]^\top\in\bbR^{T\times d}$:
+	\begin{equation}
+		Q=XW_Q,\ K=XW_K,\ V=XW_V,\ Y=\softmax \left(\frac{QK^\top}{\sqrt{d}}\right)V
+		\labeq{13.1.1-selfattn}
+	\end{equation}
+	The softmax is applied row by row, and $\alpha_{ij}$ is the weight that the query at position $i$ puts on position $j$.
+\end{definition}\index{attention}\index{self-attention}
+
+Check that \refeq{13.1.1-attn} is the same formula as \refeq{12.6.2-attn}. Only two things have changed. Where keys and values used to double as the same vector, they are separated into the separate projections $W_K, W_V$, and the score is unified into the multiplicative form with the $\sqrt{d}$ scale attached\marginnote{Stated precisely, the relation with $\arg\max$ is that hard retrieval is the limit in which a temperature applied to the score of \refeq{13.1.1-attn} is sent to $0$ (\refsubsec{2.4.3}). Attention is the choice of not taking that limit and staying at the finite temperature $\sqrt{d}$, and thanks to this the derivative stays alive.}. The former separation is the subject of \refsubsec{13.1.6}, and the latter scale the subject of \refsec{13.2}.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize,
+		rail/.style   = {okOrange, line width=1.0pt},
+		toRail/.style = {-{Stealth[length=2mm]}, okOrange, line width=0.9pt},
+		merge/.style  = {okGreen, line cap=round, line join=round,
+			preaction={draw, white, line width=2.8pt}}]
+		
+		\def\dx{1.95}                       % token spacing
+		\def\ofs{0.48}                      % left/right offset of k / v
+		
+		% ---------- tokens ----------
+		\foreach \j/\xx in {1/0.60, 2/2.55, 3/4.50, 4/6.45}{
+			\node[box, fill=black!6, minimum width=1.25cm] (x\j) at (\xx,0) {$x_{\j}$};
+		}
+		
+		% ---------- k, v projections ----------
+		\foreach \j/\xx in {1/0.60, 2/2.55, 3/4.50, 4/6.45}{
+			\node[box, fill=okSky!20,   minimum width=0.85cm] (k\j) at ({\xx-\ofs},1.30) {$k_{\j}$};
+			\node[box, fill=okGreen!16, minimum width=0.85cm] (v\j) at ({\xx+\ofs},1.30) {$v_{\j}$};
+			\draw[faint] (x\j.north) -- (k\j.south);
+			\draw[faint] (x\j.north) -- (v\j.south);
+		}
+		
+		% ---------- query ----------
+		\node[box, fill=okOrange!22, minimum width=0.85cm] (q) at (8.35,1.30) {$q_3$};
+		\draw[flow, okOrange] (x3.south) -- (4.50,-0.95) -- (8.35,-0.95) -- (q.south);
+		\node[slab, okOrange, anchor=west] at (8.50,0.30) {$W_Q$};
+		
+		% ---------- comparison rail: q meets every k here ----------
+		\draw[rail] (-0.45,2.30) -- (8.35,2.30);
+		\foreach \j/\xx in {1/0.60, 2/2.55, 3/4.50, 4/6.45}{
+			\draw[toRail] (k\j.north) -- ({\xx-\ofs},2.30); }
+		\draw[toRail] (q.north) -- (8.35,2.30);
+		
+		% ---------- score bars (above the rail) ----------
+		\foreach \xx/\hh/\aa in {0.60/0.167/0.10, 2.55/0.383/0.23,
+			4.50/0.267/0.16, 6.45/0.850/0.51}{
+			\fill[okOrange!75] ({\xx-0.15},2.30) rectangle ({\xx+0.15},{2.30+\hh});
+			\node[slab, okOrange!75!black, anchor=south] at (\xx,{2.34+\hh}) {$\aa$};
+		}
+		\node[slab, anchor=north west, align=left] at (7.20,3.30)
+		{$\alpha_{3j}=\softmax_j$ \\[1pt] $\big(q_3^{\top}k_j/\sqrt{d}\big)$};
+		
+		% ---------- weighted sum -> output ----------
+		\node[box, fill=okVerm!14, minimum width=1.3cm] (y) at (4.50,5.10)
+		{$y_3=\sum_j \alpha_{3j} v_j$};
+		\foreach \j/\xx/\yy/\lw in {3/4.50/3.60/0.9, 2/2.55/3.85/1.2,
+			4/6.45/4.10/2.2, 1/0.60/4.35/0.7}{
+			\draw[merge, line width=\lw pt]
+			(v\j.north) -- ({\xx+\ofs},\yy) -- (4.50,\yy);
+		}
+		\draw[-{Stealth[length=2.4mm]}, okGreen, line width=1.4pt] (4.50,3.60) -- (y.south);
+		
+	\end{tikzpicture}
+	\caption[{Attention Read as a Relaxation of Dictionary Lookup}]{Scaled dot-product attention \refeq{13.1.1-attn} as experienced by a single query. The query $q_3$ at position 3 forms dot products with all keys, and the weights $\alpha_{3j}$ after the softmax (the bar heights) determine the weighted average of the values. The thickness of the green arrows is the weight. All positions' queries repeating this computation in parallel is the matrix formula \refeq{13.1.1-selfattn}.}
+	\labfig{13.1.1-flow}
+\end{figure}
+
+
+\subsection{Proof of the Permutation Equivariance of Self-Attention}\labsubsec{13.1.2}
+The most important structural property of self-attention follows from the definition in three lines.
+
+\begin{theorem}[Permutation Equivariance of Self-Attention]\labthm{13.1.2-perm}
+	Let $P\in\{0,1\}^{T\times T}$ be an arbitrary permutation matrix, and let $\operatorname{SA}(X)$ denote the self-attention of \refeq{13.1.1-selfattn}. Then
+	\begin{equation*}
+		\operatorname{SA}(PX)=P \operatorname{SA}(X)
+	\end{equation*}
+	That is, shuffling the input tokens only shuffles the outputs in exactly the same way, and the value each token receives does not change.
+\end{theorem}
+
+\begin{proof}
+	Setting $X'=PX$, linearity of the projections gives $Q'=PQ$, $K'=PK$, $V'=PV$. The score matrix becomes
+	\begin{equation*}
+		E'=\frac{Q'K'^\top}{\sqrt{d}}=P \frac{QK^\top}{\sqrt{d}} P^\top=PEP^\top
+	\end{equation*}
+	Row-wise softmax normalizes only within each row, so it commutes with rearrangements of rows and columns, that is, $\softmax(PEP^\top)=P \softmax(E) P^\top$. Therefore
+	\begin{equation*}
+		Y'=\softmax(E') V'=P \softmax(E) P^\top PV=P \softmax(E) V=PY
+	\end{equation*}
+	where the last step used $P^\top P=I$.
+\end{proof}
+
+The content of this theorem is more radical than it looks. Self-attention treats its input \textbf{not as a sequence but as a set}. Since the very notion of ``the third token'' does not exist in the operation, for data in which order carries meaning (language is the typical case) order information \emph{must be injected separately}. This theorem is the reason positional encoding (\refsec{13.4}) is not an option but an indispensable component.
+
+\subsection{Attention as Kernel Smoothing}\labsubsec{13.1.3}
+The second reading of attention lies in statistics half a century older than deep learning. The Nadaraya--Watson estimator of kernel regression\sidecite{nadaraya1964estimating, watson1964smooth} estimates the regression function from samples $\{(x_j,y_j)\}$ as
+\begin{equation}
+	\hat{m}(x)=\sum_{j=1}^{T}\frac{\calK(x,x_j)}{\sum_{j'}\calK(x,x_{j'})} y_j
+	\labeq{13.1.3-nw}
+\end{equation}
+a normalized weighted average that gives large weights to samples near the query point, that is, exactly the same form as \refeq{13.1.1-attn}. Spelling out the correspondence: the kernel $\calK(x,x_j)=\exp(x^\top x_j/\sqrt{d})$ (an exponential dot-product kernel), sample locations $x_j\to$ keys, sample values $y_j\to$ values, and the query point $x\to$ the query.
+
+\begin{remark}
+	From this correspondence the identity of attention can be written in one sentence. \textbf{Attention is a Nadaraya--Watson smoother that learns its kernel instead of fixing it, and that is made asymmetric by passing the two arguments of the comparison through different projections.} In $\calK(W_Qx, W_Kx')$ we have $W_Q\neq W_K$, so ``how much $x$ looks at $x'$'' and ``how much $x'$ looks at $x$'' differ, a degree of freedom absent from classical kernels. This reading is drawn on twice later: once in \refsec{13.2}, which reads $\sqrt{d}$ as the bandwidth of the kernel, and once more in \refsubsec{13.7.2}, which approximates the kernel with finite features to lower the complexity.
+\end{remark}
+
+\subsection{Hand Computation of the Attention Output in a Three-Token Example}\labsubsec{13.1.4}
+\begin{example}
+	We walk through the whole process by hand with $d=2$, $T=3$. Let the projections be the identity ($W_Q=W_K=W_V=I$) and let the input be
+	\begin{equation*}
+		x_1=(1,0),\ x_2=(0,1),\ x_3=(1,1)
+	\end{equation*}
+	The scores for the query $q_3=(1,1)$ at position $3$, divided by $\sqrt{d}=\sqrt{2}$, are
+	\begin{equation*}
+		e_{31}=\frac{q_3^\top k_1}{\sqrt{2}}=\frac{1}{\sqrt{2}}\approx 0.707,\ e_{32}=\frac{1}{\sqrt{2}}\approx 0.707,\ e_{33}=\frac{2}{\sqrt{2}}\approx 1.414
+	\end{equation*}
+	Taking exponentials gives $e^{0.707}\approx 2.028$, $e^{0.707}\approx 2.028$, $e^{1.414}\approx 4.113$, with sum $8.169$, so
+	\begin{equation*}
+		\alpha_{31}\approx 0.248,\ \alpha_{32}\approx 0.248,\ \alpha_{33}\approx 0.503
+	\end{equation*}
+	The output is the weighted average of the values,
+	\begin{equation*}
+		y_3=0.248 (1,0)+0.248 (0,1)+0.503 (1,1)\approx(0.752,\ 0.752)
+	\end{equation*}
+	Two things to check. First, $x_3$ has the same dot product with each of $x_1, x_2$, so the two weights are exactly equal: attention looks only at the similarity of content. Second, swapping the order of $x_1$ and $x_2$ leaves $y_3$ unchanged. This is the equivariance of \refthm{13.1.2-perm} confirmed in numbers.
+\end{example}
+
+\subsection{Minimal Implementation and Numerical Verification of Permutation Equivariance}\labsubsec{13.1.5}
+In this experiment we implement \refeq{13.1.1-selfattn} in a few lines and confirm three things numerically: that the equivariance of \refthm{13.1.2-perm} holds to machine precision, that the equivariance breaks the moment positional encoding is added (it is put in to break it), and that, following the correspondence of \refeq{13.1.3-nw}, attention can perform one-dimensional kernel regression as it is.
+
+\begin{marginlisting}[-2.5cm]
+	\caption{The forward pass of self-attention. Including the subtraction of the maximum for numerical stability (\refsubsec{2.3.5}), it takes four lines.}
+	\begin{lstlisting}[language=Python, style=kaolstplain]
+Q = X @ Wq; K = X @ Wk
+V = X @ Wv
+E = Q @ K.T / np.sqrt(d)
+E -= E.max(1, keepdims=True)
+A = np.exp(E)
+A /= A.sum(1, keepdims=True)
+Y = A @ V
+	\end{lstlisting}
+\end{marginlisting}
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.47\textwidth]{images/fig_13_1_5.pdf}
+	\caption[{Minimal Implementation and Numerical Verification of Permutation Equivariance}]{(a) Attention matrix $\alpha$ for a random input, (b) numerical verification of permutation equivariance: $\lVert\operatorname{SA}(PX)-P\operatorname{SA}(X)\rVert$ with and without positional encoding, (c) Nadaraya--Watson regression performed by attention, (d) degree of smoothing as a function of the temperature (scale)}
+	\labfig{13.1.5-fig1}
+\end{figure*}
+
+Panel (b) of \reffig{13.1.5-fig1} puts \refthm{13.1.2-perm} and the effect of positional encoding on a single sheet. Without positional encoding the equivariance error is at the level of $10^{-16}$, that is, nothing but floating-point rounding. With positional encoding added, the error jumps to the level of $10^{0}$. This is the sentence of \refsubsec{13.1.7}, \textbf{sensitivity to order is created entirely by positional encoding, not by attention}, shown in numbers. Panels (c)--(d) execute the correspondence of \refsubsec{13.1.3}. Attention with identity projections becomes kernel regression as it is, and adjusting the scale adjusts the bandwidth, moving between under- and oversmoothing\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH13/13_1_5_minimal_attention.ipynb}.}.
+
+\subsection{The Asymmetric Roles of the Three Projections}\labsubsec{13.1.6}
+That $Q$, $K$, $V$ come from the same input $X$ does not mean that they take on the same role. Following the paths that the three projections travel in \refeq{13.1.1-selfattn}, the division of labor becomes exactly visible. $W_Q$ and $W_K$ appear only \emph{inside} the softmax. Their product $W_QW_K^\top$ determines the scores, so the job of this pair is \textbf{where to look} (address computation). $W_V$ determines the content carried in from \emph{outside} the softmax, so its job is \textbf{what to fetch} (content retrieval). The two jobs are of different kinds. Address computation is summarized by a single scalar $q^\top k$ and so tolerates low-rank constraints (\refsubsec{13.3.2}) well, but the retrieved content becomes the input of the next layer and must keep its dimension. In fact, designs that make the output dimension of $W_Q, W_K$ smaller than that of $W_V$ are not rare, and MQA/GQA (\refsubsec{13.3.7}), which reduces only the key and value heads, also stands on this asymmetry. Stopping at the symmetric description `all three are projections of $X$' hides this division of labor.
+
+\subsection{Attention as a Set Operation and the Source of Order Information}\labsubsec{13.1.7}
+\textbf{Attention is an operation on sets.} \refthm{13.1.2-perm} is the proof, and \reffig{13.1.5-fig1}(b) the measurement. Therefore the order information a model has comes \emph{entirely} from positional encoding. The design implication of this fact is twofold. It is a burden: on data in which order is essential, omitting positional encoding leaves the model unable to see beyond a bag of words. At the same time it is a freedom: \emph{how} order information is supplied is entirely in the designer's hands, which gives rise to the menu of \refsec{13.4}: absolute position, relative position, rotation, and bias. It is a degree of freedom that convolution (position engraved in the kernel structure) and recurrence (position engraved in the processing order) did not have.
+
+\subsection{Hand Computation of Three-Token Attention with Asymmetric Projections}\labsubsec{13.1.8}
+\begin{exercise}\labexercise{13.1.8}
+	With $d=2$, $T=3$, let $x_1=(1,0)$, $x_2=(0,1)$, $x_3=(1,1)$, and take the projections $W_Q=I$, $W_K=\begin{pmatrix}1&1\\0&1\end{pmatrix}$, $W_V=2I$. Unlike the example of \refsubsec{13.1.4}, the three projections differ from one another.
+	\begin{enumerate}
+		\item Write out the three rows of each of $Q$, $K$, $V$, and compute the score matrix $E=QK^{\top}/\sqrt{2}$ of \refeq{13.1.1-selfattn} entry by entry. Find the row-wise softmax $\alpha_{ij}$ to three decimal places and check that each row sums to $1$.
+		\item Confirm that $E$ is not symmetric, and state which property of $W_QW_K^{\top}$ that asymmetry comes from. Derive a necessary and sufficient condition on $W_Q$, $W_K$ for $E$ to be symmetric for every input, and describe what that condition costs in the division of labor of address computation discussed in \refsubsec{13.1.6}.
+		\item Apply the permutation matrix $P$ that swaps the order of $x_1$ and $x_2$, recompute the three rows of $\operatorname{SA}(PX)$, and show that the equality claimed by \refthm{13.1.2-perm} holds entry by entry. Is the fact that $W_Q\neq W_K$ used in this check or not?
+		\item Fill in the correspondence table of \refeq{13.1.3-nw} for this example, identifying what the kernel $\calK$, the sample locations, and the sample values each are. Compute where $\alpha_{3j}$ goes as $\beta\to\infty$ and as $\beta\to0$ when the denominator of the score is changed from $\sqrt{2}$ to $\sqrt{2}/\beta$, and name the two limits in the language of kernel bandwidth.
+		\item Read off from \refeq{13.1.1-attn} how $\alpha_{ij}$ and the output $y_i$ each change when $W_V$ is replaced by $cW_V$. Decide whether this result is a statement of the same kind as the sentence of \refsubsec{13.1.7}, ``the order information comes entirely from positional encoding,'' or of a different kind, and give your grounds.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{The Identity of the Scale Factor $\sqrt{d}$: Logit Variance and Softmax Saturation}\labsec{13.2}
+The $\sqrt{d}$ of \refeq{13.1.1-attn} is the term most often copied and most rarely derived in the formulas of the transformer. This section establishes that its derivation is a single variance calculation, and \emph{until when} that calculation remains valid.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item From what calculation does the scale factor come?
+	\item Until when is this derivation valid?
+\end{enumerate}
+
+\subsection{Computing That the Variance of the Dot Product Is Proportional to the Dimension}\labsubsec{13.2.1}
+\begin{proposition}[Variance of Dot-Product Logits]\labprop{13.2.1-var}
+	Let the components of $q, k\in\bbR^{d}$ be mutually independent with mean $0$ and variance $1$. Then
+	\begin{equation*}
+		\bbE[q^\top k]=0,\  \operatorname{Var}[q^\top k]=d
+	\end{equation*}
+	and therefore the variance of $q^\top k/\sqrt{d}$ is $1$.
+\end{proposition}
+\begin{proof}
+	In $q^\top k=\sum_{i=1}^{d}q_ik_i$ each term is the product of two independent mean-$0$ variables, so $\bbE[q_ik_i]=\bbE[q_i]\bbE[k_i]=0$, and by linearity of expectation $\bbE[q^\top k]=0$. Since the terms are mutually uncorrelated ($\bbE[q_ik_iq_jk_j]=\bbE[q_i]\bbE[k_i]\bbE[q_j]\bbE[k_j]=0$ for distinct $i\neq j$), the variances add up:
+	\begin{equation*}
+		\operatorname{Var}[q^\top k]=\sum_{i=1}^{d}\operatorname{Var}[q_ik_i]=\sum_{i=1}^{d}\bbE[q_i^2]\bbE[k_i^2]=d
+	\end{equation*}
+	Dividing by $\sqrt{d}$ fixes the variance at $d/d=1$.
+\end{proof}
+
+That is, $\sqrt{d}$ is not a mysterious constant but \textbf{variance management} of exactly the same kind as adjusting the initialization variance to the layer width in \refsec{7.2}. The only difference is that the object managed is not the weights but the attention logits.
+
+\subsection{Logit Saturation and the Collapse of the Softmax Jacobian}\labsubsec{13.2.2}
+What goes wrong if logits of variance $d$ are left as they are? Let us draw on the Jacobian of the softmax computed in \refsubsec{2.4.2}. For $p=\softmax(z)$,
+\begin{equation}
+	\frac{\partial p}{\partial z}=\operatorname{diag}(p)-pp^\top
+	\labeq{13.2.2-jac}
+\end{equation}
+When the standard deviation of the logits grows to $\sqrt{d}$, the gap between the largest logit and the rest widens on that scale too, and the softmax saturates: $p$ approaches a one-hot vector. In that limit \refeq{13.2.2-jac} collapses to the $0$ matrix, because $\operatorname{diag}(p)-pp^\top=0$ when $p_i\in\{0,1\}$. All learning signals of attention pass through this Jacobian, so saturated attention \textbf{can no longer learn where to look}. If this happens at initialization, the model does not even get the chance to correct addresses picked at random. Division by $\sqrt{d}$ is the safety device that prevents this early accident\marginnote{The same sentence can be rewritten in the kernel reading (\refsubsec{13.1.3}). The scale is the bandwidth of the exponential dot-product kernel, and a kernel smoother whose bandwidth has narrowed to $0$ only copies its single nearest neighbor. It is the picture already seen in \reffig{13.1.5-fig1}(d).}.
+
+\subsection{Hand Computation of the Logit Standard Deviation by Dimension}\labsubsec{13.2.3}
+\begin{example}
+	We check \refprop{13.2.1-var} with numbers at a practical scale. When the component variance is $1$, the standard deviation of the logit $q^\top k$ is $\sqrt{d}$, so
+	\begin{center}
+		\begin{tabular}{l|ll}
+			\toprule
+			&\bfseries No scale &\bfseries Divided by \boldmath$\sqrt{d}$ \\
+			\midrule
+			$d=64$ & $\sigma=8$ & $\sigma=1$ \\
+			$d=512$ & $\sigma\approx 22.6$ & $\sigma=1$ \\
+			\bottomrule
+		\end{tabular}
+	\end{center}
+	To get a feel for how much saturation a standard deviation of $8$ is, take a two-logit example. If the two logits are $+8$ and $-8$ (deviations of one standard deviation each in opposite directions, by no means a rare event), the softmax gives
+	\begin{equation*}
+		\alpha_1=\frac{e^{8}}{e^{8}+e^{-8}}=\frac{1}{1+e^{-16}}\approx 1-1.1\times10^{-7}
+	\end{equation*}
+	which is practically one-hot. The size of the Jacobian \refeq{13.2.2-jac} is then $\alpha_1(1-\alpha_1)\approx 1.1\times10^{-7}$: the gradient loses seven orders of magnitude. Dividing by $\sqrt{64}=8$ turns the logits of the same situation into $\pm1$, giving $\alpha_1\approx0.881$ and a Jacobian size of $0.105$, a region where learning is possible.
+\end{example}
+
+\subsection{Reproducing the Collapse of Attention Entropy When the Scale Is Removed}\labsubsec{13.2.4}
+In this experiment we train two attention classifiers that differ only in the presence of the scale under the same conditions, and confirm the argument of \refsubsec{13.2.2} by measurement. The indicators observed are the average entropy of the attention distribution (a measure of saturation), the size of the gradients passing through attention, and the learning curves.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.47\textwidth]{images/fig_13_2_4.pdf}
+	\caption[{Reproducing the Collapse of Attention Entropy When the Scale Is Removed}]{(a) Distribution of the attention entropy at initialization (by dimension $d$, with and without the scale), (b) norm of the gradient passing through attention, (c) learning curves, (d) trajectory of the attention entropy during training}
+	\labfig{13.2.4-fig1}
+\end{figure*}
+
+In (a) of \reffig{13.2.4-fig1}, the initial entropy of attention without the scale collapses to $0$ as $d$ grows ($0.02$ at $d=1024$), while with the scale it stays constant regardless of $d$, exactly as \refprop{13.2.1-var} predicts. Panel (b) is the price. The learnable mass of the Jacobian \refeq{13.2.2-jac}, $\sum_j\alpha_j(1-\alpha_j)$, collapses from the $0.8$ range to $10^{-2}$: the very signal about which direction to correct the logits disappears. The raw norm of the parameter gradients is not an indicator of this collapse. The scale term $1/\sqrt d$ mixes into the norm, and the side dying of saturation can even look larger. This is why the Jacobian mass is the correct diagnostic. Panels (c)--(d) settle the result. The model without the scale failed to get beyond chance level in all four seeds, and its entropy starts low and never recovers, since it effectively starts with addresses frozen at random\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH13/13_2_4_scale_entropy.ipynb}.}.
+
+\subsection{The Initialization-Time Assumption on Which the Derivation Depends}\labsubsec{13.2.5}
+Look again at the derivation of \refprop{13.2.1-var}. The assumption that ``the components are mutually independent with mean $0$ and variance $1$'' is \textbf{a description of the random weights at initialization}, not a property of attention. As training proceeds, $q$ and $k$ become aligned so as to have the correlations the task requires, and their norms change too, so the guarantee that the logit variance is $1$ disappears. That is, $\sqrt{d}$ is not ``a device that keeps the variance at $1$ throughout training'' but \textbf{a device that places the starting line in a safe spot}. This is the same distinction as when \refsubsec{7.4.6} pinned down that the period of validity of initialization theory is the early phase of training, and the fact that attention distributions after training are actually peaked may be not a pathology but the result of having learned the task. Do not confuse early saturation with learned peakedness.
+
+\subsection{Norm Growth during Training and the Motivation for Query and Key Normalization}\labsubsec{13.2.6}
+For the same reason there is also a pitfall in the opposite direction. As training lengthens, $\lVert q\rVert\lVert k\rVert$ grows, and \textbf{even after dividing by $\sqrt{d}$ the logits can enter the saturation region again}. Instability cases in which the attention logits grow and the loss diverges in large-scale, low-precision training have been reported, and as a prescription QK-normalization is used, which normalizes queries and keys before the dot product to cap the size of the logits\sidecite{henry2020query}. If $\sqrt{d}$ is a static prescription at initialization, QK-normalization is a dynamic prescription over the whole of training. And another structural problem created by softmax, namely where the mass goes, waits in \refsec{13.9}. If the saturation of this section was the disease of ``becoming too peaked,'' that one is the disease that arises ``when there is nowhere to be peaked.''
+
+\subsection{Numerical Comparison of the Saturation Threshold and the Normalization Prescriptions}\labsubsec{13.2.7}
+\begin{exercise}\labexercise{13.2.7}
+	Under the assumptions of \refprop{13.2.1-var}, put side by side three settings with $d\in\{64,128,512\}$.
+	\begin{enumerate}
+		\item Write the logit standard deviation with and without the scale for each of the three values of $d$. This amounts to adding a row $d=128$ to the table of \refsubsec{13.2.3}; give a general formula for how many times the standard deviation grows when $d$ is quadrupled.
+		\item Confirm that when there are only two logits, $+z$ and $-z$, the size of the Jacobian \refeq{13.2.2-jac} is $\alpha_1(1-\alpha_1)$, and write this value as a function of $z$. Find to one decimal place the threshold of $z$ at which that value drops below $10^{-3}$, and compute how many standard deviations that threshold corresponds to at $d=64$ without the scale.
+		\item Change the assumption of \refprop{13.2.1-var} to ``the components are independent with mean $0$ and variance $s^2$,'' walk through the proof again, and write $\operatorname{Var}[q^{\top}k]$ as an expression in $s$ and $d$. What does the division constant that makes the logit variance $1$ become?
+		\item Assuming the extreme alignment $k=q$ with $\lVert q\rVert^2=d$, compute $q^{\top}k/\sqrt{d}$. Identify which assumption of \refprop{13.2.1-var} breaks here, and write in two sentences how this calculation supports the ``period of validity'' argument of \refsubsec{13.2.5}.
+		\item State to what range the logits are restricted at $d=64$ under the normalization $\lVert q\rVert=\lVert k\rVert=1$ prescribed in \refsubsec{13.2.6}, and compute an upper bound on the ratio $\alpha_{\max}/\alpha_{\min}$ of the largest to the smallest weight in a row within that range. Discuss, in terms of the pathology in the opposite direction from \refsubsec{13.2.2}, what the fact that this upper bound does not depend on $T$ means for long contexts.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{What Do Multiple Heads Divide?}\labsec{13.3}
+Attention in the transformer is in fact carried out not as one but in parallel as $h$ heads. The slogan ``looking from several perspectives'' is widespread, but the work of this section is to replace the slogan with calculation: exactly what multiple heads divide (dimensions), what the price is (a rank constraint per head), and how far to trust descriptions that assign roles to heads.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Do multiple heads increase the number of parameters?
+	\item What is the trade-off between the number of heads and expressive power?
+	\item Can heads be said to have semantic roles?
+\end{enumerate}
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize]
+		\node[box, fill=black!6, minimum width=1.6cm, minimum height=2.2cm] (x) at (0,0) {$X$\\[-1pt]{\scriptsize $T\times d$}};
+		% three heads
+		\foreach \i/\yy/\cc in {1/1.45/okSky, 2/0/okOrange, 3/-1.45/okGreen}{
+			\node[box, fill=\cc!18, minimum width=2.55cm] (h\i) at (3.6,\yy) {\scriptsize attention head \i\\[-2pt]{\scriptsize $d_h=d/h$}};
+			\draw[flow, black!55] (x.east) -- (h\i.west);
+		}
+		\node[slab] at (3.6,-2.35) {$W_Q^{(i)},W_K^{(i)},W_V^{(i)}\in\bbR^{d\times d_h}$};
+		% concat + W_O
+		\node[box, fill=black!10, minimum width=1.5cm, minimum height=2.2cm] (cat) at (6.7,0) {concat-\\enate};
+		\foreach \i in {1,2,3}
+			\draw[flow, black!55] (h\i.east) -- (cat.west);
+		\node[box, fill=okVerm!14, minimum width=1.3cm] (wo) at (8.9,0) {$W_O$};
+		\draw[flow] (cat) -- (wo);
+		\draw[flow] (wo) -- ++(1.2,0) node[slab, anchor=west]{$Y$};
+	\end{tikzpicture}
+	\caption[{What Do Multiple Heads Divide?}]{Multi-head attention. The width $d$ is \emph{divided} into $h$ subspaces $d_h=d/h$, each head performs attention independently, and the results are concatenated and mixed by $W_O$. That the total number of parameters stays invariant at $4d^2$ regardless of the number of heads is the calculation of \refsubsec{13.3.1}.}
+	\labfig{13.3-mha}
+\end{figure}
+
+\subsection{Dimension Splitting and the Invariance of the Total Parameter Count}\labsubsec{13.3.1}
+\begin{definition}[Multi-Head Attention]\labdef{13.3.1-mha}
+	Suppose the number of heads $h$ divides $d$, and set $d_h\triangleq d/h$. For each head $i=1,\dots,h$, with projections $W_Q^{(i)},W_K^{(i)},W_V^{(i)}\in\bbR^{d\times d_h}$, compute
+	\begin{equation*}
+		Z^{(i)}=\softmax \left(\frac{(XW_Q^{(i)})(XW_K^{(i)})^\top}{\sqrt{d_h}}\right)XW_V^{(i)}\in\bbR^{T\times d_h}
+	\end{equation*}
+	and the result of concatenating these and passing them through the output projection,
+	\begin{equation*}
+		\operatorname{MHA}(X)=[Z^{(1)};Z^{(2)};\cdots;Z^{(h)}] W_O,\  W_O\in\bbR^{d\times d}
+	\end{equation*}
+	is multi-head attention.
+\end{definition}\index{multi-head attention}
+
+Let us count parameters. Per head $3\times d\times d_h$; over $h$ heads $3d\cdot d_h\cdot h=3d^2$; together with the output projection $d^2$, \textbf{a total of $4d^2$, independent of the number of heads}. It is exactly the same budget as a single head ($h=1$). Multiple heads are not a device for increasing parameters but a device for \textbf{rearranging the same budget into $h$ independent low-dimensional retrievals}, and the impression of ``$h$ perspectives obtained for free'' becomes accurate only when read together with the constraint of the next subsection.
+
+\subsection{Reading It as a Low-Rank Constraint per Head}\labsubsec{13.3.2}
+Let us write the price of the rearrangement in formulas. The score of head $i$ is
+\begin{equation*}
+	e^{(i)}_{jk}\propto x_j^\top \underbrace{W_Q^{(i)}W_K^{(i)\top}}_{\triangleq A^{(i)}\in\bbR^{d\times d}}x_k
+\end{equation*}
+so the `address computation rule' of the head is summarized by the single matrix $A^{(i)}$. But $A^{(i)}$ is the product of two $d\times d_h$ matrices, so \textbf{its rank cannot exceed $d_h=d/h$}. The same goes for the value side. The path by which head $i$ contributes to the output is $W_V^{(i)}W_O^{(i)}$ (the corresponding block of $W_O$), again of rank $\leq d_h$. In summary, the trade-off is this. Increasing the number of heads $h$ increases the \emph{number} of distinct address rules, but the number of directions in the input space that each rule can distinguish shrinks to $d/h$. In the limit $h=d$ there are $d$ rules, but each has rank $1$, that is, can see only the projection onto a single direction. It is a trade-off between a few rich retrievals and many poor ones, and that the optimum differs from task to task is also natural in this picture.
+
+\subsection{How to Verify the Interpretation of Distinct Subspaces}\labsubsec{13.3.3}
+The interpretation that ``the heads retrieve in different subspaces'' is natural given the structure of \refdef{13.3.1-mha}, but what the structure \emph{permits} and what training \emph{realizes} are different (\refsubsec{1.7.6}). To claim this interpretation, at least two things must be measured. First, \textbf{the correlation of attention patterns}. Extracting the attention matrices of heads $i,j$ on the same input batch and measuring their correlation coefficient shows whether the heads actually look at different places. A pair of heads with correlation near $1$ does the same job even if their subspaces differ. Second, \textbf{the principal angles of the subspaces}. Measuring the principal angles between the column spaces of the $W_Q^{(i)}$ confirms whether ``different subspaces'' holds literally. Note that even random initialization alone makes subspaces nearly orthogonal in high dimensions (the blessing of \refsubsec{1.4.2}), so orthogonality itself is not evidence of learning. What counts as evidence is the \emph{functional} differentiation of the patterns, and even that must be read together with the pruning results of the next experiment.
+
+\subsection{Dimension per Head and the Rank Upper Bound as a Function of the Number of Heads}\labsubsec{13.3.4}
+\begin{example}
+	Sweeping the number of heads at $d=512$, the dimension per head and the rank upper bound of the address rule move as follows.
+	\begin{center}
+		\begin{tabular}{llllll}
+			\toprule
+			\bfseries Number of heads \boldmath$h$ & \boldmath$1$ & \boldmath$4$ & \boldmath$8$ & \boldmath$64$ & \boldmath$512$ \\
+			\midrule
+			dimension per head $d_h$ & $512$ & $128$ & $64$ & $8$ & $1$ \\
+			$\operatorname{rank}(A^{(i)})\leq$ & $512$ & $128$ & $64$ & $8$ & $1$ \\
+			total parameters & \multicolumn{5}{c}{$4d^2\approx 1.05\times10^6$ (invariant)} \\
+			\bottomrule
+		\end{tabular}
+	\end{center}
+	The practical convention ($d_h=64$ or so) corresponds to the column $h=8$ of this table. Let us also confirm that $d_h$ enters the $\sqrt{d}$ scale (\refsec{13.2}) as well, that is, that increasing the number of heads also reduces the reference dimension for managing the logit variance.
+\end{example}
+
+\subsection{The Redundancy Revealed by Head Pruning}\labsubsec{13.3.5}
+The most direct experiment that puts the interpretation of heads on the test bench is \textbf{deleting heads}. Masking one head of a trained model to $0$ and measuring the drop in performance gives the marginal contribution of that head, and continuing to delete in increasing order of contribution shows how far the model can hold out. The classical result in machine translation and language models is that a considerable number of heads can be removed after training and that only a few heads sustain the performance\sidecite{michel2019sixteen, voita2019analyzing}. In this experiment we reproduce the same experiment in a small model.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.47\textwidth]{images/fig_13_3_5.pdf}
+	\caption[{The Redundancy Revealed by Head Pruning}]{(a) Drop in performance when heads are removed one at a time (marginal contribution), (b) greedy pruning curve in increasing order of contribution, (c) correlation of attention patterns between heads, (d) scatter of attention entropy against contribution per head}
+	\labfig{13.3.5-fig1}
+\end{figure*}
+
+In (a) of \reffig{13.3.5-fig1}, the marginal contributions are extremely uneven across heads. Several heads can be deleted without notice, while a few make the model collapse when deleted. The greedy curve of (b) descends gently until three of the eight are deleted (accuracy $1.00\to0.93$) and turns into a cliff once working heads start to be cut. Part of the reason is visible in (c): there are clusters of heads with high pattern correlation, that is, heads \emph{that can substitute for one another}. The reading that the value of multiple heads is closer not to ``a division of labor in which every head takes on an indispensable role'' but to \textbf{buying several lottery tickets} so that the unstable process of training lands a few usable retrievals (which touches the lottery ticket hypothesis of \refsec{54.2}) fits this picture well\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH13/13_3_5_head_pruning.ipynb}.}.
+
+\subsection{Overinterpretation of the Roles of Heads}\labsubsec{13.3.6}
+After seeing the pruning results, the following warning should read naturally. \textbf{Statements of the kind ``head 7 is in charge of syntax'' are usually overinterpretation.} For such a statement to hold, at least (i) removing that head must selectively break the function, (ii) no other head may be substituting for the same function, and (iii) the pattern must be reproduced across seeds and training histories. Cases satisfying (i)--(iii) are rare, and it is usual for a function to be distributed and duplicated over several heads, as in the correlated clusters of (c). The problem of taking attention patterns that \emph{look} plausible as evidence of roles is confronted head-on in \refsec{13.11}. Here let us engrave just one sentence: a head is a place that \emph{can take on} a role, not a place to which a role is \emph{assigned}.
+
+\subsection{Variants That Reduce Only the Key and Value Heads, and Their Trade-Off}\labsubsec{13.3.7}
+The way practice exploits the asymmetry of \refsubsec{13.1.6} (address computation and content retrieval are different jobs) is multi-query attention (MQA)\sidecite{shazeer2019fast} and grouped-query attention (GQA)\sidecite{ainslie2023gqa}. The query heads are kept at $h$, but only $h_{kv}<h$ key and value heads are kept, shared by several query heads ($h_{kv}=1$ is MQA, $1<h_{kv}<h$ is GQA). What this design targets is not expressive power but \textbf{inference memory}. The KV cache seen in \refsubsec{12.7.4} is proportional to the number of key and value heads, so reducing $h_{kv}$ shrinks the cache by a factor of $h/h_{kv}$ (the exact calculation is in \refsubsec{13.12.3}). The price is a reduction in address diversity, but the empirical conclusion is that the loss in quality is small as long as the query diversity ($h$ heads) is maintained, and so it has become the default of large deployed models. This design cannot be understood through the slogan that heads are ``perspectives.'' Only when read as the division of labor among query, key, and value does it become clear why shrinking only the key and value side is acceptable.
+
+\clearpage
+\section{Position Information: Absolute, Relative, RoPE, and ALiBi}\labsec{13.4}
+There is more than one way to fill the gap created by \refthm{13.1.2-perm}, namely the absence of order information. This section places the four schemes that have dominated practice on a single coordinate system, proves the key property of each, and measures how the four part ways on the practical problem of ``extrapolation to longer contexts.''
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Where is each of the four schemes added, and as a function of what?
+	\item Why does the dot product become a function of the relative position alone in rotation-based encoding?
+	\item Is extrapolation performance a problem of positional encoding alone?
+\end{enumerate}
+
+\subsection{Unified Notation for the Four Schemes and the Axes of Classification}\labsubsec{13.4.1}
+The design space of positional encoding is organized along two axes. \textbf{Where it intervenes}: is it added to the input embedding, or does it intervene in the attention logits? \textbf{What it is a function of}: is it a function of the absolute position $t$, or of the relative displacement $t-s$?
+\begin{table*}[!htbp]
+	\centering
+	\caption{Comparison of positional encoding schemes}
+	\begin{tabular}{L{0.30\textwidth}L{0.42\textwidth}L{0.36\textwidth}L{0.24\textwidth}}
+		\toprule
+		\bfseries Scheme &\bfseries Point of intervention &\bfseries Function of &\bfseries Learned parameters \\
+		\midrule
+		learned absolute encoding & input: $x_t+p_t$ & absolute $t$ & $p_t$ ($T_{\max}\times d$) \\
+		sinusoidal encoding\cite{vaswani2017attention} & input: $x_t+p_t$ & absolute $t$ (fixed formula) & none \\
+		relative encoding\cite{shaw2018self} & key, value: $k_s+a^{K}_{t-s},\ v_s+a^{V}_{t-s}$ & relative $t-s$ & $a^{K}_{\Delta},a^{V}_{\Delta}$ \\
+		RoPE\cite{su2024roformer} & rotation of $q,k$ & put in as absolute, becomes relative & none \\
+		ALiBi\cite{press2022train} & logit: $e_{ts}-m (t-s)$ & relative $t-s$ (fixed formula) & none \\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+The fourth row of the table is the highlight of this section. RoPE applies a rotation by the \emph{absolute} position to each position, but the moment the dot product is taken the absolute components cancel and only the \emph{relative} position remains (\refsubsec{13.4.3}). This construction, obtaining the relative in the form of the absolute, gives at once cache friendliness (each token's $q,k$ can be made knowing only its own position) and the generalization advantage of relative position.
+
+\subsection{The Linear Representation of Relative Shifts in Sinusoidal Encoding}\labsubsec{13.4.2}
+The sinusoidal encoding of the original transformer writes the position $t$ as coordinates on a ladder of frequencies. For each pair of dimensions $l=0,\dots,d/2-1$ it takes the angular frequency $\omega_l=10000^{-2l/d}$ and sets
+\begin{equation}
+	p_t[2l]=\sin(\omega_l t),\  p_t[2l+1]=\cos(\omega_l t)
+	\labeq{13.4.2-sinpe}
+\end{equation}
+The property on which the authors based their choice of this form is the following.
+
+\begin{theorem}[Linearity of Relative Shifts]\labthm{13.4.2-linear}
+	In the encoding \refeq{13.4.2-sinpe}, for every displacement $\Delta$ there exists a matrix $M_\Delta\in\bbR^{d\times d}$ independent of $t$ such that $p_{t+\Delta}=M_\Delta p_t$ for all $t$.
+\end{theorem}\index{relative shift}
+\begin{proof}
+	Looking at a single pair of dimensions $l$, the claim is that $(\sin\omega_l(t+\Delta),\ \cos\omega_l(t+\Delta))$ is a linear transformation of $(\sin\omega_l t,\ \cos\omega_l t)$. From the addition formulas of trigonometry,
+	\begin{equation*}
+		\begin{pmatrix}\sin\omega_l(t+\Delta)\\ \cos\omega_l(t+\Delta)\end{pmatrix}
+		=\underbrace{\begin{pmatrix}\cos\omega_l\Delta & \sin\omega_l\Delta\\ -\sin\omega_l\Delta & \cos\omega_l\Delta\end{pmatrix}}_{R_l(\Delta)}
+		\begin{pmatrix}\sin\omega_l t\\ \cos\omega_l t\end{pmatrix}
+	\end{equation*}
+	and $R_l(\Delta)$ does not contain $t$. $M_\Delta$ is the block diagonal matrix that stacks $R_0(\Delta),\dots,R_{d/2-1}(\Delta)$ as its diagonal blocks.
+\end{proof}
+
+That is, since `shifting by $\Delta$' becomes a single linear operation independent of position, the design intent was that linear projections (the $W_Q, W_K$ of attention are exactly that) could capture relative position relations through learning. But an intent is not a guarantee. An encoding \emph{added} to the input gets mixed in with the content, so the property of being a function of relative position alone does not hold by itself at the level of the attention logits. What made that property hold \emph{exactly} at the level of the logits is the rotary encoding of the next subsection.
+
+\subsection{The Dot Product of Rotary Encoding Becomes a Function of Relative Position Alone}\labsubsec{13.4.3}
+Rotary position embedding (RoPE)\sidecite{su2024roformer} does not \emph{add} an encoding. It \emph{rotates} the queries and keys according to position. Borrowing as it is the block diagonal rotation $R(t)\triangleq\operatorname{diag}(R_0(t),\dots,R_{d/2-1}(t))$ of \refthm{13.4.2-linear}, it defines
+\begin{equation}
+	\tilde{q}_t=R(t) q_t,\  \tilde{k}_s=R(s) k_s
+	\labeq{13.4.3-rope}
+\end{equation}
+and computes the attention logits as $\tilde{q}_t^\top\tilde{k}_s$.
+
+\begin{theorem}[Relativity of the RoPE Dot Product]\labthm{13.4.3-rope}
+	In \refeq{13.4.3-rope}, for arbitrary $q, k$ and positions $t, s$,
+	\begin{equation*}
+		\tilde{q}_t^\top\tilde{k}_s=q^\top R(s-t) k
+	\end{equation*}
+	That is, the logit is a function not of the absolute positions $t, s$ but of the relative displacement $s-t$ alone.
+\end{theorem}
+
+\begin{proof}
+	It suffices to show it for a single block (the $2$-dimensional rotation $R_l$); the whole follows by the block diagonal structure. Rotation matrices are orthogonal, so $R_l(t)^\top=R_l(-t)$, and angles add under composition of rotations, so $R_l(-t)R_l(s)=R_l(s-t)$. Therefore
+	\begin{equation*}
+		(R_l(t)q)^\top(R_l(s)k)=q^\top R_l(t)^\top R_l(s) k=q^\top R_l(s-t) k
+	\end{equation*}
+	The absolute position cancels exactly in the composition of the rotations.
+\end{proof}
+
+The calculation is two lines, but there is much to gain. First, \textbf{the relativity is an identity, not an approximation or a result of learning}. Second, each token's $\tilde{q},\tilde{k}$ can be made knowing only its own absolute position, so it does not conflict with the KV cache (\refsubsec{12.7.4}). This contrasts with relative encoding\sidecite{shaw2018self}, which must adjust the logit for every pair of positions. Third, rotation preserves norms, so it does not disturb the variance management of \refsec{13.2}. The simultaneous holding of these three properties made RoPE the de facto standard of modern large models.
+
+\subsection{The Extrapolation Property of Linear Biases and a Parameter-Free Design}\labsubsec{13.4.4}
+ALiBi (attention with linear biases)\sidecite{press2022train} goes more radically, discarding the very notion of a position vector. It merely adds a distance-proportional penalty to the logits of causal attention.
+\begin{equation}
+	e_{ts}=\frac{q_t^\top k_s}{\sqrt{d_h}}-m_i (t-s),\  s\leq t
+	\labeq{13.4.4-alibi}
+\end{equation}
+The per-head slopes $m_i$ are not learned but fixed to a geometric sequence (for example, $m_i=2^{-i}$, $i=1,\dots,8$ when $h=8$). Steep heads look at a narrow recent window and gentle heads at a wide window, so \textbf{multi-resolution locality} arises for free (the same grammar as the ladder of dilation rates in \refsubsec{11.2.2}). The extrapolation property, too, can be read directly from the structure. The logit penalty is merely a function of the displacement and remembers the training length $T_{\text{tr}}$ nowhere, so what is seen for the first time at $T>T_{\text{tr}}$ is only distant tokens ``that receive a larger penalty and were therefore already almost ignored.'' From the standpoint of distribution, it is not a new input. It is exactly the opposite extreme from learned absolute encoding, which is \emph{not even defined} outside $T_{\text{tr}}$.
+
+\subsection{The Frequency Spectrum Seen through Rotation Angles and Wavelengths}\labsubsec{13.4.5}
+Let us check this with an example.
+\begin{example}
+	Block $l$ of RoPE rotates by the angle $\omega_l\Delta$ for a displacement $\Delta$, so the wavelength of the `ruler' with which that block distinguishes positions is $\lambda_l=2\pi/\omega_l$. With $d=8$ ($4$ blocks) and base $10000$,
+	\begin{center}
+		\begin{tabular}{lllll}
+			\toprule
+			\bfseries Block \boldmath$l$ & \boldmath$0$ & \boldmath$1$ & \boldmath$2$ & \boldmath$3$ \\
+			\midrule
+			$\omega_l=10000^{-2l/8}$ & $1$ & $0.1$ & $0.01$ & $0.001$ \\
+			wavelength $\lambda_l$ & $6.28$ & $62.8$ & $628$ & $6283$ \\
+			\bottomrule
+		\end{tabular}
+	\end{center}
+	It is a multi-resolution ruler whose wavelengths spread out geometrically. Short-wavelength blocks distinguish neighboring tokens precisely but become ambiguous at distances beyond $\lambda_l$ as the phase wraps around\marginnote{The analogy of the hands of a clock is exact. The second, minute, and hour hands each turn with a different period, so reading the three together pins down a time over a wide range precisely. The blocks of RoPE divide the roles in exactly this way.}, and long-wavelength blocks are the opposite. When, as in actual models, $d$ is large and the longest wavelength is much longer than the training context (in the table above with $d=8$ the longest wavelength is $6283$, so this does not apply), say with a training context of $4096$, the lowest-frequency blocks with $\lambda_l\gg 4096$ have never turned even half a revolution during training, and this observation leads to the base adjustment of \refsubsec{13.4.8}.
+\end{example}
+
+\subsection{Comparing Extrapolation Performance beyond the Training Length}\labsubsec{13.4.6}
+In this experiment we train the same small language model with only the positional encoding changed at the training length $T_{\text{tr}}=48$, then evaluate it at up to $8$ times that length. The task is an induction grammar with random recurrence intervals, designed so that only content-based lookup gives the right answer. The design control was decisive. In the `copy the first half' task of a preliminary experiment, the model learned the positional shortcut of copying at a fixed offset instead of content lookup, and when the length was increased the offset went wrong and all four encodings collapsed to a loss worse than the uniform distribution: an artifact made by the task, not by the encodings. An extrapolation experiment must first check whether the task permits positional shortcuts.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_13_4_6.pdf}
+	\caption[{Comparing Extrapolation Performance beyond the Training Length}]{(a) Loss as a function of the evaluation length (extrapolation of the four encodings), (b) loss profile by position, (c) shift of the attention entropy as a function of the evaluation length, (d) effect of RoPE base adjustment (position interpolation)}
+	\labfig{13.4.6-fig1}
+\end{figure*}
+
+Panel (a) of \reffig{13.4.6-fig1} first teaches that the ranking depends on the yardstick. In \textbf{absolute loss}, RoPE is the lowest over the whole range. In the \textbf{degradation factor} (relative to its own baseline), ALiBi is the smallest ($\times1.1$ at $8$ times the length), its curve almost flat, exactly as in the structural argument of \refsubsec{13.4.4} that the distance penalty remembers the training length nowhere. Sinusoidal encoding is bad on both yardsticks ($\times6.6$), and learned absolute encoding runs only through the emergency repair of reusing the last vector for out-of-range positions; that without the repair it does not even run is the essence of this scheme. It is further confirmed that in (b) the degradation concentrates on positions beyond the training length, and that in (c) the entropy shift created by the growing number of candidates is a disturbance common to all four curves (\refsubsec{13.4.7}). Panel (d) left an unplanned lesson. In this task RoPE degrades gently to begin with, so position interpolation, which compresses the angles, \textbf{has no collapse to push back and leaves only the loss of high-frequency resolution}, ending up even worse than the original. Interpolation is effective only when extrapolation outside the angle range is the main cause of failure. The warning of \refsubsec{13.4.8}, that the prescription is conditional on the diagnosis, is thus confirmed by measurement\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH13/13_4_6_pe_extrapolation.ipynb}.}.
+
+\subsection{Factors That Act Together on Extrapolation Performance}\labsubsec{13.4.7}
+Let us state the pitfall warning precisely. \textbf{Extrapolation performance is not a problem of positional encoding alone.} At least three factors move together. First, following the grammar of \refsec{13.2}, as the length $T$ grows the number of softmax candidates increases, so even with the same logit distribution the attention entropy grows and the mass thins out: a shift \emph{of the distribution} never seen in training (\reffig{13.4.6-fig1}(c)). Second, the length distribution of the training data. A model trained mostly on short documents rarely had occasion to use long dependencies at all. Third, learned habits of leaning on a particular position (the first token), like the sinks of \refsec{13.9}, break down the moment the window slides. Therefore an experimental result that ``encoding $X$ is strong at extrapolation'' becomes a statement about the encoding only when these factors are controlled. Beware of single-cause narratives.
+
+\subsection{What Context Extension by Base Adjustment Requires}\labsubsec{13.4.8}
+The observation of \refsubsec{13.4.5} (the lowest-frequency blocks have never used up their phase within the training range) is the basis of a practical technique for extending the context of a trained model. Compressing the rotation angles as $\omega_l t\to\omega_l t\cdot T_{\text{tr}}/T$ (position interpolation) folds the extended context $T$ back into the range of angles experienced during training\sidecite{chen2023extending}. Variants that enlarge the base $10000$ follow the same principle. But one pitfall warning must be engraved. \textbf{These techniques are not free extrapolation.} Compressing the angles blurs the resolution of the high-frequency blocks as well, worsening the distinction of neighboring tokens, and the original paper itself presupposes a short fine-tuning. What is omitted from the narrative of `change one setting and get $32$ times the context' is that fine-tuning and the price in resolution.
+
+\subsection{Extrapolation Seen through the Calculation of Rotation Angles and Distance Penalties}\labsubsec{13.4.9}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{13.4.9}
+	Use the setting of \refsubsec{13.4.5} ($d=8$, base $10000$, blocks $l=0,1,2,3$) together with the training length $T_{\text{tr}}=4096$.
+	\begin{enumerate}
+		\item Write the angular frequency $\omega_l$ and the wavelength $\lambda_l$ of the four blocks, and compute how many revolutions each block turns over the displacement $\Delta=T_{\text{tr}}$. Identify which blocks never complete even one revolution during training, and state how that fact connects with the prescription of \refsubsec{13.4.8}.
+		\item Check \refthm{13.4.3-rope} by hand in block $l=0$. Setting $q=(1,0)$, $k=(0,1)$, $t=3$, $s=5$, compute $\tilde{q}_t^{\top}\tilde{k}_s$ of \refeq{13.4.3-rope} and $q^{\top}R_0(s-t)k$ separately and show that the two values are equal. Which equality of the proof produces this agreement?
+		\item If the context is extended to $T=32768$ and the position interpolation of \refsubsec{13.4.8} is applied, the angles are compressed by the factor $T_{\text{tr}}/T$. Recompute the effective wavelengths of the four blocks after compression, and find the angle difference produced by two neighboring tokens in block $0$. Explain with this number the ``price in resolution'' of \refsubsec{13.4.8}.
+		\item In \refeq{13.4.4-alibi}, let $h=8$ and $m_i=2^{-i}$. Find the distance $t-s$ at which the penalty becomes $5$ for $i=1$ and for $i=8$, and, ignoring the content score, write as an expression in $\Delta$ how many times the weight received by a token at distance $\Delta$ is relative to the nearest token. Describe why the fact that $T_{\text{tr}}$ does not appear in this expression is the basis of extrapolation.
+		\item Quantify the first factor of \refsubsec{13.4.7}. Using the fact that the entropy of perfectly uniform attention is $\ln T$, compute the increase in entropy when the evaluation length grows from $48$ to $384$. Decide to which of the four encodings this increase is peculiar, and answer whether the linearity of \refthm{13.4.2-linear} protects against this disturbance or not.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Causal Masking and Autoregressive Generation}\labsec{13.5}
+To build a language model with attention, one more condition is needed: causality, the requirement that the prediction at position $t$ must not see the future $s>t$. This section deals with the definition of the mask that implements that condition and its numerical pitfalls, the structure by which the mask makes the parallelization of training possible, and what happens when the mask is omitted, namely a bug that makes the loss \emph{better}.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item Why does masking make it possible to parallelize training?
+	\item Why are mask bugs discovered late?
+\end{enumerate}
+
+\subsection{The Definition of the Mask and the Pitfalls of Its Numerical Implementation}\labsubsec{13.5.1}
+\begin{definition}[Causal Mask]\labdef{13.5.1-mask}
+	Causal (autoregressive) self-attention is the result of adding a mask matrix $M$ to the logits,
+	\begin{equation*}
+		Y=\softmax \left(\frac{QK^\top}{\sqrt{d}}+M\right)V,\ 
+		M_{ts}=\begin{cases}0 & s\leq t\\ -\infty & s>t\end{cases}
+	\end{equation*}
+	Since $\exp(-\infty)=0$, after the softmax the weights of future positions become exactly $0$, and the remaining weights again sum to $1$ over the past.
+\end{definition}\index{causal mask}
+
+The mathematics ends here, but the implementation has pitfalls. Actual code often uses a large negative number (for example, $-10^{9}$) instead of $-\infty$, and this practice breaks in two ways in half precision. The representable range of \texttt{fp16} is about $\pm 6.5\times10^{4}$, so either the assignment of $-10^{9}$ itself overflows ($-\infty$) and behaves unintentionally, or, in implementations that \emph{add} the mask to the logits, $(\text{logit})+(-10^9)$ diverges. Conversely, if the absolute value of the mask is too small (using something like $-30$ instead of $-10^{4}$, which is safe in \texttt{fp16}), a leak at the level of $e^{-30}$ rather than exactly $0$ remains after the softmax. The safe order of construction is exactly the log-sum-exp discipline of \refsubsec{2.3.5}: \textbf{after adding the mask}, subtract the row maximum and take the exponential, and as long as the mask value is a representable large negative number the result underflows to exactly $0$ (underflow in this case is not a bug but the intent).
+
+\subsection{Why a Single Forward Pass Gives the Loss at Every Position}\labsubsec{13.5.2}
+The objective of autoregressive training is the cross-entropy of \refsubsec{2.3.1} summed over positions,
+\begin{equation}
+	L=-\sum_{t=1}^{T-1}\log p_\theta(x_{t+1}| x_1,x_2,\dots,x_t)
+	\labeq{13.5.2-arloss}
+\end{equation}
+Read at face value, there are $T-1$ conditionals, so $T-1$ forward passes seem necessary. But the causal mask folds this computation together. The output at position $t$ of a masked transformer is \emph{structurally} a function of $x_1,\dots,x_t$ alone, so passing the whole sequence through \textbf{once} makes each of the $T$ outputs the conditional prediction given its own prefix. The target sequence is the input shifted by one place (teacher forcing, \refsubsec{12.7.3}), so every term of the loss \refeq{13.5.2-arloss} comes from a single forward pass. What recurrence could not do in \refsubsec{12.7.1}, namely parallel training along the time axis, holds exactly at this point, and we already know that the price is the $O(T^2)$ of \refsec{13.7}.
+
+\subsection{The Mask Matrix and the Visible Range of Each Position}\labsubsec{13.5.3}
+\begin{example}
+	For $T=4$, let us draw the mask of \refdef{13.5.1-mask} and the visible range that the softmax keeps alive ($\circ$ is $0$, $\times$ is $-\infty$).
+	\begin{center}
+		\begin{tabular}{c|llll}
+			\boldmath$t\backslash s$ & \boldmath$1$ & \boldmath$2$ & \boldmath$3$ & \boldmath$4$\\
+			\midrule
+			$1$ & $\circ$ & $\times$ & $\times$ & $\times$\\
+			$2$ & $\circ$ & $\circ$ & $\times$ & $\times$\\
+			$3$ & $\circ$ & $\circ$ & $\circ$ & $\times$\\
+			$4$ & $\circ$ & $\circ$ & $\circ$ & $\circ$\\
+		\end{tabular}
+		\ 
+		\begin{tabular}{cl}
+			\bfseries Position &\bfseries Visible range (prediction target)\\
+			\midrule
+			$1$ & $\{x_1\}$ ($\to x_2$)\\
+			$2$ & $\{x_1,x_2\}$ ($\to x_3$)\\
+			$3$ & $\{x_1,x_2,x_3\}$ ($\to x_4$)\\
+			$4$ & $\{x_1,\dots,x_4\}$ ($\to x_5$)\\
+		\end{tabular}
+	\end{center}
+	The lower triangle is precisely `the $T$ prefix problems stacked into one matrix.' Taking row $t$ alone, it is the attention of a language model of length $t$, and the parallelization of \refsubsec{13.5.2} is merely a different way of saying this stacking.
+\end{example}
+
+\subsection{Reproducing How Omitting the Mask Lowers the Loss}\labsubsec{13.5.4}
+In this experiment we deliberately plant the most instructive bug of this chapter. A language model that omits the causal mask can, at position $t$, read position $t+1$, where the correct answer $x_{t+1}$ is \emph{visible as input}. The result is not a breakdown (which is why it is dangerous) but \textbf{an abnormally good training loss}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.47\textwidth]{images/fig_13_5_4.pdf}
+	\caption[{Reproducing How Omitting the Mask Lowers the Loss}]{(a) Training loss with and without the mask (the omitted side is ``better''), (b) loss under the training condition versus the generation condition (causal mask enforced), (c) attention matrices: the model without the mask looks above the diagonal (the future), (d) label-shuffle sanity check}
+	\labfig{13.5.4-fig1}
+\end{figure*}
+
+In (a) of \reffig{13.5.4-fig1}, the training loss of the model without the mask is \emph{far lower} than that of the normal model: $0.001$, below the honest lower bound of the data's transition entropy ($1.21$), and a loss below the lower bound is in itself the fingerprint of a leak. The normal model settles exactly near the lower bound ($1.24$). Panel (b) shows the truth. At generation time the future does not exist, so when scored again under the causal condition the normal model's loss stays the same ($1.23$) while that of the unmasked model explodes ($6.2$). Panel (c) is the autopsy: the attention mass is concentrated just above the diagonal, that is, at ``the place where the answer is visible.'' Panel (d) executes the sanity check of \refsubsec{13.5.5}: if the target sequence is randomly shuffled, the future to copy disappears too, so the loss advantage of the unmasked model vanishes. It is the fingerprint of a leak\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH13/13_5_4_causal_mask_leak.ipynb}.}.
+
+\subsection{Diagnosing Bugs That Improve the Loss, and Sanity Checks}\labsubsec{13.5.5}
+This is a lesson worth writing down in general form. \textbf{Bugs that lower the loss are discovered much later than bugs that raise it}, because while the metric improves people do not suspect the cause. Omitting the causal mask is the textbook case (a disease of the same family as preprocessing and leakage, which occupied second place in the checking order of \refsubsec{1.9.4}), and the diagnostics come from the same family. (i) \textbf{The shuffle check:} if the loss goes down even when the target sequence is randomized, something is being copied (\reffig{13.5.4-fig1}(d)). (ii) \textbf{The generation check:} if the teacher-forced loss is good but autoregressive generation collapses, it is a signal that the information conditions of training and inference differ. (iii) \textbf{The visibility check:} for the output at position $t$, measure the gradient $\partial y_t/\partial x_s$ with respect to future inputs $x_s (s>t)$ and confirm that it is $0$. There is no better unit test of the mask. All three cost a few minutes; a mask bug costs a few weeks.
+
+\subsection{The Problems Left by the Asymmetry between Training and Inference}\labsubsec{13.5.6}
+\begin{marginlisting}[-5cm]
+	\caption{Skeleton of the KV-cache generation loop. Apart from the cache growing, the computation per step is that of a single query.}
+	\begin{lstlisting}[language=Python, style=kaolstplain]
+Kc, Vc = [], []   # cache
+x = bos
+for t in range(T_gen):
+    q, k, v = proj(x)
+    Kc.append(k); Vc.append(v)
+    a = softmax(q @ K(Kc).T / sqrt(d))
+    x = sample(readout(a @ V(Vc)))
+	\end{lstlisting}
+\end{marginlisting}
+The flip side of the parallel training made possible by the mask is the asymmetry already seen in \refsubsec{12.7.3}. Training processes $T$ positions at once, but generation is still one token at a time, because the input of token $t+1$ is the \emph{output} of token $t$. This asymmetry leaves two strands of problems, each taken up by a later chapter. First, \textbf{the mismatch of conditions}: during training the model always receives the true prefix as its condition (teacher forcing), but during generation it receives its own outputs as the condition. This gap, in which one's own errors are fed back as conditions, is the exposure bias of \refsec{32.4}. Second, \textbf{the reuse of computation}: to avoid the waste of recomputing the $K, V$ of the entire past at every generation step one must cache them (the listing alongside), and that cache becomes the length-proportional memory measured in \refsubsec{12.7.4} and to be computed in \refsubsec{13.12.3}, and the serving bottleneck of \refsec{54.6}.
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{Cross-Attention and Conditional Injection}\labsec{13.6}
+So far attention has had a sequence look up itself. Turning the object of the lookup toward a \emph{different} source of information makes attention a general-purpose connector for conditional generation. The source text in translation, the text prompt in image generation, and the visual features in multimodal models are all injected through this connection. This section deals with how little its form differs from self-attention, and with what it trades against competing ways of injecting conditions.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item What is the formal difference between self-attention and cross-attention?
+	\item What does each way of injecting conditions trade off?
+\end{enumerate}
+
+\subsection{Only the Source of the Query Differs}\labsubsec{13.6.1}
+\begin{definition}[Cross-Attention]\labdef{13.6.1-cross}
+	For the representation $X\in\bbR^{T\times d}$ of the generation stream and the representation $C\in\bbR^{S\times d_c}$ of the condition sequence,
+	\begin{equation*}
+		\operatorname{CA}(X, C)=\softmax \left(\frac{(XW_Q)(CW_K)^\top}{\sqrt{d_h}}\right)CW_V
+	\end{equation*}
+	is called cross-attention. The queries come from $X$, and the keys and values from $C$.
+\end{definition}\index{cross-attention}
+
+The difference from self-attention is literally \textbf{a single argument of $K, V$}. This triviality is the point. Recalling the history that in \refsubsec{12.6.2} attention was born in the cross form to begin with (the decoder looking up the encoder) and that the transformer merely turned the object of the lookup toward itself, cross-attention is not a ``variant'' but a return to the original. Since the form is the same, every analysis of \refsec{13.1}--\refsec{13.3} (the scale, multiple heads, low rank) applies as it is, and only the mask situation differs. The condition $C$ is given in its entirety at generation time, so a causal mask is \emph{not used}.
+
+\subsection{The Cost and Expressive Power of Four Ways of Injecting Conditions}\labsubsec{13.6.2}
+Cross-attention is not the only way to put a condition $c$ into a generative model. We organize four schemes on a ladder of expressive power and cost.
+\begin{table*}[!htbp]
+	\centering
+	\caption{Comparison of condition-injection schemes}
+	\begin{tabular}{L{0.36\textwidth}L{0.28\textwidth}L{0.30\textwidth}L{0.36\textwidth}}
+		\toprule
+		\bfseries Scheme &\bfseries Form of the condition &\bfseries Additional cost &\bfseries Granularity of interaction \\
+		\midrule
+		addition/concatenation & a single vector & $O(d)$ & global, position-independent \\
+		adaptive normalization (FiLM/AdaLN) & a single vector & $O(d)$ & global, channel-wise modulation \\
+		prefix concatenation & a sequence of $S$ & $+S$ in self-attention & token level, fused \\
+		cross-attention & a sequence of $S$ & $O(TSd)$ per layer & token level, query-conditioned \\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+The top two rows fold the condition into \textbf{a single summary vector}. If addition and concatenation translate the representation, adaptive normalization makes the gain and bias $\gamma(c), \beta(c)$ of a normalization layer (\refch{CH08}) functions of the condition, so that the condition holds even the channel-wise scale. It is a design that raises expressive power by one step within the budget of a single vector, a favorite of the timestep conditioning of diffusion models (\refsec{30.4}). The bottom two rows keep the condition \textbf{as a sequence}. Prefix concatenation attaches the condition tokens in front of the input and lets self-attention mix them on its own (minimal implementation, with condition and content sharing the same channel), while cross-attention opens a new channel dedicated to the condition in every layer (maximal parameters and computation, maximal benefit of the query-conditioned lookup of \refsubsec{12.6.3}). For conditions that cannot be folded into a summary vector (sentences, sequences, images), the bottom two rows become necessary.
+
+\subsection{The Masks of the Three Attentions in the Encoder--Decoder Structure}\labsubsec{13.6.3}
+\begin{example}
+	In the original translation transformer\sidecite{vaswani2017attention}, three kinds of attention coexist. Checking just the mask situation in a table organizes the whole structure.
+	\begin{center}
+		\begin{tabular}{L{0.29\textwidth}L{0.17\textwidth}L{0.17\textwidth}L{0.18\textwidth}}
+			\toprule
+			 \bfseries Attention &\bfseries Source of \boldmath$Q$ &\bfseries Source of \boldmath$K,V$ &\bfseries Mask \\
+			\midrule
+			encoder self & source text & source text & none (bidirectional) \\
+			decoder self & translation & translation & causal\\
+			decoder$\to$encoder cross & translation & source text & none \\
+			\bottomrule
+		\end{tabular}
+	\end{center}
+	The source text is a condition given in its entirety, so reading it in any direction is not a leak, while the translation is the object of generation, so only its self-lookup is causally constrained. The single line ``a mask is needed only for the sequence being generated'' determines all three cells.
+\end{example}
+
+\subsection{Solving the Same Conditional Task in Three Ways}\labsubsec{13.6.4}
+In this experiment we fix one synthetic task in which a condition sequence $c$ determines the output, change only the condition injection among three schemes (summary-vector addition, prefix concatenation, cross-attention), and compare performance and cost. The task is designed so that a \emph{part} of the condition must be selected in a query-conditioned way, exposing the bottleneck of the summary vector (the same argument as \refsubsec{12.6.1}).
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_13_6_4.pdf}
+	\caption[{Solving the Same Conditional Task in Three Ways}]{(a) Structure of the conditional recall task, (b) accuracy of the three injection schemes (by condition length $S$), (c) cost in parameters and step time, (d) the step time of cross-attention growing linearly with the condition length}
+	\labfig{13.6.4-fig1}
+\end{figure*}
+
+In (b) of \reffig{13.6.4-fig1}, summary-vector addition is competitive only when the condition is short and collapses under the bottleneck as $S$ grows, a replay of the curve seen in \refsubsec{12.6.5}. Prefix and cross-attention keep the condition as a sequence and so hold up, and the difference between the two lies less in performance than in the structure of cost. Panels (c)--(d) show that structure. The prefix lengthens self-attention to $T+S$, producing $O((T+S)^2)$, while cross-attention produces a separate $O(TS)$ term. The practical sense that cross-attention is cheaper when $S\gg T$ and the prefix is cheaper when $S\ll T$ comes from these two formulas\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH13/13_6_4_conditioning_methods.ipynb}.}.
+
+\subsection{Cost Linear in the Condition Length}\labsubsec{13.6.5}
+Let us make the cost structure of cross-attention explicit as a pitfall warning. In every layer, for every generated token, scores are computed against the entire condition sequence, so the cost is $O(TSd)\times L$. \textbf{When the condition is long, this term becomes the dominant term.} This is actually the case when the condition is high-resolution image features (thousands of tokens), long reference documents, or minutes of audio. The direction of the prescription is the same as for attention in the main stream: cache the KV of the condition side (the condition does not change during generation, so it needs to be computed only once), summarize or select the condition tokens, and apply the efficiency techniques of \refsec{13.7} to the cross side as well. The impression that ``cross-attention is light'' is a legacy of the days when conditions were short.
+
+\subsection{Where Later Parts Apply This Section}\labsubsec{13.6.6}
+This section is a main passage from Part~3 to Parts~5 and~9, so let us write down the destinations and close. The text conditioning of latent diffusion models (\refsec{30.4}) is exactly the structure of this section, plugging cross-attention into a U-Net/transformer backbone, and adaptive normalization is used for injecting the timestep condition in diffusion transformers. Multimodal fusion (\refch{CH22}) is an application of cross-attention whose designs split according to ``which side holds the queries,'' and the prompt of instruction tuning (\refch{CH55}) is formally a prefix injection. If the ladder of cost and expressive power (\refsubsec{13.6.2}) is understood here, the design choices met in those chapters will read not as arbitrary but as choices of a place on this ladder.
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{The Wall of Quadratic Complexity}\labsec{13.7}
+As measured in \refsubsec{12.7.4} and with the cause established in \refsubsec{13.5.2}, the parallel training of attention was bought with computation quadratic in the length. This section deals with three strands that try to lower that wall: looking at less (sparse), computing differently (linear), and computing exactly the same thing but without waste (FlashAttention). One exam question runs through all three: \textbf{which methods are approximations and which are exact}.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What does linear attention change to lower the complexity?
+	\item Is FlashAttention an approximation or an exact algorithm?
+	\item Do improvements in complexity carry over to measured speed?
+\end{enumerate}
+
+\subsection{Exact Calculation of Time and Memory Complexity}\labsubsec{13.7.1}
+Let us measure the target exactly. In one layer of self-attention with length $T$ and width $d$,
+\begin{center}
+	\begin{tabular}{lll}
+		\toprule
+		\bfseries Stage &\bfseries Time &\bfseries Memory \\
+		\midrule
+		projections $Q,K,V, W_O$ & $O(Td^2)$ & $O(Td)$ \\
+		scores $QK^\top$ & $O(T^2d)$ & $O(T^2)$ \\
+		softmax and weighted sum $\alpha V$ & $O(T^2)+O(T^2d)$ & $O(T^2)$ \\
+		\bottomrule
+	\end{tabular}
+\end{center}
+The dominant term in time is $O(T^2d)$ from $T\gtrsim d$ on, and the troublemaker in memory is the $T\times T$ attention matrix, $O(T^2)$. Backpropagation uses this matrix again, so standard implementations even \emph{store} it. With $T=32{,}768$, $32$ heads, and half precision, the attention matrices alone take $64$GiB per batch element, seizing the throne of activation memory (\refsec{5.6}). The table also shows that there are two points of attack: reduce the $O(T^2)$ \emph{computation} (sparse, linear), or eliminate the $O(T^2)$ \emph{storage} (FlashAttention).
+
+\subsection{Kernel Feature Substitution and Reordering by the Associative Law}\labsubsec{13.7.2}
+The starting point of linear attention is the kernel reading of \refsubsec{13.1.3}. Writing one row of attention in kernel form gives
+\begin{equation*}
+	y_t=\frac{\sum_{s}\exp(q_t^\top k_s/\sqrt{d}) v_s}{\sum_{s}\exp(q_t^\top k_s/\sqrt{d})}
+\end{equation*}
+and if the exponential kernel is replaced by an inner product $\exp(q^\top k)\approx\phi(q)^\top\phi(k)$ of a finite-dimensional feature map $\phi:\bbR^{d}\to\bbR^{d'}$, the following holds.
+
+\begin{theorem}[Complexity of Linear Attention]\labthm{13.7.2-linear}
+	If the score is taken to be $\phi(q_t)^\top\phi(k_s)$, the attention output can be written as
+	\begin{equation}
+		\begin{split}
+			y_t&=\frac{\phi(q_t)^\top S_t}{\phi(q_t)^\top z_t}\\ S_t&\triangleq\sum_{s\leq t}\phi(k_s)v_s^\top\in\bbR^{d'\times d_v}\\ z_t&\triangleq\sum_{s\leq t}\phi(k_s)\in\bbR^{d'}
+		\end{split}
+		\labeq{13.7.2-linattn}
+	\end{equation}
+	and since $(S_t, z_t)$ are cumulative sums, the whole of causal attention is computed in time $O(Td'd_v)$ with additional memory $O(d'd_v)$. There is no term quadratic in $T$.
+\end{theorem}
+
+\begin{proof}
+	The numerator can be rewritten as $\sum_{s\leq t}\bigl(\phi(q_t)^\top\phi(k_s)\bigr)v_s=\phi(q_t)^\top\bigl(\sum_{s\leq t}\phi(k_s)v_s^\top\bigr)$. This one step of pulling the scalar $\phi(q_t)^\top\phi(k_s)$ out in front of $v_s$ is all there is, and it uses only the associative and distributive laws of sums. The denominator is the same calculation with $v_s$ replaced by $1$. The updates $S_t=S_{t-1}+\phi(k_t)v_t^\top$, $z_t=z_{t-1}+\phi(k_t)$ cost $O(d'd_v)$ per time step, and so does the product with the query.
+\end{proof}
+
+Looking once more at \refeq{13.7.2-linattn} reveals something surprising. $(S_t, z_t)$ is \textbf{a fixed-size state, a linear recurrence updated by addition at every time step}\sidecite{katharopoulos2020transformers}. That is, linear attention has returned to the recurrence of \refch{CH12}, and since the size of the state, $d'\times d_v$, is independent of $T$, it also inherits the fixed-size bottleneck of \refsubsec{12.6.1}. However, as seen in \refsubsec{12.7.2}, it is a \emph{linear} recurrence, so training is also parallelized by a parallel scan. By giving up softmax it avoids the wall of quadratic cost and the wall of sequentiality at the same time. What was lost remains the question, and the answer is the fact that $\phi$ is an \emph{approximation} imitating the exponential kernel\sidecite{choromanski2021rethinking}. The sharper the lookup (an $\alpha$ close to one-hot), the harder it is to reproduce with finite features, and the struggle of linear attention on precise recall tasks of the \refsubsec{12.6.5} kind is the symptom. The scale of this trade-off becomes the starting point of the state space models of \refch{CH14}.
+
+\subsection{Exact Computation by Tiling and Online Softmax}\labsubsec{13.7.3}
+FlashAttention\sidecite{dao2022flashattention} follows the opposite philosophy. \textbf{It does not change a single character of the formula.} What it changes is the order of computation and the place of storage. The key observation is that the $O(T^2)$ memory of \refsubsec{13.7.1} is not a demand of the mathematics but a habit of implementation. It is true that because of the row normalization of the softmax the output can be determined only after seeing the whole row, but there is no need to \emph{build and store the matrix in its entirety}. It suffices to stream the keys and values in blocks one after another, maintaining a `partial softmax' over only the blocks seen so far and correcting it exactly whenever a new block arrives. That correction formula is the online softmax derived in the next subsection. As a result the $T\times T$ matrix exists at no moment, and the additional memory drops to $O(T)$ (per-row statistics). The reason this rearrangement also raises speed on GPUs is that attention is an operation bound more by \textbf{memory round trips} than by the amount of computation (it digests blocks inside fast on-chip memory instead of slow high-capacity memory), and the general theory of this is deferred to the arithmetic intensity of \refsec{53.3}. One thing to pin down here: the output of FlashAttention is \textbf{identical to standard attention within floating-point error}. It is not an approximation algorithm but a better evaluation order of the same function.
+
+\subsection{Sparse Patterns and the Information Each Preserves}\labsubsec{13.7.4}
+The third strand is to look at less in the first place. If most entries of the attention matrix are structurally fixed at $0$, the computation is proportional to the number of remaining entries.
+\begin{table*}[!htbp]
+	\centering
+	\caption{Comparison of sparse attention patterns}
+	\begin{tabular}{L{0.26\textwidth}L{0.36\textwidth}lL{0.50\textwidth}}
+		\toprule
+		\bfseries Pattern &\bfseries Entries kept &\bfseries Cost &\bfseries What is preserved / lost \\
+		\midrule
+		local (sliding window) & $|t-s|\leq w$ & $O(Tw)$ & short-range context / long-range direct paths \\
+		global tokens & entire rows and columns of a few tokens & $O(Tg)$ & global summary channel / direct links of other pairs \\
+		random & random pairs & $O(Tr)$ & average connectivity / guarantee for specific pairs \\
+		block and stride & block diagonal + stride & $O(T\sqrt{T})$ & regular long range / arbitrary pairs \\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+Practical designs are unions of these. Local plus global is Longformer\sidecite{beltagy2020longformer}, local plus global plus random is BigBird\sidecite{zaheer2020big}, and block and stride is the original sparse transformer\sidecite{child2019generating}. The common grammar is \textbf{to let pairs whose direct link is cut reach each other through a few hops of relay}: the logic of \refsubsec{11.2.1}, in which stacking local windows layer upon layer grows the receptive field, and the logic of the diameter of a graph in which global tokens become hubs. What is lost reads in the same grammar. Relaying brings the bottleneck (\refsubsec{12.6.1}) back, so on tasks that need precise recall of arbitrary pairs, sparsification hurts exactly that point.
+
+\subsection{Derivation of the Numerically Stable Online Softmax Update}\labsubsec{13.7.5}
+We derive the correction formula promised by \refsubsec{13.7.3}. It is the moment the log-sum-exp discipline of \refsubsec{2.3.5} becomes a practical algorithm.
+
+Fix one row, and suppose the logit sequence arrives divided into blocks $B_1, B_2, \dots$. Defining the three statistics at the point when the blocks up to the $j$th have been digested as
+\begin{equation*}
+	m^{(j)}=\max_{s\in B_{1:j}}e_s,\ 
+	\ell^{(j)}=\sum_{s\in B_{1:j}}e^{e_s-m^{(j)}},\ 
+	o^{(j)}=\sum_{s\in B_{1:j}}e^{e_s-m^{(j)}}v_s
+\end{equation*}
+at the end $y=o/\ell$ is the exact attention output (since numerator and denominator are scaled by the same $e^{-m}$). If a new block $B$ arrives and its in-block statistics $(m_B, \ell_B, o_B)$ have been computed, merging consists of rescaling both sides to the common reference point $m^{\text{new}}=\max(m^{(j)}, m_B)$ and adding:
+\begin{equation}
+	\begin{split}
+		\ell^{\text{new}}&=e^{m^{(j)}-m^{\text{new}}}\ell^{(j)}+e^{m_B-m^{\text{new}}}\ell_B\\
+		o^{\text{new}}&=e^{m^{(j)}-m^{\text{new}}}o^{(j)}+e^{m_B-m^{\text{new}}}o_B
+	\end{split}
+	\labeq{13.7.5-online}
+\end{equation}
+The arguments of the exponentials are always $\leq 0$, so overflow is blocked at the source: the discipline of \refsubsec{2.3.5}, subtracting the $\max$, generalized to `flowing data.' The derivation ends here, and the whole algorithm is as follows.
+
+\begin{lstlisting}[language=Python, style=kaolstplain, linewidth=1.5\textwidth, caption={One row of attention computed with online softmax. No $T\times T$ matrix is built, and the result equals the standard computation within floating-point error.}, captionpos=t]
+# running max, normalizer, output
+m, l, o = -inf, 0.0, zeros(d_v)
+# stream over key/value blocks
+for B in blocks(K, V):
+    e_B = q @ B.K.T / sqrt(d)
+    m_B = e_B.max()
+    # safe: exponents <= 0
+    p_B = exp(e_B - m_B)
+    l_B = p_B.sum()
+    o_B = p_B @ B.V
+    m_new = max(m, m_B)
+    # rescale factors <= 1
+    c, c_B = exp(m - m_new), exp(m_B - m_new)
+    # merge
+    l = c * l + c_B * l_B
+    o = c * o + c_B * o_B
+    m = m_new
+# exact attention output
+y = o / l
+\end{lstlisting}
+
+FlashAttention is an implementation that performs this update tile by tile, query block $\times$ key block, inside on-chip memory. The derivation guarantees that there is no place anywhere for an approximation to slip in.
+
+\subsection{Measuring Memory and Time as a Function of Length}\labsubsec{13.7.6}
+In this experiment we run standard attention, online-softmax (block-streaming) attention, and linear attention on the same input and confirm three things: that memory splits into $O(T^2)$ versus $O(T)$ as the theory says, that accuracy splits into `exact versus approximate,' and that in single-threaded \texttt{NumPy} an improvement in complexity \emph{sometimes does not} carry over to wall-clock time.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.47\textwidth]{images/fig_13_7_6.pdf}
+	\caption[{Measuring Memory and Time as a Function of Length}]{(a) Additional memory by length (standard $O(T^2)$ versus streaming $O(T)$), (b) output error relative to the standard (machine epsilon for online softmax, a genuine error for linear attention), (c) wall-clock time by length, (d) quality on a precise recall task (the price of approximation)}
+	\labfig{13.7.6-fig1}
+\end{figure*}
+
+Panel (a) of \reffig{13.7.6-fig1} is exactly the theory: the additional memory of the standard implementation has slope $2$ (log--log), and streaming has slope $1$. Panel (b) is the answer sheet to this section's exam question. The output error of online softmax is nothing but rounding at the level of $10^{-16}$, while the error of linear attention is more than ten orders of magnitude larger. \textbf{One is a different evaluation order of the same function; the other is a different function.} Panel (c) is an honest warning. Our streaming implementation, which loops over blocks in Python, saves $16$ times the memory but takes about the same time as the standard one, or is even slower at intermediate lengths. It is a preview of \refsubsec{13.7.8}, that even with the same complexity the constants and hardware utilization decide the contest, and circumstantial evidence that the speed of FlashAttention comes not from the algorithm alone but from an implementation aimed at the memory hierarchy. Linear attention, on the other hand, is genuinely fast as befits $O(Td^2)$ ($20$ times at $T=2048$), and the price of that speed is the error of (b) and (d)\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH13/13_7_6_memory_time_scaling.ipynb}.}.
+
+\subsection{The Misconception That Lumps Approximate and Exact into One Category}\labsubsec{13.7.7}
+Let us name as a target the most common misconception of this chapter. The sentence `FlashAttention, linear attention, sparse attention: all approximation techniques that make attention fast' is \textbf{wrong}. The three strands belong to different categories.
+\begin{table*}[!htbp]
+	\centering
+	\caption{Comparison of the three strands of attention}
+	\begin{tabular}{L{0.26\textwidth}L{0.58\textwidth}L{0.48\textwidth}}
+		\toprule
+		&\bfseries Function computed &\bfseries What changes \\
+		\midrule
+		FlashAttention & standard attention \emph{\underline{itself}} (exact) & evaluation order and memory layout \\
+		sparse attention & \textbf{a different model} (constrained connections) & architecture (training too under this constraint) \\
+		linear attention & an \emph{\underline{approximation}} of softmax (or a different model) & kernel \\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+The distinction matters because the practical implications split. FlashAttention is an implementation choice that can be turned on \emph{always} (the result is unchanged), while sparse and linear attention are \emph{model choices}, to be selected by looking at the nature of the task, especially whether precise recall of arbitrary pairs is needed (\reffig{13.7.6-fig1}(d)), and usually to be trained with that structure from the start. The moment they are lumped together as `fast attention,' this decision structure becomes invisible.
+
+\subsection{The Gap between Theoretical Complexity and Measured Speed}\labsubsec{13.7.8}
+The last pitfall has already been shown by \reffig{13.7.6-fig1}(c). \textbf{An improvement in asymptotic complexity does not imply an improvement in wall-clock time.} Let us write down the three sources of the gap. (i) \textbf{Constants:} the overheads of sparse indexing, of the feature map $\phi$, and of handling block boundaries eat up the savings. (ii) \textbf{Hardware utilization:} a dense $QK^\top$ fills the dedicated matrix-multiplication units, but scattered access does not. Even with the same number of operations the throughput differs. (iii) \textbf{The location of the bottleneck:} if attention is a small share of the total time (at short $T$ the MLP dominates, \refsubsec{13.12.2}), the total does not shrink however much attention is reduced. The tool for telling these apart is elsewhere in this book: the roofline analysis (\refsec{53.3}), which determines whether the number of operations or the memory round trips are the bottleneck. The very event of FlashAttention becoming faster \emph{without reducing} computation is the most famous testimony that the bottleneck was not computation.
+
+\subsection{Computing the Quadratic Cost and the Fixed-State Budget}\labsubsec{13.7.9}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{13.7.9}
+	We fill in the complexity table of \refsubsec{13.7.1} with numbers. Take as the base setting width $d=1024$, $32$ heads, and half precision ($2$ bytes).
+	\begin{enumerate}
+		\item Find the $T$ at which $T^2d$ and $Td^2$ become equal, and compute the ratio of the two terms at $T=32768$. Confirm that this calculation is the basis on which \refsubsec{13.7.1} wrote ``from $T\gtrsim d$ on the quadratic term dominates.''
+		\item Compute in bytes the size of the attention matrices stored for one batch element at $T=8192$, and convert it to GiB. State how many times this value grows when $T$ is doubled, and how many times when the number of heads is halved.
+		\item In \refthm{13.7.2-linear}, with $d'=256$ and $d_v=64$, count the numbers held by the state $(S_t,z_t)$. Find the $T$ at which this equals the key--value cache $2Td$ maintained by softmax attention with the same head width $64$, and decide which side has the advantage in memory when $T$ is larger or smaller than that.
+		\item Walk through the merge of \refeq{13.7.5-online} once by hand. With statistics so far $m^{(j)}=3$, $\ell^{(j)}=2$ and a new block with $m_B=7$, $\ell_B=5$, compute $m^{\text{new}}$ and $\ell^{\text{new}}$, and confirm that both rescaling factors are at most $1$. Check whether reversing the order in which the blocks arrive gives the same values.
+		\item Following the classification of \refsubsec{13.7.7}, sort the three of sparse, linear, and tiling into approximate and exact. On the linear side, identify with one line of assumption before \refeq{13.7.2-linattn} where the approximation enters, and predict, with your grounds, in which of the three the ``gap between theoretical complexity and measured speed'' warned of in \refsubsec{13.7.8} will appear most strongly.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Anatomy of the Transformer Block}\labsec{13.8}
+Attention is only half of the transformer. An actual block is an assembly in which attention and an MLP sit on the wiring of residual connections and normalization, and its parts are all ones already met in Part~2. This section writes the block out completely to establish the source of each part, counts where the parameters live, and measures contributions by removing parts one at a time.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item Where did each part of the block come from?
+	\item Is there such a thing as a standard transformer?
+\end{enumerate}
+
+\subsection{The Complete Formulation of the Block and a Table of Sources by Part}\labsubsec{13.8.1}
+Written out completely in the currently dominant wiring, Pre-LN\sidecite{xiong2020layer}, one block is
+\begin{equation}
+	\begin{split}
+		x&\leftarrow x+\operatorname{MHA}(\operatorname{LN}(x))\\
+		x&\leftarrow x+W_2 \phi(W_1\operatorname{LN}(x)+b_1)+b_2
+	\end{split}
+	\labeq{13.8.1-block}
+\end{equation}
+($W_1\in\bbR^{d_{\text{ff}}\times d}$, $W_2\in\bbR^{d\times d_{\text{ff}}}$, and $\phi$ a GELU-type activation\sidecite{hendrycks2016gaussian}). The point is that there is not a single new part.
+\begin{center}
+	\begin{tabular}{L{0.30\textwidth}L{0.26\textwidth}L{0.32\textwidth}}
+		\toprule
+		\bfseries Part &\bfseries Source &\bfseries Job in the block \\
+		\midrule
+		residual connection $x+\cdot$ & \refch{CH09} & identity default, gradient highway \\
+		layer normalization LN\cite{ba2016layer} & \refch{CH08} & fixing the scale of each part's input \\
+		MHA & this chapter, \refsec{13.1}--\refsec{13.3} & mixing \emph{between} tokens \\
+		MLP ($d\to d_{\text{ff}}\to d$) & \refch{CH06} & mixing \emph{within} channels \\
+		\bottomrule
+	\end{tabular}
+\end{center}
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize, node distance=4mm,
+		box/.style={draw, rounded corners=1pt, minimum width=23mm, minimum height=5.5mm, fill=okSky!12},
+		nbox/.style={draw, rounded corners=1pt, minimum width=23mm, minimum height=5.5mm, fill=okGreen!12},
+		sum/.style={draw, circle, inner sep=0.6pt}]
+		\node (in) {$x$};
+		\node[nbox, above=of in] (ln1) {LN};
+		\node[box, above=of ln1] (mha) {multi-head attention};
+		\node[sum, above=of mha] (s1) {$+$};
+		\node[nbox, above=of s1] (ln2) {LN};
+		\node[box, above=of ln2] (mlp) {MLP ($d\to 4d\to d$)};
+		\node[sum, above=of mlp] (s2) {$+$};
+		\node[above=of s2] (out) {$x'$};
+		\draw[->] (in) -- (ln1);
+		\draw[->] (ln1) -- (mha);
+		\draw[->] (mha) -- (s1);
+		\draw[->] (s1) -- (ln2);
+		\draw[->] (ln2) -- (mlp);
+		\draw[->] (mlp) -- (s2);
+		\draw[->] (s2) -- (out);
+		\draw[->] (in) .. controls +(2.6,0.4) and +(2.6,-0.4) .. (s1)
+			node[pos=0.5, right=1pt] {residual};
+		\draw[->] (s1) .. controls +(2.6,0.4) and +(2.6,-0.4) .. (s2)
+			node[pos=0.5, right=1pt] {residual};
+		\node[left=9mm of mha, text width=17mm, align=right, gray] {token\\mixing};
+		\node[left=9mm of mlp, text width=17mm, align=right, gray] {channel\\mixing};
+	\end{tikzpicture}
+	\caption[{The Complete Formulation of the Block and a Table of Sources by Part}]{The Pre-LN transformer block \refeq{13.8.1-block}. Normalization sits \emph{inside} the residual branch, so the residual path itself remains the identity: compliance with ``do not block the highway,'' confirmed in \refsec{9.2}.}
+	\labfig{13.8.1-fig1}
+\end{figure}
+
+Let us point out just one detail of the wiring. The original paper placed normalization \emph{after} the residual sum (Post-LN). Then the residual path is cut by normalization at every layer, making training unstable in deep models without warm-up, and the explanation of the original literature is that Pre-LN, which moves normalization inside the branch, greatly alleviates this problem\sidecite{xiong2020layer}. It is the discussion of \refsec{8.4} replayed in the transformer, and how well this explanation agrees with our measurements was examined in \refsubsec{7.7.4} and \refsubsec{8.4.3}.
+
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize, node distance=3.2mm]
+		\node[align=center] (tok) {token sequence $\ [$\korean{나는}$,\ $\korean{학교}$,\ $\korean{에}$,\ ...]$\\[-1pt]{\scriptsize(\emph{naneun} `I,' \emph{hakgyo} `school,' \emph{e} `to')}};
+		\node[box, fill=black!6, above=of tok, minimum width=34mm] (emb) {embedding $E$ {\scriptsize($V_{\mathrm{oc}}\times d$)}};
+		\node[circle, draw, inner sep=0.6pt, above=of emb] (pe) {$+$};
+		\node[slab, anchor=west] at ($(pe.east)+(0.15,0)$) {position information (\refsec{13.4})};
+		\node[box, fill=okSky!14, above=of pe, minimum width=34mm, minimum height=9mm] (b1) {block 1   {\scriptsize(\reffig{13.8.1-fig1})}};
+		\node[box, fill=okSky!14, above=of b1, minimum width=34mm, minimum height=9mm] (b2) {block 2};
+		\node[above=1.5mm of b2] (dots) {$\vdots$};
+		\node[box, fill=okSky!14, above=1.5mm of dots, minimum width=34mm, minimum height=9mm] (bL) {block $L$};
+		\node[box, fill=okGreen!12, above=of bL, minimum width=34mm] (lnf) {final LN};
+		\node[box, fill=okVerm!12, above=of lnf, minimum width=34mm] (head) {readout $W_{\mathrm{out}}$ {\scriptsize($d\times V_{\mathrm{oc}}$)}};
+		\node[above=of head] (out) {next-token distribution $p(x_{t+1}\mid x_{\leq t})$};
+		\draw[->] (tok) -- (emb);
+		\draw[->] (emb) -- (pe);
+		\draw[->] (pe) -- (b1);
+		\draw[->] (b1) -- (b2);
+		\draw[->] (b2) -- (dots);
+		\draw[->] (dots) -- (bL);
+		\draw[->] (bL) -- (lnf);
+		\draw[->] (lnf) -- (head);
+		\draw[->] (head) -- (out);
+		% mark the residual stream
+		\draw[okGreen, line width=1.6pt, opacity=0.5, -{Stealth[length=2.6mm]}]
+			($(pe.north)+(-2.1,0.05)$) -- ($(lnf.south)+(-2.1,-0.05)$);
+		\node[slab, okGreen!60!black, rotate=90, anchor=south] at ($(b2.west)+(-0.55,0.25)$) {residual stream (width $d$)};
+	\end{tikzpicture}
+	\caption[{The Complete Formulation of the Block and a Table of Sources by Part}]{The overall structure of a decoder-type transformer language model. The embedding and the position information create a residual stream of width $d$, $L$ blocks of the same form repeatedly read from and write to it, and then the final normalization and the readout produce the next-token distribution. The total parameter count $12Ld^2+V_{\mathrm{oc}}d$ is for the case in which $E$ and $W_{\mathrm{out}}$ are tied; if they are not tied, one more $V_{\mathrm{oc}}d$ is added. The accounting is done in \refsubsec{13.12.1}.}
+	\labfig{13.8.1-arch}
+\end{figure}
+
+\subsection{Decomposition into Token Mixing and Channel Mixing}\labsubsec{13.8.2}
+The two parts of \refeq{13.8.1-block} each take charge of one of two orthogonal axes. \textbf{Attention mixes between tokens} (within the same channel, a weighted average across all positions), and \textbf{the MLP mixes between channels} (within the same token, a nonlinear transformation across all channels). Confirm that the MLP is applied independently and identically at each position, that is, that it is a position-wise $1\times1$ transformation. The operation established in \refsubsec{11.4.6} as ``$1\times1$ convolution = position-wise MLP = channel mixing'' has become half of the transformer. This decomposition gives a coordinate system for viewing the design space. Plugging anything other than attention into the token-mixing slot yields one architecture after another: a fixed MLP\sidecite{tolstikhin2021mlp}, convolution, and the state space of \refch{CH14} are all candidates for that slot. The identity of the transformer is `the special case that entrusts token mixing to content-dependent retrieval,' and in this coordinate system one can also see in advance what \refch{CH14} is a chapter of swapping out.
+
+\subsection{Computing the Expansion Ratio and the Allocation of Parameters}\labsubsec{13.8.3}
+Let us count the parameters of a block. Attention was $4d^2$ in \refsubsec{13.3.1}. The MLP is the two matrices of $d\to d_{\text{ff}}\to d$, so $2d d_{\text{ff}}$, which with the customary expansion ratio $d_{\text{ff}}=4d$ is $8d^2$. That is, one block has $12d^2$, of which \textbf{the MLP is $2/3$}. Contrary to the impression that `transformer = attention,' the majority of the parameters are in the MLP, and this fact foreshadows \refsec{13.10} (what those many parameters store) and \refsubsec{13.12.1} (the total formula $12Ld^2$). The expansion ratio $4$ itself is not a derived constant but a choice of the original paper that hardened into convention. The structural reading as the reverse of a bottleneck (the expansion--compression of \refsubsec{11.4.2}) and the practical variant of reducing to $d_{\text{ff}}=\tfrac{8}{3}d$ to keep the $8d^2$ budget when switching to gated activations are all that can be said about this number.
+
+\subsection{Deriving the Total Parameter Count of a Given Configuration}\labsubsec{13.8.4}
+Let us check this with an example.
+\begin{example}
+	We count by hand a configuration with $d=512$, $L=6$, $h=8$, and vocabulary $V_{\text{oc}}=32{,}000$ (a rehearsal for \refsubsec{13.12.1}).
+	\begin{gather*}
+		\underbrace{L\times 12d^2}_{\text{blocks}}=6\times12\times512^2\approx 1.89\times10^{7}\\
+		\underbrace{V_{\text{oc}}\times d}_{\text{embedding}}=32{,}000\times512\approx 1.64\times10^{7}
+	\end{gather*}
+	Blocks $18.9$M + embedding $16.4$M $\approx 35$M. At this size \textbf{the embedding rivals the blocks}. Normalization (a little over $2d$ per block) and biases are shares at the level of $10^{-3}$ and can be dropped. Redoing the same calculation with $d=4096$, $L=32$ gives blocks $6.4$B versus embedding $0.13$B: the share of the embedding shrinks to $2\%$. The warning of \refsubsec{13.12.6}, that the list of ``small terms'' changes with scale, is already visible here.
+\end{example}
+
+\subsection{Contributions Measured by Removing Parts Layer by Layer}\labsubsec{13.8.5}
+In this experiment we train a small transformer language model, then swap the attention or the MLP of layer $\ell$ for the identity (a surgery made possible by the residual connections) and measure the increase in loss. A contribution map of parts $\times$ layers results.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.47\textwidth]{images/fig_13_8_5.pdf}
+	\caption[{Contributions Measured by Removing Parts Layer by Layer}]{(a) Map of the increase in loss when removing each layer $\times$ part, (b) removing all attention versus removing all MLPs, (c) cumulative degradation by the number of parts removed, (d) relative-offset profiles of the heads of layer 0: an autopsy of the learned circuit}
+	\labfig{13.8.5-fig1}
+\end{figure*}
+
+In (a) of \reffig{13.8.5-fig1}, the contributions are extremely uneven. A single attention at layer 0 dominates ($\Delta+5.5$), and the remaining attentions can be deleted without harm. The asymmetry of (b) is instructive. Deleting all attention turns the model into a bag of words that cannot see between tokens, and it collapses ($6.2$, worse even than the uniform distribution), while deleting all MLPs (token mixing remains) degrades it far more gently ($1.9$): the measurement behind \refsubsec{13.8.2}'s claim that the two kinds of mixing are irreplaceable, different axes. Panel (c) is thanks to the residual wiring: it stays gentle until four low-contribution parts are deleted, and then the cliff comes at an essential part, consistent with the picture of ``an ensemble of shallow paths'' in \refsec{9.3}. Panel (d) is the twist of the autopsy. We expected an induction circuit of two layers cooperating, but the offset profiles show a \textbf{fixed-offset copy circuit}, in which all four heads pile their mass on the correct offset $-23$. In a task whose copy offset is constant, this shortcut is cheaper than an induction circuit (it is exactly the shortcut that ruined extrapolation in \refsubsec{13.4.6}), and herein lies the virtue of ablation experiments: they show not the expected circuit but the \emph{learned} one\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH13/13_8_5_component_ablation.ipynb}.}.
+
+\subsection{The Status of the Residual Stream Metaphor}\labsubsec{13.8.6}
+Rereading \refeq{13.8.1-block} with the residual at the center gives a picture in which a vector of width $d$ flows through the layers and attention and the MLPs \emph{read from and write to} it. This ``residual stream'' reading is the basic coordinate system of mechanistic interpretability research\sidecite{elhage2021mathematical}. The description in which parts use subspaces of the stream like communication channels and layers place messages on it becomes the starting point of \refch{CH47}. What must be pinned down here in advance is the \textbf{status} of this picture. It is a \emph{viewpoint} equivalent to \refeq{13.8.1-block}, not an additional \emph{fact}, and a concrete claim such as ``this subspace of the stream carries this information'' is not a viewpoint but a hypothesis that needs verification (the same discipline as \refsec{13.11}). The metaphor is useful as a coordinate system, and a coordinate system is not something to be true or false. The claims placed on it are.
+
+\subsection{How Block Details Change Stability}\labsubsec{13.8.7}
+A last pitfall warning. \textbf{There is no single thing called `the standard transformer.'} \refeq{13.8.1-block} is merely the dominant wiring; the position of normalization (Pre/Post\sidecite{xiong2020layer, radford2019language}) and its kind (LN/RMSNorm), the presence of biases, the kind of activation (GELU/gated), the expansion ratio ($4$ or $8/3$), and the presence of QK-normalization (\refsubsec{13.2.6}) differ from one model family to another, and that these `details' greatly change training stability is exactly what we saw in \refsec{8.4} and \refsubsec{13.2.6}. There are two practical implications: do not assume that the transformer of a paper and the transformer of an implementation are the same object (a staple cause of failed reproductions), and when you meet a stability problem, do not remove the `details' of the architecture from the list of suspects.
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{Attention Sinks and the Pathology of Softmax}\labsec{13.9}
+Anyone who opens the attention maps of a trained transformer for the first time almost always finds the same thing: many heads are staring intently at the \emph{first token} of the sentence. Not because the first token holds great information. This section shows that the structural cause of this phenomenon, the attention sink, lies in the very definition of softmax, and measures that it is not `an interesting observation' but a real system constraint.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item Why is attending to nothing at all impossible to represent?
+	\item Where do sinks create real problems?
+\end{enumerate}
+
+\subsection{The Structural Cause Created by the Sum-to-One Constraint}\labsubsec{13.9.1}
+The cause can be read directly from the definition. The output of softmax lies on the probability simplex, so \textbf{its sum is necessarily $1$}. Yet from the standpoint of a head there are plenty of situations in which ``there is nothing to fetch for this query right now'' is best. The typical case is a head dedicated to a local pattern meeting a stretch without the pattern. The output that head needs is $\sum_j\alpha_{ij}\approx 0$, that is, \emph{fetching nothing}, but there is no such point on the simplex. The mass of $1$ must be loaded somewhere. Then the second best is to dump it \textbf{where loading it does the least harm}, and training finds exactly that solution: a particular position whose value vector has been learned to be small or harmless, in practice almost always the first token, which every query can see\marginnote{The proposal\cite{miller2023attention} that adding $1$ to the softmax denominator, $\alpha_{ij}=e^{e_{ij}}/(1+\sum_{j'}e^{e_{ij'}})$, makes `sum $\leq1$' so that fetching nothing becomes representable summarizes this diagnosis most cleanly: if all logits are large negative numbers, the mass vanishes by itself.}\footnote{The source of this proposal is not a conference or journal publication but a blog post. The diagnosis is concise, but please read it bearing in mind that it has not yet been verified through peer review.}. In short, the sink is not a failure of learning but \textbf{a workaround by which learning implements the no-op that softmax forbids}.
+
+\subsection{The Concentration of Attention Mass and Its Functional Interpretation}\labsubsec{13.9.2}
+Described precisely, the phenomenon is this. In deep layers and many heads, a large share of the attention mass is loaded onto the first token (or a separator-like special token), while the share by which the \emph{value} at that position contributes to the output is small in comparison. The observation that established this structure in the course of research on streaming inference\sidecite{xiao2024efficient} is the source of the name `sink.' The functional reading has already appeared in \refsubsec{13.9.1}: the sink token is \textbf{the no-op reservoir} of the heads, the drain of the softmax simplex. Why the first token in particular is also explained by structure. Under the causal mask the positions that \emph{every} query can see are only at the front, the first token is an element of that intersection, and moreover its position is fixed, so it is the easiest to learn as `a drain that is always there.' The same pathology has been found in vision transformers, appearing in the form of uninformative background patches repurposed as sinks\sidecite{darcet2024vision}: circumstantial evidence that the cause is not the data but softmax.
+
+\subsection{What Each of the Three Remedies Fixes}\labsubsec{13.9.3}
+The remedies are classified by which point of the diagnosis they fix.
+\begin{table*}[!htbp]
+	\centering
+	\caption{Comparison of remedies for attention sinks}
+	\begin{tabular}{L{0.50\textwidth}L{0.44\textwidth}L{0.38\textwidth}}
+		\toprule
+		\bfseries Prescription &\bfseries What it fixes &\bfseries Cost/character \\
+		\midrule
+		$+1$ in the denominator (softmax$_1$)\cite{miller2023attention} & the unrepresentability of the no-op itself & change of the softmax definition \\
+		dedicated sink/register tokens\cite{xiao2024efficient, darcet2024vision} & makes the drain an official post & a few added tokens \\
+		QK-normalization\cite{henry2020query} & runaway logits (the saturation-side pathology) & normalization after the projections \\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+The first row is a prescription for the cause, and the second a management prescription that ``guides the disease to a harmless place instead of eliminating it.'' The result on the vision side, where adding learnable register tokens to keep content patches from being contaminated cleaned up the feature maps, is its success story. The third row has a slightly different target. It is the prescription that tames the runaway logits of \refsubsec{13.2.6}, but it is often mentioned together because extreme concentration of mass onto a sink is frequently accompanied by large logits. That none of the three is ``standard'' yet, and that the first and second prescriptions cannot be applied retroactively to already-trained models (they require retraining), is the current landscape of practice.
+
+\subsection{Observing Attention Sinks and an Experiment Evicting the First Token}\labsubsec{13.9.4}
+In this experiment we observe sinks in a small language model at microscope magnification. The task is designed so that ``moments with work'' and ``moments without work'' are clearly separated. Copying happens only after a trigger token, and the remaining positions are random, so the lookup heads have nothing to fetch, yet the loss is still incurred. It is a stage on which the no-op pressure of \refsubsec{13.9.1} applies exactly.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.47\textwidth]{images/fig_13_9_4.pdf}
+	\caption[{Observing Attention Sinks and an Experiment Evicting the First Token}]{(a) BOS attention mass by layer and head (contrast between positions with work and without), (b) decomposition of the output of a sink head: the parked component is confined to a single direction (rank $1$), (c) the cluster of logit outliers created by the sink, (d) loss and logit perturbation under cache eviction}
+	\labfig{13.9.4-fig1}
+\end{figure*}
+
+Panel (a) of \reffig{13.9.4-fig1} puts the functional definition of the sink on a single sheet. The head in charge of copying gives BOS \emph{no} mass at all at trigger positions where there is work ($0.00$), but parks half of it at positions with nothing to fetch ($0.50$). \textbf{A sink is not a property of a position but the behavior of a head without work.} Panel (b) shows by decomposition why that parking is harmless. The parked component $\alpha_0v_0$ is a scalar on a fixed direction, so the first principal component explains $100\%$ of the variance. What it carries is not content but a single bookkeeping signal, ``how much is parked.'' In (c) that implementation appears as a separate cluster of outliers in logit space, and the quantization problem of \refsubsec{13.9.5} is exactly this cluster. Panel (d) is an honest note on scale. Evicting BOS injects more than four times the logit perturbation of evicting a content token, but this small model absorbs the contamination and the loss hardly moves. In real-scale models where dozens of layers $\times$ hundreds of heads share the same drain, the same eviction breaks generation, and the observation of streaming-inference research is that keeping just a few first tokens in the recent window restores it\sidecite{xiao2024efficient}. The seed is present at this scale too; its germination is a matter of scale\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH13/13_9_4_attention_sink.ipynb}.}.
+
+\subsection{Real Constraints Appearing in Quantization and Cache Eviction}\labsubsec{13.9.5}
+Let us write down, from the systems side, two reasons not to file sinks under `interesting phenomena.' First, \textbf{cache eviction}. As \reffig{13.9.4-fig1}(d) shows, every policy that shrinks the KV cache (\refsec{54.6}) must treat sink positions specially. If the naive policy of ``discard the least important tokens first'' measures importance by attention mass, it \emph{preserves} the sink with top priority, which is accidentally the right behavior; if it measures importance by value contribution, it discards the sink and breaks the model. Second, \textbf{quantization}. Sink positions and the logits directed at them create extreme outliers in the activation distribution (\reffig{13.9.4-fig1}(c)), and when a single outlier monopolizes the quantization scale, the effective bits of the remaining values disappear (the outlier-channel problem of \refsec{54.1}). In short, the sink is the route by which the pathology of softmax \textbf{sends bills to the memory budget and the precision budget}, a specimen of why designers of serving systems need to know the definition of attention.
+
+\subsection{Why Sinks Should Not Be Interpreted as Attention}\labsubsec{13.9.6}
+The sink is a \textbf{structural counterexample} to the naive reading that `attention weights are where the model sees importance.' The huge mass on the first token is not a mark of importance but the drainage of the simplex constraint, and the moment a weight map is read as an importance map, the conclusion follows that in every sentence the first word is the most important. Generalizing, \textbf{an attention distribution superimposes the lookup the task demanded and the bookkeeping the structure forced}, and the apparent mass alone cannot tell the two apart. Quantifying the gap between weights and actual contributions (multiplied by the value norms as well), and the whole question ``are weights explanations?'', is the subject of the section after next.
+
+\clearpage
+\section{Reading the MLP Layer as Key--Value Memory}\labsec{13.10}
+In \refsubsec{13.8.3} we counted that $2/3$ of the parameters live in the MLP. The most productive hypothesis about what those many parameters \emph{do} is the subject of this section: the reading that the MLP is a key--value lookup strikingly similar to attention, except that the keys and values are \textbf{stored in the weights} instead of being computed from the input.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item What does each of the two weight matrices of the MLP correspond to?
+	\item Where does this interpretation break down?
+\end{enumerate}
+
+\subsection{The Rows of the Input Weights and the Columns of the Output Weights}\labsubsec{13.10.1}
+Let us rewrite the MLP half-block in components. With the rows $w^{\text{in}}_1,\dots,w^{\text{in}}_{d_{\text{ff}}}$ of $W_1$ and the columns $w^{\text{out}}_1,\dots,w^{\text{out}}_{d_{\text{ff}}}$ of $W_2$,
+\begin{equation}
+	\operatorname{MLP}(x)=W_2 \phi(W_1x)=\sum_{i=1}^{d_{\text{ff}}}\underbrace{\phi(\langle w^{\text{in}}_i, x\rangle)}_{\text{score }\alpha_i}\ \underbrace{w^{\text{out}}_i}_{\text{value}}
+	\labeq{13.10.1-kv}
+\end{equation}
+(biases omitted). The structure parallels \refeq{13.1.1-attn}: $w^{\text{in}}_i$ is the \textbf{key} (it forms a score by the dot product with the input), $w^{\text{out}}_i$ is the \textbf{value} (it is loaded onto the output in proportion to the score), and the input $x$ is the query\sidecite{geva2021transformer}. The differences are also exactly two: the keys and values are not projections of the input but \emph{constants stored by training} (hence ``memory''), and the score normalization is not softmax but the element-wise activation $\phi$. Since the sum need not be $1$, the simplex constraint and the sink pathology of \refsec{13.9} are absent here, and fetching several items strongly at the same time is also free.
+
+\subsection{The Correspondence with Linear Associative Memory, and the Capacity Limit}\labsubsec{13.10.2}
+\refeq{13.10.1-kv} connects exactly with the linear associative memory of classical connectionism. In that structure, which stores pairs $\{(k_i, v_i)\}$ superimposed in a matrix $M=\sum_i v_ik_i^\top$ and retrieves by $Mq$ (it appeared covertly in the experiment of \refsubsec{12.6.5} and is formally met again in the Hopfield networks of \refsec{42.6}), the MLP is the variant that inserts a nonlinearity $\phi$ into the retrieval score. If $\phi$ is ReLU-like, only items whose scores cross the threshold take part in retrieval, so \textbf{the threshold filters out cross-term interference}, the greatest weakness of linear memory. The capacity limit also reads in the same grammar. If the keys are close to mutually orthogonal, storage and retrieval are clean without interference up to the scale of $d$ items, and from the moment $d_{\text{ff}}$ keys are placed in $d$ dimensions (the convention $d_{\text{ff}}=4d$ already does this), overlap is unavoidable and the trade-off of \emph{number of items versus purity of retrieval} begins. Seeing this trade-off through calculation is the next subsection, and the end of the trade-off (superposition) is \refsubsec{13.10.5}.
+
+\subsection{Calculating the Orthogonality of Keys and Interference}\labsubsec{13.10.3}
+\begin{example}
+	Suppose two keys $k_1, k_2$ ($\lVert k_i\rVert=1$, $\langle k_1,k_2\rangle=\rho$) and values $v_1, v_2$ are stored in \refeq{13.10.1-kv}. The output for the query $x=k_1$ (the complete query of item $1$), if linear without activation, is
+	\begin{equation*}
+		\operatorname{MLP}_{\text{lin}}(k_1)=\langle k_1,k_1\rangle v_1+\langle k_2,k_1\rangle v_2=v_1+\rho v_2
+	\end{equation*}
+	The \textbf{interference term $\rho v_2$} comes out on top of the desired $v_1$, exactly in proportion to the overlap. If $\rho=0$ retrieval is perfect, and if $\rho=0.3$ a wrong value is mixed in at $30\%$. Now inserting the activation $\phi(u)=\max(0, u-\theta)$ with threshold $\theta=0.5$, the scores $1$ and $0.3$ become $0.5$ and $0$ after $\phi$, so the interference term is cut off below the threshold and retrieval becomes clean again. But the price is visible too: the retrieval strength of a partial query (e.g., $x=0.6k_1$, where the score $0.6\to\phi$ yields $0.1$) is squashed nonlinearly. \textbf{The threshold trades interference removal for partial-match retrieval.}
+\end{example}
+
+\subsection{Finding Inputs That Maximally Activate a Particular Neuron}\labsubsec{13.10.4}
+If the key--value reading is right, hidden neuron $i$ should be a detector of `inputs that resemble its own key $w^{\text{in}}_i$.' In this experiment we test that prediction in a small trained language model. We pick a neuron, find the input that maximizes its activation (large models use gradient ascent, but this model's vocabulary is small, so exhaustive search suffices), and compare it with the actual contexts in the data that fire that neuron most strongly.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.47\textwidth]{images/fig_13_10_4.pdf}
+	\caption[{Finding Inputs That Maximally Activate a Particular Neuron}]{(a) Corpus activation distributions of two neurons (sparse firing), (b) bigram response map of the most concentrated neuron (exhaustive search), (c) the tokens pushed by that neuron's value versus the true transitions of the data, (d) a distributed neuron whose responses are scattered over several regions}
+	\labfig{13.10.4-fig1}
+\end{figure*}
+
+Panels (b)--(c) of \reffig{13.10.4-fig1} show the reading in the flesh together with how approximate it is. With only $20$ words in the vocabulary, `finding the maximally activating input' can be done by exhaustive search. The key of the most concentrated neuron responds to the column of a particular current token (concentration $0.6$), and the top four tokens pushed by its value coincide with \textbf{three} of the four true successors of that state. `One transition fact resembles one neuron' is largely right but not exactly right. Panel (d) is where the remainder goes. Neurons whose responses are scattered over several unrelated regions are the majority (median concentration in the $0.3$ range), and the facts are being stored not in the neuron basis but in \emph{directions}. The superposition of the next subsection is the name of this observation. The tidy dictionary `a neuron is an item' is only an approximation, and interpretation work must start from this fact\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH13/13_10_4_neuron_probe.ipynb}.}.
+
+\subsection{The Tidy Key--Value Picture That Superposition Breaks}\labsubsec{13.10.5}
+The polysemantic neuron of \reffig{13.10.4-fig1}(d) is closer to a necessity than an accident. If the number of features a model wants to represent exceeds the number of neurons, it can be advantageous in terms of the loss to \textbf{hold several features superimposed in non-orthogonal directions} instead of assigning features one by one to the neuron basis, all the more so the sparser the features and the rarer their simultaneous activation. This phenomenon of superposition (treated formally in \refsec{47.2}) is the extreme of the trade-off foretold by the interference calculation of \refsubsec{13.10.3}, and it is not a refutation of the key--value reading but \textbf{a correction of the unit}: the unit of a memory item is not a `neuron' but a `direction,' and the number of directions can exceed the number of neurons. Therefore reading \refeq{13.10.1-kv} neuron by neuron is an approximation, and the accurate description is that neurons where that approximation fits well (monosemantic) and neurons where it does not fit at all (polysemantic) are mixed.
+
+\subsection{The Basis of Model Editing and the Flaws of Its Evaluation}\labsubsec{13.10.6}
+The most ambitious application of the key--value reading is \textbf{model editing}. On top of causal-tracing evidence that factual associations are localized in particular MLP layers, a technique was proposed that modifies the weights of that layer in closed form to `change only one fact'\sidecite{meng2022locating}. It is a rare case in which the reading's prediction led to surgery, but a pitfall warning must be engraved alongside. \textbf{An evaluation that reports only the editing success rate is flawed.} As important as whether the target fact changed are (i) whether unrelated facts are left undamaged (locality), and (ii) whether the changed fact is reflected consistently in its other expressions and inference paths (generalization), and the superposition of \refsubsec{13.10.5} predicts precisely that (i) will be hard, because other features living superimposed in the same direction are modified along with it. Indeed, it has been repeatedly observed that unrelated capabilities quietly degrade as edits accumulate. A good hypothesis about ``where it is stored'' does not guarantee ``whether it can be fixed safely.''
+
+\clearpage
+\section{Attention Weights Are Not Explanations}\labsec{13.11}
+The attention map is the most seductive visualization a transformer leaves behind. We planted the seed in \refsubsec{12.6.7} and saw a structural counterexample in \refsubsec{13.9.6}, so now we confront it head-on. Can the claim ``the model looked at $j$ to make its prediction'' be supported by the attention weight $\alpha_{ij}$? This section organizes the refutations of that claim by family and establishes the range on which the debate actually agreed. Stating the conclusion first: \textbf{weights are intermediate values of a computation, not explanations}, and the title of explanation is earned only by passing counterfactual verification.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What are the refutations of taking attention weights as explanations?
+	\item What is the simplest rebuttal?
+	\item How far does the agreement in this debate extend?
+\end{enumerate}
+
+\subsection{The Existence of Alternative Attention Distributions That Preserve the Prediction}\labsubsec{13.11.1}
+The first refuting argument takes a counterfactual form: ``if $\alpha$ is the explanation of the prediction, then changing $\alpha$ substantially should change the prediction too.'' The test is direct. Run an optimization that pushes the attention distribution as far as possible from the original while keeping the prediction fixed. The result was negative. On text-classification-type tasks, cases in which \textbf{an alternative distribution with almost no correlation to the original produces practically the same output} were constructed extensively\sidecite{jain2019attention}. If there can be several ``places the model looked'' for the same prediction, presenting one of them as \emph{the} explanation is groundless. The counterargument about the reach of this argument is met in \refsubsec{13.11.4}, because whether the \emph{existence} of an alternative distribution implies the \emph{meaninglessness} of the original distribution is a separate question.
+
+\subsection{The Low Correlation between Attention Weights and Gradient-Based Attribution}\labsubsec{13.11.2}
+The second refutation takes the form of cross-validation. Compare the attention weights with another tool for measuring input importance, gradient-based attribution (how much the output changes when input $j$ is deleted or perturbed, the subject of \refch{CH46}), on the same cases. The measurements showed that \textbf{the rank correlation between the two was systematically low}\sidecite{jain2019attention, serrano2019attention}: both claim to be ``importance,'' yet they point to different tokens. This disagreement does not by itself decide which side wins (the gradient side has problems of its own, \refsec{46.1}), but at the least it rejects the practice of reading attention weights as importance \emph{without verification}. When different tools give different answers, choosing one to believe requires independent grounds that the tool is right.
+
+\subsection{The Simplest Rebuttal: The Size of the Value Vectors Is Ignored}\labsubsec{13.11.3}
+The third rebuttal is a single line of calculation and so lasts longest. The attention output is $\sum_j\alpha_{ij}v_j$, so the actual contribution of position $j$ is on the scale not of the weight but of \textbf{the weight times the size of the value vector}, $\alpha_{ij}\lVert v_j\rVert$. Even if $\alpha_{ij}$ is large, the contribution is nil if $\lVert v_j\rVert\approx0$. The sinks of \refsec{13.9} were exactly this case, and we have already measured positions ``with large mass and small contribution'' in \reffig{13.9.4-fig1}(b). A visualization that draws only the weight map leaves out the factor $\lVert v_j\rVert$ entirely, and remembering this one sentence alone removes half of the misreadings committed in front of attention maps.
+
+\subsection{Conditions under Which They Are of Limited Use}\labsubsec{13.11.4}
+To be fair, the opposite argument must also be presented precisely. The experimental design of ``Attention is not Explanation'' was itself criticized. The counterargument is that the alternative distributions were \emph{constructed adversarially}, not \emph{reached by learning} by the model, so their existence does not refute the informativeness of the learned distribution\sidecite{wiegreffe2019attention}. Indeed, that learned attention agrees with task structure (translation alignments, syntactic relations) more than by chance is also a repeatedly observed fact. Putting this together, we can write down conditions under which attention weights are of \emph{limited} use: (i) when the path between the weights and the output is short, as with a single layer and a single head in a shallow structure (in deep models, ``the weights of what'' blurs with each layer passed); (ii) when the value sizes are looked at together (the correction of \refsubsec{13.11.3}); (iii) when the level of the claim is lowered, from ``this is the reason'' to ``this is a clue about the model's information flow.'' Attention as a clue is useful. Attention as a verdict is the problem.
+
+\subsection{Reproducing the Optimization That Changes the Distribution While Keeping the Prediction Fixed}\labsubsec{13.11.5}
+In this experiment we directly reproduce the refutation experiment of \refsubsec{13.11.1} in a small classification model. Under a constraint that fixes the prediction (output distribution) of the trained model, we run the optimization that pushes the attention distribution as far as possible from the original, and carry out the correlation measurement of \refsubsec{13.11.2} on the same model as well.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.47\textwidth]{images/fig_13_11_5.pdf}
+	\caption[{Reproducing the Optimization That Changes the Distribution While Keeping the Prediction Fixed}]{(a) Original attention and adversarial alternative attention (same prediction), (b) achievable distribution shift versus output shift by case, (c) correlation between attention and gradient attribution: the shallow model versus the model with one mixing layer added, (d) weight $\alpha_j$ versus signed logit contribution $\alpha_j(v_j\cdot w_y)$}
+	\labfig{13.11.5-fig1}
+\end{figure*}
+
+In (a)--(b) of \reffig{13.11.5-fig1}, in most cases an alternative distribution is found that moves half of the attention mass (median TV $0.5$) while leaving the output practically unchanged (prediction preserved $100\%$): a reproduction of refutation 1. Panel (c) reproduces refutation 2 together with the conditions of \refsubsec{13.11.4}. In a shallow model with nothing but pooling, attention and gradient attribution almost coincide (correlation $0.99$, a measurement of ``of limited use when shallow''), but \textbf{inserting just one mixing layer} makes the correlation collapse to the $0.3$ range. The $\alpha$ of a deep model is a weight between already-mixed representations, so its connection with the importance of input tokens fades as layers are passed. Panel (d) is a strengthened version of the simplest rebuttal. Weights know not only nothing of size but nothing of \emph{sign}: at the same $\alpha$, tokens that raise the correct logit and tokens that lower it are mixed, and $21\%$ of the tokens have negative contributions. Seeing the three refutations hold simultaneously within one experiment is the purpose of this notebook\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH13/13_11_5_attention_explanation.ipynb}.}.
+
+\subsection{The Two Sides of the Debate and the Range of Agreement}\labsubsec{13.11.6}
+This debate was a contest from its titles onward: ``Attention is not Explanation''\sidecite{jain2019attention} versus ``Attention is not not Explanation''\sidecite{wiegreffe2019attention}. There is no better material for learning methodology, so let us separate precisely what was agreed. \textbf{What was agreed}: that attention weights must not be presented as explanations of predictions without verification, that alternative distributions producing the same prediction can exist, and that weight maps ignoring the value sizes are incomplete. \textbf{What was not agreed}: the amount of information that learned attention holds and its value for use, and the very definition of the word ``explanation'' (faithfulness or plausibility, the distinction of \refsec{46.7}). The lesson of the debate is not who won but the discipline that \textbf{claims must be accompanied by verification procedures}, and this discipline becomes the methodology of the whole interpretability discussion of Part~8.
+
+\subsection{Sanity Checks and the Bridge to Mechanistic Interpretation}\labsubsec{13.11.7}
+Let us close by making explicit the bridges this section lays to Part~8. First, \textbf{the prototype of sanity checks}. The habit of demanding counterfactual verification (does changing it change the prediction?), cross-tool comparison, and random controls (does the attention of a random model also look plausible?) before promoting ``the visualization is plausible'' to evidence: the list of sanity checks in \refsec{46.8} is the generalization of this section. Second, \textbf{the turn toward mechanistic interpretation}. Instead of reading a \emph{single intermediate value} called the weight, the project of \refch{CH47} is to recover the \emph{entire computational path} running through heads, neurons, and the residual stream (\refsubsec{13.8.6}). The failure of the attention map was not a failure of interpretation itself but the failure of an interpretation that was too cheap. That is the message Part~3 leaves for Part~8.
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{Computing Parameters, Computation, and the Key--Value Cache}\labsec{13.12}
+This section, which closes the chapter, teaches not a new concept but a new \emph{habit}: the habit of computing the parameter count, training computation, and inference memory of a transformer on the back of an envelope. The scaling discussion of Part~6 (\refch{CH38}) and every discussion of Part~9 (scale, systems, alignment) stand on these three calculations, so only when they become second nature here will those parts read as arithmetic.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What approximates the parameter count of a transformer?
+	\item Where do the coefficients of the training-computation formula come from?
+	\item What is the size of the key--value cache proportional to?
+\end{enumerate}
+
+\subsection{Deriving the Parameter-Count Formula and the Discarded Terms}\labsubsec{13.12.1}
+We promote the counting of \refsubsec{13.8.3}--\refsubsec{13.8.4} to a formula. In the standard configuration with $L$ layers, width $d$, and vocabulary $V_{\text{oc}}$,
+\begin{equation}
+	N\ \approx\ \underbrace{12Ld^2}_{\text{blocks: attention }4d^2+\text{ MLP }8d^2}\ +\ \underbrace{V_{\text{oc}} d}_{\text{embedding}}
+	\labeq{13.12.1-params}
+\end{equation}
+Stating the list of terms discarded in the derivation is what makes this formula \emph{usable}: normalization gains and biases ($\approx 4d/$layer), various bias vectors (of order $O(d)$), positional encoding ($0$ for RoPE and ALiBi, $T_{\max}d$ if learned absolute), and the output readout matrix ($0$ if tied to the input embedding by weight tying, otherwise one more $V_{\text{oc}}d$). \emph{When} the statement ``they are all of scale $d$ rather than $d^2$ and so vanish beside $L d^2$'' is true is the subject of \refsubsec{13.12.6}.
+
+\subsection{The Training-Computation Formula and the Multiple for Forward and Backward Passes}\labsubsec{13.12.2}
+The standard approximation\sidecite{kaplan2020scaling} of the floating-point operations of the whole of training is surprisingly short. For $N$ parameters and $D$ total training tokens,
+\begin{equation}
+	C\ \approx\ 6 N D
+	\labeq{13.12.2-6nd}
+\end{equation}
+Let us decompose the source of the coefficient $6$. In the forward pass of one token, each parameter of a matrix product uses one multiplication $+$ one addition $=$ \textbf{$2$ FLOPs} (hence forward pass $\approx 2ND$). The backward pass requires two matrix products per layer: the gradient $\partial L/\partial x$ sent toward the input and the weight gradient $\partial L/\partial W$ (the two branches of \refsec{5.3}), each the same size as the forward pass, hence \textbf{$4ND$}. Together, $6ND$. Let us also write down what this formula discards. The $O(T^2d)$ score computation of attention (it has no parameters, so it does not show up in $N$) is negligible only in the range $T\ll d$; for long contexts a separate term is added. In the forward pass the score computation and the weighted sum are each $2T^2d$ per layer, so $4T^2d$ per layer, and tripling to include the backward pass gives $\approx 12LT^2d$ per sequence ($\approx 6LT^2d$ if only half is computed thanks to the causal mask). Still, the reason \refeq{13.12.2-6nd} is the common language of the scaling discussion is that it shows the first-order trade-off between model and data budgets with two variables. \refch{CH38} unfolds on this formula.
+
+\subsection{Deriving the Size of the Key--Value Cache and the Effect of Head Sharing}\labsubsec{13.12.3}
+Let us quantify the cache of \refsubsec{13.5.6}. What must be kept during generation is the $k, v$ vectors per layer, per past token, and per key/value head, so
+\begin{equation}
+	\text{KV cache}\ =\ \underbrace{2}_{K,V}\times L\times h_{kv}\times d_h\times T\times B\times(\text{bytes per element})
+	\labeq{13.12.3-kv}
+\end{equation}
+Let us put in numbers to get a feel. With $L=32$, $h=h_{kv}=32$, $d_h=128$ ($d=4096$), $T=8192$, $B=1$, and half precision ($2$ bytes), it is $2\cdot32\cdot32\cdot128\cdot8192\cdot2\approx4.3$GB: \textbf{the cache of a single context is $1/3$ of the weights of a $7$B model ($\approx14$GB)}. Since the batch determines the throughput of serving (\refsec{54.8}), this term becomes the upper limit on the number of concurrent users. The target of MQA/GQA (\refsubsec{13.3.7}) is also exactly visible in \refeq{13.12.3-kv}: reducing $h_{kv}$ from $32\to8$ (GQA) shrinks the cache by a factor of $4$, and $\to1$ (MQA) by a factor of $32$. The empirical conclusion was that the price in quality is small, so this one formula has practically determined the attention configuration of modern deployed models.
+
+\subsection{Reproducing the Parameter Counts of Public Models with the Formula}\labsubsec{13.12.4}
+\begin{example}
+	We reproduce the reported numbers of actual public models with \refeq{13.12.1-params}.
+
+	\textbf{GPT-2 (124M):} $d=768$, $L=12$, $V_{\text{oc}}=50{,}257$, learned absolute encoding with $T_{\max}=1024$, tied embeddings.
+	\begin{gather*}
+		12\times12\times768^2=84.9\text{M},\ 
+		50{,}257\times768=38.6\text{M},\\
+		1024\times768=0.8\text{M}\Rightarrow124.3\text{M}
+	\end{gather*}
+	This agrees with the reported $124$M within rounding error (the remainder is the share of normalization and biases).
+
+	\textbf{GPT-3(175B):} $d=12{,}288$, $L=96$, $V_{\text{oc}}\approx50$K.
+	\begin{equation*}
+		12\times96\times12{,}288^2\approx174.0\text{B},\  V_{\text{oc}}d\approx0.6\text{B}\Rightarrow174.6\text{B}\approx175\text{B}
+	\end{equation*}
+	At this scale the embedding is $0.3\%$: the two terms of \refeq{13.12.1-params} trade the leading role according to scale. Confirming that ``the embedding, which was half at $35$M (\refsubsec{13.8.4}), becomes a rounding error at $175$B'' achieves the purpose of this example.
+\end{example}
+
+\subsection{A Calculator That Outputs the Budget When the Architecture Is Input}\labsubsec{13.12.5}
+This experiment assembles the three formulas of this section into a single calculator notebook. Given a configuration $(d, L, h, h_{kv}, d_{\text{ff}}, V_{\text{oc}}, T, B)$, it outputs the parameter breakdown, the training computation, the KV cache, and an estimate of activation memory, and compares them with the reported numbers of a few public models to show the error range of the formulas.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.47\textwidth]{images/fig_13_12_5.pdf}
+	\caption[{A Calculator That Outputs the Budget When the Architecture Is Input}]{(a) Reproduction error of the formulas for public models, (b) shift of the parameter composition with scale, (c) KV cache as a function of context length (MHA/GQA/MQA), (d) map of training computation $6ND$ and iso-compute curves}
+	\labfig{13.12.5-fig1}
+\end{figure*}
+
+In (a) of \reffig{13.12.5-fig1}, \refeq{13.12.1-params} reproduces the four sizes of GPT-2 and GPT-3 within $0.5\%$, and reflecting only the gated MLP ($3d d_{\text{ff}}$) and untied embeddings makes the LLaMA family (including GQA) match within $0.1\%$ as well. This is because not the formula but \emph{the architecture} is simple. Panel (b) spreads the observation of \refsubsec{13.12.4} into a continuous curve, (c) draws the savings of head sharing in \refeq{13.12.3-kv}, and (d) draws the iso-compute curves on the $(N, D)$ plane (the map that will be the stage of the optimal allocation problem in \refch{CH38})\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH13/13_12_5_budget_calculator.ipynb}.}.
+
+\subsection{When the Small Terms Are Not Small}\labsubsec{13.12.6}
+Let us state the range of application of the approximate formulas as a pitfall warning. The terms discarded by \refeq{13.12.1-params} are \textbf{small only conditionally}. Let us engrave them as a list. (i) \textbf{The embedding of small models}: the ratio of $V_{\text{oc}}d$ to $12Ld^2$ is $V_{\text{oc}}/(12Ld)$, so when $d$ and $L$ are small the embedding dominates. It was half in the $35$M model of \refsubsec{13.8.4}, and for a multilingual model with a vocabulary of 250,000 the embedding share is tens of percent even up to the $1$B scale. (ii) \textbf{Attention computation for long contexts}: the $T^2$ term discarded by \refeq{13.12.2-6nd} cannot be ignored from $T\gtrsim d$ on. (iii) \textbf{Activations and cache of inference batches}: a memory calculation that counts only the weights is, as \refeq{13.12.3-kv} shows, half the truth in serving. Memorizing the formulas not alone but \textbf{together with the list of terms they discard} is what distinguishes back-of-the-envelope calculation from guesswork.
+
+\subsection{The Later Parts Built on These Calculations}\labsubsec{13.12.7}
+Let us write down the destinations and close the chapter. The $(N, D)$ plane of \refeq{13.12.2-6nd} is the stage of the scaling laws of \refch{CH38}. How to split $N$ and $D$ at a fixed computation $C$ is that chapter's question, and the form of the answer (grow model and data together) has dominated model design over the last few years\sidecite{kaplan2020scaling}. \refeq{13.12.3-kv} is the starting point of the memory budgets and serving optimizations (quantization, cache management, batching) of \refch{CH53}--\refch{CH54}, and in those chapters this formula becomes not `a memorized formula' but a working tool that reappears in every section. If the other chapters of Part~3 were the foundations of concepts, this section is \textbf{the foundation of arithmetic}. And in large-scale deep learning, arithmetic decides the contest as often as concepts do.
+
+\begin{center}
+	\decorule
+\end{center}
+
+The attention of this chapter was the prior knowledge that ``content decides what matters,'' and we have paid its price exactly. It lost order, so position had to be injected separately; the simplex constraint of softmax gave birth to the pathology called the sink; and computation growing with the square of the length became a term that must always be accounted for separately in back-of-the-envelope calculations. The next chapter draws on the preview at the end of \refch{CH12}: we will see how far the state space model, which tries to take only the good side of both worlds, training in parallel and inferring by recurrence over a fixed state, competes with the attention of this chapter, and where the two part ways.

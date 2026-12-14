@@ -1,0 +1,704 @@
+% translated-from: d44eeea chapters/CH07.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Initialization and Signal Propagation}\labch{CH07}
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}T}{he} choice of activation function goes on to determine the initialization as well. \refprop{6.6.1-gain} was the one-layer version of that coupling, and the map of \refsubsec{6.6.3} showed a misalignment of one notch in scale amplified to twelve orders of magnitude at depth 40. This chapter extends that one-layer computation to the whole depth $L$. What recursion does the variance follow from layer to layer? Can preservation in the forward and in the backward direction be satisfied at the same time, and if not, what must be traded off? And it goes as far as what the variance, a \emph{single number}, does not control: the whole \emph{distribution} of the singular values of the Jacobian, the fixed point that the correlation of two inputs forms as it passes through the layers, and the \emph{maximum trainable depth} set by the speed of convergence to that fixed point.
+
+One feature of this chapter is worth stating in advance. The theories here are among the most beautiful in this book and at the same time among those with \textbf{the most demanding premises}: infinite width, no normalization, no residuals, the moment of initialization. Modern architectures violate all four. This chapter therefore takes as much care in writing down the \emph{scope} of each result as in its derivation. Learning a beautiful theory and knowing how far it applies are two sides of the same study, and \refch{CH08} and \refch{CH09} begin exactly where this theory breaks.
+
+\section{How Does the Variance Change from Layer to Layer?}\labsec{7.1}
+A network can fail before training even begins. If the variance of the signal is multiplied by a fixed factor at every layer, that factor acts exponentially as the depth grows. This section derives the variance recursions for the forward and backward directions and shows that the trade-offs of initialization design begin from the fact that satisfying both conditions at once is in general impossible.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item On what assumptions alone does the variance recursion hold?
+	\item Can the forward and backward conditions be satisfied at the same time?
+	\item If the variance is preserved, is the shape of the distribution preserved too?
+\end{enumerate}
+
+\subsection{The Forward Variance Recursion and Its Premises}\labsubsec{7.1.1}
+Write the $l$th layer as $z^{(l)}=W^{(l)}h^{(l-1)}$, $h^{(l)}=\phi(z^{(l)})$ (this per-layer notation is fixed here, and the whole book and the tables of Appendix~I follow it). The entries of $W^{(l)}\in\bbR^{n_l\times n_{l-1}}$ are independent random variables with mean 0 and variance $v_l$. We compute the variance of one component of the preactivation.
+\begin{align*}
+	\operatorname{Var}[z^{(l)}_i]&=\operatorname{Var}\left[\sum_{j=1}^{n_{l-1}}W^{(l)}_{ij}h^{(l-1)}_j\right]\\
+	&=\sum_{j,k}\bbE[W^{(l)}_{ij}W^{(l)}_{ik}]\bbE[h^{(l-1)}_jh^{(l-1)}_k]
+	=n_{l-1}  v_l  \bbE[(h^{(l-1)})^2].
+\end{align*}
+The second equality used the independence of $W$ and $h$, and in the third equality the cross terms with $j\neq k$ vanished because $\bbE[W_{ij}W_{ik}]=0$. What deserves attention here is that \textbf{the components of $h$ need not be independent of one another}. As long as the weights have mean 0 and are independent of one another, that alone kills the cross terms. This settles one common misconception that worries about correlations between activations.
+
+Now, to close the recursion in the preactivation variance $\nu_l=\operatorname{Var}[z^{(l)}]$, $\bbE[\phi(z)^2]$ must be written as a function of $\nu$, and here a second assumption enters: that $z^{(l-1)}$ is \emph{Gaussian}. Since $z$ is a sum of $n_{l-2}$ terms, this is justified by the central limit theorem when the width is large, but it is an approximation, exact only \emph{in the limit}. Under this assumption, defining the \textbf{gain} of the activation as
+\begin{equation}
+	g(\nu)=\frac{\bbE_{z\sim\mathcal{N}(0,\nu)}[\phi(z)^2]}{\nu}
+	\labeq{7.1.1-gain}
+\end{equation}
+completes the forward recursion.
+\begin{equation}
+	\nu_l=n_{l-1}  v_l  g(\nu_{l-1})  \nu_{l-1}.
+	\labeq{7.1.1-fwd}
+\end{equation}
+The condition for preserving the variance, $\nu_l=\nu_{l-1}$, is therefore $n_{l-1}v_l  g=1$. Let us gather the premises in one place. (i) The weights have mean 0, are independent of one another, and are independent of the activations. (ii) The width is large enough for the preactivations to be Gaussian. (iii) All units of a layer have the same variance (permutation symmetry). (iv) The biases are 0 or are added as a separate term $\sigma_b^2$. That (i), of the four assumptions, is true \emph{only at the moment of initialization} sets the scope of this entire chapter. Once training starts, the weights become correlated with the activations, and at that moment \refeq{7.1.1-fwd} is not even an approximation.
+
+\begin{marginfigure}
+	\begin{tikzpicture}[font=\footnotesize,
+		bx/.style   = {box, minimum width=1.15cm, minimum height=0.58cm},
+		fw/.style   = {-{Stealth[length=2.4mm]}, okVerm, line width=1.2pt},
+		bw/.style   = {-{Stealth[length=2.4mm]}, okSky!85!black, line width=1.2pt},
+		cnd/.style  = {font=\scriptsize, inner sep=2pt}]
+		
+		\node[bx, fill=okSky!14]  (a) at (0,1.35)    {$n_{\mathrm{in}}$};
+		\node[bx, fill=okGreen!14](b) at (3.05,1.35) {$n_{\mathrm{out}}$};
+		\draw[flow] (a) -- node[slab, above, inner sep=2pt] {$W$} (b);
+		
+		% ---- forward ----
+		\draw[fw] (0.10,0.62) -- (2.95,0.62);
+		\node[cnd, okVerm, anchor=south] at (1.52,0.70)
+		{Forward: $n_{\mathrm{in}}\,v\,g = 1$};
+		
+		% ---- backward ----
+		\draw[bw] (2.95,-0.18) -- (0.10,-0.18);
+		\node[cnd, okSky!55!black, anchor=north] at (1.52,-0.26)
+		{Backward: $n_{\mathrm{out}}\,v\,g = 1$};
+		
+		% ---- conclusion ----
+		\draw[black!25, line width=0.5pt] (-0.20,-0.92) -- (3.25,-0.92);
+		\node[cnd, black!70, anchor=north, align=center, text width=4.3cm] at (1.52,-1.00)
+		{Same $v$, different counterparts \\
+			incompatible if $n_{\mathrm{in}} \neq n_{\mathrm{out}}$};
+		
+	\end{tikzpicture}
+	\caption[{Two Preservation Conditions}]{Two preservation conditions. The same weight variance $v$ faces the fan-in in the forward direction and the fan-out in the backward direction. In a rectangular layer the two cannot be satisfied at once, and this mismatch gives rise to the trade-off of \refsec{7.2}.}
+	\labfig{7.1.2-two}
+\end{marginfigure}
+
+\subsection{The Backward Variance Recursion and the Incompatibility of the Two Conditions}\labsubsec{7.1.2}
+We do the same computation in the opposite direction. With $\delta^{(l)}=\partial L/\partial z^{(l)}$, the backpropagation rule of \refch{CH05} was $\delta^{(l-1)}_j=\phi'(z^{(l-1)}_j)\sum_i W^{(l)}_{ij}\delta^{(l)}_i$ (\refsubsec{5.3.3}). By the same argument as before,
+\begin{equation}
+	\operatorname{Var}[\delta^{(l-1)}]=n_l  v_l  \bbE[\phi'(z^{(l-1)})^2]  \operatorname{Var}[\delta^{(l)}]
+	\labeq{7.1.2-bwd}
+\end{equation}
+is obtained. Compared with the forward direction, two things have changed: the fan-in $n_{l-1}$ has become the fan-out $n_l$, and the gain $g=\bbE[\phi^2]/\nu$ has become the \textbf{backward gain} $\bar g=\bbE[\phi'^2]$. The conclusion of this section follows from here.
+
+\begin{proposition}[Incompatibility of the Two Preservation Conditions]\labprop{7.1.2-incompat}
+	If the activation is positively homogeneous, then $g=\bar g$ (\refsubsec{6.6.1}), and the forward and backward preservation conditions are
+	\begin{equation*}
+		n_{\mathrm{in}}  v  g=1,\  n_{\mathrm{out}}  v  g=1
+	\end{equation*}
+	The two equations hold simultaneously if and only if $n_{\mathrm{in}}=n_{\mathrm{out}}$.
+\end{proposition}
+
+\begin{proof}
+	Dividing the two equations gives $n_{\mathrm{in}}/n_{\mathrm{out}}=1$. Conversely, if $n_{\mathrm{in}}=n_{\mathrm{out}}$, then $v=1/(n  g)$ satisfies both equations. For activations that are not homogeneous, $g\neq\bar g$, so the two conditions are compatible only when $n_{\mathrm{in}}g=n_{\mathrm{out}}\bar g$, the special case in which the ratio of the widths exactly matches the ratio of the gains.
+\end{proof}
+
+What the proposition says looks narrow, but its repercussions are wide. In real networks, layers whose input and output widths are equal are about as rare as the square projections of transformers, and layers whose width changes, such as the channel expansions of convolutions or the bottlenecks of MLPs, are far more common. Therefore \textbf{in a layer whose width changes, the two conditions cannot be satisfied at once with a single constant}, and this is why Xavier in \refsec{7.2} is defined in the awkward form of a harmonic mean. One more thing. This proposition could be read as the prescription that using only square layers removes the need for a compromise, but it must not be read that way. That the two conditions meet in a square layer is a statement about \emph{one layer}, and the \emph{spreading of the distribution} accumulated over $L$ layers is still not controlled. That is the subject of \refsec{7.3}.
+
+\subsection{Variance Computation in a Three-Layer Network}\labsubsec{7.1.3}
+\begin{example}
+	Suppose the $n_0=64$-dimensional input is standardized so that $\bbE[x^2]=1$. For a ReLU network with widths $64\to128\to32\to10$ under He initialization $v_l=2/n_{l-1}$ (fan-in), track the per-layer preactivation variance $\nu_l$ and the second moment of the activations $\bbE[(h^{(l)})^2]$. Then find the ratios of the backward variances $\operatorname{Var}[\delta^{(l)}]$.
+\end{example}
+
+Start with the forward direction. $\nu_1=n_0v_1\bbE[x^2]=64\cdot\frac{2}{64}\cdot1=2$, and since ReLU halves the second moment, $\bbE[(h^{(1)})^2]=\nu_1/2=1$. The next layer gives $\nu_2=n_1v_2\bbE[(h^{(1)})^2]=128\cdot\frac{2}{128}\cdot1=2$, and again $\bbE[(h^{(2)})^2]=1$. The third is the same, $\nu_3=2$. Let us not miss one fact that the hand computation tells us: \textbf{what He initialization preserves is not the preactivation variance but the second moment of the activations}. $\nu_l$ stays at 2, not 1, and what stays at 1 is $\bbE[h^2]$. The two quantities differ by exactly a factor of 2 across the ReLU, so which of them to call `variance 1' is a matter of convention, and half of the confusion in the literature, where a constant 2 appears and disappears, comes from this difference of convention.
+
+The backward direction faces the fan-out. Putting $\bar g=\bbE[\phi'^2]=\frac12$ into \refeq{7.1.2-bwd} gives $\operatorname{Var}[\delta^{(l-1)}]=n_l v_l\cdot\frac12\cdot\operatorname{Var}[\delta^{(l)}]$, and since $v_l=2/n_{l-1}$, the amplification factor is $n_l/n_{l-1}$. Layer by layer it is $128/64=2$, $32/128=\frac14$, and $10/32\approx0.31$, so going back up through the three layers, the gradient variance becomes $2\cdot\frac14\cdot0.31\approx0.156$ times. Fan-in He keeps the forward direction exactly but is off in the backward direction by the ratio of the widths, and that deviation multiplies layer by layer. One check: had fan-out He ($v_l=2/n_l$) been used, the backward amplification would be exactly 1, but the forward direction would be off by a factor of $n_{l-1}/n_l$ instead. This is the numerical version of \refprop{7.1.2-incompat}: neither choice is free.
+
+\subsection{Measuring the Explosion and Vanishing of Activation Variance with Depth}\labsubsec{7.1.4}
+The experiment in this subsection measures the recursion \refeq{7.1.1-fwd} along the depth. In a ReLU network of constant width, we sweep the initialization scale, measure the per-layer activation variance, and overlay the theoretical prediction $\nu_l=(n v  g)^l\nu_0$. Measured at the same time is the deviation that \refsubsec{7.1.5} anticipates: when do the measurements leave the theoretical line as the width shrinks and correlation is put into the inputs? The resulting figures are in \reffig{7.1.4-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_7_1_4.pdf}
+	\caption[{Measuring the Explosion and Vanishing of Activation Variance with Depth}]{(a) Per-layer preactivation variance (log) for each initialization scale, with the theoretical prediction: a geometric sequence with ratio $s^2/2$, (b) RMS of the accumulated log deviation versus width: finite-width fluctuations shrink as $n^{-1/2}$, (c) weights fixed and only the input correlation varied: the four curves overlap, (d) depth dependence of the preactivation kurtosis for each width: the narrower, the farther from Gaussian}
+	\labfig{7.1.4-fig1}
+\end{figure*}
+
+Panel (a) of \reffig{7.1.4-fig1} is the measurement of the recursion. On the log axis the measurements form straight lines that overlap the theoretical lines, and the ratios measured with five seeds, $0.497\pm0.007$ at $s^2=1$, $0.993\pm0.014$ at $s^2=2$, and $1.192\pm0.017$ at $s^2=2.4$, agree with the theoretical value $s^2/2$. The value of this figure lies not in `a badly chosen initialization is bad' but in the fact that \textbf{the form of the badness is exponential}. The $s^2=2.4$ version, whose scale is off by only $20\%$ from the theoretical value, floats up by a factor of $10^{4}$ at 60 layers.
+
+Panels (b) and (c) give the scope of the derivation, and the harvest of this experiment is that their conclusions are opposite. In (b), the accumulated deviation of the He scale should theoretically be 0, but at finite width it is not, and its size shrinks on an $n^{-1/2}$ scale. Changing the seed changes its sign too, so this is not a bias but a \emph{spread}, and that is why in deep, narrow networks the scale predicted by the theory can be considerably off in individual runs. In (c), by contrast, the weights were held completely fixed and only the input correlation was raised from 0 to $0.9$, yet the four curves overlap (a maximum relative difference of $12\%$, much smaller than the spread from changing only the seed). As confirmed in \refsubsec{7.1.1}, what kills the cross terms is the zero mean of the weights, not the independence of the activations. \textbf{There is no need to worry about correlated inputs; worry about narrow widths.} Panel (d) is a preview handed on to the next subsection\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH07/7_1_4_variance_propagation.ipynb}.}.
+
+\subsection{Where the Derivation Breaks Down at Finite Width and with Correlated Inputs}\labsubsec{7.1.5}
+Let us set out how assumption (ii) of \refsubsec{7.1.1} breaks at finite width. That the preactivations are Gaussian is a statement about width $n\to\infty$, and at finite $n$ two things remain. First, the variance of different units in the same layer fluctuates from sample to sample. The relative size of this fluctuation is $O(1/\sqrt n)$, about $4\%$ at width 512. Second, the fluctuation accumulates as the layers go by. At depth $L$ the accumulated relative error grows roughly on the order of $O(\sqrt{L}/\sqrt{n})$, which yields the practical guideline that \textbf{the mean-field derivation can be trusted only when $L/n$ is small}. Width 1024 with depth 50 is safe; with width 64 and depth 200, the theory of this chapter is not quantitatively right. The input-correlation side is of a different nature. Correlation itself does not break the derivation. As confirmed in \refsubsec{7.1.1}, the cross terms are killed by the zero mean of the weights, so correlations among activations do not enter the recursion, and in the measurements too, raising the correlation to $0.9$ moved the per-layer variance only within the seed spread (\reffig{7.1.4-fig1}(c)). This distinction matters: \emph{some violations of the assumptions shake the recursion, and some do nothing at all.} Finite width is of the former kind, and input correlation of the latter. Because the phrase `independence assumption' is used loosely in the literature and in lectures, people often worry about the latter, but retracing through the derivation which independence was used where makes clear where the worry belongs.
+
+\subsection{Preserving the Variance versus Preserving the Shape of the Distribution}\labsubsec{7.1.6}
+As we close this section, let us write down the limitation, and write it precisely, since the measurements also told us the conditions of that limitation. What \refeq{7.1.1-fwd} controls is \textbf{a single second moment}, and a distribution is not a single number. Then, when the variance is preserved, is the shape of the distribution kept? The answer of \reffig{7.1.4-fig1}(d) is ``the width decides.'' At width 512, the kurtosis of the preactivations barely moves, from $3.0$ to $3.2$, even after 60 layers, while at width 16 it grows from $3.4$ to $10.0$. This is also a natural result. That the preactivations are Gaussian is itself a \emph{conclusion} of the infinite-width limit (assumption (ii)), so in that limit the shape is kept, and only at finite width does it break down. The scale is the same $L/n$ as in (b).
+
+This correction changes how this section ends. The weight of the remark ``the variance is not enough'' does not lie in the shape of the distribution. The shape recovers when the width is increased, but there is something else that \textbf{does not recover however much the width is increased}: the singular-value distribution of the Jacobian. \refeq{7.1.1-fwd} captures only the mean of that distribution and does not control its spread at all, and this deficiency remains intact even in the infinite-width limit. That is the real reason for going on to \refsec{7.3}.
+
+\subsection{Computing the Two Variance Recursions in a Network with Changing Widths}\labsubsec{7.1.7}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{7.1.7}
+	Give a ReLU network with widths $32\to96\to96\to24$ fan-in He initialization $v_l=2/n_{l-1}$, and suppose the input is standardized so that $\bbE[x^2]=1$.
+	\begin{enumerate}
+		\item Compute the $g$ of \refeq{7.1.1-gain} and the backward gain $\bar g=\bbE[\phi'^2]$ for ReLU, and state in one sentence the property that makes the two values equal.
+		\item Use \refeq{7.1.1-fwd} to find $\nu_1,\nu_2,\nu_3$ and $\bbE[(h^{(l)})^2]$ in turn. Identify whether what is preserved is $\nu_l$ or $\bbE[(h^{(l)})^2]$.
+		\item Use \refeq{7.1.2-bwd} to find the backward amplification factor of each layer and compute the total amplification going back up through the three layers. Check that this value equals $n_3/n_0$, and explain why all the intermediate widths cancel.
+		\item By \refprop{7.1.2-incompat}, pick the layers of this network, among the three, at which the two preservation conditions hold simultaneously. Recompute how the results of (2) and (3) change if fan-out He, $v_l=2/n_l$, is used instead.
+		\item Using the estimate $O(\sqrt{L/n})$ of \refsubsec{7.1.5}, estimate the upper limit of the depth that keeps the accumulated relative error below $10\%$ at width 96. What happens when the same estimate is applied to width 16?
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Xavier and He Initialization}\labsec{7.2}
+The two widely used initializations are the results of solving the same problem with different compromises. Xavier averages the demands of the forward and backward directions, and He reflects the fact that a rectifying activation halves the variance. This section develops the two derivations side by side and confirms where the gain factors used by frameworks come from.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item From what assumptions is each of the two initializations derived?
+	\item How is the gain of each activation computed?
+	\item Which should be chosen, the fan-in or the fan-out?
+\end{enumerate}
+
+\subsection{Deriving the Forward--Backward Compromise of Xavier Initialization}\labsubsec{7.2.1}
+Xavier (Glorot) initialization\sidecite{glorot2010understanding} assumes an activation that is linear near the origin (identity, tanh). Then $\phi(z)\approx z$ gives $g\approx1$, and $\phi'\approx1$ gives $\bar g\approx1$, so the two conditions of \refsubsec{7.1.2} become
+\begin{equation*}
+	n_{\mathrm{in}}v=1\quad\text{(forward)},\  n_{\mathrm{out}}v=1\quad\text{(backward)}
+\end{equation*}
+By \refprop{7.1.2-incompat} the two are incompatible, so a compromise is needed, and the compromise Xavier chose is to \emph{average the reciprocals} of the two conditions.
+\begin{equation}
+	\frac{1}{v}=\frac{n_{\mathrm{in}}+n_{\mathrm{out}}}{2}
+	\quad\Longrightarrow\quad
+	v=\frac{2}{n_{\mathrm{in}}+n_{\mathrm{out}}}.
+	\labeq{7.2.1-xavier}
+\end{equation}
+Why this particular mean? The two conditions demand $v=1/n_{\mathrm{in}}$ and $v=1/n_{\mathrm{out}}$, respectively, and \refeq{7.2.1-xavier} takes the harmonic mean of the two. As for why the harmonic mean was chosen, let us state honestly that the justification in the original paper goes no further than saying it is a compromise between $n_{\mathrm{in}}$ and $n_{\mathrm{out}}$. The arithmetic mean $v=\frac12(1/n_{\mathrm{in}}+1/n_{\mathrm{out}})$ and the geometric mean $v=1/\sqrt{n_{\mathrm{in}}n_{\mathrm{out}}}$ are compromises with the same standing, and the measured differences are not large. The point of this subsection is the distinction that \textbf{the necessity of a compromise is a theorem, while the form of the compromise is a convention}.
+
+\subsection{He Initialization and the Halving of Variance by Rectifying Activations}\labsubsec{7.2.2}
+For ReLU the linear approximation does not hold, so the gain must be computed directly. We already obtained $\bbE[\mathrm{ReLU}(z)^2]=\nu/2$ in \refprop{6.6.1-gain}, so $g=\frac12$, and on the derivative side $\phi'\in\{0,1\}$ each with probability $\frac12$, so $\bar g=\bbE[\phi'^2]=\frac12$. That the two gains are equal was a consequence of the positive homogeneity seen in \refsubsec{6.6.1}. Putting them into the conditions gives
+\begin{equation}
+	n_{\mathrm{in}}  v\cdot\frac12=1\ \Rightarrow\ v=\frac{2}{n_{\mathrm{in}}},
+	\ 
+	n_{\mathrm{out}}  v\cdot\frac12=1\ \Rightarrow\ v=\frac{2}{n_{\mathrm{out}}}
+	\labeq{7.2.2-he}
+\end{equation}
+and He\sidecite{he2015delving} chose the path of \emph{picking one side} instead of compromising. The argument of the original paper is this. Choosing the fan-in preserves the forward direction exactly and puts the backward direction off by a factor of $\prod_l n_l/n_{l-1}=n_L/n_0$, but this product \textbf{telescopes}: the widths of all the intermediate layers cancel, and only the ratio of the first and last layers remains. That ratio is usually of constant order, so it does not grow exponentially with depth. That this is why no compromise is needed is the real difference between Xavier and He. Xavier chose a compromise not because the computation was different but because \emph{the concerns of the time were different}, and once the telescoping argument is known, the compromise is, if anything, an unnecessary loss.
+
+\subsection{Conversion to the Uniform Distribution and the Gain Factors of Frameworks}\labsubsec{7.2.3}
+Implementations often use a uniform distribution instead of a normal one. Since the variance of $U(-a,a)$ is $a^2/3$, matching a target variance $v$ requires
+\begin{equation*}
+	a=\sqrt{3v}
+\end{equation*}
+and putting in Xavier gives the famous $a=\sqrt{6/(n_{\mathrm{in}}+n_{\mathrm{out}})}$, while putting in fan-in He gives $a=\sqrt{6/n_{\mathrm{in}}}$. The identity of $\sqrt6$ is $\sqrt{3}\times\sqrt{2}$. $\sqrt3$ is the conversion factor for the uniform distribution, and $\sqrt2$ is, in He, the gain correction for ReLU and, in Xavier, the factor from averaging the two widths. The same number arises for different reasons. The \texttt{gain} argument of frameworks sits in the same place. Standard implementations write the standard deviation in the form $\text{gain}/\sqrt{n}$, so $\text{gain}=1/\sqrt{g}$: $\sqrt2$ for ReLU, 1 for the identity. A single argument transfers the gain table of activations into code, and changing the activation while leaving this argument as it is is the mistake warned against in \refsubsec{6.6.5}.
+
+\begin{lstlisting}[caption={Anatomy of one line of initialization. The comments mark where each of the three factors comes from. Changing the activation changes only \texttt{gain}, and the rest stays the same.}, language=Python, style=kaolstplain, captionpos=t]
+def init_weight(fan_in, fan_out, activ, dist='normal'):
+    # gain = 1/sqrt(g): the activation's gain correction
+    gain = {'linear': 1.0, 'relu': 2.0 ** 0.5, 'leaky_relu': (2.0 / (1 + 0.01 ** 2)) ** 0.5}[activ]
+    # fan: choosing which direction to preserve, forward or backward (7.2.6)
+    fan = fan_in
+    std = gain / fan ** 0.5
+    if dist == 'normal':
+        return randn(fan_out, fan_in) * std
+    # sqrt(3): the conversion factor for the uniform distribution (7.2.3)
+    a = 3.0 ** 0.5 * std
+    return uniform(-a, a, size=(fan_out, fan_in))
+\end{lstlisting}
+
+\subsection{Deriving the Gains of Leaky ReLU and tanh Directly}\labsubsec{7.2.4}
+\begin{example}
+	For Leaky ReLU $\phi(x)=\max(x,\alpha x)$ and tanh, derive the forward gain $g$ and the backward gain $\bar g$, and compare them with the values used by frameworks.
+\end{example}
+
+Leaky ReLU first. By the symmetry of $z\sim\mathcal{N}(0,\nu)$, the positive and negative sides each have probability $\frac12$, with $\phi(z)^2=z^2$ or $\alpha^2z^2$, respectively, so
+\begin{equation*}
+	\bbE[\phi(z)^2]=\frac12\nu+\frac12\alpha^2\nu=\frac{1+\alpha^2}{2}\nu,
+	\ 
+	\bbE[\phi'(z)^2]=\frac12+\frac12\alpha^2=\frac{1+\alpha^2}{2}
+\end{equation*}
+giving $g=\bar g=(1+\alpha^2)/2$. That the two values are equal confirms positive homogeneity again; the initialization is $v=2/((1+\alpha^2)n)$, and the gain factor is $\sqrt{2/(1+\alpha^2)}$. For $\alpha=0.01$ it barely departs from $\sqrt2$.
+
+tanh is a different matter, and that difference is the real lesson of this example. $g(\nu)=\bbE[\tanh(z)^2]/\nu$ is \textbf{a function that depends on $\nu$}, not a constant. For small $\nu$, $\tanh(z)\approx z$, so $g\to1$; for large $\nu$, it saturates and $\bbE[\tanh^2]\to1$, so $g\approx1/\nu\to0$. Numerical integration at $\nu=1$ gives $\bbE[\tanh(z)^2]\approx0.3945$, so $g\approx0.3945$ and the gain factor is $1/\sqrt{0.3945}\approx1.592$. Yet the value frameworks use for tanh is $5/3\approx1.667$. This mismatch is not an error but a reflection of \textbf{the fact that for non-homogeneous activations the concept of gain is not a single number to begin with}. The value depends on the $\nu$ at which the gain is measured, and $5/3$ is merely one convention among them. Only for homogeneous activations (the ReLU family) is $g$ a constant independent of $\nu$, which is why the He constant 2 is unambiguous. It is the same root as the fact that in \refsubsec{6.6.3} only for ReLU did the forward and backward ridges coincide exactly.
+
+\subsection{The Success--Failure Boundary of Deep Networks under Different Initializations}\labsubsec{7.2.5}
+The experiment in this subsection converts the derivations into the success or failure of training. We train the same deep ReLU network with three initializations, Xavier, He, and a naive $\mathcal{N}(0,1)$, and see what collapses from which depth on. Measured at the same time is the \emph{mode} of failure: is the initial loss normal but training goes nowhere, is it NaN from the start, or does it stall after a few steps? The resulting figures are in \reffig{7.2.5-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_7_2_5.pdf}
+	\caption[{The Success--Failure Boundary of Deep Networks under Different Initializations}]{(a) Final accuracy versus depth: the success--failure boundaries of the three initializations ($\times$ marks NaN divergence), (b) initial gradient norm versus depth (log): they part ways before any failure, (c) learning curves at depth 24: the mode of failure differs by initialization, (d) per-layer gradient norms for fan-in, fan-out, and Xavier}
+	\labfig{7.2.5-fig1}
+\end{figure*}
+
+Panel (a) of \reffig{7.2.5-fig1} is the practical summary of this section. In shallow networks all three initializations score perfectly, but as the depth grows they part ways. The naive $\mathcal{N}(0,1)$ already diverges to NaN at depth 8, Xavier holds out up to depth 16 and slumps to the level of random guessing at 24, and He keeps a perfect score up to depth 24 and collapses at 32. The order is as predicted, but it is important that \emph{the depth of the boundary} is a value the theory does not tell us. The theory says as much as that the ratio departs from 1; at which depth training fails is decided jointly by the optimizer, the learning rate, and the task.
+
+Panel (b) shows that the boundary is already announced before training. Going from depth 4 to 40, the initial gradient norm is flat for He, while it shrinks by five orders of magnitude for Xavier, from $0.65$ to $7.4\times10^{-6}$, and jumps by twenty-eight orders of magnitude for the naive initialization, from $3.8\times10^{2}$ to $1.2\times10^{30}$. The collapse occurs where that norm reaches a numerically meaningless scale. \textbf{The habit of printing the initial gradient norm once before running training} comes from this one figure. Let us also note that the five-order decay of Xavier under ReLU reconfirms the $2^{-L/2}$ scale seen in \refsubsec{6.2.5}. The contrast of failure modes in (c) is also worth putting into the diagnostic table: divergence and stalling are different symptoms that point to different causes. Panel (d) is a preview of \refsubsec{7.2.6}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH07/7_2_5_init_success_boundary.ipynb}.}.
+
+\subsection{Why There Is No Universal Answer to the Choice between Fan-In and Fan-Out}\labsubsec{7.2.6}
+Translated into practical language, \refprop{7.1.2-incompat} says this: \textbf{choosing the fan-in protects the forward pass, and choosing the fan-out protects backpropagation.} Which is better depends on which collapses first, and that depends on the shape of the network. In a network whose width narrows (the bottleneck of a classifier), choosing the fan-out makes the forward variance grow at each layer by the width ratio $n_{l-1}/n_l>1$, and choosing the fan-in makes the backward variance shrink by $n_l/n_{l-1}<1$ (\refsubsec{7.1.3}). Runaway in the forward direction ruins training first, so in such networks the fan-in is safe. In a network whose width widens (decoders, upsampling), conversely, the fan-in enlarges the backward variance, so the fan-out is safe. Panel (d) of \reffig{7.2.5-fig1} is the measurement of this contrast, and the result must be read precisely. The ratio of the per-layer gradient norms of layer 1 to layer 20 is 23 times for the fan-in, $0.87$ times for the fan-out, and $4.1$ times for Xavier, so \textbf{what makes the per-layer profile flattest is the fan-out}. It is the natural result that the condition chosen to preserve the backward direction gives backward uniformity. Yet in (a) of the same experiment, what set the boundary of the final performance was the forward side. Put the two figures together and it becomes visible that what is protected and what decides performance are different questions, which is why there is no universal answer. Let us also note that with normalization layers the importance of this choice drops sharply. The normalization of \refch{CH08} readjusts the forward statistics at every layer, so the forward condition becomes practically free, and what remains is only the backward condition and the scale of the initial gradient. This is why the initialization debate was much hotter before the era of normalization, and in \refsec{8.5} we will see the exact mechanism by which normalization absorbs part of the role of initialization.
+
+\subsection{Why the Biases May Be Set to 0}\labsubsec{7.2.7}
+The practice of initializing the weights randomly while setting the biases to 0 has a basis: if the goal is symmetry breaking, the randomness of the weights alone suffices. The argument is short. For two units $i,j$ of the same layer to compute the same function throughout training, their initial values must be equal, but if $W_{i\cdot}$ and $W_{j\cdot}$ are drawn independently from a continuous distribution, the probability that the two rows coincide is 0. There is no reason to randomize the biases as well. Conversely, it is worth confirming that \textbf{setting the weights to 0 and randomizing only the biases degenerates the learning signal}. Since the biases differ, the units do not become completely identical, but in that case the preactivation of every unit is just its bias, so it does not respond to the input, and since the $x$ component of the gradient $\delta x^{\top}$ is common to all units, the weights grow only in the same direction. There are exceptions. There is a convention of giving ReLU biases a small positive value to avoid dead neurons (the estimate of \refsubsec{6.3.4} gives its basis), and the convention of setting the forget-gate bias of an LSTM near 1 is a \emph{semantic} choice to keep the gate open at first, unrelated to symmetry (\refsubsec{12.4.1}). The rule is ``0 is the default, and departing from 0 requires a reason.''
+
+\subsection{Computing Gain Factors and the Uniform-Distribution Conversion}\labsubsec{7.2.8}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{7.2.8}
+	We compute the initialization scale directly for a single layer with $n_{\mathrm{in}}=256$ and $n_{\mathrm{out}}=64$.
+	\begin{enumerate}
+		\item Find the $v$ of \refeq{7.2.1-xavier}, and compute the $v$ obtained by compromising between the same two demands with the arithmetic mean and with the geometric mean. Line up the three values by size, and use these three numbers to explain why \refsubsec{7.2.1} called the form of the compromise a convention.
+		\item When this layer is initialized with $U(-a,a)$, find the $a$ corresponding to \refeq{7.2.1-xavier}. Identify which two factors the constant $\sqrt6$ is the product of, and apply the same conversion to the fan-in version of \refeq{7.2.2-he}.
+		\item Derive $g$ and $\bar g$ of Leaky ReLU $\phi(x)=\max(x,\alpha x)$ as expressions in $\alpha$, and compute the gain factor $1/\sqrt g$ at $\alpha=0.2$ to four decimal places. What is its relative difference from the ReLU value $\sqrt2$?
+		\item \refsubsec{7.2.4} said that for tanh, $g$ is not a constant. Numerically integrate \refeq{7.1.1-gain} at $\nu=0.25,1,4$ to obtain the gain factor in each case, and decide near which $\nu$ the framework convention $5/3$ lies.
+		\item \refsubsec{7.2.6} said there is no universal answer between the fan-in and the fan-out. For a classifier with widths $512\to512\to128\to32$ and for a decoder with widths $32\to128\to512\to512$, decide which to choose, and support the reasoning with the accumulated amplification factor of \refeq{7.1.2-bwd}.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{The Jacobian Spectrum and Dynamical Isometry}\labsec{7.3}
+Matching a single variance and matching the whole spectrum are different demands. If all the singular values of the input-output Jacobian lie near 1, the signal is preserved in every direction, but a condition that matches only the mean does not reach that state. This section defines the difference and treats why it is impossible in principle with the combination of rectifying activations and Gaussian initialization.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What does dynamical isometry demand of the spectrum?
+	\item How much of the spectrum does variance preservation control?
+	\item Does isometry persist as training proceeds?
+\end{enumerate}
+
+\subsection{The Singular-Value Distribution of the Input-Output Jacobian and the Definition of Isometry}\labsubsec{7.3.1}
+Write the Jacobian from the input to the output as
+\begin{equation}
+	J=\frac{\partial h^{(L)}}{\partial h^{(0)}}=\prod_{l=1}^{L}D^{(l)} W^{(l)},
+	\  D^{(l)}=\mathrm{diag}\bigl(\phi'(z^{(l)})\bigr)
+	\labeq{7.3.1-jac}
+\end{equation}
+From the viewpoint of \refch{CH05}, $J$ is a single matrix that defines both the JVP of the forward pass and the VJP of backpropagation (\refsubsec{5.2.1}), so the singular values of $J$ are exactly how many times the signal in each direction is passed on. \textbf{Dynamical isometry} is the state in which these singular values are \emph{all} gathered near 1. It is called isometry because in that limit $J$ preserves lengths like an orthogonal matrix. Why this is desirable reads in two directions. On the forward side, no direction of the input space dies or explodes, so information is passed on intact; on the backward side, error signals in every direction reach the first layer without distortion. If \refsec{7.1} asked whether things are passed on well on average, this section asks \textbf{whether every direction is passed on well}.
+
+\subsection{A Condition That Matches Only the Mean versus the Whole Spectrum}\labsubsec{7.3.2}
+Let us measure the gap between the two questions precisely. What does the variance preservation of \refsec{7.1} guarantee?
+\begin{equation}
+	\frac{1}{n}\bbE\bigl[\operatorname{tr}(J^{\top}J)\bigr]
+	=\frac{1}{n}\bbE\Bigl[\sum_{i=1}^{n}s_i^2\Bigr]=1
+	\labeq{7.3.2-mean}
+\end{equation}
+That is, \textbf{the mean of the squared singular values is 1}, and that is all. There are countless distributions with mean 1, among them the worst case in which one singular value is $\sqrt n$ and the rest are 0. Such a $J$ passes on only one direction of the input space and wipes out the other $n-1$ directions entirely. Variance preservation does nothing at all to prevent this disaster.
+
+And the core of this section is that this is not merely a theoretical possibility. The singular-value distribution of a $J$ built with Gaussian initialization \emph{spreads} as the depth grows. Since each matrix multiplied in multiplies the singular values by random fluctuations, $\log s$ becomes roughly a sum of $L$ independent terms, and by the central limit theorem the standard deviation of $\log s$ grows in proportion to $\sqrt L$. Even if \refeq{7.3.2-mean} holds the mean in place, the width opens up as $\sqrt L$. This is \textbf{the precise reason why variance preservation alone cannot solve the problem of depth}, and the ground for going beyond \refsec{7.1}. The prescription is to remove the singular-value fluctuations of each factor itself, and its extreme is an orthogonal matrix whose singular values are all exactly 1 (\refsec{7.5}).
+
+\subsection{A Framework for Computing the Spectrum with Free Probability}\labsubsec{7.3.3}
+The tool for obtaining the singular-value distribution of $J$ analytically is free probability. In a nutshell: when large random matrices are mutually free (the noncommutative version of classical independence), the spectrum of the product $\prod D^{(l)}W^{(l)}$ is computed from the spectra of the factors by \textbf{multiplying S-transforms}. It is the same grammar as computing the sum of independent random variables by multiplying characteristic functions in classical probability, with the R-transform corresponding to addition and the S-transform to multiplication. This framework makes it possible to obtain the limiting spectrum of $J$ in closed form for each combination of activation and initialization, and the result is the impossibility statement of \refsubsec{7.3.5}\sidecite{pennington2017resurrecting}. The detailed development is beyond the scope of this book, and we meet it again in the language of random matrix theory in \refch{CH44}. The one conclusion to take away here is this: \textbf{the spectrum is a computable object, and therefore a designable one.}
+
+\subsection{Comparing the Singular-Value Distributions of Gaussian and Orthogonal Initialization}\labsubsec{7.3.4}
+The experiment in this subsection checks the claim of \refsubsec{7.3.2} numerically. Increasing the depth, we build $J=\prod_lD^{(l)}W^{(l)}$ directly, measure its singular values, and overlay Gaussian and orthogonal initialization. The tanh scale was set by solving the edge of chaos numerically with the procedure of \refsubsec{7.4.3} ($\sigma_w=1.1225$ at $\sigma_b=0.05$), and the ReLU scale is He's. All three are scales at which $\bbE[s^2]$ does not change exponentially with depth, so only the width of the distribution differs. As a control we include orthogonal$+$ReLU, to check even the impossibility of \refsubsec{7.3.5} in the same figure. The resulting figures are in \reffig{7.3.4-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_7_3_4.pdf}
+	\caption[{Comparing the Singular-Value Distributions of Gaussian and Orthogonal Initialization}]{(a) Singular-value distribution of $J$ by depth (Gaussian initialization, tanh): the mean is held in place, but the width grows, (b) orthogonal initialization under the same conditions: the distribution stays near 1, (c) standard deviation of $\log s$: Gaussian on the $\sqrt{L}$ scale, orthogonal$+$tanh mild, (d) fraction of surviving dimensions: ReLU loses directions even with orthogonal initialization}
+	\labfig{7.3.4-fig1}
+\end{figure*}
+
+\reffig{7.3.4-fig1} puts the difference between \refsec{7.1} and \refsec{7.3} on a single page. Panels (a) and (b) are two networks satisfying the \emph{same} preservation condition, yet their singular-value distributions are entirely different. On the Gaussian side, at depth 64 the distribution spreads almost flat across six orders of magnitude, while on the orthogonal side it keeps a peak near 1 at the same depth. Panel (c) is the quantitative version. The standard deviation of $\log s$ grows along the $\sqrt L$ scale for Gaussian, $2.33\to6.66$, while for orthogonal$+$tanh it stays at $1.28\to2.62$. Panel (d) is the highlight of this figure and the preview of \refsubsec{7.3.5}. Even with orthogonal initialization, if the activation is ReLU, the fraction of surviving dimensions is already $44\%$ at depth 2 and falls to $31\%$ at depth 64. The practical rule obtained here is short: \textbf{in deep networks, judge the quality of an initialization not by a single variance but by the width of the spectrum}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH07/7_3_4_jacobian_spectrum.ipynb}.}.
+
+\subsection{Why Isometry Is Impossible with Rectifying Activations and Gaussian Initialization}\labsubsec{7.3.5}
+We state the most practical of the results that the framework of \refsubsec{7.3.3} gives. \textbf{In ReLU networks, dynamical isometry cannot be achieved however the initialization is chosen.} The intuition lies in the mask, and \reffig{7.3.4-fig1}(d) confirms that intuition in numbers. In $J=\prod D^{(l)}W^{(l)}$, the $D^{(l)}$ of ReLU is a random diagonal matrix whose entries are either 0 or 1, so however perfectly orthogonal $W^{(l)}$ is made, the $D^{(l)}$ multiplied after it wipes out half the coordinates. In the measurements, the surviving dimensions are $44\%$ already at depth 2, and they shrink further as layers pile up. There is something to state precisely here. The problem is not that the spectrum spreads but that it disappears altogether. A direction once wiped out cannot be restored by the orthogonal matrix of the next layer, so there is in principle no room to compensate for this loss through initialization. The $D^{(l)}$ of tanh, by contrast, has continuous entries near 1, so a good choice of $\sigma_w$ can make $D^{(l)}\approx I$, and multiplying it by an orthogonal $W^{(l)}$ makes $J$ close to orthogonal. Put into one sentence, the conclusion is that \textbf{if isometry is needed, tanh and orthogonal initialization must be chosen together}. This is the strongest ground for the claim of \refsubsec{6.6.5} that activation and initialization are a single decision changed as a pair. Were the two components independent, it would be enough to find an initialization suited to ReLU, but this result says that such an initialization \emph{does not exist}. Let us also state the practical implication honestly. ReLU is nevertheless the standard because isometry is not the only design goal. Residual connections (\refch{CH09}) and normalization layers (\refch{CH08}) opened other paths for handling depth without isometry, and the modern standard took those paths.
+
+\subsection{Isometry as an Initial Condition and Its Scope}\labsubsec{7.3.6}
+Finally, let us write down the period of validity of this whole section. Every computation so far concerns $J$ \textbf{at the moment of initialization}. Once training starts, $W^{(l)}$ moves to fit the data, and at that moment the random-matrix assumption and the assumption of freeness between layers break down together. Measurements show that even a network started from orthogonal initialization loses part of its orthogonality during training and the spectrum of $J$ spreads again, but much of the character of the starting point survives (measured in \refsubsec{7.5.4}). What, then, has this theory given? Two things. First, a quantitative explanation of the empirical fact that the quality of the \emph{starting point} governs where training ends up. It pairs with the observation that the first few hundred steps of training determine much of the later trajectory (warmup in \refch{CH03}, \refsec{3.6}). Second, a guideline on what to measure. Even if isometry cannot be maintained, \emph{how fast it is lost} can be used as a diagnostic metric. Knowing the scope of a theory is not abandoning the theory but using it precisely.
+
+\clearpage
+\section{The Edge of Chaos and the Maximum Trainable Depth}\labsec{7.4}
+The plane of initialization hyperparameters contains a phase-transition curve. On one side of that boundary signals die, on the other they fall into chaos, and only on the boundary is information passed on deep. This section derives the correlation length from the fixed point of the correlation map to make the prediction of a \emph{maximum trainable depth}, and states explicitly under which premises alone that prediction is valid.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item To what fixed point does the correlation of two inputs go as it passes through the layers?
+	\item How is the correlation length connected to the trainable depth?
+	\item To which architectures can this theory be applied?
+\end{enumerate}
+
+\begin{marginfigure}
+	\begin{tikzpicture}[scale=1.4]
+		\draw[axis] ({0},{0}) -- ({2.6},{0}) node[lab, right] {\scriptsize $c^{(l)}$};
+		\draw[axis] ({0},{0}) -- ({0},{2.6}) node[lab, above] {\scriptsize $c^{(l+1)}$};
+		\draw[black!45, dashed] ({0},{0}) -- ({2.4},{2.4});
+		\draw[okVerm, thick] ({0},{0.15}) .. controls ({1.2},{1.35}) and ({1.9},{2.15}) .. ({2.4},{2.4});
+		\draw[okSky, thick] ({0},{0.5}) .. controls ({0.85},{0.9}) and ({1.95},{1.45}) .. ({2.4},{2.4});
+		\node[lab, okVerm] at ({0.85},{2.25}) {\scriptsize ordered $\chi<1$};
+		\node[lab, okSky] at ({1.75},{0.85}) {\scriptsize chaotic $\chi>1$};
+		\fill[black] ({2.4},{2.4}) circle (0.055);
+		\node[lab] at ({2.15},{2.62}) {\scriptsize $c^{*}=1$};
+	\end{tikzpicture}
+	\caption[{The Correlation Map}]{The correlation map. Its intersection with the diagonal is a fixed point, and the slope $\chi$ at $c=1$ decides the stability of that fixed point. If $\chi<1$, every pair of inputs sticks to $c=1$ and the distinction disappears; if $\chi>1$, $c=1$ becomes unstable and even nearby inputs split apart.}
+	\labfig{7.4.1-cmap}
+\end{marginfigure}
+
+\subsection{The Fixed Point of the Correlation Map and Its Derivative}\labsubsec{7.4.1}
+If \refsec{7.1} followed the variance of \emph{one} input, this section puts in \emph{two} inputs together and watches how their relation changes. The reason this is needed is clear. To be useful, a network must represent different inputs differently, and that is a statement about the relation between two inputs, not about a single variance.
+
+Put in two inputs $x_a,x_b$, and let the preactivations of layer $l$ be $z^{(l)}_a,z^{(l)}_b$. In the mean-field limit these two are bivariate Gaussian, and the state is summarized by two numbers: the length $q^{(l)}=\bbE[(z^{(l)})^2]$ and the correlation $c^{(l)}=\bbE[z^{(l)}_az^{(l)}_b]/q^{(l)}$. If the weights are $\mathcal{N}(0,\sigma_w^2/n)$ and the biases $\mathcal{N}(0,\sigma_b^2)$, the recursions become
+\begin{align}
+	q^{(l+1)}&=\sigma_w^2  \bbE_{z\sim\mathcal{N}(0,1)}[\phi(\sqrt{q^{(l)}}  z)^2]+\sigma_b^2\labeq{7.4.1-q}\\
+	c^{(l+1)}&=\frac{\sigma_w^2  \bbE[\phi(u_a)\phi(u_b)]+\sigma_b^2}{q^{(l+1)}}
+	\labeq{7.4.1-c}
+\end{align}
+Here $(u_a,u_b)$ is bivariate Gaussian with variance $q^{(l)}$ and correlation $c^{(l)}$. The length usually converges quickly to a fixed point $q^{*}$, so we set $q^{(l)}\equiv q^{*}$ and look only at the correlation. \refeq{7.4.1-c} is a map from $[0,1]$ to itself, and $c=1$ is always a fixed point (two identical inputs stay identical through the layers). The question is whether this fixed point is \textbf{an attractor or a repeller}, and what decides that is the slope at $c=1$,
+\begin{equation}
+	\chi=\left.\frac{\partial c^{(l+1)}}{\partial c^{(l)}}\right|_{c=1}
+	=\sigma_w^2  \bbE_{z\sim\mathcal{N}(0,1)}[\phi'(\sqrt{q^{*}}z)^2]
+	\labeq{7.4.1-chi}
+\end{equation}
+If $\chi<1$, $c=1$ is an attractor and we are in the \textbf{ordered phase}: whatever two inputs are put in, their representations become the same as the depth piles up. If $\chi>1$, $c=1$ is a repeller and we are in the \textbf{chaotic phase}: even two inputs as close as one likes split apart, and the representations become random. The point is that neither is good. To carry information, the relation between two inputs must be \emph{preserved}, and that is possible only near $\chi=1$. This line is \textbf{the edge of chaos}.
+
+What must not be missed here is that the $\chi$ of \refeq{7.4.1-chi} is \emph{exactly the same quantity} as the backward preservation condition of \refsec{7.1}. Putting $v=\sigma_w^2/n$ into the amplification factor $n  v  \bbE[\phi'^2]$ of \refeq{7.1.2-bwd} gives exactly $\chi$. That is, the initialization that preserves gradients and the initialization that preserves the correlation of two inputs are the same condition, and the passing on of information in the forward pass and the flow of gradients in backpropagation are tied into a single number. That computations starting from two different motives meet at one point is the most beautiful passage in this chapter.
+
+\subsection{Deriving the Correlation Length and the Claim about Trainable Depth}\labsubsec{7.4.2}
+When $\chi\neq1$, measuring the \emph{speed} of convergence to the fixed point yields a limit on depth.
+
+\begin{proposition}[Correlation Length]\labprop{7.4.2-xi}
+	In the ordered phase ($\chi<1$), setting $\epsilon^{(l)}=c^{(l)}-c^{*}$ near the fixed point $c^{*}=1$ of the correlation map gives $\epsilon^{(l+1)}\approx\chi  \epsilon^{(l)}$, so
+	\begin{equation}
+		\epsilon^{(l)}\approx\chi^{l}\epsilon^{(0)}=e^{-l/\xi}\epsilon^{(0)},
+		\ 
+		\xi=-\frac{1}{\log\chi}
+		\labeq{7.4.2-xi}
+	\end{equation}
+	$\xi$ is called the \textbf{correlation length}, and a network with depth $L\gg\xi$ loses the information that distinguishes pairs of inputs.
+\end{proposition}\index{correlation length}
+
+\begin{proof}
+	Since $c^{*}$ is a fixed point, $F(c^{*})=c^{*}$, and expanding $F$ to first order at $c^{*}$ gives $F(c^{*}+\epsilon)=c^{*}+F'(c^{*})\epsilon+O(\epsilon^2)$. In the ordered phase $c^{*}=1$ and $F'(1)=\chi$, so $\epsilon^{(l+1)}=\chi\epsilon^{(l)}+O(\epsilon^2)$, and iterating gives $\epsilon^{(l)}=\chi^l\epsilon^{(0)}$. Writing $\chi^l=e^{l\log\chi}=e^{-l/\xi}$ gives $\xi=-1/\log\chi$. As $\chi\to1$, $\log\chi\to0$, so $\xi\to\infty$, and this is why at the edge of chaos information is passed on arbitrarily deep.
+\end{proof}
+
+The proposition is a statement about the ordered phase. In the chaotic phase ($\chi>1$) the fixed point moves to $c^{*}<1$, and the slope in the same expansion is not $\chi$ but $\chi_c=F'(c^{*})<1$. In that case $\chi_c$ takes the place of $\chi$ in \refeq{7.4.2-xi}, and since $\chi_c\to1$ as $\chi\to1$, here too $\xi\to\infty$\sidecite{schoenholz2017deep}.
+
+The claim that follows from the proposition is \textbf{maximum trainable depth $\approx$ constant $\times\ \xi$}\sidecite{schoenholz2017deep}. The argument is this. If $L\gg\xi$, different inputs are practically indistinguishable at the last layer, and no classifier can reduce the loss on indistinguishable representations. Conversely, if $L\lesssim\xi$, the distinctions survive and training is possible. In measurements, the trainable depth appears on the order of a few times $\xi$ ($2$--$6$ times, depending on the literature), and the theory does not predict this constant. To be honest, \textbf{$\xi$ gives the scale, and experiments give the constant}. This result is nevertheless powerful because the scale itself is in closed form as a function of $(\sigma_w,\sigma_b)$, so choosing an initialization becomes the same as choosing a depth budget.
+
+\subsection{Gaussian-Integral Expressions of the Coefficients for tanh}\labsubsec{7.4.3}
+\begin{example}
+	For $\phi=\tanh$, write \refeq{7.4.1-q} and \refeq{7.4.1-chi} explicitly, and describe how to find numerically the relation between $(\sigma_w,\sigma_b)$ that makes $\chi=1$.
+\end{example}
+
+Since $\tanh'=1-\tanh^2$, the two equations are written as one-dimensional integrals against the standard normal measure $Dz=\frac{1}{\sqrt{2\pi}}e^{-z^2/2}\opd z$.
+\begin{equation*}
+	q^{*}=\sigma_w^2\int Dz  \tanh^2\bigl(\sqrt{q^{*}}z\bigr)+\sigma_b^2,
+	\ 
+	\chi=\sigma_w^2\int Dz  \bigl[1-\tanh^2\bigl(\sqrt{q^{*}}z\bigr)\bigr]^2.
+\end{equation*}
+The procedure has two steps. First, fix $(\sigma_w,\sigma_b)$ and solve the first equation for $q^{*}$. The right-hand side is a monotonically increasing function of $q^{*}$ and is bounded above ($\tanh^2\leq1$), so for $\sigma_b>0$ the fixed point exists and is unique (for $\sigma_b=0$, $q^{*}=0$ is also a fixed point, so there are two fixed points when $\sigma_w>1$), and the simple iteration $q\leftarrow\sigma_w^2\int Dz\tanh^2(\sqrt qz)+\sigma_b^2$ converges. Put the resulting $q^{*}$ into the second equation to compute $\chi$, find by bisection, for each $\sigma_b$, the $\sigma_w$ that satisfies $\chi=1$, and the phase-transition curve is drawn. For the integrals, Gauss--Hermite quadrature or the trapezoidal rule on a sufficiently fine grid is enough. Checking the two extremes by hand gives a feel for it. If $\sigma_b=0$ and $\sigma_w$ is small, then $q^{*}\approx0$, so $\tanh$ is linear and $\chi\approx\sigma_w^2<1$: the ordered phase. Increasing $\sigma_w$ makes $q^{*}$ larger, saturation begins, and $\bbE[(1-\tanh^2)^2]$ shrinks, but $\sigma_w^2$ grows faster and $\chi$ exceeds 1. The crossing is around $\sigma_w\approx1.0$, and increasing $\sigma_b$ strengthens the saturation and pushes the phase transition toward larger $\sigma_w$.
+
+\subsection{The Phase-Transition Curve on the Initialization Plane against the Success or Failure of Training}\labsubsec{7.4.4}
+The experiment in this subsection is the biggest picture in this chapter. On the $(\sigma_w,\sigma_b)$ plane we draw the $\chi=1$ phase-transition curve numerically with the procedure of \refsubsec{7.4.3}, and on the same plane we measure \emph{the actual passing on of information by a finite-width network}: two inputs with correlation $0.6$ are fed into a tanh network of width 64, and the representation correlation $c^{(50)}$ at depth 50 is measured directly. One gets to judge by eye whether the line drawn by the infinite-width theory and the transition drawn by the finite-width experiment overlap. Next we test the prediction of \refprop{7.4.2-xi}: in three phases we sweep the depth and measure the training accuracy, to see whether training really breaks off early in the phase with a short correlation length. The resulting figures are in \reffig{7.4.4-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_7_4_4.pdf}
+	\caption[{The Phase-Transition Curve on the Initialization Plane against the Success or Failure of Training}]{(a) Map of $\chi$ on the $(\sigma_w,\sigma_b)$ plane and the phase-transition curve $\chi=1$, (b) the depth-50 representation correlation of a width-64 network measured directly on the same plane: the location of the transition follows the theoretical curve, (c) trajectories of the correlation map at three points: ordered, edge, and chaotic, (d) training accuracy over a sweep of depths in the three phases}
+	\labfig{7.4.4-fig1}
+\end{figure*}
+
+Panels (a) and (b) of \reffig{7.4.4-fig1} are the main result of this section. On the left is the $\chi=1$ curve drawn by computation alone, on the right is the representation correlation actually measured in a width-64 network, and the location of the transition follows the theoretical curve exactly. To the left of the curve, $c^{(50)}=1.00$, so two different inputs are completely indistinguishable at depth 50 (the $\sigma_b=0$ row is an exception: it is a linear regime in which the length $q$ shrinks to $0$, so something near the initial correlation $0.6$ remains); to the right it drops to around $0$, erasing the information in the initial correlation $0.6$; and only on the curve is an intermediate value maintained. The content of this figure is that \textbf{the deterministic recursion of infinite width is reproduced this precisely by a single network of width 64}, evidence that mean-field theory is not a toy. Panel (c), the correlation trajectories at three points, shows that the two failures go in opposite directions. In the ordered phase all inputs become the same, in the chaotic phase nearby inputs split apart, and only at the edge does the initial correlation remain for long.
+
+Panel (d) is a \emph{partial} verification of \refprop{7.4.2-xi}, and we record the half that did not match as it is. In the ordered phase ($\xi=2.7$), training breaks off at depth 10, while the edge and the chaotic phase go up to 20, so the prediction that a short correlation length cuts training off at a shallow depth is confirmed on the ordered side. The theory, however, also predicts a finite limit on the chaotic side, and this experiment could not distinguish the edge from the chaotic phase. The cause is likely to lie not in the theory but in the experiment: the depth grid is empty between 20 and 30, and with a fixed training budget, the optimization difficulty of the three phases is mixed into the results. What these data allow us to say goes only as far as \textbf{the prediction for the ordered phase was right, and the chaotic side cannot be judged at this resolution}. Without separating the scale from the constant, hasty conclusions come out of data like these\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH07/7_4_4_edge_of_chaos.ipynb}.}.
+
+\subsection{The Premises of Infinite Width, No Normalization, and No Residuals}\labsubsec{7.4.5}
+Let us write down the premises of this beautiful result one by one. First, \textbf{infinite width}. \refeq{7.4.1-q} and \refeq{7.4.1-c} are deterministic recursions of the mean-field limit, and at finite width $q^{(l)},c^{(l)}$ are random variables that fluctuate from layer to layer (the $O(\sqrt{L/n})$ discussion of \refsubsec{7.1.5} applies as it stands). Second, \textbf{no normalization layers}. If an operation that readjusts the statistics at every layer is inserted, the recursion for $q$ itself disappears and the phase-transition picture becomes meaningless. Third, \textbf{no residuals}. In the structure $x+f(x)$, an identity term is added to the Jacobian and the definition of $\chi$ changes; in fact, residual networks are designed so that $\chi\approx1$ holds automatically (\refch{CH09}). Fourth, \textbf{the moment of initialization}. The period of validity of \refsubsec{7.3.6} applies here as it stands.
+
+After listing the four premises, an uncomfortable question remains. Modern architectures violate all four, so why learn this theory? There are three answers. First, without this theory there is no explaining why normalization and residuals are needed. The components of \refch{CH08} and \refch{CH09} were invented precisely to get around the failures this theory predicts, and without knowing what they get around, one cannot know the reasons for their design either. Second, the moment one decides \emph{not to use} normalization and residuals (the NFNet family of \refsec{8.8}), this theory immediately becomes a design tool. Third, the same mathematics returns in different clothes in Part~6. That knowing the exact scope of a beautiful theory is not a reason to discard it but the condition for using it properly is the sentence this subsection most wants to repeat in this chapter.
+
+\subsection{The Same Phenomenon We Will Meet Again in Mean-Field Theory}\labsubsec{7.4.6}
+The content of this section reappears in the language of statistical physics in \refch{CH43}. There, $\chi$ is redefined as the same object as a Lyapunov exponent, the phase-transition curve as an order--disorder phase transition, and the correlation length as the correlation length of critical phenomena. That the names come from physics is no accident. A deep network with random weights has the same mathematical structure as a spin chain with random couplings, $\chi=1$ is a critical point, and the divergence of the correlation length at a critical point is a well-known phenomenon in physics. This is why this book treats the same experiment in two parts in different languages. The experience of a computation learned in Part~2 acquiring a new name in Part~7 shows that the two fields were looking at the same object, and that recognition cannot be obtained by learning only one side.
+
+\subsection{Computing the Coefficients of the Correlation Map and the Correlation Length}\labsubsec{7.4.7}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{7.4.7}
+	We work with the recursions \refeq{7.4.1-q} and \refeq{7.4.1-c} in an infinite-width network with bias variance $\sigma_b^2$ and weight variance $\sigma_w^2/n$.
+	\begin{enumerate}
+		\item For the linear activation $\phi(z)=z$, solve \refeq{7.4.1-q} to write $q^{*}$ in closed form in $(\sigma_w,\sigma_b)$, and find the condition on $\sigma_w$ for the fixed point to exist. For the same activation, compute the $\chi$ of \refeq{7.4.1-chi}.
+		\item For $\phi=\mathrm{ReLU}$, compute \refeq{7.4.1-chi} and find the $\sigma_w$ that makes $\chi=1$. Check that this value is on the same scale as the fan-in He of \refeq{7.2.2-he}.
+		\item Fixing the $\sigma_w$ of (2) and setting $\sigma_b>0$, show that the fixed point of \refeq{7.4.1-q} does not exist, and state in what form $q^{(l)}$ grows with $l$.
+		\item Using \refeq{7.4.2-xi} of \refprop{7.4.2-xi}, find the correlation length $\xi$ at $\chi=0.85$ and at $\chi=0.95$, and compute the depth at which $|\epsilon^{(l)}|$ shrinks to $1\%$ of $|\epsilon^{(0)}|$. What depth budget does the estimate that puts the trainable depth at $2$--$6$ times $\xi$ give in each case?
+		\item Check, by putting in $v=\sigma_w^2/n$, that the $\chi$ of \refeq{7.4.1-chi} is the same quantity as the backward amplification factor of \refeq{7.1.2-bwd}. Of the four premises listed in \refsubsec{7.4.5}, which one breaks this equality, and why?
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Orthogonal Initialization and Spectral Normalization}\labsec{7.5}
+There are methods that control the spectrum directly instead of the variance. Initializing the weights as orthogonal matrices makes all the singular values 1, and applying spectral normalization fixes the largest singular value at 1. This section treats the construction procedures and the convergence of the two techniques, and also confirms that the orthogonality obtained from initialization disappears within a few steps of training.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item What does orthogonal initialization guarantee, and how long does it last?
+	\item What does spectral normalization control, and what does it lose along with it?
+\end{enumerate}
+
+\subsection{The Singular Values of Orthogonal Matrices and How to Generate Them}\labsubsec{7.5.1}
+What \refsubsec{7.3.2} demanded was ``remove the singular-value fluctuations of the factors being multiplied,'' and the extreme of that is the orthogonal matrix. If $Q^{\top}Q=I$, all the eigenvalues of $Q^{\top}Q$ are 1, so all the singular values are exactly 1, and hence $\|Qx\|=\|x\|$ holds for every $x$. There are no fluctuations at all. There are two procedures for generating one: taking the $Q$ of a QR decomposition of a Gaussian matrix $A$, and taking $UV^{\top}$ from the SVD $A=U\Sigma V^{\top}$. The QR route requires care with the sign convention. The QR of \texttt{numpy} or \texttt{LAPACK} does not fix the signs of the diagonal entries of $R$, so using it as is produces a distribution that is not the Haar measure; correct it by multiplying each column of $Q$ by $\mathrm{sign}(R_{ii})$. Implementations that omit this one line are common, and the symptom, `orthogonal, but biased toward certain directions,' is hard to spot. And do not forget the gain correction: if the activation is ReLU, $\sqrt2  Q$, not $Q$ itself, must be used for the variance to come out right.
+
+\subsection{Semi-Orthogonality and the Delta-Orthogonal Construction of Convolution Kernels}\labsubsec{7.5.2}
+For non-square matrices complete orthogonality is impossible, so one settles for \textbf{semi-orthogonality}: satisfying $QQ^{\top}=I$ if $n_{\mathrm{out}}<n_{\mathrm{in}}$, or $Q^{\top}Q=I$ in the opposite case, and either way all the nonzero singular values are 1. Only a subspace of the smaller dimension is preserved, however, and the rest vanishes, so the fan-in--fan-out mismatch seen in \refsubsec{7.1.2} remains here as it was. Orthogonalization removes fluctuations but cannot remove dimensionality reduction.
+
+Convolution is a more interesting problem. What must be orthogonal is not a single kernel but \emph{the whole linear map} the kernel defines, and this map has a circulant structure. What came out of this is the \textbf{delta-orthogonal} construction\sidecite{xiao2018dynamical}: put values only in the one spatial center cell of the kernel and zeros elsewhere, and make the channel-direction matrix of that center cell orthogonal. The convolution then becomes the identity spatially and an orthogonal rotation in the channel direction, so the whole map is orthogonal. The result of the original paper is that with this construction, pure convolutional networks with neither normalization nor residuals can be trained up to a depth of ten thousand layers. It is right to read this less as a practical prescription than as \textbf{an experiment showing the upper limit of how far the theory of signal propagation alone can go}, and the same spirit continues in the normalizer-free training of \refsec{8.8}.
+
+\subsection{Spectral Normalization and the Convergence of Power Iteration}\labsubsec{7.5.3}
+If orthogonal initialization controls the singular values at the \emph{starting point}, spectral normalization controls the largest singular value \emph{throughout} training\sidecite{miyato2018spectral}. The definition is simple. Setting
+\begin{equation}
+	W_{\mathrm{SN}}=\frac{W}{\sigma_{\max}(W)}
+	\labeq{7.5.3-sn}
+\end{equation}
+gives $\sigma_{\max}(W_{\mathrm{SN}})=1$, so the Lipschitz constant of that layer is bound to 1. The problem is that the SVD cannot be computed at every step, and the answer is power iteration.
+
+\begin{lstlisting}[caption={Power iteration for spectral normalization. The trick is to iterate only once per step and to keep $u$ as state. Since $W$ changes only a little at a time, the estimate from the previous step is a good starting point.}, language=Python, style=kaolstplain, captionpos=t]
+def spectral_norm(W, u, n_iter=1, eps=1e-12):
+    # u is state kept across steps (warm start)
+    for _ in range(n_iter):
+        # left singular vector -> right singular vector
+        v = W.T @ u
+        v = v / (norm(v) + eps)
+        # right -> left
+        u = W @ v
+        u = u / (norm(u) + eps)
+    # Rayleigh quotient estimate of the largest singular value
+    sigma = u @ (W @ v)
+    # u carries no gradient (the stop-gradient of 5.8)
+    return W / sigma, stop_gradient(u)
+\end{lstlisting}
+
+\begin{marginfigure}
+	\begin{tikzpicture}[font=\footnotesize,
+		bx/.style  = {box, minimum width=0.95cm, minimum height=0.58cm},
+		arr/.style = {-{Stealth[length=2.4mm]}, okBlue, line width=1.1pt},
+		el/.style  = {font=\scriptsize, inner sep=2pt},
+		note/.style= {font=\scriptsize, inner sep=2pt}]
+		
+		\node[bx, fill=okSky!14]   (v) at (0,1.20)    {$v$};
+		\node[bx, fill=okGreen!14] (u) at (3.05,1.20) {$u$};
+		
+		\draw[arr] (v) to[bend left=30] (u);
+		\node[el, okBlue, anchor=south] at (1.52,1.72) {$u \leftarrow Wv / \lVert Wv \rVert$};
+		
+		\draw[arr] (u) to[bend left=30] (v);
+		\node[el, okBlue, anchor=north] at (1.52,0.68)
+		{$v \leftarrow W^{\top}u / \lVert W^{\top}u \rVert$};
+		
+		\draw[black!25, line width=0.5pt] (-0.25,-0.02) -- (3.30,-0.02);
+		
+		\node[note, black!70, anchor=north] at (1.52,-0.10) {$\sigma \approx u^{\top} W v$};
+		\node[note, okVerm, anchor=north] at (1.52,-0.52)
+		{error $\sim (\sigma_2/\sigma_1)^{2k}$};
+		
+	\end{tikzpicture}
+	\caption[{Spectral Normalization and the Convergence of Power Iteration}]{Power iteration. Pushing the two vectors back and forth and normalizing them converges to the top singular direction. The speed of convergence is set by the ratio of the first and second singular values, and during training $W$ changes only a little at a time, so one iteration per step is enough.}
+	\labfig{7.5.3-power}
+\end{marginfigure}
+
+The convergence reads as follows. If the eigenvalues of $W^{\top}W$ are $\sigma_1^2>\sigma_2^2\geq\cdots$, the relative error after $k$ power iterations shrinks on the order of $(\sigma_2/\sigma_1)^{2k}$. If the spectrum is bunched up ($\sigma_2\approx\sigma_1$), it is slow; if it is spread out, it is fast. During training, though, a single iteration per step is enough, because the parameters move only a little at each step, so the $u$ of the previous step is already a good approximation. This warm start is the trick that made spectral normalization practical, and it is why implementations keep $u$ as a buffer. One more thing: no gradient must flow into the estimated $u$. Only the path into $W$ through $\sigma$ should remain, with $u$ itself treated as a constant, and this is an actual use of the stop-gradient learned in \refsec{5.8}.
+
+\subsection{Comparing the Two Initializations in a Deep tanh Network}\labsubsec{7.5.4}
+The experiment in this subsection carries the claim of \refsubsec{7.3.5} over into training. We train a deep tanh network with neither normalization nor residuals, once with Gaussian and once with orthogonal initialization, and see where they part ways as the depth grows. Both initializations are set to the edge-of-chaos scale, so the contrast has the same variance condition with only the spectrum differing. The resulting figures are in \reffig{7.5.4-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_7_5_4.pdf}
+	\caption[{Comparing the Two Initializations in a Deep tanh Network}]{(a) Final accuracy versus depth (mean and spread over 3 seeds), (b) training trajectories at depth 20, (c) time trajectory of the orthogonality-departure index $\|W^{\top}W/\sigma_w^2-I\|_F/\sqrt n$ during training, (d) singular-value distributions of a hidden layer at initialization and after training}
+	\labfig{7.5.4-fig1}
+\end{figure*}
+
+\reffig{7.5.4-fig1} is the figure in this section on which we must be most honest, and it departs from expectations in two places.
+
+Panel (a) is the first. At depth 20, orthogonal initialization succeeded in training for two of three seeds and stayed at chance level for one ($83.7\pm23.1$), while Gaussian failed for all three ($53.5\pm2.1$). From depth 30 on, both fail. For bimodal results like this, in which success and failure split, it is more accurate to read the fraction of successful seeds ($2/3$ versus $0/3$) than the mean and standard deviation, and \textbf{three seeds cannot decide that difference}. Compared with how clear the difference in spectra was in \refsubsec{7.3.4}, this is weak evidence. This result must not be read as ``orthogonal initialization is useless.'' The gains reported in the literature come from settings with depths in the hundreds, real image data, and long training, and they are not captured with width 64, spiral data, and 1,200 steps. What this experiment can say goes only as far as \emph{undecidable under these conditions}, and the rule learned in \refsubsec{6.4.4} applies here too: first see how many times the spread the gain is, and if that multiple is small, withhold judgment.
+
+Panels (c) and (d) are the second departure, and this one is welcome. The usual warning that orthogonal initialization is orthogonal only at the start is only half right. The departure index does grow from $0.000$ to $0.327$, but that is still much smaller than the $1.006\to1.284$ of Gaussian initialization. The standard deviation of the hidden-layer singular values also spreads, $0\to0.134$, but falls far short of the Gaussian $0.532\to0.577$. That is, training erodes orthogonality but does not return it all the way to the level of a random matrix, and \textbf{much of the spectral character planted by initialization survives}. In \refsubsec{7.3.6} we wrote that isometry is only an initial condition, and the correction from this measurement is that that statement, too, was an oversimplification\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH07/7_5_4_orthogonal_deep_tanh.ipynb}.}.
+
+\subsection{The Problem That Orthogonality Is Not Maintained during Training}\labsubsec{7.5.5}
+Let us turn the observation of \reffig{7.5.4-fig1}(c) into a rule. \textbf{Orthogonal initialization is only an initialization, not a constraint.} As the measurements show, much of its character survives, but exact orthogonality disappears within the first few hundred steps, so using orthogonality as a \emph{guarantee} requires a separate device. There are three options. First, reorthogonalization: re-orthogonalizing $W$ by QR every so many steps, which is certain but expensive and artificially breaks the optimization trajectory. Second, a penalty: adding $\lambda\|W^{\top}W-I\|_F^2$ to the loss to steer it gently, which is cheap, but $\lambda$ becomes a new hyperparameter and complete orthogonality is not guaranteed. Third, parameterization: imposing orthogonality structurally by optimization on the Stiefel manifold or by the Cayley transform, which is exact but heavy to implement and limits expressivity. That none of the three is widely used in practice is itself information. It is the market's verdict that the gain from maintaining orthogonality does not exceed its cost, because residuals and normalization achieved the same goal (preserving signals along the depth) much more cheaply. Recurrent networks are a different matter, and the family of unitary recurrent networks is seriously studied there (\refch{CH12}), because in a structure in which the same matrix is multiplied repeatedly at every time step, the gain from controlling the spectrum is much larger.
+
+\subsection{The Trade-off between Controlling the Lipschitz Constant and Limiting Expressivity}\labsubsec{7.5.6}
+We close the section by writing down the price of spectral normalization. Enforcing $\sigma_{\max}\leq1$ makes the Lipschitz constant of that layer at most 1, and the Lipschitz constant of the whole network composed of $L$ such layers also at most 1. What is gained is clear. Since small changes in the input cannot produce large changes in the output, runaway GAN discriminators are suppressed (\refch{CH28}), and a certifiable upper bound for adversarial robustness appears (\refch{CH48}). What is lost is also clear: \textbf{a network with Lipschitz constant 1 cannot represent steep functions.} In classification problems that must change sharply near the decision boundary, or in regression with a large dynamic range, this constraint is a substantial loss of expressivity. Moreover, enforcing $\sigma_{\max}=1$ at every layer is a much stronger condition than a Lipschitz constant of 1 for the whole network. The product of the per-layer bounds is a bound for the whole, but not conversely, so tightening every layer tightens more than necessary. This trade has a form that recurs throughout this book: \emph{a constraint blocks good things as much as it blocks bad things.} Which side is larger is decided by the task, which is why spectral normalization is not a universal prescription but a tool for places where runaway behavior is a real problem.
+
+\subsection{Computing the Convergence Speed of Power Iteration and the Lipschitz Bound}\labsubsec{7.5.7}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{7.5.7}
+	Let $W=\begin{pmatrix}2&1\\1&2\end{pmatrix}$, and follow the spectral normalization of \refeq{7.5.3-sn} by hand.
+	\begin{enumerate}
+		\item From the eigenvalues of $W^{\top}W$, find the two singular values of $W$, and write the $W_{\mathrm{SN}}$ of \refeq{7.5.3-sn} explicitly. What are the two singular values of $W_{\mathrm{SN}}$?
+		\item With the estimate $(\sigma_2/\sigma_1)^{2k}$ of \refsubsec{7.5.3}, find the number of power iterations $k$ needed to bring the relative error below $10^{-3}$. Repeat the same computation for another matrix with singular values $(3,2.7)$, and state where the difference between the two results comes from.
+		\item Starting from $u_0=(1,0)^{\top}$, run the power iteration of \refsubsec{7.5.3} twice to obtain $\sigma\approx u^{\top}Wv$, and compare it with the true value from (1).
+		\item Following \refsubsec{7.5.1}, show from $Q^{\top}Q=I$ that all the singular values of an orthogonal matrix $Q$ are 1, and state what must be used instead of $Q$ in a ReLU network for the variance condition of \refeq{7.1.1-fwd} to hold. In a layer with $n_{\mathrm{out}}<n_{\mathrm{in}}$, what does the semi-orthogonality of \refsubsec{7.5.2} fail to preserve?
+		\item Write down an upper bound on the Lipschitz constant of a network composed of $L$ layers with $\sigma_{\max}\leq1$. \refsubsec{7.5.6} said that tightening layer by layer is a stronger condition than tightening the whole network; construct a two-layer example that supports this claim.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Vanishing and Exploding Gradients}\labsec{7.6}
+There are two different causes of gradients vanishing or blowing up: the saturation of activations and the spectrum of the weight matrices. The two have the same symptoms but different prescriptions, so the diagnosis must separate them first. This section reads the two causes in a unified way through the Lyapunov exponent, reproduces each separately, and matches them with prescriptions.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How are the two causes of vanishing gradients separated?
+	\item How does the Lyapunov exponent unify the two causes?
+	\item Does clipping deal with the cause or with the symptom?
+\end{enumerate}
+
+\subsection{Two Causes: Activation Saturation and the Weight Spectrum}\labsubsec{7.6.1}
+The $J=\prod_lD^{(l)}W^{(l)}$ of \refeq{7.3.1-jac} contains two kinds of factors, and the causes of vanishing and exploding gradients are also exactly two.
+
+\textbf{Cause 1: activation saturation.} If the entries $\phi'(z^{(l)})$ of $D^{(l)}$ are smaller than 1, the product shrinks exponentially. The sigmoid's $\phi'\leq\frac14$ is the typical case. With an initialization of standard scale, it shrinks by a factor of at most $\frac14$ at every layer (this was the measurement of \refsubsec{6.2.5}), and increasing the gain deepens the saturation, so the derivative shrinks again. It can be fixed, but only by tuning the gain and the bias together to stand at $\chi=1$ (\refsec{7.4}). The diagnostic indicator is the histogram of the activations: if they are crowded into the saturated zones, this is the cause.
+
+\textbf{Cause 2: weight spectrum.} If the singular values of $W^{(l)}$ depart from 1, the product grows or shrinks exponentially. This one is set by the initialization scale regardless of the activation, and \emph{it can be fixed exactly by initialization} (replacing Xavier-ReLU with He to flatten things out in \refsubsec{6.2.5} was this prescription). The diagnostic indicator is the largest singular value of each layer's weights, or the slope of the gradient norm along the layers.
+
+The reason for keeping the two causes apart is that their prescriptions differ. For cause 1, replacing the activation works and initialization does not. For cause 2, initialization and normalization work and replacing the activation does not. Lumping the two together as `vanishing gradients' and trying any prescription at hand is a common waste.
+
+\subsection{A Unified Reading through the Lyapunov Exponent}\labsubsec{7.6.2}
+Since the two causes ultimately enter the same product, they can be read in a unified way with a single number. Defining the \textbf{Lyapunov exponent} as
+\begin{equation}
+	\lambda=\frac{1}{L}\log\bigl\|\textstyle\prod_{l=1}^{L}J^{(l)}\bigr\|,\quad J^{(l)}=D^{(l)}W^{(l)}
+	\ \leq\ \frac{1}{L}\sum_{l=1}^{L}\log\bigl\|D^{(l)}W^{(l)}\bigr\|
+	\labeq{7.6.2-lyap}
+\end{equation}
+we have vanishing for $\lambda<0$, explosion for $\lambda>0$, and preservation for $\lambda\approx0$. The inequality here comes from the submultiplicativity of norms, $\|AB\|\leq\|A\|\,\|B\|$, so the per-layer sum is not equal to $\lambda$ but an \emph{upper bound} on it. It is close to equality only when the per-layer singular directions are aligned; if they are misaligned, the gap remains as a constant independent of $L$ (for example, alternately multiplying $\operatorname{diag}(2,\tfrac12)$ and $\operatorname{diag}(\tfrac12,2)$ does not make the norm of the product grow, so $\lambda=0$, while the per-layer sum is $\log2$). The per-layer sum must be read as a \emph{diagnostic upper bound}. The name comes from dynamical systems, and so does the meaning. Viewing the layers as time, a deep network is a discrete-time dynamical system, and $\lambda$ is the exponential rate at which two neighboring trajectories separate or converge. The relation with the $\chi$ of \refsec{7.4} is also settled here: they correspond on the scale $\log\chi=2\lambda$ (the difference between squares and norms), and $\chi=1$ is exactly $\lambda=0$, that is, the edge of chaos.
+
+The value of the unified reading lies in diagnosis. $\lambda$ alone tells only whether there is vanishing or explosion, not the cause, but \emph{decomposing} the sum in \refeq{7.6.2-lyap} into per-layer terms and splitting each term further into $\log\|D^{(l)}\|$ and $\log\|W^{(l)}\|$ reveals the cause. If the activation terms are large and negative, it is cause 1; if the weight terms depart from 0, it is cause 2. Diagnosis is not looking at one number but \emph{decomposing that number}; this is the methodological point of this subsection.
+
+\subsection{Reproducing the Two Causes Separately}\labsubsec{7.6.3}
+The experiment in this subsection builds stages in which the two causes are artificially separated. Stage (a), which induces saturation only, uses the sigmoid as the activation with an initialization perfectly corrected for its gain; stage (b), which induces scale problems only, uses the identity (linear) activation and only moves the initialization scale away from 1. We measure how the diagnostic indicators come out differently on the two stages, and what works when the two prescriptions are applied crosswise to each. The resulting figures are in \reffig{7.6.3-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_7_6_3.pdf}
+	\caption[{Reproducing the Two Causes Separately}]{(a) Per-layer gradient norms on the two stages: the symptoms look the same, (b) decomposition of the diagnostic indicator: the activation term and the weight term separate the causes, (c) the cross-prescription matrix: only the prescription that matches the cause works, (d) activation histograms: crowded at both ends only on the saturation stage}
+	\labfig{7.6.3-fig1}
+\end{figure*}
+
+Panel (a) of \reffig{7.6.3-fig1} is both the starting point of this experiment and a warning. The per-layer gradient-norm curves of the two stages are \textbf{almost indistinguishable}. The measurements confirm that the cause cannot be judged from the symptoms alone. Panel (b) shows the value of the decomposition. Splitting \refeq{7.6.2-lyap} into an activation term and a weight term separates the two stages immediately, and which term produces the decay is visible at a glance. Panel (c) is the practical conclusion of this section. In the $2\times2$ table of crosswise prescriptions, only the diagonal entries (the prescription matching the cause) have an effect, and the off-diagonal entries are nearly useless. In particular, that no amount of refinement of the initialization helps on the saturation stage confirms again the distinction of \refsubsec{6.2.5}: a decay that initialization cannot fix. Panel (d) is the cheapest diagnostic tool: a single activation histogram decides whether it is cause 1 or not\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH07/7_6_3_two_causes.ipynb}.}.
+
+\subsection{Prescriptions That Depend on the Cause, and the Order of Diagnosis}\labsubsec{7.6.4}
+Let us turn the results of \refsubsec{7.6.3} into a diagnostic order. When the gradients look wrong, the steps are these. \textbf{First, look at the activation histogram.} If the activations are crowded into the saturated zones, it is cause 1, and the prescription is replacing the activation (a non-saturating activation) or inserting a normalization layer. \textbf{Second, plot the log of the per-layer gradient norms against depth.} A straight line means that the same factor is multiplied at every layer, and the ratio is recovered from its slope. If the ratio differs from the theoretical gain, it is cause 2, and the prescription is correcting the initialization scale. \textbf{Third, if things still do not fit, measure the largest singular value of the weights layer by layer.} If only a particular layer sticks out, suspect the structure of that layer (a change of width, an embedding, the output layer). \textbf{Fourth, if everything up to here is normal but training still fails, it is not a gradient problem.} It is time to suspect the optimizer settings, the learning rate, the data, and the loss implementation, and to move on to the diagnostic table of \refch{CH04} (\refsubsec{4.5.3}). The point of this order is \emph{cheap checks first}. A histogram takes a few seconds, singular-value computations are more expensive, and re-searching hyperparameters is the most expensive of all.
+
+\subsection{What Gradient Clipping Treats Is the Symptom}\labsubsec{7.6.5}
+Gradient clipping is the treatment of cutting the gradient when its norm exceeds a threshold. It is widely used and genuinely useful, but it must be made clear that \textbf{it treats the symptom, not the cause}. If the cause of the explosion is the spectrum, clipping merely cuts off, at every step, the large gradients produced by that spectrum without fixing the spectrum itself; if the cause is saturation, clipping has nothing to do in the first place (vanishing cannot be fixed by clipping). There are nevertheless two places where clipping is justified. First, large gradients that come \emph{rarely}. One-off explosions from outlier samples or sharp points of the loss are hard to remove at their cause, and clipping is exactly the right tool. Second, recurrent networks (\refsubsec{12.5.1}). In a structure in which the same matrix is multiplied repeatedly, the spectrum is hard to control completely, and clipping is a practically essential safety device. Folded into a rule: \textbf{if clipping fires often, it is not a prescription but a diagnostic finding.} Log how often it fires, and if it triggers at every step, go and look for the cause.
+
+\subsection{The Aggravation That Repeated Products of the Same Matrix Cause in Recurrent Networks}\labsubsec{7.6.6}
+Let us preview why the discussion of this section becomes much more serious in recurrent networks. In deep feedforward networks, a \emph{different} matrix $W^{(l)}$ is multiplied at each layer, so the fluctuations of the singular values partially cancel, and the log of the product is a sum of independent terms, to which the central limit theorem applies. In recurrent networks, the \emph{same} matrix $W$ is multiplied repeatedly at every time step, so there is no cancellation. The norm of the $T$th power $W^T$ grows or dies roughly as the $T$th power of the spectral radius (for a matrix that is not normal, this is not the same as the powers of the singular values), and it is a deterministic power, not a fluctuation. So in recurrent networks, if $\sigma_{\max}$ departs even slightly from 1, it blows up exponentially in the length of time. In \refch{CH12} we will see how this problem leads to gated structures (LSTM), spectral constraints (unitary recurrent networks), and finally to the abandonment of recurrence itself (attention). That the same mathematics has different severity depending on the structure, and that the difference in severity made the history of architectures, is the preview of this subsection.
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{Scaling of Residual Branches and Deep Transformers}\labsec{7.7}
+Stacking $L$ residual blocks makes the variance grow in proportion to $L$. A large part of why deep transformers are unstable early in training lies in this simple arithmetic. This section computes that accumulation and sets out from which derivations $1/\sqrt{L}$ scaling and the zero-initialization family each come. And it stresses that the constant is a value that must be derived anew for each structure.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How does the variance change as residual blocks are stacked?
+	\item Why is the zero-initialization family safe?
+	\item May a scaling constant be carried over as is from another architecture?
+\end{enumerate}
+
+\subsection{The Growth of Variance with Accumulated Residual Blocks}\labsubsec{7.7.1}
+In a residual block $x_{l+1}=x_l+f_l(x_l)$, if $x_l$ and $f_l(x_l)$ are approximately uncorrelated, then
+\begin{equation}
+	\operatorname{Var}[x_{l+1}]=\operatorname{Var}[x_l]+\operatorname{Var}[f_l(x_l)]
+	\labeq{7.7.1-add}
+\end{equation}
+and here the road forks in two. If $f$ produces an output \textbf{proportional to the input variance} ($\operatorname{Var}[f]=\operatorname{Var}[x]$), the variance doubles at each layer and explodes as $2^L$. This was exactly the case in \refsubsec{6.6.3}, where the variance of a SELU residual network grew by a factor of $2.1$ per layer, reaching the order of $10^{13}$ at 40 layers. If instead the last part of $f$ is a normalization layer, so that \textbf{the output variance is a constant} ($\operatorname{Var}[f]=v$), the variance grows linearly, $\operatorname{Var}[x_L]=\operatorname{Var}[x_0]+Lv$. Either way it is a problem, but the severities are entirely different: the exponential exceeds the numerical range within a few dozen layers, while the linear holds out to hundreds of layers. It is no accident that modern transformers put normalization inside their blocks and live in the latter regime, and since it is still a problem when $L$ is large, scaling is needed.
+
+\begin{marginfigure}\centering
+	\begin{tikzpicture}[font=\footnotesize,
+		bx/.style   = {box, minimum width=0.85cm, minimum height=0.55cm,
+			font=\footnotesize},
+		idp/.style  = {-{Stealth[length=2.4mm]}, okGreen!65!black, line width=1.5pt},
+		brn/.style  = {-{Stealth[length=2.2mm]}, black!50, line width=0.9pt},
+		op/.style   = {circle, draw, fill=white, line width=0.7pt, inner sep=1.6pt},
+		junc/.style = {circle, fill=black!60, inner sep=0pt, minimum size=3.2pt},
+		note/.style = {font=\scriptsize, inner sep=2pt}]
+		
+		% ---- identity path ----
+		\node[note, anchor=south] (xl) at (0,2.32) {$x$};
+		\node[junc] (x) at (0,2.10) {};
+		\node[op]   (s) at (0,0.30) {$+$};
+		\node[note, anchor=north] at (0,0.04) {$y$};
+		\draw[idp] (x) -- (s.north);
+		\node[note, okGreen!55!black, rotate=90, anchor=south] at (-0.20,1.20) {identity path};
+		
+		% ---- residual branch ----
+		\node[bx, fill=okSky!16]    (f) at (1.75,1.68) {$f$};
+		\node[bx, fill=okOrange!22] (a) at (1.75,1.02) {$\alpha$};
+		\draw[brn] (x) -- (1.75,2.10) -- (f.north);
+		\draw[brn] (f) -- (a);
+		\draw[brn] (a.south) -- (1.75,0.30) -- (s.east);
+		
+		% ---- if alpha = 0 the branch is cut ----
+		\draw[okVerm, line width=1.3pt] (1.58,0.36) -- (1.92,0.64);
+		\draw[okVerm, line width=1.3pt] (1.58,0.64) -- (1.92,0.36);
+		
+		\draw[black!25, line width=0.5pt] (-0.55,-0.36) -- (2.70,-0.36);
+		\node[note, okVerm, anchor=north, align=center, text width=4.2cm] at (1.05,-0.44)
+		{If $\alpha = 0$, the branch is cut, \\ and the initial function is exactly the identity};
+		
+	\end{tikzpicture}
+	\caption[{The Common Structure of the Zero-Initialization Family}]{The common structure of the zero-initialization family. If a scalar $\alpha$ is placed on the branch and started at 0, the initial network is exactly the identity map regardless of depth, so neither the variance nor the gradient depends on depth. Training enlarges $\alpha$ only as much as needed.}
+	\labfig{7.7.2-zero}
+\end{marginfigure}
+
+\subsection{Deriving $1/\sqrt{L}$ Scaling and the Zero-Initialization Family}\labsubsec{7.7.2}
+The simplest prescription for stopping the linear growth of \refeq{7.7.1-add} is to multiply the branch by a constant. With $x_{l+1}=x_l+\gamma f_l(x_l)$, $\operatorname{Var}[x_L]=\operatorname{Var}[x_0]+L\gamma^2v$, so to keep it $O(1)$ regardless of depth it suffices to take
+\begin{equation}
+	\gamma=\frac{1}{\sqrt L}
+	\labeq{7.7.2-scale}
+\end{equation}
+The identity of $\sqrt L$ is the one-liner that when $L$ uncorrelated contributions are added, the standard deviation becomes $\sqrt L$ times larger, and there is no further mystery. The constants DeepNet used to train 1,000-layer transformers also came from the same idea (pressing down the residual accumulation according to depth), but their scale is different: not $1/\sqrt L$ but of the forms $(2N)^{1/4}$ and $(8N)^{-1/4}$ (\refsubsec{8.4.5})\sidecite{wang2022deepnet}.
+
+One step further from here is the \textbf{zero-initialization family}: instead of fixing $\gamma$ as a constant, make it a \emph{learnable scalar} and start it at 0 or at a small value close to it. A representative method is ReZero\sidecite{bachlechner2021rezero}, which places one scalar per block. Similarly, LayerScale\sidecite{touvron2021going} places one per channel, starting not from 0 but from a very small positive $\varepsilon$ chosen according to depth. Fixup\sidecite{zhang2019fixup}, instead of placing a scalar, achieves the same effect by initializing the weights of the last layer of each block to 0. The three share one principle: \textbf{make the initial network the identity map, or close enough to it}. In ReZero and Fixup, which start exactly at 0, the initial variance is the input variance itself regardless of depth, and the initial Jacobian is exactly the identity, so the isometry demanded by \refsec{7.3} holds automatically; LayerScale gives the same properties approximately, to the extent that $\varepsilon$ is small. The structure hands over for free the condition that initialization theory worked so hard to create.
+
+\subsection{Learnable Scalar Coefficients and the Safety of Zero Initialization}\labsubsec{7.7.3}
+\begin{example}
+	In $x_{l+1}=x_l+\alpha_l f_l(x_l)$, make $\alpha_l$ a learnable scalar initialized to $\alpha_l=0$. Argue by hand what exactly it means for this initialization to be safe, and why $\alpha$ does not become a dead parameter.
+\end{example}
+
+Safety first. If $\alpha_l=0$, the initial network is the identity map $x_L=x_0$, so (i) the output variance is independent of depth, (ii) the input-output Jacobian is exactly $I$, so all singular values are 1 (perfect isometry), and (iii) however bad the initialization of some block's $f_l$, it does not affect the initial forward pass or the initial gradients. The third is especially practical: in deep networks, the accident of one block's initialization mistake ruining the whole is blocked at the source.
+
+Now, why $\alpha$ is not trapped at 0. This is a place easily confused with the dead neurons of \refsubsec{6.3.2}, so it is worth making clear. With loss $L$,
+\begin{equation*}
+	\frac{\partial L}{\partial\alpha_l}
+	=\left\langle\frac{\partial L}{\partial x_{l+1}},  f_l(x_l)\right\rangle
+\end{equation*}
+and this value is \emph{not proportional} to $\alpha_l$. Even when $\alpha_l=0$, $f_l(x_l)$ is not 0 and the upstream gradient is not 0, so the gradient is in general not 0. A dead ReLU had a structure in which a factor $\phi'=0$ makes the gradient exactly 0, but here there is no such factor. The \emph{internal} parameters of $f_l$ are a different matter: $\partial L/\partial\theta_l=\alpha_l\cdot(\cdots)$, so it is exactly 0 while $\alpha_l=0$. The actual dynamics therefore flow like this: first $\alpha_l$ leaves 0, and at that moment the internal parameters of $f_l$ wake up and begin to learn. These dynamics, in which \textbf{the blocks switch on one after another}, are a side effect of zero initialization, with the same grammar as the stepwise learning of deep linear networks seen in \refsubsec{6.1.2}. The price of safety is that the first few steps are slower, but the deeper the network, the smaller this price and the greater the value of safety.
+
+\subsection{The Stability of Deep Transformers with and without Scaling}\labsubsec{7.7.4}
+The experiment in this subsection verifies \refeq{7.7.2-scale} along the depth. We stack residual blocks that imitate a transformer, each computing $x\mapsto x+\alpha  W_2  \mathrm{GELU}(W_1  \mathrm{LN}(x))$, and contrast the dependence of the output variance on the number of blocks with and without scaling, and then add the \emph{position} of normalization as an axis too: Pre-LN and Post-LN each with no scaling, fixed $1/\sqrt L$, and zero-initialized learnable $\alpha$, trained at depth 48. The resulting figures are in \reffig{7.7.4-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_7_7_4.pdf}
+	\caption[{The Stability of Deep Transformers with and without Scaling}]{(a) Output variance versus the number of blocks: linear growth without scaling and the flatness of the two prescriptions (the dotted line is the prediction drawn from the increment of a single block), (b) per-block gradient norms at initialization: the directions of tilt for Pre-LN and Post-LN, (c) learning curves at depth 48: only Post-LN without scaling fails, (d) per-block distribution of the learned $\alpha$}
+	\labfig{7.7.4-fig1}
+\end{figure*}
+
+Panel (a) of \reffig{7.7.4-fig1} is the measurement of \refeq{7.7.1-add}. The inside of each block starts with LayerNorm, so the output variance of $f$ is a constant, and the output variance of the version without scaling grows in proportion to the number of blocks, lying exactly on \emph{the prediction line drawn from the increment of a single block} all the way to 64 blocks. The $1/\sqrt L$ version is flat, and the zero-initialized version, with $\alpha=0$, initially keeps the input variance as it is.
+
+Panels (b) and (c) must be read together for the point of this section to emerge. In the gradient distribution at initialization in (b), Pre-LN shrinks toward deeper blocks ($0.46$ times that of block 1) and Post-LN grows ($1.52$ times), and multiplying by $1/\sqrt L$ flattens Post-LN too ($1.05$ times). This is the difference made by whether the identity path passes through normalization, the subject taken up head-on in \refsec{8.4}. But this difference is \emph{not large}. That means the initial gradients alone cannot predict success or failure, and indeed what splits in (c) is far more dramatic. At depth 48, \textbf{only the Post-LN version without scaling fails to train} (accuracy $47.5\%$, with the loss stalled at $0.975$). Even with Post-LN, adding $1/\sqrt L$ or zero initialization, and with Pre-LN in every case, all reach $100\%$.
+
+This contrast is the bridge to \refsubsec{7.7.5}. The failure is not announced in the initial gradients but \emph{accumulates as training proceeds}, so it is not caught by diagnosis at initialization alone, and it ends up being blocked on the optimization side by warmup. Read also that all three prescriptions work: there is more than one way to fix the structure. Panel (d) is where the dynamics of \refsubsec{7.7.3} are confirmed by eye. The magnitudes of the learned $\alpha$ differ from block to block (median $0.040$, maximum $0.092$) and are uneven. This can be read as \textbf{the network switching each block on only as much as needed}, and the observation connects directly to the discussion of effective path lengths in \refch{CH09}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH07/7_7_4_residual_scaling.ipynb}.}.
+
+\subsection{The Triangle of Post-LN Instability and Warmup Dependence}\labsubsec{7.7.5}
+Let us state explicitly that the computation of this section meets the same phenomenon in three places. The first was warmup in \refch{CH03} (\refsec{3.6}). The empirical rule that setting the learning rate to its target value from the start diverges early on, while raising it gradually stabilizes training, was left there at the level of the observation that the initial gradients are large. The second place is now. There are attempts to explain the instability of Post-LN transformers by the accumulation of residual variance, but as the measurements of \refsubsec{7.7.4} showed, the difference in initial gradients is not large, and the failure accumulates as training proceeds. That means initialization alone does not explain it all. The third place is \refsec{8.4}, which treats the exact mechanism by which the \emph{position} of the normalization layer produces this amplification.
+
+The sentence that ties the three places together is this: \textbf{warmup is compensation on the optimization side for a structural defect.} Fixing the structure with residual scaling or Pre-LN greatly reduces the dependence on warmup, and leaving it unfixed makes the warmup length a new hyperparameter. Where this viewpoint pays off in practice is also clear. If training stays unstable even as warmup is lengthened, that is a signal that there is nothing more to squeeze out of the optimization side, and the structure must be examined.
+
+\subsection{Scaling Constants That Must Be Rederived for Each Architecture}\labsubsec{7.7.6}
+We close the chapter with a last warning. The $1/\sqrt L$ of \refeq{7.7.2-scale} is a value derived under the assumptions that there are $L$ blocks, that their contributions are uncorrelated, and that their variances are equal. If even one of these assumptions changes, the constant changes. If the variance differs from block to block, the constant is not $1/\sqrt L$ but the inverse square root of a weighted sum; if a block contains both attention and an MLP, the unit of counting changes; and if there are several paths, as in an encoder--decoder, each path must be counted separately. This is why DeepNet derived different constants for the encoder and the decoder, and also why the constants differ slightly from paper to paper. The rule is short: \textbf{do not carry over someone else's constant; carry over the derivation.} The derivation is three lines. Write the variance contribution per block, add up $L$ of them, and solve for the coefficient that makes the whole $O(1)$. Doing these three lines yourself for your own architecture is the last exercise of this chapter.
+
+\begin{center}
+	\decorule
+\end{center}
+
+This concludes \refch{CH07}. Starting from the variance recursion of a single layer, we came all the way to the spectrum and the phase transitions of the whole depth, writing down along the way the premises of beautiful theories: infinite width, no normalization, no residuals, the moment of initialization. A component that breaks two of these four premises head-on is the subject of the next chapter. Normalization layers rewrite the statistics at every layer, which makes the variance recursion itself meaningless, and in exchange they obtain for free the conditions this chapter labored to design. Yet what exactly normalization does to work has no agreed answer even now, a decade after its invention. That honest confusion is the story of \refch{CH08}.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_7_liapunow.jpg}
+	\caption{Aleksandr Lyapunov}
+\end{marginfigure}
+
+\begin{kaobox}[title=Do small perturbations grow or die out?]
+	In 1892, Aleksandr Lyapunov (1857--1918), a young mathematician in Kharkov, submitted a doctoral thesis that studied whether, when a system in equilibrium is disturbed very slightly, the disturbance grows or dies out over time.
+	
+	Lyapunov's answer was an exponent. The initialization algorithms we use today compute whether a small change in the input grows or dies out as it passes through the layers. They only measure the change with depth instead of time. Dynamical isometry at initialization is the condition under which all the Lyapunov exponents are 0, that is, the state in which the singular values of the Jacobian are all near 1.
+	
+	Moreover, the variance recursion uses the fact that the preactivations approach a Gaussian as the width grows, and the person who proved the central limit theorem behind it under general conditions was Lyapunov.
+	
+	Lyapunov was a student of Chebyshev and a fellow student of Markov of probability theory. The two were close all their lives.
+	
+	The 1892 thesis was hardly read in its day. A French translation appeared in 1907 but still attracted little attention, and only after control theory developed, from the 1940s on, did it become a standard tool.
+	
+	Lyapunov took his own life in Odessa in 1918, during the Civil War, on the day his wife died of tuberculosis.
+\end{kaobox}

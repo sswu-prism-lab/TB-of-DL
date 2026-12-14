@@ -1,0 +1,792 @@
+% translated-from: d44eeea chapters/CH15.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Graphs}\labch{CH15}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}U}{ntil} now our data has always had an axis. Images are born with a grid, sequences with an order, and the structures from \refch{CH11} to \refch{CH14} translated the symmetries those axes provide (translation, time shift) into parameter sharing. The subject of this chapter is data without an axis. Molecules, social networks, knowledge bases, and the syntax trees of programs consist only of \textbf{entities and relations}, and numbering the nodes from 1 is merely an arbitrary coordinate we impose. Then the assumptions that a structure must carry change as well. In the place of the translation equivariance of the grid comes \textbf{equivariance to the renumbering of nodes}, and the minimal computational framework satisfying that requirement is message passing. This chapter sets up that framework (\refsec{15.1}--\refsec{15.2}), proves its principled limits (\refsec{15.3}--\refsec{15.4}), deals with the two branches that bypass those limits (spectral, global attention) (\refsec{15.5}--\refsec{15.6}), and closes with knowledge graphs, which learn the relations themselves, and graph-level readout (\refsec{15.7}--\refsec{15.8})\footnote{Notation of this chapter: graph $G=(\mathcal{V},\mathcal{E})$, number of nodes $n=|\mathcal{V}|$, adjacency matrix $A\in\{0,1\}^{n\times n}$, degree matrix $D=\operatorname{diag}(A\mathbf{1})$, neighbors of node $v$ $\mathcal{N}(v)$, and the representation of node $v$ at layer $l$ $h_v^{(l)}\in\bbR^{d}$. Undirected graphs are the default, and directed or weighted extensions are stated as they arise. This chapter draws on \refsec{11.1} (weight sharing), \refsubsec{13.1.2} (permutation equivariance), and Appendix A.2 (eigenvalues).}.
+
+One honest forewarning must be placed at the outset. The implicit assumption on which the methods of this chapter lean, namely that \emph{neighbors resemble each other} (homophily), is true or false depending on the data. Where the assumption holds, message passing is powerful; where it fails, it loses even to an MLP that ignores the graph altogether (\refsubsec{15.2.6}). The sentence of Part~3, that the choice of a structure is the choice of an assumption, works especially sharply in this chapter.
+
+\section{The General Form of Message Passing}\labsec{15.1}
+Learning problems on graphs come at three levels: the node level (a label for each node), the edge level (predicting the relation between two nodes), and the graph level (a label for the whole graph). Common to all three is the ingredient of \emph{node representations}, and the dominant framework for producing them is the message passing neural network\sidecite{gilmer2017neural}. This section formalizes that framework, proves the symmetry it satisfies, and confirms that the structures of \refch{CH11} and \refch{CH13} are special cases of it.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What are the three parts of message passing, and why is the requirement on aggregation permutation invariance?
+	\item Where does permutation equivariance come from, and what more does graph-level prediction need?
+	\item On what graphs are CNNs and transformers message passing?
+\end{enumerate}
+
+\subsection{The Three Parts of an MPNN}\labsubsec{15.1.1}
+\begin{definition}[Message Passing Layer]\labdef{15.1.1-mpnn}
+	The $l$th message passing layer consists of three functions, a message function $\psi$, a permutation-invariant aggregation $\bigoplus$, and an update function $\phi$:
+	\begin{equation}
+		m_v^{(l)}=\bigoplus_{u\in\mathcal{N}(v)}\psi(h_v^{(l-1)},h_u^{(l-1)},e_{uv}),\ 
+		h_v^{(l)}=\phi(h_v^{(l-1)},m_v^{(l)}).
+		\labeq{15.1.1-mpnn}
+	\end{equation}
+	$e_{uv}$ is the edge feature (if any), and $\bigoplus$ must be an operation \textbf{independent of the order of its arguments}, such as sum, mean, or maximum.
+\end{definition}\index{message passing}\index{MPNN}
+
+The permutation invariance of aggregation is not a matter of taste but is forced by the definition of the problem. $\mathcal{N}(v)$ is a set, and the elements of a set have no order. An operation that treats neighbors differently as ``first, second'' depends on the arbitrary coordinate of node numbers, and so gives different answers for different numberings of the same graph. It is the same situation as attention being a set operation in \refsubsec{13.1.7}, and in fact in the next subsection the two structures meet formally. Separating the roles that each part of the triple bears makes the later discussion easier: $\psi$ is \emph{what to send}, $\bigoplus$ is \emph{how to lump it together}, and $\phi$ is \emph{how to reflect what was received}. The three standard methods of \refsec{15.2} are all variations that change only some of these three, and the expressivity theorem of \refsec{15.3} says that the choice of $\bigoplus$ alone determines the theoretical upper bound.
+
+\subsection{Permutation Equivariance and the Invariance of Readout}\labsubsec{15.1.2}
+\begin{proposition}[Permutation Equivariance of Message Passing]\labprop{15.1.2-equiv}
+	If the layer of \refeq{15.1.1-mpnn} is applied to the graph whose nodes are renumbered by a permutation matrix $P$ ($A\mapsto PAP^\top$, node features $H\mapsto PH$), the output follows the same permutation: $H^{(l)}\mapsto PH^{(l)}$. The same holds however many layers are stacked.
+\end{proposition}\index{permutation equivariance}
+\begin{proof} 
+	Renumbering changes only the names of the nodes and preserves the neighbor relations. After renumbering, the neighbor set of node $\pi(v)$ is $\{\pi(u):u\in\mathcal{N}(v)\}$, so the \emph{set} of messages that $\pi(v)$ receives is the same as what $v$ received, and since $\bigoplus$ is permutation invariant, the aggregate is the same too. With the same update input, the output is the same. That is, $h^{(l)}_{\pi(v)}(\text{renumbered graph})=h^{(l)}_{v}(\text{original graph})$, which is the componentwise statement of $H^{(l)}\mapsto PH^{(l)}$. It extends over depth by induction.
+\end{proof}
+
+Node-level prediction is satisfied with this equivariance. Graph-level prediction needs one more step: the output must be outright \emph{invariant} to the numbering, so the equivariant node representations must be squashed by a permutation-invariant readout.
+\begin{gather*}
+	h_G=\operatorname{READOUT}(\{h_v^{(L)}:v\in\mathcal{V}\})\\
+	\operatorname{READOUT}\in\{\textstyle\sum,\ \text{mean},\ \max,\dots\}
+\end{gather*}
+This design, stacking equivariant layers and placing an invariant readout at the end, is promoted to a general principle for arbitrary symmetry groups in \refch{CH18}. Graphs are the first case of that general theory.
+
+\subsection{CNNs and Transformers Are Special Graphs}\labsubsec{15.1.3}
+Substituting particular graphs into \refeq{15.1.1-mpnn} brings back the earlier chapters of Part~3. On the \textbf{grid graph} (each pixel connected to its up, down, left, and right neighbors), giving \emph{different} weights to each neighbor is convolution. On a grid the direction ``left neighbor'' is well defined, so operations stronger than permutation-invariant aggregation are allowed, and that directional information becomes the kernel of \refch{CH11}. On the \textbf{complete graph} (every node connected to every other), setting the message weights by content is self-attention. The proof of permutation equivariance in \refsubsec{13.1.2} was the complete-graph special case of \refprop{15.1.2-equiv}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize,
+		% undirected edges: without arrowheads (the original's faint carries an arrowhead)
+		edge/.style = {line width=0.55pt, black!40},
+		clab/.style = {slab, anchor=north, align=center, text width=4.0cm}]
+		
+		% ---- grid graph (vertical center 0.75) ----
+		\begin{scope}[shift={(0,0)}]
+			\foreach \x in {0,1,2}{\foreach \y in {0,1,2}{
+					\node[pt, fill=okSky] (g\x\y) at ({\x*0.75},{\y*0.75}) {};}}
+			\foreach \x in {0,1,2}{\draw[edge] (g\x0) -- (g\x1) -- (g\x2);}
+			\foreach \y in {0,1,2}{\draw[edge] (g0\y) -- (g1\y) -- (g2\y);}
+			\node[clab] at (0.75,-0.35)
+			{grid graph\\[-1pt]{\scriptsize + per-direction weights = CNN (Chapter 11)}};
+		\end{scope}
+		
+		% ---- general graph (vertical center 1.00) ----
+		\begin{scope}[shift={(5.2,0.15)}]
+			\node[pt, fill=okGreen] (a) at (0,1.3) {};
+			\node[pt, fill=okGreen] (b) at (1.0,1.7) {};
+			\node[pt, fill=okGreen] (c) at (1.8,0.9) {};
+			\node[pt, fill=okGreen] (d) at (0.7,0.3) {};
+			\node[pt, fill=okGreen] (e) at (1.9,0.0) {};
+			\draw[edge] (a)--(b) (b)--(c) (a)--(d) (d)--(c) (c)--(e);
+			\node[clab] at (0.95,-0.50)
+			{general graph\\[-1pt]{\scriptsize permutation-invariant aggregation = GNN (this chapter)}};
+		\end{scope}
+		
+		% ---- complete graph (vertical center 0.95, raised from 0.15) ----
+		\begin{scope}[shift={(10.6,0.95)}]
+			\foreach \i/\ang in {1/90, 2/162, 3/234, 4/306, 5/18}{
+				\node[pt, fill=okOrange] (k\i) at ({\ang}:0.95) {};}
+			\foreach \i in {1,...,5}{\foreach \j in {1,...,5}{
+					\ifnum\i<\j \draw[edge] (k\i) -- (k\j); \fi}}
+			\node[clab] at (0,-1.30)
+			{complete graph\\[-1pt]{\scriptsize + content-dependent weights = attention (Chapter 13)}};
+		\end{scope}
+		
+		% ---- transition arrows ----
+		\draw[gap] (2.10,0.90) -- (4.70,0.90)
+		node[midway, slab, anchor=south]{edges set by the data};
+		\draw[gap] (7.60,0.90) -- (9.30,0.90)
+		node[midway, slab, anchor=south]{all edges filled in};
+	\end{tikzpicture}
+	\caption[{CNNs and Transformers Are Special Graphs}]{The figure that binds Part~3 together. All three structures are message passing; what differs is where the graph comes from. In the grid, the data's innate axes set the edges (thanks to that regularity, per-direction weights are possible and it becomes a CNN); in a general graph, the data itself is the edges; and the complete graph gives up on edges and sets the weights by content instead (attention). From left to right, the assumptions carried by the structure weaken, and their price and benefit are determined by the data-quantity logic of \refsubsec{11.8.6}.}
+	\labfig{15.1.3-unify}
+\end{figure*}
+
+\subsection{Computing on a Triangle Graph}\labsubsec{15.1.4}
+\begin{example}
+	In a triangle in which nodes $1,2,3$ are all connected to one another, let the initial features be $h_1=(1,0)$, $h_2=(0,1)$, $h_3=(1,1)$. With $\psi(h_v,h_u)=h_u$ (the neighbor's value as is), $\bigoplus=\sum$, $\phi(h,m)=\operatorname{ReLU}(W[h;m])$, $W=\begin{pmatrix}1&0&\ 1&0\\0&1&\ 0&-1\end{pmatrix}$, compute one layer directly.
+\end{example}
+
+The messages are $m_1=h_2+h_3=(1,2)$, $m_2=h_1+h_3=(2,1)$, $m_3=h_1+h_2=(1,1)$. The update adds and subtracts the front and back halves of $[h;m]$, so $h_1'=\operatorname{ReLU}(1{+}1,\ 0{-}2)=(2,0)$, $h_2'=\operatorname{ReLU}(0{+}2,\ 1{-}1)=(2,0)$, $h_3'=\operatorname{ReLU}(1{+}1,\ 1{-}1)=(2,0)$. Let us also observe that the outputs of the three nodes have become the same. This phenomenon, in which representations get smeared on a symmetric graph, is not an accident but a preview of \refsec{15.3} (indistinguishability) and \refsec{15.4} (oversmoothing).
+
+\subsection{Measuring Dense versus Sparse Implementations}\labsubsec{15.1.5}
+There are two ways to put the same message passing into code: the dense implementation, which multiplies by the whole adjacency matrix (the form $AH$, $O(n^2d)$), and the sparse (scatter) implementation, which scatters and gathers along an edge list ($O(|\mathcal{E}|d)$). The number of edges of real graphs falls far short of $n^2$ ($|\mathcal{E}|\sim$ average degree$\times n$), so on large graphs the contest is decided, but where the crossover lies and how many times the memory gap is must be measured. The experiment in this subsection measures exactly that. The results are shown in \reffig{15.1.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH15/15_1_5_dense_vs_sparse.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_15_1_5.pdf}
+	\caption[{Measuring Dense versus Sparse Implementations}]{(a) Running time of one layer as a function of the number of nodes (average degree fixed): dense grows as $O(n^2)$ and sparse as $O(n)$, (b) memory: the dense adjacency matrix is already on the scale of tens of GB at $n=10^5$, so its very existence is impossible (the dashed line is an extrapolation), (c) the crossover measured while varying the density: when the graph is dense enough, the dense implementation is actually faster (BLAS constants), (d) check that the outputs of the two implementations agree.}
+	\labfig{15.1.5-fig1}
+\end{figure*}
+
+\subsection{The Choice of Aggregation Function Sets the Expressivity}\labsubsec{15.1.6}
+What goes in the place of $\bigoplus$ looks like an implementation detail but is not. Sum keeps both the \emph{number and the content} of the neighbors, mean erases the number and keeps only the \emph{proportions}, and maximum erases the distribution and keeps only \emph{presence}. The three preserve different information that they cannot imitate in one another, so some tasks (e.g., those that must count degrees) become solvable or unsolvable in principle by the choice of aggregation alone. This intuition is promoted to a theorem in \refsubsec{15.3.3}. One thing to remember now: \textbf{aggregation is a lossy compression that summarizes the neighbor multiset, and what is lost differs from function to function.}
+
+\subsection{Self-Loops and Normalization, the Uncontrolled Variables}\labsubsec{15.1.7}
+When comparing graph experiments in the literature, two things silently diverge: whether a node includes itself among its neighbors ($A$ versus $A+I$), and how the aggregation is normalized ($A$, $D^{-1}A$, $D^{-1/2}AD^{-1/2}$). These choices change whether the update function receives its own representation separately (the first argument of $\phi$) and whether high-degree nodes dominate the signal, and it is not rare for what is reported as a performance difference between methods to be in fact a difference in this preprocessing. In your own experiments, state these two choices explicitly and fix them. Why the symmetric normalization $D^{-1/2}AD^{-1/2}$, dividing half on each side, became the standard is answered by the spectral derivation of \refsec{15.5}.
+
+\subsection{A Calculation Telling the Three Aggregation Functions Apart on a Star Graph}\labsubsec{15.1.8}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{15.1.8}
+	On the star graph with center $0$ and leaves $1,2,3$, let the scalar features be $h_0=0$, $h_1=h_2=h_3=1$. In \refeq{15.1.1-mpnn}, fix $\psi(h_v,h_u)=h_u$.
+	\begin{enumerate}
+		\item Compute the message $m_0$ of the center node when $\bigoplus$ is sum, mean, and maximum. Repeat the same calculation on a star graph with five leaves, and identify which aggregation distinguishes the centers of the two graphs. Explain ``what is lost differs from function to function'' of \refsubsec{15.1.6} with these two numbers.
+		\item Pick a permutation $P$ that shuffles the node numbers and confirm that \refprop{15.1.2-equiv} holds component by component. Then, with the readout set to sum and to mean, show by calculation under which readout the graph representations of the star with three leaves and the star with five leaves come apart.
+		\item Confirm in numbers the two variables that \refsubsec{15.1.7} says to control. After adding self-loops, compute $\hat{A}=\tilde{D}^{-1/2}\tilde{A}\tilde{D}^{-1/2}$ for the star graph and for the triangle, and compare the center--leaf entries with all the entries of the triangle. In which direction does the weight of high-degree nodes move?
+		\item Test the claim of \refsubsec{15.1.3} in reverse. When trying to write a $3\times3$ convolution as \refeq{15.1.1-mpnn} on the grid graph, identify which requirement of \refdef{15.1.1-mpnn} breaks, and write, connecting it with the symmetry collapse of \refsubsec{15.1.4}, which capability of convolution disappears if that requirement is restored.
+		\item With $n=10^{4}$, average degree $8$, and feature dimension $d=64$, compute the number of operations of the dense implementation $O(n^2d)$ and of the sparse implementation $O(|\mathcal{E}|d)$, and find their ratio. Also compute in bytes the memory of holding the dense adjacency matrix in float32, and state on what scale of factor the `very existence is impossible' of panel (b) of the figure in \refsubsec{15.1.5} is.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Three Answers for the Aggregation Weights}\labsec{15.2}
+We place side by side, in a single notation, the three methods that have become standard within the message passing framework. To state the conclusion first, the difference among the three reduces to one thing: \textbf{how the weights given to the neighbors are determined}. Fixed weights set by the structure (GCN\sidecite{kipf2017semi}), weights learned from content (GAT\sidecite{velickovic2018graph}), and uniform weights replaced by sampling (GraphSAGE\sidecite{hamilton2017inductive}).
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How are the update equations of the three methods written in a unified notation?
+	\item Exactly what is the relation of GAT to the attention of \refch{CH13}?
+	\item To what data assumption is the superiority of these methods tied?
+\end{enumerate}
+
+\subsection{The Three Update Equations in a Unified Notation}\labsubsec{15.2.1}
+All three have the form $h_v^{(l)}=\sigma\bigl(\sum_{u\in\tilde{\mathcal{N}}(v)}\alpha_{vu} W^{(l)}h_u^{(l-1)}\bigr)$ ($\tilde{\mathcal{N}}(v)=\mathcal{N}(v)\cup\{v\}$, and $\sigma$ is the activation. The convention of this book writes the activation as $\phi$, but in this chapter $\phi$ is already used for the update function of \refeq{15.1.1-mpnn}, so as an exception the activation alone is written $\sigma$), and what differs is only the coefficient $\alpha_{vu}$. Note, though, that writing GraphSAGE in this form gives the mean-aggregation variant that averages the node itself together with its neighbors. The basic form of the original paper concatenates its own representation with the neighbor aggregate before projecting, giving the two different weights, so it is not written as is in the unified form above.
+
+\begin{table}[!htbp]
+	\centering
+	\small
+	\caption{The difference among the three methods is the one line $\alpha_{vu}$}
+	\labtab{15.2.1-three}
+	\begin{tabular}{lll}
+		\toprule
+		\bfseries Method & \bfseries Coefficient \boldmath$\alpha_{vu}$ & \bfseries Character\\
+		\midrule
+		GCN\cite{kipf2017semi} & $1/\sqrt{\tilde d_v\tilde d_u}$ & fixed value set by the structure\\
+		GAT\cite{velickovic2018graph} & $\operatorname{softmax}_{u}\bigl(a(W h_v, W h_u)\bigr)$ & learned from content\\
+		GraphSAGE\cite{hamilton2017inductive} & $1/|S_v|$, $S_v\subset\mathcal{N}(v)$ sampled & uniform + sampling\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The $\tilde d$ of GCN is the degree with the self-loop added. Where this symmetric normalization, dividing by the geometric mean of the degrees, comes from is not answered in this section, because the answer lies in spectral theory and its derivation is the reason \refsec{15.5} exists. For now we record only its effect: it suppresses both the signals that high-degree nodes send and those they receive, preventing hub nodes from dominating the representation.
+
+\subsection{Preview: Symmetric Normalization Is Derived}\labsubsec{15.2.2}
+Many accounts pass off the reason it is $D^{-1/2}AD^{-1/2}$ rather than $D^{-1}A$ (averaging on the receiving side) or $AD^{-1}$ (distributing on the sending side) as ``it worked well in experiments.'' This book does not follow that practice. In \refsubsec{15.5.3} we complete the argument that taking the first-order approximation of a Chebyshev polynomial filter yields this normalization \emph{as the result of a calculation}. The gist of the preview is that even a single constant of a standard structure has a lineage, and that knowing that lineage also shows when a different normalization should be used.
+
+\subsection{GAT Is Attention Restricted to Neighbors}\labsubsec{15.2.3}
+Comparing the coefficients of GAT with \refdef{13.1.1-attn}, the correspondence is exact. The query is $Wh_v$, the key is $Wh_u$, the value is $Wh_u$, and only the range of the softmax is restricted from all tokens to $\tilde{\mathcal{N}}(v)$. That is, \textbf{GAT is attention whose mask is set by the graph}, and conversely \textbf{self-attention is GAT on the complete graph} (the figure of \refsubsec{15.1.3} is confirmed here in formulas). This correspondence is not decoration but a tool. The properties of attention established in \refch{CH13} (multiple heads, the $\sqrt d$ scale, softmax saturation) are imported as they are to the graph side, and conversely the graph transformer of \refsec{15.6} is born from the question of what becomes necessary when the mask in this correspondence is erased.
+
+\subsection{Comparing Hand Calculations on a Small Graph}\labsubsec{15.2.4}
+\begin{example}
+	On the path graph $1-2-3$ (node 2 in the middle), with features $h_1=h_3=(1)$, $h_2=(0)$, $W=1$, and no activation, find the one-layer output of node 2 by the three methods (self-loops included).
+\end{example}
+
+The degrees are $\tilde d_1=\tilde d_3=2$, $\tilde d_2=3$. For GCN, $\alpha_{21}=\alpha_{23}=1/\sqrt{6}$, $\alpha_{22}=1/3$, so $h_2'=2/\sqrt6\approx0.816$. GraphSAGE (all neighbors, uniform) gives $h_2'=(1+0+1)/3\approx0.667$. GAT depends on its learned parameters, but it necessarily gives equal weights to nodes 1 and 3, whose contents are the same, so the result has the form $h_2'=2\alpha$ ($\alpha$ the softmax value), and if $a$ is learned to prefer ``neighbors larger than oneself,'' then $\alpha\to1/2$ and it can reflect the neighbors more strongly than GCN. That on the same graph with the same features the outputs of the three methods already differ, and that the difference comes entirely from $\alpha$, are the gains of this hand calculation.
+
+\subsection{Measuring the Ranking Flip between Homophily and Heterophily}\labsubsec{15.2.5}
+On a synthetic graph in which the tendency of neighbors to share a class (homophily) can be adjusted continuously, we compare, on the same node classification task, an MLP that ignores the graph and linear classifiers on 1-hop, 2-hop, and concatenated (concat) representations. The result of this experiment, which controls all models with a linear readout, is one layer deeper than the naive folk wisdom (``under heterophily GCN loses''). 1-hop aggregation \textbf{wins at both extremes and loses only in the middle.} Under extreme heterophily, the very fact that neighbors are of the opposite class is complete information (anticorrelation), so the linear readout only has to flip the sign; where it really dies is the middle zone, where the neighbors' class becomes a coin toss. The accurate summary is that the governing variable is not homophily but the information content of the neighbors' labels, $|2p_{\text{same}}-1|$. The results are shown in \reffig{15.2.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH15/15_2_5_homophily_flip.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_15_2_5.pdf}
+	\caption[{Measuring the Ranking Flip between Homophily and Heterophily}]{(a) Test accuracy sweeping the homophily $p_{\text{same}}$. The curve of 1-hop aggregation is U-shaped: at both extremes (strong homophily, strong heterophily) it beats the MLP, and it collapses to chance level (0.52) only in the zone $p\approx0.5$, where the neighbors are uninformative, (b) mechanism: after aggregation, class separability drops below that of the original features only at $p=0.5$ and is amplified at both extremes, (c) 2-hop has a shallower floor thanks to the returning weight of the self-loop, (d) the representation that separates and concatenates its own representation avoids the worst (below 0.81) over the whole range.}
+	\labfig{15.2.5-fig1}
+\end{figure*}
+
+\subsection{The Homophily Assumption Is Not Free}\labsubsec{15.2.6}
+We promote the measurement above to a warning, but state it precisely. \textbf{The value of methods based on neighbor averaging is tied to the data assumption that neighbor labels carry information.} In our linear controlled experiment the failure zone was the intermediate homophily range, where the neighbors are uninformative, and extreme heterophily was rescued by sign flipping. But the proviso that this rescue is a product of the controlled experiment is important. When nonlinearities and multiple layers pile up as in practical GNNs and homophily and degree are heterogeneous across nodes, a global correction like sign flipping does not work, and it is widely reported that GCN-type methods lose to MLPs on heterophilous graphs in general\sidecite{zhu2020beyond}. The direction of the prescription is already in the measurement: carry one's own representation separately from the neighbor aggregate (concat), make use of even hops, or allow negative aggregation weights (high-pass, \refsubsec{15.5.5}). The forewarning at the start of the chapter is cashed in here. Recognizing where the assumptions of a structure part ways with the data is part of choosing a structure.
+
+\subsection{Sampling Is an Approximation and Creates Variance}\labsubsec{15.2.7}
+The neighbor sampling of GraphSAGE deserves great credit for making minibatches possible, but two things must be remembered. First, a sampled aggregate, even if it is an unbiased estimate of the full aggregate, has \emph{variance}, and that variance can be amplified across layers (the general situation of Monte Carlo seen in \refsubsec{2.5.4}). Second, the settings of training and evaluation therefore diverge. If implementations that use all neighbors at evaluation and those that use samples are mixed, comparisons are contaminated. Put ``whether neighbors are sampled at evaluation'' on the list of things to check when a paper does not reproduce.
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{The Upper Bound on Expressivity}\labsec{15.3}
+In the calculation of \refsubsec{15.1.4} we saw the representations of symmetric nodes become the same. This section raises that observation to a theorem: there exist pairs of graphs that message passing cannot distinguish \emph{in principle}, and that limit coincides exactly with a classical graph isomorphism test algorithm of 1968\sidecite{xu2019powerful, morris2019weisfeiler}. The proof is short and beautiful, so we give it in full.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What procedure is 1-WL color refinement, and why does it become the upper bound of message passing?
+	\item What does aggregation need in order to attain the upper bound?
+	\item How often does this upper bound matter in practice?
+\end{enumerate}
+
+\subsection{1-WL Color Refinement}\labsubsec{15.3.1}
+\begin{definition}[1-WL Test]\labdef{15.3.1-wl}
+	1-Weisfeiler--Leman color refinement is the following iteration. Give all nodes the same initial color $c_v^{(0)}$ (or the node features, if any), and repeat
+	\begin{equation}
+		c_v^{(l)}=\operatorname{HASH}(c_v^{(l-1)},\ \{\mskip-5mu\{c_u^{(l-1)}:u\in\mathcal{N}(v)\}\mskip-5mu\})
+		\labeq{15.3.1-wl}
+	\end{equation}
+	until the color partition is refined no further. $\{\mskip-5mu\{\cdot\}\mskip-5mu\}$ is a multiset (a set that counts repetitions), and HASH is an injective function. If the final color multisets of two graphs differ, the two graphs are not isomorphic (if they are the same, the verdict is withheld).
+\end{definition}\index{1-WL test}\index{color refinement}
+
+Put in words, the procedure is the repetition of ``bundle my color with the list of my neighbors' colors and take it as my new color.'' Placed beside \refeq{15.1.1-mpnn}, the identity of structure is visible at a glance: message passing is 1-WL with vectors in place of colors and learned functions in place of HASH. The next theorem says that this resemblance is not an accident but an upper-bound relation.
+
+\subsection{Message Passing Cannot Exceed 1-WL}\labsubsec{15.3.2}
+\begin{theorem}[Upper Bound on Expressivity]\labthm{15.3.2-bound}
+	For any message passing neural network \refeq{15.1.1-mpnn} and any number of layers $L$, two nodes to which 1-WL assigns the same color in $L$ refinements receive the same representation. Therefore two graphs that 1-WL cannot distinguish cannot be distinguished by any MPNN (including permutation-invariant readout).
+\end{theorem}\index{upper bound on expressivity}
+\begin{proof} 
+	We show the following by induction on the number of layers: if $c_v^{(l)}=c_w^{(l)}$ then $h_v^{(l)}=h_w^{(l)}$. For $l=0$ it holds by the initial condition. Suppose it holds at $l-1$ and let $c_v^{(l)}=c_w^{(l)}$. Since HASH is injective, this equality means that the inputs were the same, that is, $c_v^{(l-1)}=c_w^{(l-1)}$ and the neighbor color multisets are the same too: $\{\mskip-5mu\{c_u^{(l-1)}:u\in\mathcal{N}(v)\}\mskip-5mu\}=\{\mskip-5mu\{c_u^{(l-1)}:u\in\mathcal{N}(w)\}\mskip-5mu\}$. By the induction hypothesis the same color means the same vector, so the neighbor vector multisets of $v$ and $w$ are the same. Then the multisets of messages are the same, and since $\bigoplus$ is a function of the multiset, the aggregates are the same; all update inputs being the same, $h_v^{(l)}=h_w^{(l)}$. The graph-level statement follows from the fact that if the multisets of node representations are the same, the values of the permutation-invariant readout are the same too.
+\end{proof}
+
+Let us put a finger on the crux of the proof. With no inequality and no approximation, the whole of it is one sentence: \textbf{``no function distinguishes more finely than an injective function.''} 1-WL is a procedure that preserves at every step all the information that can be preserved (injective HASH), so whatever is learned cannot be finer than it. That there is no room anywhere for learning to work magic is the meaning of a structural upper bound.
+
+\subsection{Attaining the Upper Bound: Injective Aggregation}\labsubsec{15.3.3}
+That there is an upper bound is different from reaching it. To reach it, each layer of the network must be \emph{injective} like the HASH of 1-WL, and the bottleneck is aggregation.
+
+\begin{proposition}[Injectivity of Aggregation]\labprop{15.3.3-inject}
+	On a finite (countable) feature set, sum aggregation combined with a suitable feature map is injective on multisets. Mean and maximum cannot be injective whatever map they are combined with.
+\end{proposition}
+\begin{proof}
+	Mean: the means of the multisets $\{\mskip-5mu\{a\}\mskip-5mu\}$ and $\{\mskip-5mu\{a,a\}\mskip-5mu\}$ are the same, $f(a)$, through any map $f$. Maximum: on the same two multisets the maximum is the same too, $f(a)$. The construction of injectivity for sum is the standard argument that, when the features are countable, assigns each element a distinct position given by the reciprocal of a prime (or the digits of a sufficiently wide base) so that the sum recovers the multiplicities\sidecite{xu2019powerful}; see the reference for the details.
+\end{proof}
+
+This proposition is the design of the GIN (graph isomorphism network) itself. Attaching an MLP to sum aggregation, $h_v^{(l)}=\operatorname{MLP}\bigl((1+\epsilon)h_v^{(l-1)}+\sum_{u\in\mathcal{N}(v)}h_u^{(l-1)}\bigr)$ (the MLP playing the role of an injective map, $\epsilon$ that of distinguishing self from neighbors), makes the layer injective and attains the upper bound of \refthm{15.3.2-bound}. The intuition of \refsubsec{15.1.6} is completed here as a theorem: \textbf{sum, mean, and maximum are not matters of taste but ranks of expressivity.}
+
+\subsection{Four Detours}\labsubsec{15.3.4}
+To exceed the upper bound, one of the premises of message passing must be broken. There are four branches. (i) \emph{Higher-order WL}: carry over to neural networks the $k$-WL hierarchy, which colors node pairs (or $k$-tuples) instead of nodes\sidecite{morris2019weisfeiler}. Expressivity grows hierarchically, but the cost grows as $n^k$. (ii) \emph{Random features}: give nodes random identifiers to break the symmetry artificially. Cheap and effective, but it loses equivariance (the same graph can get different answers, and restoring it by averaging pays a variance cost). (iii) \emph{Substructure counting}: precompute structural statistics such as the number of triangles and put them in as features. It costs the prior knowledge of which substructures matter for the task. (iv) \emph{Positional and structural encodings}: give nodes positions using Laplacian eigenvectors and the like. This is the subject of \refsec{15.6} and combines naturally with the transformer family. That none of the four branches is free, that is, that \textbf{expressivity is always traded against one of equivariance, cost, or prior knowledge}, is the lesson of the list.
+
+\subsection{Constructing a Pair That 1-WL Cannot Separate}\labsubsec{15.3.5}
+\begin{example}
+	Consider two graphs with six nodes, the hexagonal ring $C_6$ and two triangles $2C_3$. Show that 1-WL cannot distinguish the two.
+\end{example}
+
+In both graphs every node has degree $2$. The initial colors are the same, so after one refinement every node gets the same signature, `my color $x$, neighbor colors $\{\mskip-5mu\{x,x\}\mskip-5mu\}$,' and receives the same new color. The partition has not been refined, so the procedure terminates as it is, and the color multisets of the two graphs remain the same forever. Yet $C_6$ is connected and $2C_3$ is not, and $2C_3$ has two triangles while $C_6$ has none. Two graphs obviously different to a human are, by \refthm{15.3.2-bound}, the same graph to \emph{every} message passing network.
+
+\begin{figure*}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize]
+		% C6
+		\begin{scope}[shift={(0,0)}]
+			\foreach \i in {0,...,5}{
+				\node[pt, fill=okSky] (c\i) at ({90+\i*60}:1.0) {};}
+			\foreach \i [evaluate=\i as \j using {int(mod(\i+1,6))}] in {0,...,5}{
+				\draw[faint] (c\i) -- (c\j);}
+			\node[slab, anchor=north] at (0,-1.3) {$C_6$: connected, 0 triangles};
+		\end{scope}
+		% 2C3
+		\begin{scope}[shift={(4.6,0)}]
+			\foreach \i in {0,1,2}{\node[pt, fill=okOrange] (t\i) at ({90+\i*120}:0.62) {};}
+			\draw[faint] (t0)--(t1)--(t2)--(t0);
+			\begin{scope}[shift={(2.0,0)}]
+				\foreach \i in {0,1,2}{\node[pt, fill=okOrange] (s\i) at ({90+\i*120}:0.62) {};}
+				\draw[faint] (s0)--(s1)--(s2)--(s0);
+			\end{scope}
+			\node[slab, anchor=north] at (1.0,-1.3) {$2C_3$: disconnected, 2 triangles};
+		\end{scope}
+		\node[slab, okVerm, anchor=west, text width=3.5cm] at (8.0,0.15)
+			{every node has degree 2. The 1-WL signatures are the same from the first step, so refinement stops};
+	\end{tikzpicture}
+	\caption[{Constructing a Pair That 1-WL Cannot Separate}]{The smallest kind of pair that 1-WL, and hence every message passing network, cannot distinguish. The local neighborhood structure (degree 2, neighbors also of degree 2) is completely the same, so no local procedure reaches the global difference (connectivity, triangles).}
+	\labfig{15.3.5-pair}
+\end{figure*}
+
+\subsection{Measurement: The Same Output, and Checking the Detours}\labsubsec{15.3.6}
+The experiment in this subsection puts the pair above into actual GNNs. It checks whether GCN and GIN really produce the same graph embedding for the two graphs (to floating-point precision), whether random features and triangle-count features restore the distinction, and what mean aggregation loses before sum does (a pair of regular graphs of different sizes). The results are shown in \reffig{15.3.6-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH15/15_3_6_wl_limit.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_15_3_6.pdf}
+	\caption[{Measurement: The Same Output, and Checking the Detours}]{(a) Norm of the difference between the graph embeddings of $C_6$ and $2C_3$: it is $0$ at machine precision for both GCN and GIN (100 random weight draws), (b) giving random node features makes the embeddings of the two graphs split immediately (though a variance across reruns of the same graph arises too), (c) injecting the number of triangles as a feature: distinguished without variance, (d) $C_3$ versus $C_6$ (regular graphs of different sizes): the sum readout distinguishes them by size, but the mean readout fails here too (a preview of \refsubsec{15.8.2}).}
+	\labfig{15.3.6-fig1}
+\end{figure*}
+
+\subsection{The Upper Bound Is a Worst-Case Result}\labsubsec{15.3.7}
+Before closing this section, a warning in the opposite direction is needed. The 1-WL upper bound is a statement about failure cases that \emph{exist}, not about whether those cases are \emph{met often} in real data. The overwhelming majority of real molecular and social graphs are distinguished by 1-WL, and the correlation between benchmark performance and theoretical expressivity is weaker than one might think. It is common for structures with increased expressivity not to win in practice, and the reason usually lies on separate axes, optimization and generalization (overfitting). The principle established again and again in \refsubsec{1.7.6}, \refsubsec{1.8.3}, and \refsubsec{11.8.5}, \textbf{representability and learnability are different problems}, is confirmed on graphs for the fourth time. The place of the theory is to know in advance ``the tasks that this structure cannot do in principle,'' not to predict benchmark rankings.
+
+\subsection{Computing 1-WL on a Pair of 3-Regular Graphs}\labsubsec{15.3.8}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{15.3.8}
+	Consider two 3-regular graphs with six nodes, the triangular prism graph (two copies of $C_3$ with corresponding vertices joined) and the complete bipartite graph $K_{3,3}$. It is an example one step heavier than the pair of \refsubsec{15.3.5}.
+	\begin{enumerate}
+		\item Write the number of nodes, the number of edges, and the degree sequence of each graph, and confirm that all three are the same. Show by hand that running the refinement of \refeq{15.3.1-wl} twice stops with the color multisets the same in the two graphs, and write the point at which refinement stops in terms of the termination condition of \refdef{15.3.1-wl}.
+		\item Prove by the number of triangles that the two graphs are not isomorphic. Compute the number of triangles of each using the trace of the cube of the adjacency matrix, and write precisely the conclusion that, by \refthm{15.3.2-bound}, this difference is invisible to any neural network.
+		\item Translate the multisets $\{\mskip-5mu\{a\}\mskip-5mu\}$ and $\{\mskip-5mu\{a,a\}\mskip-5mu\}$ used in the proof of \refprop{15.3.3-inject} into the language of this problem, and compute what the sum readout and the mean readout each give on the two rings of different sizes, $C_3$ and $C_6$. Which readout counts size?
+		\item Run the GIN update $h_v^{(l)}=\operatorname{MLP}\bigl((1+\epsilon)h_v^{(l-1)}+\sum_{u\in\mathcal{N}(v)}h_u^{(l-1)}\bigr)$ for two layers from $h_v^{(0)}=1$ and show by calculation that the graph embeddings of the two graphs are the same. Write, by the logic of the proof of \refthm{15.3.2-bound}, why the conclusion does not change even if the MLP is taken to be the identity.
+		\item Of the four detours of \refsubsec{15.3.4}, pick substructure counting and confirm that injecting the number of triangles as a node feature makes the two graphs split at the first layer. Identify from the list the cost this detour pays, and design what must be counted to decide, following the warning of \refsubsec{15.3.7}, ``whether that cost is worth it on this dataset.''
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Oversmoothing and Over-Squashing}\labsec{15.4}
+Convolutional networks stack tens of layers and transformers hundreds, but it is common for GNN performance to bend after stacking only a few layers. This section dissects the substance of the folk wisdom that ``deep GNNs do not work.'' To state the conclusion first, two different diseases are lumped together into one piece of folk wisdom. \textbf{Oversmoothing} is a disease of depth in which representations converge and lose their power to distinguish, and \textbf{over-squashing} is a disease of graph structure in which distant information is crushed to death in a fixed-width vector. Their causes differ, so their prescriptions differ, and prescribing without a diagnosis misses both.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item By what mathematical mechanism does oversmoothing occur, and what sets its speed?
+	\item Why is over-squashing a problem not of depth but of graph structure?
+	\item Which disease do residual connections cure, and which can they not cure?
+\end{enumerate}
+
+\subsection{Oversmoothing: Repeated Averaging Converges to the Dominant Eigenvector}\labsubsec{15.4.1}
+Stripping away the nonlinearities and weights for a moment, the skeleton of a GCN layer is the repetition of $H\mapsto\hat{A}H$, $\hat{A}=\tilde D^{-1/2}\tilde A\tilde D^{-1/2}$. As we learned in \refsec{12.3}, the fate of a repeated product is decided by the spectrum.
+
+\begin{theorem}[Oversmoothing]\labthm{15.4.1-oversmooth}
+	On a connected graph (since $\tilde A$ with self-loops added is used, non-bipartiteness need not be assumed separately) the eigenvalues of $\hat{A}$ are $1=\lambda_1>\lambda_2\geq\cdots\geq\lambda_n>-1$, and the eigenvector of the largest eigenvalue is $u_1\propto\tilde D^{1/2}\mathbf{1}$. Therefore
+	\begin{equation*}
+		\hat{A}^{L}H=u_1(u_1^\top H)+O(\bar\lambda^{L}),\ 
+		\bar\lambda\triangleq\max(|\lambda_2|,|\lambda_n|)<1,
+	\end{equation*}
+	that is, as $L\to\infty$ the representations of all nodes converge to a single direction proportional to the square root of the degrees, and the differences between nodes vanish exponentially as $\bar\lambda^{L}$.
+\end{theorem}\index{oversmoothing}
+\begin{proof} 
+	$\hat{A}$ is symmetric, so it has real eigenvalues and orthonormal eigenvectors (Appendix A.2). $\hat{A} \tilde D^{1/2}\mathbf{1}=\tilde D^{-1/2}\tilde A\mathbf{1}=\tilde D^{-1/2}\tilde D\mathbf{1}=\tilde D^{1/2}\mathbf{1}$, so $\lambda=1$ is an eigenvalue and $u_1\propto\tilde D^{1/2}\mathbf{1}$ its eigenvector. $|\lambda|\leq1$ follows from $\hat A$ being similar to the stochastic matrix $\tilde D^{-1}\tilde A$, the simplicity of $\lambda=1$ from the connectedness of the graph, and the exclusion of $\lambda=-1$ from the self-loops breaking bipartiteness (the standard argument for Markov chains, grounded in the Perron--Frobenius theorem of Appendix A.2). Keeping only the $i=1$ term of the spectral decomposition $\hat A^L=\sum_i\lambda_i^L u_iu_i^\top$ and bundling the rest into $\bar\lambda^L$ gives the statement.
+\end{proof}
+
+We attach three readings. First, the rate of convergence $\bar\lambda$ is set by the spectral gap, and the more densely connected the graph, the larger the gap and the \emph{faster} it smooths. Second, actual GNNs have weights and nonlinearities, so this theorem is about the skeleton, but a refined version has been proved in which the representations collapse to low dimension even under ReLU and contractive weights\sidecite{oono2020graph}. Third, it is exactly the same pathology as the recurrence of \refsubsec{12.3.1}: the repeated product of the same operator leaves only the dominant eigendirection. In sequences it was repetition in the time direction, and here it is merely repetition in the depth direction.
+
+\subsection{Over-Squashing: Exponential Information through a Bottleneck}\labsubsec{15.4.2}
+There is another disease often confused with oversmoothing. What the representation of node $v$ in an $L$-layer GNN can hold is its $L$-hop neighborhood, and in many graphs the number of $L$-hop neighbors grows exponentially in $L$ (for a tree, the branching factor to the power $L$). That exponential information must pass through a single vector of fixed width $d$, so the influence of distant nodes on $v$ is crushed to death at the bottleneck. This is over-squashing\sidecite{alon2021bottleneck}. It is quantified with the sensitivity Jacobian. One can show that the upper bound on the influence from $u$ to $v$, $\bigl\lVert\partial h_v^{(L)}/\partial h_u^{(0)}\bigr\rVert$, is proportional to the $(v,u)$ entry of $\hat A^L$, and if every path between the two nodes must pass through a few edges (a bottleneck), this entry is exponentially small. The dumbbell graph (two clusters joined by a single edge) is the typical case, and the location of bottlenecks is predicted by graph-theoretic indicators such as effective resistance or curvature.
+
+\subsection{The Two Diseases Are Different Diseases}\labsubsec{15.4.3}
+To end the confusion, we give a contrast table. If you remember just one thing from this section, it is this table.
+
+\begin{table*}[!htbp]
+	\centering
+	\caption{Contrast of oversmoothing and over-squashing. Even if the symptoms are similar, the causes and the prescriptions differ}
+	\labtab{15.4.3-two}
+	\begin{tabular}{L{0.20\textwidth}|L{0.55\textwidth}L{0.55\textwidth}}
+		\toprule
+		 & \bfseries Oversmoothing & \bfseries Over-squashing\\
+		\midrule
+		cause & depth (the spectrum of repeated averaging) & graph structure (bottleneck edges)\\
+		symptom & node representations become alike & signals from distant nodes do not arrive\\
+		worsens when & more layers, larger gap & paths crowd into a bottleneck\\
+		prescription & residual and jump connections, shallow & rewiring, global attention (\refsec{15.6})\\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+A conclusion that sounds like a paradox comes out of the table. Tasks that need long-range dependencies demand depth (as many layers as hops), and depth invites oversmoothing. That is, \textbf{the two diseases pull in opposite directions.} The recognition that this tension cannot be resolved by stacking layers leads to the graph transformer of \refsec{15.6} (every pair within one hop).
+
+\subsection{Hand Calculation of the Rate of Convergence}\labsubsec{15.4.4}
+Let us check this with an example.
+\begin{example}
+	For the complete graph $K_4$ and the path graph $P_4$ (GCN normalization with self-loops), find $\bar\lambda$ and estimate the number of layers at which the differences between nodes shrink to $10^{-2}$.
+\end{example}
+
+$K_4$: all nodes are equivalent, so $\tilde A=J$ (all ones), $\tilde d=4$, and $\hat A=J/4$. The eigenvalues are $1$ (once) and $0$ (three times), so $\bar\lambda=0$ and \emph{one layer} smooths it completely. $P_4$: the calculation gives $\bar\lambda\approx0.73$, and $0.73^{L}<10^{-2}$ gives $L\gtrsim15$. The aim is the sense that a dense graph is smeared at once and a sparse chain around fifteen layers, and confirming that these two numbers are reproduced as they are in the measurements of \refsubsec{15.4.5}.
+
+\subsection{Measuring the Two Diseases Separately}\labsubsec{15.4.5}
+The experiment in this subsection measures the two diseases separately, each on its own stage. Oversmoothing is measured by whether, as the number of layers grows, the mean distance between node representations collapses with the slope predicted by \refthm{15.4.1-oversmooth} ($\bar\lambda^L$); over-squashing by how the sensitivity of a task that reads, at one end of a dumbbell graph, information from the other end changes with the width of the bottleneck. We also turn on residual connections to check which curve alone is rescued. The results are shown in \reffig{15.4.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH15/15_4_5_smooth_squash.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_15_4_5.pdf}
+	\caption[{Measuring the Two Diseases Separately}]{(a) Mean distance between node representations by number of layers (log): the dense graph (small $\bar\lambda$) collapses at once with the slope of the theory line, and the ring with $n=64$ ($\bar\lambda=0.997$) is almost intact even at 30 layers; the collapse is a function not of depth but of $\bar\lambda^{L}$, (b) turning on residual connections stops the collapse, (c) end-to-end sensitivity of the dumbbell graph: it shrinks in proportion to the number of bottleneck edges (log--log slope $\approx1$), (d) at the same depth, the sensitivity of the residual version is actually smaller (a lazy walk, in which the identity component slows propagation). The measurement behind \refsubsec{15.4.6}: residuals are not the prescription for over-squashing.}
+	\labfig{15.4.5-fig1}
+\end{figure*}
+
+\subsection{Residuals Are a Cure for Oversmoothing, Not for Over-Squashing}\labsubsec{15.4.6}
+The gain of the measurement was that, when transplanting the residuals of \refsec{9.2} into GNNs, \emph{where the skip jumps to} is decisive. The lazy version that jumps only to the previous layer ($H\mapsto\frac12(H+\hat AH)$) merely moves the subdominant eigenvalue to $(1+\bar\lambda)/2$, so it only \emph{delays} the collapse and does not prevent it. What actually prevents the collapse is the initial residual, $H^{(l+1)}=(1-\alpha)\hat AH^{(l)}+\alpha H^{(0)}$, which remixes the input at every layer. Its fixed point retains the information of the original features, so the distance between nodes settles at a nonzero floor, and (b) of \reffig{15.4.5-fig1} is that measurement. But either version is powerless against over-squashing. A residual is a shortcut to \emph{one's own input}, not a shortcut to \emph{distant nodes}, so it creates not a single new path across the bottleneck, and in the measurements it even reduces the sensitivity further ((d), since it takes away propagation weight in the amount $\alpha$). The prescription for over-squashing is to work on the graph side: rewiring, which adds edges around the bottleneck, a virtual global node, or going all the way to the complete graph in \refsec{15.6}.
+
+\subsection{Do Not State `Why Deep GNNs Fail' as One Thing}\labsubsec{15.4.7}
+The last warning concerns a habit of description. A sentence that lumps the failure of deep GNNs into one cause (``because of oversmoothing'') is wrong twice. First, as just seen, oversmoothing and over-squashing are different diseases that cannot be told apart without a diagnosis. Second, there is always a third suspect. Many graph benchmarks have small data, so the failure of deep models is often not a disease of the structure but ordinary \emph{overfitting}. The steps to take when performance drops as layers are added follow the same spirit as the diagnostic order table of \refsubsec{4.5.3}: first separate whether the training loss got worse too (the optimization and oversmoothing side), whether training is good but only the test got worse (the overfitting side), and whether only particular long-range tasks fail (the over-squashing side).
+
+\subsection{A Calculation Reading the Number of Layers from the Spectral Gap}\labsubsec{15.4.8}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{15.4.8}
+	We work directly with the $\hat{A}=\tilde{D}^{-1/2}\tilde{A}\tilde{D}^{-1/2}$ of \refthm{15.4.1-oversmooth} on three small graphs. Self-loops are included.
+	\begin{enumerate}
+		\item For the triangle $K_3$ and the four-ring $C_4$, write $\hat{A}$ entry by entry and find all its eigenvalues. Determine $\bar\lambda$ for each, and estimate with the bound of \refthm{15.4.1-oversmooth} the number of layers needed for the differences between nodes to shrink to $10^{-3}$.
+		\item Show that the eigenvalues of $\hat{A}$ for the ring graph with $n$ nodes are $\bigl(1+2\cos(2\pi k/n)\bigr)/3$, and compute $\bar\lambda$ at $n=64$ to three decimal places. Placing it beside the hand calculation of \refsubsec{15.4.4}, state how many orders of magnitude the layer budgets of a dense graph and a sparse ring differ by.
+		\item Show that the lazy residual $H\mapsto\frac12(H+\hat{A}H)$ of \refsubsec{15.4.6} moves the subdominant eigenvalue to $(1+\bar\lambda)/2$, and compute the new $\bar\lambda$ and the new number of layers for $C_4$. Solve for the fixed point of the initial residual $H^{(l+1)}=(1-\alpha)\hat{A}H^{(l)}+\alpha H^{(0)}$, and state why only this one makes the distance between nodes settle at a floor other than $0$.
+		\item Measure the over-squashing of \refsubsec{15.4.2} through structure. In the dumbbell graph made by joining two complete graphs of size $5$ with a single edge, identify the edge that every walk of length at most $L$ connecting the two end nodes must pass, and count how many times $(\hat{A}^{L})_{vu}$ must traverse that edge. Decide whether residual connections reduce this count by even one.
+		\item Use \reftab{15.4.3-two} as a diagnostic tool. (a) Increasing the layers from $2$ to $8$ made the training loss and the test loss worse together; (b) the training loss is close to $0$ but only the test loss got worse; (c) other tasks are fine, but only the task connecting the two ends fails. Classify each of the three as a disease, and state, following the order table of \refsubsec{15.4.7}, what to measure next.
+	\end{enumerate}
+\end{exercise}
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{Spectral GNNs and the Graph Fourier Transform}\labsec{15.5}
+Where does the symmetric normalization $D^{-1/2}AD^{-1/2}$ of GCN come from? The answer lies in Fourier analysis on graphs. The eigenvectors of the graph Laplacian play the role of a frequency basis, approximating a filter on that basis by a polynomial yields local message passing, and cutting the approximation off at first order makes GCN come out \emph{by calculation}. This section runs that chain from beginning to end. As a by-product, the measurement of \refsubsec{15.2.5} (the failure of low-frequency aggregation on heterophilous graphs) is dressed in the language of the spectrum.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What is `frequency' on a graph, and why are the eigenvectors of the Laplacian its basis?
+	\item Why does a polynomial filter have exactly $K$-hop locality?
+	\item Of what approximation are the normalization and self-loops of GCN the product?
+\end{enumerate}
+
+\subsection{The Laplacian and the Graph Fourier Basis}\labsubsec{15.5.1}
+\begin{definition}[Graph Laplacian]\labdef{15.5.1-laplacian}
+	The Laplacian of an undirected graph is $L\triangleq D-A$, and its symmetric normalized version is $L_{\mathrm{sym}}\triangleq I-D^{-1/2}AD^{-1/2}$.
+\end{definition}\index{graph Laplacian}
+
+The $L$ of this section is not the number of layers but the Laplacian (there is no place where the two meanings appear in the same formula). What $L$ has to do with frequency is said entirely by a single quadratic form. For a signal $x\in\bbR^{n}$ on the nodes,
+\begin{equation}
+	x^\top Lx=\sum_{(u,v)\in\mathcal{E}}(x_u-x_v)^2
+	\labeq{15.5.1-quad}
+\end{equation}
+(expanding, each edge contributes exactly once). That is, $x^\top Lx$ is the total amount by which the signal \textbf{fluctuates along the edges}. $L$ is symmetric positive semidefinite (since \refeq{15.5.1-quad} is nonnegative), so it has orthonormal eigenvectors $u_1,\dots,u_n$ and eigenvalues $0=\mu_1\leq\cdots\leq\mu_n$, and by the Rayleigh quotient argument (Appendix A.2), \textbf{eigenvectors with smaller eigenvalues are smoother and those with larger ones fluctuate more}. The constant vector is the eigenvector of $\mu=0$ (the smoothest signal), and oscillations close to bipartite live at the top of the spectrum. This is the basis for calling the expansion of a signal in this basis, $\hat{x}=U^\top x$, the graph Fourier transform. That on a grid this basis reduces exactly to the classical Fourier and cosine bases is shown by the hand calculation of \refsubsec{15.5.4}.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\scriptsize]
+		% path graph with low-freq eigenvector
+		\begin{scope}[shift={(0,0)}]
+			\node[slab, anchor=south west, align=left] at (-0.4,1.2) {low frequency $u_2$ ($\mu$ small):\\smooth};
+			\foreach \i/\hh in {0/0.62, 1/0.52, 2/0.34, 3/0.12, 4/-0.12, 5/-0.34, 6/-0.52, 7/-0.62}{
+				\draw[okSky, line width=3pt] ({\i*0.62},0) -- ({\i*0.62},{\hh});
+				\node[pt, fill=black!45, minimum size=2.5pt] at ({\i*0.62},0) {};
+			}
+			\draw[axis] (-0.25,0) -- (4.6,0);
+		\end{scope}
+		% high freq
+		\begin{scope}[shift={(5.6,0)}]
+			\node[slab, anchor=south west, align=left] at (-0.4,1.2) {high frequency $u_n$ ($\mu$ large):\\flips at every edge};
+			\foreach \i/\hh in {0/0.45, 1/-0.5, 2/0.55, 3/-0.55, 4/0.55, 5/-0.55, 6/0.5, 7/-0.45}{
+				\draw[okVerm, line width=3pt] ({\i*0.62},0) -- ({\i*0.62},{\hh});
+				\node[pt, fill=black!45, minimum size=2.5pt] at ({\i*0.62},0) {};
+			}
+			\draw[axis] (-0.25,0) -- (4.6,0);
+		\end{scope}
+	\end{tikzpicture}
+	\caption[{The Laplacian and the Graph Fourier Basis}]{Two Laplacian eigenvectors on a path graph. The eigenvector with a small value of the quadratic form \refeq{15.5.1-quad} (left) is a smooth signal whose values are similar between neighbors, and the one with a large value (right) is an oscillation whose sign flips at every edge. The labels of a homophilous graph live at low frequencies like the left, and those of a heterophilous graph at high frequencies like the right.}
+	\labfig{15.5.1-fourier}
+\end{figure}
+
+\subsection{Spectral Convolution and Its Defects}\labsubsec{15.5.2}
+Now that a Fourier basis exists, the convolution theorem (the margin note of \refsubsec{11.1.1}) can be imported back. Defining the spectral filter with frequency response $g:\bbR\to\bbR$ as
+\begin{equation*}
+	g(L) x\triangleq U g(\Lambda) U^\top x,\  g(\Lambda)=\operatorname{diag}\bigl(g(\mu_1),\dots,g(\mu_n)\bigr)
+\end{equation*}
+and learning $g$ is the prototype of the spectral GNN. The principle is clean, but in practice there are three defects. The eigendecomposition costs $O(n^3)$; leaving $g$ as $n$ free parameters makes the filter \emph{global} (the eigenvectors are spread over the whole graph, so the output of one node depends on every node), losing the inductive bias of locality; and the basis $U$ is tied to the graph, so it cannot be transferred to another graph. The prescription that fixes all three defects at once is polynomial approximation.
+
+\subsection{From Chebyshev to GCN: Running the Whole Course}\labsubsec{15.5.3}
+\begin{proposition}[Locality of Polynomial Filters]\labprop{15.5.3-local}
+	If $g$ is a polynomial of degree $K$, then $g(L)_{vu}=0$ $\bigl(d(v,u)>K\bigr)$. That is, a polynomial filter of degree $K$ sees exactly the $K$-hop neighbors.
+\end{proposition}
+\begin{proof} 
+	Expanded in the entries of $A$, $(L^k)_{vu}$ is a weighted sum of the walks of length $\leq k$ from $v$ to $u$ (induction: the entries of $L=D-A$ are nonzero only within 1 hop, and a matrix product extends walks by one step). If the shortest distance $d(v,u)>k$, there is no such walk and the entry is 0. A polynomial of degree $K$ is a linear combination of $I,L,\dots,L^K$, so the statement follows.
+\end{proof}
+
+So the filter is taken to be $g_\theta(L_{\mathrm{sym}})=\sum_{k=0}^{K}\theta_k T_k(\tilde{L})$, where $T_k$ are the Chebyshev polynomials ($T_0=1$, $T_1=z$, $T_{k+1}=2zT_k-T_{k-1}$) and $\tilde{L}=\frac{2}{\mu_{\max}}L_{\mathrm{sym}}-I$ moves the spectrum to $[-1,1]$\sidecite{defferrard2016convolutional}. Without eigendecomposition, the recursion $T_{k+1}(\tilde L)x=2\tilde LT_k(\tilde L)x-T_{k-1}(\tilde L)x$ needs only $K$ sparse products, and by \refprop{15.5.3-local} it is $K$-hop local. All three defects have disappeared.
+
+\begin{theorem}[The First-Order Approximation Is GCN]\labthm{15.5.3-gcn}
+	Cutting the Chebyshev filter off at $K=1$, approximating $\mu_{\max}\approx2$, and tying the parameters into a single $\theta\triangleq\theta_0=-\theta_1$ gives
+	\begin{equation*}
+		g_\theta(L_{\mathrm{sym}}) x\approx\theta(I+D^{-1/2}AD^{-1/2})x
+	\end{equation*}
+	and replacing $I+D^{-1/2}AD^{-1/2}$ here by the renormalization with self-loops added, $\tilde D^{-1/2}\tilde A\tilde D^{-1/2}$ ($\tilde A=A+I$), gives the GCN layer of \reftab{15.2.1-three}.
+\end{theorem}
+\begin{proof} 
+	At $K=1$, $g_\theta=\theta_0T_0(\tilde L)+\theta_1T_1(\tilde L)=\theta_0I+\theta_1\tilde L$. Setting $\mu_{\max}=2$ gives $\tilde L=L_{\mathrm{sym}}-I=-D^{-1/2}AD^{-1/2}$ and $g_\theta=\theta_0I-\theta_1D^{-1/2}AD^{-1/2}$, and tying $\theta_0=-\theta_1=\theta$ gives $\theta(I+D^{-1/2}AD^{-1/2})$. The eigenvalues of this matrix span $[0,2]$, so stacking layers can make the numerics unstable, and adopting the latter on the observation that $I+D^{-1/2}AD^{-1/2}$ and $\tilde D^{-1/2}\tilde A\tilde D^{-1/2}$ are versions with the same 1-hop structure but with a bounded spectrum ($(-1,1]$) is the renormalization trick\sidecite{kipf2017semi}. If the features have several channels, $\theta$ is promoted to a matrix $W$, and attaching an activation gives exactly the GCN update of \reftab{15.2.1-three}.
+\end{proof}
+
+What this derivation gives is not only historical consistency. Three practical readings follow. First, \textbf{GCN is a low-pass filter.} The frequency response of $\tilde D^{-1/2}\tilde A\tilde D^{-1/2}$ has the form $1-\mu$, so it passes low frequencies (smooth signals) and kills high frequencies. The oversmoothing of \refsec{15.4} is the limit of applying this filter repeatedly, and the heterophily failure of \refsubsec{15.2.5} happened because the signal lives at high frequencies while the filter is low-pass. Second, the prescription becomes obvious in the spectrum: for heterophilous graphs a filter that keeps the high frequencies (such as $X-\hat AX$) is right, which we measure in \refsubsec{15.5.5}. Third, increasing $K$ (the Chebyshev prototype) and stacking $K$ first-order layers (the GCN practice) do not have the same expressivity, because the nonlinearities between layers break the sharing of polynomial coefficients; the experimental conclusion at the time was that the latter performs better in practice.
+
+\subsection{The Eigenvectors of a Path Graph Are Cosines}\labsubsec{15.5.4}
+\begin{example}
+	Confirm at $n=3$ that on the path graph with $n$ nodes the eigenvectors of $L=D-A$ are the discrete cosine basis $u_k(v)\propto\cos\left(\frac{\pi k(v+1/2)}{n}\right)$.
+\end{example}
+
+The Laplacian for $n=3$ is $L=\begin{pmatrix}1&-1&0\\-1&2&-1\\0&-1&1\end{pmatrix}$. $k=0$: the constant $(1,1,1)$ has $L\mathbf{1}=0$, eigenvalue $0$. $k=1$: $\cos\frac{\pi(v+1/2)}{3}$ at $v=0,1,2$ is $(1,0,-1)$, proportional to $\left(\frac{\sqrt3}2,0,-\frac{\sqrt3}2\right)$, and $L(1,0,-1)^\top=(1,0,-1)^\top$, eigenvalue $1$. $k=2$: $(1,-2,1)$ has eigenvalue $3$. The check is complete. The point is not the check but the connection: \textbf{on a grid, the graph Fourier transform reduces to the DCT of classical signal processing.} The basis we used when speaking of the low and high frequencies of images in \refsec{11.3} was the result of applying the construction of this section to the special graph called a grid.
+
+\subsection{Measuring the Match between Band and Data}\labsubsec{15.5.5}
+The experiment in this subsection reconstructs graph signals with low-pass and high-pass filters and confirms two things: that the energy of homophilous label signals is concentrated at low frequencies and that of heterophilous label signals at high frequencies, and that remeasuring the homophily sweep of \refsubsec{15.2.5} with low-pass and high-pass features shows the two curves are not simple mirror images; in particular, in the middle zone where neighbors become uninformative ($p\approx0.5$), only the side that preserves its own features keeps its performance. The results are shown in \reffig{15.5.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH15/15_5_5_spectral_filtering.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_15_5_5.pdf}
+	\caption[{Measuring the Match between Band and Data}]{(a) Spectrum of label signals on a block graph: the energy of the homophilous ($p_{\text{same}}=0.9$) signal is concentrated in a few low frequencies, and that of the heterophilous ($0.1$) signal at the top of the spectrum, (b) a noisy homophilous signal is restored by low-pass and destroyed by high-pass filtering, (c) for heterophilous signals it is exactly the opposite, (d) the sweep of \refsubsec{15.2.5} remeasured with the two features. Low-pass $\hat AX$ is U-shaped (perfect at both ends, chance level 0.54 at $p=0.5$), and high-pass $X-\hat AX$ declines monotonically from heterophily to homophily (from 0.95 to 0.45). The point is that they are not mirror images: $X-\hat AX$ retains its own features $X$ entirely, so it holds 0.81 even at $p=0.5$, where the neighbors are uninformative.}
+	\labfig{15.5.5-fig1}
+\end{figure*}
+
+\subsection{The Basis Is Tied to the Graph}\labsubsec{15.5.6}
+Let us state clearly the price of the spectral viewpoint. The Fourier basis $U$ is the eigenvectors \emph{of that graph}, so when the graph changes, the basis changes entirely. Spectral filter coefficients learned on a training graph come to mean a different operation in the basis of a test graph, so free-form spectral filters cannot be used as they are in inductive settings, which require generalization to new graphs. Note that polynomial filters avoid this problem too. Expressing $g(L)$ as a polynomial in $L$ makes the coefficients $\theta_k$ a graph-independent rule, ``how much to mix the $k$-hop neighbors,'' unrelated to the basis. \marginnote{That locality, cost, and transferability are solved at once by a single prescription (polynomials) is no accident: all three are faces of the same demand, ``do not build the basis explicitly.''}
+
+\subsection{Eigendecomposition Is $O(n^3)$}\labsubsec{15.5.7}
+The last warning is cost. Eigendecomposition requires $O(n^3)$ time and $O(n^2)$ memory, so for graphs beyond tens of thousands of nodes the full spectrum is not something to compute. This is why polynomial and recursive filters become indispensable, and even where part of the spectrum is really needed, as in the Laplacian positional encoding of \refsec{15.6}, the practice is to extract only a few of the smallest eigenvalues by iterative methods (Lanczos, Appendix A.2). In \refsubsec{15.1.5} we saw the dense adjacency matrix die first of memory; spectral methods run into the same wall in time as well.
+
+\subsection{Computing the Laplacian Quadratic Form and Polynomial Filters}\labsubsec{15.5.8}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{15.5.8}
+	Place the four-ring $C_4$ and the four-node path $P_4$ side by side and compute with the $L=D-A$ of \refdef{15.5.1-laplacian}.
+	\begin{enumerate}
+		\item Write the $L$ of $C_4$, and for each of $x=(1,1,1,1)$, $(1,-1,1,-1)$, $(1,0,-1,0)$ compute the left and right sides of \refeq{15.5.1-quad} and confirm that the two values are equal. Sort the three signals by their Rayleigh quotients and compare them with the four Laplacian eigenvalues of $C_4$.
+		\item Check \refprop{15.5.3-local} entry by entry. Compute $L^2$ directly on $P_4$, confirm that $(L^2)_{14}=0$ and $(L^2)_{13}\neq0$, and state which inequality of the proposition this corresponds to. Tabulate for $K=1,2,3$ on $P_4$ the conclusion that a filter of degree $K$ cannot go beyond $K$ hops.
+		\item Walk the procedure of \refthm{15.5.3-gcn} through to the end on $C_4$. Find all the eigenvalues of $I+D^{-1/2}AD^{-1/2}$ and of $\tilde{D}^{-1/2}\tilde{A}\tilde{D}^{-1/2}$, and compare what interval the ``bounded spectrum'' spoken of in the proof of the theorem becomes for the two matrices. State in one sentence what the renormalization trick bought.
+		\item Confirm the cosine claim of \refsubsec{15.5.4} at $n=4$. Write $u_k(v)\propto\cos\bigl(\pi k(v+1/2)/4\bigr)$ for $k=1$ as four components and compute $Lu_1$ to read off the eigenvalue. Confirm that this value equals $2-2\cos(\pi/4)$.
+		\item Count the two prices of \refsubsec{15.5.6} and \refsubsec{15.5.7} together. At $n=10^{5}$, compare the operation counts of eigendecomposition $O(n^3)$ and of $K$ sparse products, and estimate up to what degree a Chebyshev filter can be run on the same budget. Then state in one line, from the definition of the basis $U$, why free-form spectral coefficients learned on a training graph cannot be transferred to another graph.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Graph Transformers and Positional and Structural Encodings}\labsec{15.6}
+The over-squashing of \refsec{15.4} was a disease created by the graph structure itself, curable neither by residuals nor by depth. The most radical prescription is to abandon the premise that messages must follow edges. In the graph transformer, which connects every pair of nodes directly by attention, any two nodes are always 1 hop apart, so the bottleneck disappears. But in the figure of \refsubsec{15.1.3}, the arrow going to the complete graph carried a price: losing the edge information, that is, the graph itself. This section deals with the techniques that put that lost structure back in \emph{as features}, and with their pitfalls.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What does global attention fix, and what does it lose?
+	\item How do the three families of structural encodings correspond to the positional encodings of \refch{CH13}?
+	\item What are the two ambiguities in using Laplacian eigenvectors as features?
+\end{enumerate}
+
+\subsection{The Balance Sheet of Global Attention}\labsubsec{15.6.1}
+The gains first. Every pair is connected directly, so the sensitivity bottleneck of \refsubsec{15.4.2} disappears structurally, and long-range interactions (distant atom pairs in molecules, distant paragraphs in document graphs) are reached in a single layer. The repeated-averaging problem of oversmoothing is also alleviated by the content-dependent weights of softmax. Two things are lost. The cost jumps to $O(n^2)$ (\refsubsec{15.6.6}), and more fundamentally, \textbf{the graph disappears from the input.} Attention itself is the set operation of \refsubsec{13.1.7}, so unless the edge information is put in through another channel, what the model sees is just a bag of node features. Exactly the same situation as positional encoding being indispensable for attention that had lost order in \refch{CH13} is replayed on graphs, and what was `position' there becomes `place within the graph' here.
+
+\subsection{Three Families of Structural Encodings}\labsubsec{15.6.2}
+\begin{table*}[!htbp]
+	\centering
+	\small
+	\caption{The three families of structural encodings and their correspondence with the positional encodings of \refch{CH13}}
+	\labtab{15.6.2-encodings}
+	\begin{tabular}{L{0.27\textwidth}L{0.43\textwidth}L{0.26\textwidth}L{0.36\textwidth}}
+		\toprule
+		\bfseries Family & \bfseries What is computed & \bfseries Where injected & \bfseries Counterpart in \refsec{13.4}\\
+		\midrule
+		Laplacian eigenvectors & per-node coordinates in $u_2,\dots,u_{k+1}$ & appended to the input & absolute position (sinusoidal basis)\\
+		random-walk probabilities & $(\hat A^{j})_{vv}$, $j=1,\dots,k$ (self-return rates) & appended to the input & absolute position (structural signature)\\
+		shortest-path distances & pairwise values of $d(v,u)$ & bias on the attention logits & relative position (ALiBi-type)\\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+The first two families build a vector per node and add it to the input, so they follow the same grammar as the absolute positional encodings of \refch{CH13}\sidecite{dwivedi2021generalization}, while the third adds pairwise information to the logits and so follows the grammar of relative position and ALiBi. Why the Laplacian eigenvectors are candidates was already shown in \refsec{15.5}. The per-node values of the low-frequency eigenvectors are `the coordinates when the graph is smoothly unfolded,' and on a path graph they in fact become a basis of the same kind as sinusoidal positional encoding, namely the discrete cosine basis (\refsubsec{15.5.4}). The difference is that the frequencies of the sinusoidal encoding of \refsubsec{13.4.2} grow geometrically, while those of this basis grow by integer multiples. The self-return rate of a random walk, $(\hat A^j)_{vv}$, is a signature summarizing the local structure around a node (with many triangles one returns quickly), closer to a fingerprint than to a coordinate.
+
+\subsection{The Two Ambiguities of Eigenvectors}\labsubsec{15.6.3}
+Laplacian encodings have two silent pitfalls. First, \textbf{sign ambiguity}. If $u$ is an eigenvector, $-u$ is also an eigenvector of the same eigenvalue, and which one a numerical library returns is an implementation detail. It actually happens that the same graph encoded twice yields different features with flipped signs. Second, \textbf{repeated eigenvalues}. Symmetric graphs readily have coinciding eigenvalues, and within a coinciding eigenspace the whole group of basis rotations is free, so the ambiguity grows from discrete (sign) to continuous (rotation). The prescription is to use only functions invariant to the ambiguity: a cheap version that flips signs at random during training to learn the invariance, a version that erases the sign like $|u|$, and a principled version that designs structures invariant per eigenspace\sidecite{lim2023sign}; the experiment of \refsubsec{15.6.5} measures the size of the ambiguity directly.
+
+\subsection{A Hand Calculation Unfolding a Small Graph with Eigenvectors}\labsubsec{15.6.4}
+Let us check this with an example.
+\begin{example}
+	The Laplacian eigenvalues of $C_6$ are $2-2\cos\frac{2\pi k}{6}$ $(k=0,\dots,5)$, that is, $\{0,1,1,3,3,4\}$. In the 2-dimensional eigenspace of $\mu=1$, choose $u_2(v)=\cos\frac{2\pi v}{6}$, $u_3(v)=\sin\frac{2\pi v}{6}$ and plot the coordinates $(u_2(v),u_3(v))$ of node $v$.
+\end{example}
+
+The six nodes fall exactly on the vertices of a regular hexagon on the unit circle, $(\cos\frac{2\pi v}6,\sin\frac{2\pi v}6)$: ``the coordinates of smoothly unfolding'' the ring graph have literally become a circle. At the same time the pitfall is visible too. $\mu=1$ is repeated, so any rotation or reflection within this plane is an equally legitimate encoding, and the axes the library returns are an arbitrary one of them. Doing the same calculation for $2C_3$ splits the eigenvalues as $\{0,0,3,3,3,3\}$ ($\{0,3,3\}$ per component), confirming that it differs from $C_6$ \emph{starting from the spectrum}. Here is the preview that the spectrum separates the pair that 1-WL could not.
+
+\subsection{Measuring Encodings That Exceed the 1-WL Limit}\labsubsec{15.6.5}
+The experiment in this subsection reopens the experiment of \refsubsec{15.3.6} with Laplacian encodings. It measures whether giving eigenvector coordinates as features distinguishes $C_6$ and $2C_3$ without randomness, how much sign flipping shakes the embedding (the answer depends on whether the flip is an automorphism of that graph), whether the version that erases the sign ($|u|$) removes that variance, and how the spectra of the two graphs themselves differ. The results are shown in \reffig{15.6.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH15/15_6_5_lappe_wl.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_15_6_5.pdf}
+	\caption[{Measuring Encodings That Exceed the 1-WL Limit}]{(a) The two graphs unfolded in Laplacian coordinates: $C_6$ a circle, $2C_3$ two clusters, (b) the inter-graph embedding difference, which was 0 with constant features, opens up without randomness under the LapPE and $|u|$ encodings: a deterministic breakthrough of the 1-WL limit, (c) measurement of sign fluctuation (log scale): the sign flip of $C_6$ coincides with an automorphism of the ring and is nearly harmless (0.04), but the fluctuation of $2C_3$ (9.3) is on the same scale as the inter-graph difference (dashed, 10.5): the pitfall of \refsubsec{15.6.3}; $|u|$ removes the fluctuation to machine precision, (d) this pair differs in the very list of eigenvalues, so it is separated by the spectrum alone, and the abundance of repeated eigenvalues (the source of continuous basis ambiguity) is also visible.}
+	\labfig{15.6.5-fig1}
+\end{figure*}
+
+\subsection{The \boldmath$O(n^2)$ Wall}\labsubsec{15.6.6}
+The cost of global attention is the number of node pairs, $O(n^2)$. For molecules (tens of nodes) there is no problem at all, but for social and web graphs (millions of nodes) it is a cost that cannot exist, the long-sequence problem of \refch{CH13} (\refsubsec{13.7.1}) replayed on graphs. The list of prescriptions is parallel too: a sparse version restricting attention to local neighbors plus a few global tokens, a linear attention version as in \refsec{14.6}, and a hybrid version mixing message passing layers and global attention layers (the graph version of \refsubsec{14.7.3}). Note how the design grammar learned on sequences is reused as is with a change of data structure.
+
+\subsection{Encodings Touch Equivariance}\labsubsec{15.6.7}
+The last warning closes the logic of this section. The permutation equivariance of \refprop{15.1.2-equiv} was the pride of message passing, but positional encodings can break it. Random features break it explicitly (we paid for it in variance in \refsubsec{15.3.6}), and Laplacian encodings are equivariant to permutations but not invariant to the arbitrariness \emph{of the computational procedure}, the choice of sign and basis (its price is (c) of \reffig{15.6.5-fig1}). The last sentence of this section has two parts: each time expressivity is bought, write in the ledger what is sold for it; and the habit of stating which symmetries are kept and which are given up is promoted to a general principle in \refch{CH18}.
+
+\clearpage
+\section{Knowledge Graphs and Relation Embeddings}\labsec{15.7}
+In the graphs so far, edges were anonymous. All that mattered was whether they existed, and if they did, they were all of the same kind. A knowledge graph is a graph whose edges carry names. Its data are triples of a head entity $h$, a relation $r$, and a tail entity $t$, such as (Seoul, is the capital of, Korea), and the task is predicting missing triples (link prediction). The methods of this section embed entities and relations as vectors and score truth and falsity with a score function, and the central theorem is that \textbf{the algebraic form of the score function determines which relation types can be represented}. We meet a case, rare even in this whole book, in which theory cleanly predicts experimental results relation type by relation type.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item With what geometry does each of the four score functions represent relations?
+	\item What determines the representability of symmetric, antisymmetric, inverse, and compositional relations?
+	\item What should be learned from the benchmark incidents of this field?
+\end{enumerate}
+
+\subsection{Triples and Four Score Functions}\labsubsec{15.7.1}
+\begin{definition}[Knowledge Graph Embedding]\labdef{15.7.1-kge}
+	Given embeddings of entities $e\mapsto\mathbf{e}$ and relations $r\mapsto\mathbf{r}$ and a score function $s(h,r,t)$, train so that true triples score higher than false ones. The standard four are
+	\begin{align*}
+		&\text{TransE\sidecite{bordes2013translating}:}\quad s=-\lVert\mathbf{h}+\mathbf{r}-\mathbf{t}\rVert
+		&&\text{(translation)}\\\\
+		&\text{DistMult\sidecite{yang2015embedding}:}\quad s=\sum_i\mathbf{h}_i\mathbf{r}_i\mathbf{t}_i
+		&&\text{(diagonal bilinear)}\\\\
+		&\text{ComplEx\sidecite{trouillon2016complex}:}\quad s=\operatorname{Re}\sum_i\mathbf{h}_i\mathbf{r}_i\bar{\mathbf{t}}_i
+		&&\text{(complex bilinear)}\\\\
+		&\text{RotatE\sidecite{sun2019rotate}:}\quad s=-\lVert\mathbf{h}\odot\mathbf{r}-\mathbf{t}\rVert,\ |\mathbf{r}_i|=1
+		&&\text{(complex rotation)}
+	\end{align*}
+	(the embeddings of ComplEx and RotatE are complex vectors).
+\end{definition}\index{knowledge graph}\index{TransE}\index{RotatE}\index{DistMult}\index{ComplEx}
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\scriptsize]
+		% TransE: translation
+		\begin{scope}[shift={(0,0)}]
+			\node[slab, anchor=south west] at (-0.5,1.55) {TransE: $\mathbf{r}$ is a translation};
+			\node[pt, fill=okSky] (h1) at (0,0.2) {};
+			\node[pt, fill=okGreen] (t1) at (1.5,0.95) {};
+			\draw[flow, okOrange] (h1) -- (t1) node[midway, slab, anchor=south east]{$\mathbf{r}$};
+			\node[pt, fill=okSky] (h2) at (0.7,-0.35) {};
+			\node[pt, fill=okGreen] (t2) at (2.2,0.4) {};
+			\draw[flow, okOrange] (h2) -- (t2);
+			\node[slab, anchor=north, text width=3.2cm] at (1.1,-0.7) {same relation = same arrow. A symmetric relation is possible only when $\mathbf{r}=0$};
+		\end{scope}
+		% RotatE: rotation
+		\begin{scope}[shift={(6.3,0)}]
+			\node[slab, anchor=south west] at (-1.3,1.55) [align=left]{RotatE: $\mathbf{r}_i$ is a rotation\\in the complex plane};
+			\draw[faint] (0,0.3) circle (0.95);
+			\node[pt, fill=okSky] (a) at ({20}:0.95) {};
+			\node[pt, fill=okGreen] (b) at ({20+130}:0.95) {};
+			\path (0,0.3) ++({20}:0.95) coordinate (aa);
+			\path (0,0.3) ++({150}:0.95) coordinate (bb);
+			\node[pt, fill=okSky] at (aa) {};
+			\node[pt, fill=okGreen] at (bb) {};
+			\draw[flow, okOrange] (aa) arc ({20}:{150}:0.95);
+			\node[slab, okOrange, anchor=south] at (1,1) {$\theta_r$};
+			\node[slab, anchor=north, text width=3.4cm] at (0.2,-0.75) {$\theta_r{=}\pi$ gives symmetry, the sum of angles composition, the opposite rotation the inverse relation};
+		\end{scope}
+	\end{tikzpicture}
+	\caption[{Triples and Four Score Functions}]{The geometry of two score functions. Translation is simple but the relation types it can represent are narrow (\refthm{15.7.2-types}), while componentwise rotation holds symmetry ($\pi$ rotation), inversion (opposite rotation), and composition (sum of rotations) alike. The choice of geometry is the choice of the logic that can be represented.}
+	\labfig{15.7.1-geom}
+\end{figure}
+
+\subsection{The Relation Types a Score Function Can Represent}\labsubsec{15.7.2}
+Relations have logical types: symmetric ($r(h,t)\Rightarrow r(t,h)$, e.g., spouse), antisymmetric ($r(h,t)\Rightarrow\lnot r(t,h)$, e.g., parent), inverse ($r_2=r_1^{-1}$, e.g., is the capital of / has as capital), and compositional ($r_3=r_2\circ r_1$, e.g., a mother's mother is a grandmother).
+
+\begin{theorem}[Representability]\labthm{15.7.2-types}
+	Under the assumption that the embeddings do not degenerate (there exist true pairs with $\mathbf{h}\neq\mathbf{t}$):
+	(i) TransE cannot represent nontrivial symmetric relations, and the tails collapse in one-to-many relations.
+	(ii) The score of DistMult is always symmetric in $h,t$, so it cannot represent antisymmetric relations.
+	(iii) RotatE can represent all of symmetry ($\theta_{r,i}\in\{0,\pi\}$), antisymmetry, inversion ($\bar{\mathbf{r}}$), and composition ($\mathbf{r}_3=\mathbf{r}_1\odot\mathbf{r}_2$).
+	(iv) ComplEx represents symmetry (real $\mathbf{r}$), antisymmetry (purely imaginary $\mathbf{r}$), and inversion (conjugate), but in general cannot represent composition.
+\end{theorem}\index{representability}
+\begin{proof}
+	(i) For a symmetric relation to receive the top score ($s=0$) in both directions, we need $\mathbf{h}+\mathbf{r}=\mathbf{t}$ and $\mathbf{t}+\mathbf{r}=\mathbf{h}$. Adding the two gives $\mathbf{r}=0$, and then $\mathbf{h}=\mathbf{t}$, which is degenerate. One-to-many is the hand calculation of \refsubsec{15.7.4}.
+	(ii) $s(h,r,t)=\sum_i\mathbf{h}_i\mathbf{r}_i\mathbf{t}_i$ is identically equal to $s(t,r,h)$ by the commutativity of multiplication. An antisymmetric relation needs different scores in the two directions, so it is impossible.
+	(iii) Since $|\mathbf{r}_i|=1$, $\mathbf{r}_i=e^{i\theta_i}$. If $\theta_i\in\{0,\pi\}$, then $\mathbf{r}\odot\mathbf{r}=\mathbf{1}$, so $\mathbf{h}\odot\mathbf{r}=\mathbf{t}$ implies $\mathbf{t}\odot\mathbf{r}=\mathbf{h}$ (symmetry). If some $\theta_i\notin\{0,\pi\}$, the two directions cannot hold at once (antisymmetry possible). If $\mathbf{t}=\mathbf{h}\odot\mathbf{r}$, then $\mathbf{h}=\mathbf{t}\odot\bar{\mathbf{r}}$, so the conjugate is the inverse, and since the composition of rotations is the addition of angles, $\mathbf{r}_3=\mathbf{r}_1\odot\mathbf{r}_2$ is the composition. The individual checks of (iv) are variations of the same calculation\sidecite{sun2019rotate} and are left as an exercise; for the construction of a counterexample to composition, see the reference.
+\end{proof}
+
+\begin{table}[!htbp]
+	\centering
+	\small
+	\caption{Summary of \refthm{15.7.2-types}. Compare with the measurements of \refsubsec{15.7.5}}
+	\labtab{15.7.2-types}
+	\begin{tabular}{l|llll}
+		\toprule
+		 & \bfseries Symmetric & \bfseries Antisymmetric & \bfseries Inverse & \bfseries Composition\\
+		\midrule
+		TransE & no & yes & yes & yes\\
+		DistMult & yes & no & no & no\\
+		ComplEx & yes & yes & yes & no\\
+		RotatE & yes & yes & yes & yes\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\subsection{Conventions of Training and Evaluation}\labsubsec{15.7.3}
+Knowledge graphs have no negative labels. The observed triples are all true, and the rest are unknown. So training is done by negative sampling: margin loss or cross-entropy is used so that corrupted triples, made by replacing the $h$ or $t$ of a true triple with a random entity, receive low scores. Averaging the corrupted samples uniformly lets easy negatives that are already far enough dominate the signal, so self-adversarial sampling, which concentrates the weight on hard negatives with currently high scores, became the standard (it was proposed together with RotatE). As the experiment of \refsubsec{15.7.5} shows, before being a performance technique it is a stabilizer that prevents the degenerate solution in which connected embedding pairs fold into a single point. Evaluation is by rank. For a test triple $(h,r,?)$, all entities are put in as tail candidates and ranked by score, and the mean reciprocal rank (MRR) of the true tail and the proportion within the top $k$ (Hits@$k$) are reported. Here one convention is decisive. If \emph{other true triples} are mixed among the candidates, ranks lost to them are not errors, so the \textbf{filtered ranking}, which removes the known true ones from the candidates, must be reported. Numbers from two papers that differ in whether they filter are not comparable.
+
+\subsection{A Hand Calculation of TransE and One-to-Many Relations}\labsubsec{15.7.4}
+\begin{example}
+	In a one-to-many relation in which one head has several tails, such as the reverse direction of the relation ``is the capital of,'' namely (Korea, has the city, Seoul) and (Korea, has the city, Busan), what happens for TransE to receive the top score?
+\end{example}
+
+We need $\mathbf{h}+\mathbf{r}=\mathbf{t}_{\text{Seoul}}$ and $\mathbf{h}+\mathbf{r}=\mathbf{t}_{\text{Busan}}$, so $\mathbf{t}_{\text{Seoul}}=\mathbf{t}_{\text{Busan}}$. The embeddings of Seoul and Busan become the same, and the scores of \emph{all other} relations that must distinguish these two entities are ruined together. The identity of the disease is that a translation can represent only a function (one tail per head), whereas relations in general are not functions, and the geometries that allow several places on the tail side (projection, rotation plus margin, probabilistic embeddings) became the lineage of subsequent research.
+
+\subsection{Measurements in Which Theory Predicts Experiment}\labsubsec{15.7.5}
+The experiment in this subsection builds a synthetic knowledge graph in which the four relation types (symmetric, antisymmetric, inverse, compositional) are planted in units of chains, and trains it with the loss (logistic), the negative samples (half head and half tail corruption with self-adversarial weighting), and even the optimizer kept completely the same, changing \emph{only the score function} among TransE, DistMult, and RotatE. Each type is split into training triples that teach the pattern and test triples that can be solved only by understanding it. For symmetry, only some pairs are taught in both directions and the reverse directions of the remaining pairs are tested; next to the internal query $(b,r,?)$ of an antisymmetric chain $a\to b\to c$ a reverse-direction ghost candidate $a$ is planted, and a forward ghost in the 4-chains of the inverse relation, so that a model imitating by symmetrization pays the price of ties with the ghosts. \reffig{15.7.5-fig1} compares the Hits@1 per relation type (filtered, averaged over 3 initializations) with the predictions of \reftab{15.7.2-types}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH15/15_7_5_kg_relation_types.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_15_7_5.pdf}
+	\caption[{Measurements in Which Theory Predicts Experiment}]{(a) Hits@1 by relation type: TransE collapses to 0 only on symmetry and scores perfectly on the other three types; DistMult scores perfectly only on symmetry, ties with the ghosts on antisymmetry (about half), and gets 0 on inversion; RotatE scores perfectly on all four types. A bar at 0 is not missing; its height is 0, (b) Hits@1 averaged over the four types: the average shows only the ranking of the three and hides which type the defect is in, (c) anatomy of DistMult's antisymmetry failure: the forward and reverse scores are identically equal, so the ranks tie, (d) distribution of the rotation angles RotatE learned for the symmetric relation: they gather near $\{0,\pi\}$, as the theorem predicts.}
+	\labfig{15.7.5-fig1}
+\end{figure*}
+
+Let us engrave two things. First, (b) is the methodological lesson: aggregate metrics (overall mean Hits@1 or MRR) hide structural defects. TransE's mean of 0.75 is not ``evenly lacking'' but ``one type entirely a hole,'' and the mean alone cannot tell the two apart. It is the same form as perplexity hiding recall defects in \refsubsec{14.7.6}: \textbf{an evaluation without a breakdown by type is not an evaluation.} Second, (d) is the highlight of this section. Nobody constrained the rotation angles, yet the angles of the model that learned the symmetric relation gather by themselves at the two values the theorem predicted. Opening up the parameters, the same thing happens on the TransE side too: $\lVert\mathbf{r}_{\text{sym}}\rVert$ collapses to near 0 (exactly proof (i) of the theorem), and $\mathbf{r}_{\text{inv}}\approx-\mathbf{r}_{\text{base}}$ and $\mathbf{r}_{\text{comp}}\approx\mathbf{r}_1+\mathbf{r}_2$ hold within a residual of 0.05. That the constructive proof of the theorem is reproduced as the destination of gradient descent is what the title of this subsection means by ``theory predicts experiment.''
+
+Moreover, the per-type results of \reffig{15.7.5-fig1}(a) did not come out like this from the start. In the first design, which allowed entities to be reused, the one-to-many conflicts of \refsubsec{15.7.4} thwarted the formation of a translation lattice everywhere, smearing all numbers between 0.2 and 0.4, and uniformly weighted negative samples left the degenerate solution in which connected pairs fold into a single point unchecked, making the symmetry numbers swing between 0 and 1 from run to run. Only after placing the entities of each relation disjointly and adding self-adversarial weighting (\refsubsec{15.7.3}) did the theory's table appear in the measurements. That benchmark numbers are a function not only of a model's algebra but of data design and training conventions foreshadows the incident records of the next two subsections.
+
+\subsection{The Price of the Closed-World Assumption}\labsubsec{15.7.6}
+Negative sampling implicitly uses the closed-world assumption that ``unobserved triples are false.'' Knowledge graphs are essentially incomplete, so this assumption is necessarily wrong to some degree, and some of the corrupted samples are in fact true (facts not yet recorded). To that extent label noise is mixed into the training signal (the problem of \refsec{2.9} reappears here), and in evaluation, too, a triple ``that the model predicted true but that is not in the graph'' is counted as wrong but may in fact be a discovery. Always be conscious of the gap between a low link prediction score and knowledge being wrong.
+
+\subsection{Inverse-Relation Leakage: A Record of a Benchmark Incident}\labsubsec{15.7.7}
+FB15k and WN18, once the standard benchmarks of this field, had a structural defect: for test triples $(h,r,t)$, their inverses $(t,r^{-1},h)$ were in the training set in large numbers\sidecite{toutanova2015observed}. Thanks to this leakage, which only required memorizing inverse relations, simple models recorded top performance, and it was confirmed belatedly that years of leaderboards had in effect been ``inverse-relation memorization contests''; they were replaced by FB15k-237 and WN18RR, with the leakage removed\sidecite{dettmers2018convolutional}. On the new benchmarks the numbers of existing models dropped substantially, and some rankings flipped. It is a case of the same disease as the mask leakage of \refsubsec{13.5.4} (the test answers being in training) occurring at the dataset level, and it is recorded here as an incident of reproducibility for the benchmark contamination discussion of \refsec{56.1} to draw on. Before reading a leaderboard, check the pedigree of the data.
+
+\clearpage
+\section{Graph Pooling and Hierarchical Representations}\labsec{15.8}
+One last step remains in going from node representations to a graph representation. In \refsubsec{15.1.2} we showed that a permutation-invariant readout is needed; which invariant function to use is the subject of this section. The conclusion follows the same grammar as the other conclusions of this chapter: \textbf{readout is a lossy compression, what it preserves differs from function to function, and the difference is settled by a theorem.}
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What does each of the three global poolings preserve, and what does it erase?
+	\item What more does hierarchical pooling give, and what failure modes does it have?
+	\item When does the added complexity of pooling pay for itself?
+\end{enumerate}
+
+\subsection{The Information Preserved by the Three Global Poolings}\labsubsec{15.8.1}
+Sum, mean, and max are all permutation invariant and so qualify as readouts. The difference is the preserved information foretold in \refsubsec{15.1.6}: sum keeps content and \emph{quantity}, mean the \emph{proportions} of content, and max the \emph{presence} of content. The match with tasks follows directly. If the number of atoms in a molecule governs its properties, sum is the right readout; if the composition ratio matters, mean; and if the presence or absence of a particular functional group is everything, max.
+
+\begin{figure*}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\scriptsize]
+		\node[box, fill=black!5, minimum width=3.1cm, align=center] (ms) at (0,0)
+			{multisets\\$\{\mskip-5mu\{1,\ 1,\ 3\}\mskip-5mu\}$ vs $\{\mskip-5mu\{1,\ 3\}\mskip-5mu\}$};
+		\node[box, fill=okGreen!16, align=center] (s) at (4.6,1.15) {sum: $5$ vs $4$\\[-1pt]{\tiny distinguishes}};
+		\node[box, fill=okOrange!18, align=center] (m) at (4.6,0) {mean: $5/3$ vs $2$\\[-1pt]{\tiny distinguishes (by chance)}};
+		\node[box, fill=okVerm!15, align=center] (x) at (4.6,-1.15) {max: $3$ vs $3$\\[-1pt]{\tiny cannot separate}};
+		\draw[flow] (ms) -- (s); \draw[flow] (ms) -- (m); \draw[flow] (ms) -- (x);
+		\node[box, fill=black!5, minimum width=3.1cm, align=center] (ms2) at (9.2,0)
+			{$\{\mskip-5mu\{a\}\mskip-5mu\}$ vs $\{\mskip-5mu\{a,\ a\}\mskip-5mu\}$};
+		\node[slab, anchor=north, text width=3.4cm] at (9.2,-0.55)
+			{mean and max both give $a$. Only sum ($a$ vs $2a$) separates them (the counterexample of \refprop{15.3.3-inject} reused)};
+	\end{tikzpicture}
+	\caption[{The Information Preserved by the Three Global Poolings}]{The information preserved by readouts. The same two pairs of multisets are separated or smeared depending on the readout. The pair on the right is exactly the same counterexample as the aggregation proposition of \refsec{15.3}, a sign that aggregation within layers and the final readout share the same mathematics.}
+	\labfig{15.8.1-pool}
+\end{figure*}
+
+\subsection{Only Sum Counts Size}\labsubsec{15.8.2}
+\begin{proposition}[Readout and Graph Size]\labprop{15.8.2-size}
+	Suppose the node features come from a bounded set and the node representations before readout have become equal to a constant $c\neq0$ (a symmetric graph, or the limit of oversmoothing). Then the sum readout $nc$ is an injective function of the number of nodes $n$, but mean ($c$) and max ($c$) are constant in $n$ and cannot distinguish any two graphs of different sizes.
+\end{proposition}
+\begin{proof} 
+	The statement itself is the whole calculation. With mean$=\frac1n\sum c=c$ and max$=c$, $n$ cancels, and sum$=nc$ is injective in $n$ when $c\neq0$. In general, mean and max are \emph{normalized} statistics of the multiset and discard count information by definition, a structural erasure that no approximation or learning recovers.
+\end{proof}
+
+Panel (d) of \refsubsec{15.3.6} was the measurement of this proposition: on $C_3$ and $C_6$ the difference of the mean readout was $10^{-16}$, and that of sum $O(10)$. Practical conventions come from here too. In tasks where size is information (molecular weight, group size), using a mean readout is quiet self-harm, while in tasks where size is a confounding variable (size-independent topological classification), the erasure of mean is in fact a normalization. \textbf{The choice of readout is not a hyperparameter but a declaration of the invariants of the task.}
+
+\subsection{Hierarchical Pooling: Clustering and Shrinking}\labsubsec{15.8.3}
+Global pooling smears the whole graph at once. To summarize mid-scale structures (rings of molecules, communities) step by step, hierarchical pooling, which groups nodes into clusters and shrinks the graph into a smaller one, is the candidate. The difference among three representative designs is \emph{where they get differentiability}. DiffPool builds $X'=S^\top X$, $A'=S^\top AS$ with a soft assignment matrix $S=\operatorname{softmax}(\mathrm{GNN}(X,A))$, so the whole process is smooth\sidecite{ying2018hierarchical}. TopK selection is a discrete selection that keeps only the top-scoring nodes, so the gradient is cut off (the problem of nonsmooth conventions of \refch{CH06} reappears), and graph coarsening fixes the clusters by graph theory before training, sidestepping the differentiation problem altogether. Expressivity, gradient quality, and computational cost are traded off triangularly among the three.
+
+\subsection{A Hand Calculation on Two Graphs of Different Sizes}\labsubsec{15.8.4}
+\begin{example}
+	Compute the three readouts on a graph $G_1$ (4 nodes) and a graph $G_2$ (8 nodes) in which every node representation is $(1,2)$.
+\end{example}
+
+sum: $(4,8)$ versus $(8,16)$, different. mean: both $(1,2)$. max: both $(1,2)$. Exactly \refprop{15.8.2-size}. Now change just one node of $G_2$ to $(5,0)$: max responds immediately with $(5,2)$, but mean moves to $(1.5,1.75)$, the change of one node diluted by the number of nodes. The three sentences, that max is sensitive to presence detection, mean to proportions, and sum to quantity, are confirmed in numbers.
+
+\subsection{Measuring the Three Readouts Task by Task}\labsubsec{15.8.5}
+The experiment in this subsection builds three kinds of synthetic tasks (size discrimination, discrimination of the proportion of marked nodes, discrimination of the presence of marked nodes) to obtain the accuracy matrix of the three readouts. It measures whether a diagonal structure appears in which each readout wins only on its own task, and how noise and variance in graph size shake each readout. The results are shown in \reffig{15.8.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH15/15_8_5_pooling_tasks.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_15_8_5.pdf}
+	\caption[{Measuring the Three Readouts Task by Task}]{(a) Accuracy matrix of task $\times$ readout: a diagonal structure in which only sum wins the size task, mean the proportion task, and max the presence task, (b) anatomy of the failure on the size task: the discriminating statistic of mean overlaps completely between the two classes; $1/n$ is a structural erasure that removed $n$, so more data does not recover it, (c) on the presence task, the larger the graph, the more the signals of sum and mean are diluted (max is invariant), (d) the fragility of max with the noise level: the strength on the presence task reverses when noise surges (the maximum is sensitive to outliers).}
+	\labfig{15.8.5-fig1}
+\end{figure*}
+
+\subsection{The Trivial-Solution Collapse of Learned Pooling}\labsubsec{15.8.6}
+Learned assignments of the DiffPool kind have a chronic failure mode. With the task loss alone, the assignment matrix easily collapses into \textbf{the trivial solution that crams all nodes into one cluster}, because the trivial solution can also lower the task loss to some degree (it merely becomes the same as global pooling), and the gradient gives no incentive to find a better cluster structure. The standard prescription is auxiliary losses: penalize the entropy of the assignment so that the soft assignment becomes clear-cut, and add a link prediction term so that neighboring nodes go to the same cluster. The principle of regularization (\refch{CH10}), that \emph{structure the task loss does not induce must be stated explicitly as an auxiliary objective}, reappears in pooling, and the collapse problem returns on a bigger stage in \refch{CH21} (representation collapse in self-supervised learning).
+
+\subsection{The Gains of Complex Pooling Must Be Measured}\labsubsec{15.8.7}
+We close this chapter with an honest ending. Controlled reevaluations of how much the elaborate designs of hierarchical pooling beat simple global pooling report that on a considerable number of standard benchmarks the gain is small or statistically unclear\sidecite{mesquita2020rethinking}. On data where cluster structure really matters for the task (molecules with clear hierarchies, meshes) the gain is real, but on benchmark averages the complexity does not pay for itself. The same lesson as the elaborate parts of convolutional architectures failing to survive reevaluation in \refsubsec{11.9.5} is repeated on graphs: \textbf{before adopting a complex part, compare it on the same budget with the control that removes that part.} As throughout this chapter, the value of a structure is always conditional on the properties of the data.
+
+\begin{center}
+	\decorule
+\end{center}
+
+Having come as far as graphs, one item remains on Part~3's list of data: neural networks that take as input not a grid, a sequence, or a graph, but \emph{the coordinates of a continuous space} themselves. The idea of representing a signal not as an array but as a function is the subject of the next chapter, and there we run head-on into an old bias of the MLP.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_15_euler.jpg}
+	\caption{Leonhard Euler}
+\end{marginfigure}
+
+\begin{kaobox}[title=What to throw away decides the structure]
+	In 1736, K\"{o}nigsberg in Prussia had seven bridges over the river crossing the city. Whether there was a walk crossing every bridge exactly once had long been a question among its citizens. Leonhard Euler (1707--1783) recast the problem in an entirely new way and proved that ``there is no such walk.''
+	
+	Euler threw away the map. The lengths of the bridges, the width of the river, the shapes of the islands, and the compass directions were all erased; all that was left was what was connected to what. The problem then reduced to counting the number of bridges connected to each point, and it followed at once that it is impossible if three or more points have an odd number of connections.
+	
+	A graph neural network does exactly the same. It demands that the answer not change when the numbers attached to the nodes are changed. That is a declaration that the information contained in the numbers will not be used, an \emph{inductive bias}.
+	
+	Euler lost his sight completely in 1766. In the 17 years that followed, he dictated to his sons and students and left a considerable part of his life's work.
+\end{kaobox}

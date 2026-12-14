@@ -1,0 +1,974 @@
+% translated-from: d44eeea chapters/CH11.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Convolution}\labch{CH11}
+
+%% part, chapter, section, subsection
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}C}{hoosing} an architecture means believing something before seeing the data, and each chapter of Part~3 deals with what one architecture believes, by what computation that belief is implemented, and \emph{where that belief goes wrong}. The first architecture is convolution. The prior knowledge that convolution asserts can be written in one sentence. \textbf{The same feature is useful anywhere.} An edge detector that is useful in the upper-left corner is also useful in the lower right. The first half of this chapter translates this belief into three mathematical properties, locality, weight sharing, and translation equivariance, and the second half examines exactly how far this belief holds\footnote{This chapter presupposes Appendix A (linear algebra) and Appendix D (differentiation), and frequently draws on the VJP of \refsubsec{5.3.2} and the discussion of inductive bias in \refsec{CH01-SEC4-hypothesis-space-and-inductive-bias}.}.
+
+Before we start, let us settle one term. In this book the word \emph{kernel} is already reserved for two meanings. One is the kernel function $\kappa(x,x')$ of kernel methods, and the other is the convolution kernel of this chapter, that is, the learned filter\footnote{The $\ker(A)$ of linear algebra is not called a kernel in this book; it is fixed as the null space (Appendix I). This chapter is the only place where the kernel function $\kappa$ and the convolution kernel appear together, so the distinction is made here once and for all. The kernel of \refch{CH35} (NTK) belongs to the lineage of the kernel function $\kappa$ and has nothing to do with the convolution kernel.}. In this chapter, kernel refers to the latter without exception.
+
+\section{Locality, Weight Sharing, and Translation Equivariance}\labsec{11.1}
+This section defines convolution three times: first as an operation of signal processing, next as a map with equivariance, and last as a constrained linear layer. The three definitions point to the same object but show different things. The first shows the computational procedure, the second the symmetry that the procedure preserves, and the third what the procedure \emph{discarded} from a fully connected layer. The viewpoint of Part~3, that choosing an architecture is choosing what to discard, takes concrete form here for the first time.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Is the convolution of deep learning the same operation as the convolution of signal processing?
+	\item What structure appears when convolution is rewritten as a linear layer?
+	\item On what assumption does weight sharing stand?
+\end{enumerate}
+
+\subsection{The Definition of Discrete Convolution and the Fact That It Is Cross-Correlation}\labsubsec{11.1.1}
+Let us start with one-dimensional discrete signals. View the signal and the kernel as functions $x:\bbZ\to \bbR$ and $w:\bbZ\to \bbR$, respectively, with $w$ equal to $0$ outside the finite interval $\{0,1,\dots,k-1\}$. $k$ is called the kernel size.
+
+\begin{definition}[Discrete Convolution]
+	For two signals $x$ and $w$,
+	\begin{equation*}
+		(x*w)[i]\triangleq\sum_{j}x[i-j] w[j]
+	\end{equation*}
+	is called the discrete convolution. The sum is taken only over the finite interval on which $w$ is not $0$.
+\end{definition}\index{discrete convolution}
+
+\begin{definition}[Cross-Correlation]
+	For the same two signals,
+	\begin{equation*}
+		(x\star w)[i]\triangleq\sum_{j}x[i+j] w[j]
+	\end{equation*}
+	is called the cross-correlation.
+\end{definition}\index{cross-correlation}
+
+The difference between the two operations is a single sign of the index, that is, whether or not the kernel is flipped: $(x*w)[i]=(x\star\tilde{w})[i],\ \tilde{w}[j]\triangleq w[-j]$. And the fact to be stated on the first page is this. \textbf{What deep learning frameworks call convolution and implement is almost always cross-correlation, and it does not flip the kernel.}\footnote{\texttt{PyTorch}'s \texttt{Conv1d}/\texttt{Conv2d} and \texttt{TensorFlow}'s \texttt{conv2d} all compute cross-correlation, and their documentation says so explicitly.} We point it out first because every reader trained in signal processing is bound to stumble here.
+
+Why does no one take issue with it? Because the kernel is a \emph{learned} parameter. \marginnote{When borrowing theorems of signal processing, however, one must be careful. For instance, the convolution theorem (under the Fourier transform, convolution becomes a product) is a statement about $*$, and for $\star$ the kernel picks up a conjugate reversal.} The set of functions representable with the flipped kernel $\tilde{w}$ and the set representable with $w$ are exactly the same, so gradient descent heads for the same set of optimal solutions under either convention. Learning absorbs the kernel flip. One difference does remain: convolution satisfies the associative law $(x*w_1)*w_2=x*(w_1*w_2)$, while cross-correlation does not. This difference appears briefly in the discussion of \refsubsec{11.2.1} on whether two stacked layers are the same as one layer, but even there it does not change the conclusion.
+
+\begin{marginlisting}
+	\caption{A naive implementation of cross-correlation. What the frameworks' ``convolution'' computes is exactly this.}
+	\begin{lstlisting}[language=Python, style=kaolstplain]
+def xcorr(x, w):
+    k, n = len(w), len(x)
+    y = [0.]*(n-k+1)
+    for i in range(n-k+1):
+        for j in range(k):
+            y[i] += x[i+j]*w[j]
+    return y
+	\end{lstlisting}
+\end{marginlisting}
+
+The input of a real neural network has channels. If the input is a two-dimensional grid with $C_\text{in}$ channels, one output channel $c'$ is computed as
+\begin{equation}
+	y[c',i_1,i_2]=b[c']+\sum_{c=1}^{C_\text{in}}\sum_{j_1=0}^{k-1}\sum_{j_2=0}^{k-1}x[c, i_1+j_1, i_2+j_2] w[c',c,j_1,j_2]
+	\labeq{11.1.1-conv2d}
+\end{equation}
+Here is how to read \refeq{11.1.1-conv2d}. Along the spatial axes ($j_1,j_2$) it takes the cross-correlation by sliding a window of size $k$, and along the channel axis ($c$) it mixes all the channels within the window \emph{fully connected}. That is, a convolutional layer is a convolution only in space and an ordinary linear layer in the channels. In \refsec{11.4} this observation is promoted to the viewpoint of separating spatial mixing from channel mixing.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize]
+		% ---- (top) 1-D: an inner product with a sliding window ----
+		\node[tag, anchor=west] at (-0.2,1.55) {1-D};
+		\foreach \i in {0,...,8}{
+			\draw[black!50] (\i*0.72,0) rectangle ++(0.72,0.72);
+			\node[slab] at (\i*0.72+0.36,0.36) {$x_{\i}$};
+		}
+		% window (i=2..4)
+		\draw[okOrange, line width=1.4pt] (2*0.72,0) rectangle ++(3*0.72,0.72);
+		\node[slab, okOrange, anchor=south] at (2*0.72+1.08,0.78) {$w_0\ w_1\ w_2$};
+		\draw[gap] (5.3,1.28) -- (6.3,1.28) node[slab, anchor=west, okVerm, align=left]{the window slides\\one cell at a time};
+		% output
+		\foreach \i in {0,...,6}{
+			\draw[black!50] (\i*0.72+0.72,-1.5) rectangle ++(0.72,0.72);
+			\node[slab] at (\i*0.72+1.08,-1.14) {$y_{\i}$};
+		}
+		\draw[flow] (2*0.72+1.08,-0.05) -- (2*0.72+1.08,-0.73);
+		\node[slab, anchor=west] at (5.9,-1.14) {$y_i=\sum_j x_{i+j} w_j$};
+		% ---- (bottom) 2-D: the same window slides over the grid ----
+		\begin{scope}[yshift=-5.6cm]
+			\node[tag, anchor=west] at (-0.2,2.9) {2-D};
+			\foreach \i in {0,...,4}
+				\foreach \j in {0,...,4}
+					\draw[black!45] (\i*0.5,\j*0.5) rectangle ++(0.5,0.5);
+			\fill[okOrange, opacity=0.25] (0.5,1.0) rectangle ++(1.5,1.5);
+			\draw[okOrange, line width=1.4pt] (0.5,1.0) rectangle ++(1.5,1.5);
+			\node[slab, anchor=north] at (1.25,-0.15) {input $5\times5$};
+			\node[slab, okOrange, anchor=south] at (1.45,2.5) {kernel $3\times3$};
+			% kernel weights (shared)
+			\begin{scope}[xshift=3.6cm, yshift=0.75cm]
+				\foreach \i in {0,...,2}
+					\foreach \j in {0,...,2}
+						\draw[okOrange!80] (\i*0.5,\j*0.5) rectangle ++(0.5,0.5);
+				\node[slab, anchor=north] at (0.75,-0.15) {the same $w$, shared};
+			\end{scope}
+			\draw[flow] (2.15,1.75) -- (3.5,1.75);
+			\draw[flow] (5.25,1.75) -- (6.6,1.75);
+			% output
+			\begin{scope}[xshift=6.7cm, yshift=0.5cm]
+				\foreach \i in {0,...,2}
+					\foreach \j in {0,...,2}
+						\draw[black!45] (\i*0.5,\j*0.5) rectangle ++(0.5,0.5);
+				\fill[okSky, opacity=0.45] (0,0.5) rectangle ++(0.5,0.5);
+				\node[slab, anchor=north] at (0.75,-0.15) {output $3\times3$};
+			\end{scope}
+		\end{scope}
+	\end{tikzpicture}
+	\caption[{The Definition of Discrete Convolution and the Fact That It Is Cross-Correlation}]{Convolution (cross-correlation) seen as a sliding window. Top: in 1-D, the inner product $\sum_j x_{i+j}w_j$ within the window becomes one output cell. Bottom: in 2-D, the same $3\times3$ kernel slides over the whole grid, and since every position shares the \emph{same} weights there are only $k^2$ parameters. The range the window reaches is the receptive field of \refsec{11.2}.}
+	\labfig{11.1.1-slide}
+\end{figure}
+
+\subsection{A Proof of Translation Equivariance}\labsubsec{11.1.2}
+Let us write down precisely the symmetry that convolution preserves. We define the translation operator.
+
+\begin{definition}[Translation Operator]
+	For an integer $v$, $(T_v x)[i]\triangleq x[i-v]$ is called the translation operator.
+\end{definition}\index{translation operator}
+
+$T_v$ shifts the signal to the right by $v$. The following theorem is the center of this section.
+
+\begin{theorem}[Translation Equivariance]\labthm{11.1.2-equivariance}
+	For a signal $x$ defined on all of $\bbZ$, any kernel $w$, and any $v\in\bbZ$,
+	\begin{equation*}
+		(T_v x)\star w = T_v(x\star w).
+	\end{equation*}
+	That is, shifting the input and then taking the cross-correlation is the same as taking the cross-correlation and then shifting the output.
+\end{theorem}\index{translation equivariance}
+
+\begin{proof}
+	Substitute the definitions and compute directly.
+	\begin{align*}
+		((T_v x)\star w)[i]&=\sum_j (T_vx)[i+j] w[j]=\sum_j x[i+j-v] w[j]\\
+		&=(x\star w)[i-v]=(T_v(x\star w))[i].
+	\end{align*}
+	The second equality is the definition of $T_v$, and the third is the definition of $\star$ with $i-v$ put in place of $i$.
+\end{proof}
+
+The proof is two lines, but its assumption must not be missed. The third equality holds only if the signal is defined on all of $\bbZ$, that is, only if \emph{there is no boundary}. For a finite signal, a circular boundary (joining the signal end to end periodically) makes equivariance hold exactly for circular shifts, and with any other boundary handling it does not hold. What happens when this condition breaks is the subject of \refsubsec{11.1.6} and \refsec{11.7}.\marginnote{The distinction between equivariance and invariance, that is, between $f(T_vx)=T_vf(x)$ and $f(T_vx)=f(x)$, is treated formally for general groups in \refsec{18.2}. Here it suffices to remember that what convolution gives is \emph{equivariance, not invariance}.}
+
+Let us also record why equivariance is a useful property. An equivariant layer computes ``what is there'' without destroying the information of ``where it is.'' When an object moves, the feature map moves by exactly as much and does not change to other values, so there is no need to learn separately, position by position, how to process a shifted input. What must be learned shrinks, and the next subsection counts the size of that saving in parameters.
+
+\subsection{The Toeplitz Structure Created by Weight Sharing and Sparse Connectivity}\labsubsec{11.1.3}
+Now the third definition. Applying a kernel of size $k$ to a finite one-dimensional signal $x\in\bbR^n$ (no padding), the output is $y\in\bbR^{n-k+1}$, and each component is the one-dimensional version of \refeq{11.1.1-conv2d}. This map is linear in $x$, so it can be written as a matrix $A\in\bbR^{(n-k+1)\times n}$, and that matrix has the form
+\begin{equation}
+	A=\begin{pmatrix}
+		w_0 & w_1 & \cdots & w_{k-1} & 0 & \cdots & 0\\
+		0 & w_0 & w_1 & \cdots & w_{k-1} & \ddots & \vdots\\
+		\vdots & \ddots & \ddots & \ddots &  & \ddots & 0\\
+		0 & \cdots & 0 & w_0 & w_1 & \cdots & w_{k-1}
+	\end{pmatrix}
+	\labeq{11.1.3-toeplitz}
+\end{equation}
+A matrix whose values repeat along its diagonals, that is, a matrix whose $A_{ij}$ depends only on $j-i$, is called a Toeplitz matrix.\index{Toeplitz matrix}
+
+\refeq{11.1.3-toeplitz} shows that a convolutional layer is a linear layer with two constraints imposed.
+\begin{enumerate}
+	\item \textbf{Sparse connectivity:} $A_{ij}=0$ when $|j-i|$ falls outside the kernel width. Each output sees only the inputs near it (locality).
+	\item \textbf{Weight sharing:} the entries other than $0$ are repetitions of the $k$ values $w_0,\dots,w_{k-1}$. Every position uses the same detector.
+\end{enumerate}
+
+Comparing parameter counts reveals the size of the constraint. A fully connected layer $\bbR^n\rightarrow\bbR^n$ has $n^2$ free parameters, while a convolutional layer has $k$, and $k$ is independent of $n$. In the two-dimensional case with channels, the fully connected layer has $(C_\text{in}HW)(C_\text{out}HW)$ and the convolution $C_\text{in}C_\text{out}k^2$. For a $3\times3$ convolution producing $64$ channels from a $224\times224$ RGB image, the comparison is about $1{,}700$ against about $4.8\times10^{11}$.\marginnote{That fewer parameters is not always a gain is the subject of \refsubsec{11.1.7}. For now we only check the sizes.} In the language of \refsubsec{1.4.1}, convolution cuts the hypothesis space $\calH$ down to the translation-equivariant linear maps. In fact the converse is nearly true as well: ignoring the boundary, a translation-equivariant linear map is necessarily a convolution with some kernel.
+
+\begin{proposition}\labprop{11.1.3-conv-characterization}
+	If a linear map $A$ on the finite signal space $\bbR^n$ with a circular boundary commutes with every circular shift ($AT_v=T_vA,\ \forall v$), then $A$ is a circular cross-correlation with some kernel $w$.
+\end{proposition}
+\begin{proof}
+	For the standard basis vector $e_0$, let $u\triangleq Ae_0$. Any basis vector is $e_v=T_ve_0$, so $Ae_v=AT_ve_0=T_vAe_0=T_vu$. That is, the $v$th column of $A$ is $u$ shifted by $v$, and this is exactly a circular Toeplitz (circulant) matrix. One more step is needed here. In components, $A_{iv}=u_{i-v}$, so $(Ax)[i]=\sum_v u_{i-v} x[v]$, which is a circular \emph{convolution} with $u$. Setting the flipped kernel $\tilde{u}[j]\triangleq u[-j]$ gives $(Ax)[i]=\sum_j x[i+j] \tilde{u}[j]$, a circular cross-correlation. So the kernel $w$ of the proposition is not $u$ itself but its flip $\tilde{u}$.
+\end{proof}
+
+That is, setting locality aside for a moment, \emph{weight sharing is equivalent to translation equivariance}. This fact, that a structural constraint (the shape of the matrix) and a symmetry constraint (a commutation relation) are two expressions of the same thing, is extended to general groups in \refch{CH18}, where convolution is recovered as a special case.
+
+\subsection{Writing One-Dimensional Convolution as a Matrix and Counting Degrees of Freedom}\labsubsec{11.1.4}
+Let us check this directly with an example.
+
+\begin{example}
+	Writing out explicitly the case $n=5$, $k=3$, no padding, we have $A\in\bbR^{3\times5}$ and
+	\begin{equation*}
+		\begin{pmatrix} y_1\\y_2\\y_3 \end{pmatrix}
+		=\begin{pmatrix}
+			w_0 & w_1 & w_2 & 0 & 0\\
+			0 & w_0 & w_1 & w_2 & 0\\
+			0 & 0 & w_0 & w_1 & w_2
+		\end{pmatrix}
+		\begin{pmatrix} x_1\\x_2\\x_3\\x_4\\x_5 \end{pmatrix}.
+	\end{equation*}
+	The matrix has $15$ entries, $9$ entries other than $0$, and $3$ free parameters. Its rank is always $3$ as long as $w\neq0$, that is, full row rank. The reason is this: if $w_{j_0}$ is the first entry other than $0$ among the $w_j$, the column in which it appears moves one place to the right from row to row, so the rows laid out in that column order form an echelon structure and are linearly independent.
+\end{example}
+
+Note that degrees of freedom and rank are different kinds of quantities. The $3$ degrees of freedom are the dimension of the manifold on which this matrix can live, that is, \emph{the size of the hypothesis space}; the rank $3$ is how much of the input space a single matrix lets through, that is, \emph{a property of one model}. Shrinking the hypothesis space and crushing the representation are different things.
+
+\begin{exercise}
+	If circular padding is used in the example above, $A$ becomes a $5\times5$ circulant matrix. (i) Write this matrix explicitly. (ii) Accepting the fact that a circulant matrix is diagonalized by the discrete Fourier basis and that its eigenvalues are the values of the kernel's discrete Fourier transform (DFT), state the condition on the kernel under which $A$ is not invertible.
+	\labexercise{11.1.4-circulant}
+\end{exercise}
+Part (ii) of \refexercise{11.1.4-circulant} asks whether the kernel's frequency response has a $0$, and it pinpoints the directions in which convolution can erase information. This viewpoint is used again in \refsec{11.3} to count the information that downsampling erases.
+
+\subsection{Comparing Sample Efficiency at the Same Parameter Budget}\labsubsec{11.1.5}
+In \refsubsec{1.4.4} we isolated the effect of architecture with ridge regression on random features. This time we repeat the same task with networks that are actually \emph{trained}, changing the controlled variable to fit the topic of this section: we set the \textbf{parameter counts equal} for a fully connected network and a convolutional network, and sweep only the number of samples $n$ with the same data, the same loss, and the same optimizer. We reuse the task of \refsubsec{1.4.4} as is, in which a horizontal or vertical bar pattern with a random sign is stamped at a random position of a $10\times10$ image, because the locality and positional randomness of the task pair exactly with the two constraints of convolution.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.47\textwidth]{images/fig_11_1_5.pdf}
+	\caption[{Comparing Sample Efficiency at the Same Parameter Budget}]{(a) Sample examples of the task, (b) sample efficiency of the three architectures at the same parameter budget, (c) number of samples needed to reach the target accuracy, (d) control experiment with a pixel permutation}
+	\labfig{11.1.5-fig1}
+\end{figure*}
+
+In (b) of \reffig{11.1.5-fig1}, the order of the three curves is the same as in \refsubsec{1.4.4}. The convolutional network reaches the target accuracy with a few hundred samples, the fully connected network with the same number of parameters requires thousands, and the linear model does not get beyond chance level. Panel (c) rereads the same result as the number of samples needed to reach the target accuracy. This gap is what weight sharing bought, the measured value of the saving that ``one need not learn separately at each position.'' The pixel-permutation control of (d) is decisive once again. A permutation is invertible and so does not change the Bayes risk, yet only the convolutional network's advantage disappears. Let us write once more the conclusion that will recur throughout this chapter. \textbf{The advantage of an architecture is not a property of the model but a relation between the model and the problem}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH11/11_1_5_sample_efficiency.ipynb}.}.
+
+\subsection{Where Padding and Boundary Handling Break Equivariance}\labsubsec{11.1.6}
+\refthm{11.1.2-equivariance} stood on the assumption that there is no boundary. Real signals are finite, so the boundary must be handled, and each option gives up something different.
+
+\begin{center}
+	\begin{tabular}{L{0.19\textwidth}C{0.12\textwidth}L{0.22\textwidth}L{0.29\textwidth}}
+		\toprule
+		\bfseries Method & \bfseries Output size & \bfseries Equivariance & \bfseries Cost\\
+		\midrule
+		No padding (valid) & $n-k+1$ & holds only in the interior & the signal shrinks layer by layer\\
+		Zero padding (same) & $n$ & breaks near the boundary & injects an artificial signal at the boundary\\
+		Circular padding & $n$ & exact for circular shifts & distortion from joining the two ends\\
+		Reflection padding & $n$ & breaks & milder distortion of boundary statistics\\
+		\bottomrule
+	\end{tabular}
+\end{center}
+
+Consider zero padding, the most widely used. Outputs near the boundary see the true signal and artificial $0$s together. When an object moves toward the boundary, the number of $0$s entering the window changes, so the output becomes not a shifted copy but \emph{different values}. Equivariance breaks in a band of boundary width $\lfloor k/2\rfloor$. Stacking layers widens this band by the receptive field size (\refsec{11.2}), and in a deep network a considerable part of the feature map falls within the boundary's sphere of influence. More interesting is that this defect can also become \emph{information}, because the distance to the boundary is itself a clue to absolute position. Evidence that networks actually use this clue is presented in \refsubsec{11.7.5}.
+
+\subsection{Data on Which the Weight-Sharing Assumption Fails, and the Alternatives}\labsubsec{11.1.7}
+Finally, let us check where the structure this section has built stands. Weight sharing is not a mathematical necessity but a \textbf{statistical assumption about the data}: the assumption that ``the usefulness of a feature does not depend on position.'' It breaks on data like the following.
+
+\begin{itemize}
+	\item \textbf{Aligned images:} in data where the positions of the eyes, nose, and mouth are standardized, as in face verification, the useful features differ from position to position. This is exactly why early face recognition systems adopted locally connected layers that do not share weights\sidecite{taigman2014deepface}.
+	\item \textbf{The frequency axis of a spectrogram:} along the time axis a shift preserves meaning, but along the frequency axis a pattern near $200$Hz and a pattern near $4$kHz are not the same thing. Sharing is justified along only one of the two axes.
+	\item \textbf{Grids whose coordinates carry meaning:} in data where the absolute coordinates themselves have physical meaning, such as the latitude of a climate grid or the ranks of a chessboard, a shift is not a symmetry.
+\end{itemize}
+
+A locally connected layer keeps only the sparse connectivity of \refeq{11.1.3-toeplitz} and releases weight sharing. It can learn a different kernel at each position, but its parameters grow in proportion to the number of positions, so it is a choice that gives up the sample efficiency that sharing provided (\refsubsec{11.1.5}).\marginnote{There is also a middle ground that relaxes the assumption without releasing it entirely: feeding positional information in as channels (CoordConv and the like), or sharing along some axes but not others. Either way, it is a matter of redeciding ``what to believe in advance.''} Which is right is decided by the data. The permutation experiments of \refsubsec{1.4.4} and \refsubsec{11.1.5} are the prototype of a procedure that makes this judgment by experiment.
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{The Growth of the Receptive Field and Dilated Convolution}\labsec{11.2}
+A single convolutional layer sees nothing beyond a window of size $k$. Yet the tasks we want to solve often demand relations spanning the whole image. The standard answer is that stacking layers widens the range of the input that one output can see, that is, the receptive field\index{receptive field}. This section splits that answer into three: how fast the theoretical receptive field grows (slowly), what device grows it fast (dilation), and whether the theoretical receptive field is actually used (it is not).
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How does the theoretical receptive field depend on kernel size, stride, and depth?
+	\item Why is the effective receptive field smaller than the theoretical receptive field?
+	\item Does a wide receptive field mean that the information in it is actually used?
+\end{enumerate}
+
+\subsection{The Recursive Formula for the Theoretical Receptive Field}\labsubsec{11.2.1}
+Let the $l$th layer have kernel size $k_l$ and stride $s_l$. The stride is how many cells the window skips as it slides, and it is treated in earnest in \refsec{11.3}. Let $r_l$ be the length of the input interval that one neuron of the layer-$l$ output can see (the theoretical receptive field), and $J_l$ the spacing in the input between two neighboring neurons of the layer-$l$ output (the cumulative stride).
+
+\begin{theorem}[Recursive Formula for the Receptive Field]\labthm{11.2.1-rf}
+	Setting $r_0=1$ and $J_0=1$, for all $l\geq1$
+	\begin{equation*}
+		J_l=J_{l-1} s_l,\  r_l=r_{l-1}+(k_l-1) J_{l-1}.
+	\end{equation*}
+	Therefore $r_L=1+\sum_{l=1}^{L}(k_l-1)\prod_{i=1}^{l-1}s_i$.
+\end{theorem}
+
+\begin{proof}
+	We use induction. Suppose neighboring neurons of the layer-$l-1$ output have input spacing $J_{l-1}$ and each sees an interval of length $r_{l-1}$ (trivially true for $l=1$). One neuron of layer $l$ sees $k_l$ consecutive neurons of layer $l-1$. The left ends of the intervals they see are $k_l$ in number, placed at spacing $J_{l-1}$, so their union is an interval of length $r_{l-1}+(k_l-1)J_{l-1}$. This is $r_l$. Meanwhile, two neighboring neurons of layer $l$ see windows that are $s_l$ cells apart in layer $l-1$, so the input spacing becomes $J_{l-1}s_l$, which gives the formula for $J_l$. The final closed form follows by unrolling the recursion.
+\end{proof}
+
+If all strides are $1$, then $r_L=1+\sum_l(k_l-1)$, that is, \textbf{the receptive field grows only linearly in depth}. Stacking only $3\times3$ kernels adds $2$ per layer. For one neuron to see both ends of a signal of $1024$ pixels takes $512$ layers, and this is why strides, pooling, dilation, and ultimately attention (\refch{CH13}) appear. Note also where $\prod s_i$ sits in the formula. Reducing the resolution with a stride in an early layer gives every later layer the effect of a kernel enlarged by that factor. The standard design of halving the resolution step by step gives an exponential gain from the receptive-field point of view.
+
+This recursion also answers a question deferred in \refsubsec{11.1.1}. Removing the nonlinearity and setting the stride to $1$, two stacked layers with kernels $w_1$ and $w_2$ are again a single layer: since convolution satisfies the associative law $(x*w_1)*w_2=x*(w_1*w_2)$, the effective kernel is fixed as $w_1*w_2$, and the size of its support is exactly $r_2=k_1+k_2-1$. Cross-correlation has no associative law, but $(x\star w_1)\star w_2=x\star(w_1*w_2)$ holds, so the effective kernel is still $w_1*w_2$ and the size of the support is unchanged. Whether the kernel is flipped changes nothing about the receptive field.
+
+\subsection{Dilated Convolution and Exponential Growth in Depth}\labsubsec{11.2.2}
+To grow the receptive field fast without reducing the resolution, spread out the cells of the kernel.
+
+\begin{definition}[Dilated Convolution]
+	The dilated convolution with dilation rate $d\in\bbN$ is defined by
+	\begin{equation*}
+		(x\star_d w)[i]\triangleq\sum_{j=0}^{k-1}x[i+d j] w[j]
+	\end{equation*}
+	With $d=1$ it is the ordinary cross-correlation.
+\end{definition}\index{dilated convolution}
+
+A dilated convolution is like punching $d-1$ holes between the kernel entries, so the effective kernel size grows to $k_\text{eff}=k+(k-1)(d-1)$, while the parameter count and the computation stay those of $k$. Substituting $k_\text{eff}$ into \refthm{11.2.1-rf}, when the dilation rate is doubled layer by layer as $1,2,4,\dots,2^{L-1}$, the receptive field
+\begin{equation*}
+	r_L=1+(k-1)\sum_{l=1}^{L}2^{l-1}=1+(k-1)(2^L-1)
+\end{equation*}
+grows \textbf{exponentially in depth}\sidecite{yu2016multi}. This is why dilation became a standard component of dense prediction tasks, that is, wherever a wide context is needed while the output resolution is kept, as in segmentation or speech synthesis.
+
+\subsection{The Gaussian Shape of the Effective Receptive Field}\labsubsec{11.2.3}
+But the theoretical receptive field is only `the range that a contribution other than $0$ can reach'; it says nothing about the size of the contribution. Looking at the size of the contributions as well changes the picture greatly.
+
+\begin{proposition}[The Shape of the Effective Receptive Field]\labprop{11.2.3-erf}
+	In a network of $L$ stacked layers of $k=3$ convolutions with no nonlinearity and constant kernels (all entries equal), the contribution of input position $j$ to the central output neuron (the gradient $\partial y/\partial x_j$) is proportional to the convolution of $L$ uniform distributions. Therefore, by the central limit theorem, as $L$ grows the distribution of contributions approaches a Gaussian shape, and its standard deviation grows as $O(\sqrt{L})$. With random kernels and ReLU included, the same conclusion holds at the level of expectations.
+\end{proposition}
+
+We sketch only the core of the proof. In a linear network, $\partial y/\partial x_j$ is the sum over all paths from the center to $j$ of the products of weights, and the number of paths is determined by the number of walks that take one of $\{-1,0,+1\}$ as a step at each layer. That is, the contribution is proportional to the probability that an $L$-step random walk reaches displacement $j$, and this distribution converges as $L\rightarrow\infty$ to a Gaussian with standard deviation $\Theta(\sqrt{L})$. For random kernels it suffices to show that the expected contribution has the same structure. The full argument is deferred to the literature\sidecite{luo2016understanding}.
+
+Put in words, the conclusion is this. \textbf{The theoretical receptive field grows linearly in $L$, but the effective receptive field, where the contributions are actually concentrated, grows only as $\sqrt{L}$, and the contributions become exponentially small toward the edges.}\index{effective receptive field} There is a systematic gap between the nominal size of the receptive field and the range over which signal actually flows.
+
+\subsection{Computing the Theoretical Receptive Field and Estimating the Effective Receptive Field}\labsubsec{11.2.4}
+Let us check this directly with an example.
+\begin{example}
+	Stacking $L=8$ layers with $3\times3$ kernels and stride $1$ gives $r_8=1+8\times2=17$ by \refthm{11.2.1-rf}. Meanwhile, in the random-walk argument of \refprop{11.2.3-erf}, one layer's step is uniform on $\{-1,0,1\}$, so its variance is $2/3$, and with $8$ layers the standard deviation of the contribution distribution is $\sqrt{8\times2/3}\approx2.3$. Counting the $\pm2$ standard deviation interval, the effective width is a little over $9$, only about half the theoretical value $17$.
+\end{example}
+
+\begin{exercise}
+	Find the theoretical receptive field of a three-layer network with $k=3$ that uses the dilation rates $1,2,4$ in turn. How many layers are needed to obtain the same receptive field without dilation?
+\end{exercise}
+
+\subsection{Measuring the Effective Receptive Field with Input Gradients}\labsubsec{11.2.5}
+The effective receptive field is by definition a gradient, so it can be measured directly by backpropagation: compute $\partial y_\text{center}/\partial x$ for one central neuron of the output feature map and draw it over the input. In this experiment we measure the effective receptive field while varying depth and dilation rate, and overlay it with the Gaussian prediction of \refprop{11.2.3-erf}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.47\textwidth]{images/fig_11_2_5.pdf}
+	\caption[{Measuring the Effective Receptive Field with Input Gradients}]{(a) Distribution of input gradients by depth and its Gaussian approximation, (b) growth of the theoretical receptive field compared with the effective receptive field ($\pm2\sigma$), (c) contribution distributions for the dilation schedules $1,2,4$ and $2,2,2$, (d) change of the effective receptive field before and after training}
+	\labfig{11.2.5-fig1}
+\end{figure*}
+
+In (a) of \reffig{11.2.5-fig1}, the contribution distribution approaches a bell shape as depth increases, and in (b) the gap between the theoretical receptive field (linear) and the effective receptive field ($\sqrt{L}$) widens with depth. Panel (c) previews the next subsection. Even when the receptive fields are similar (15 for schedule $1,2,4$, 13 for $2,2,2$), the dilation schedule $2,2,2$ creates periodic holes in the positions that the contributions reach. Panel (d) is the observation that training widens or narrows the effective receptive field as much as the task requires, showing that the effective receptive field is not a function of the architecture alone but also an outcome of learning\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH11/11_2_5_effective_receptive_field.ipynb}.}.
+
+\subsection{Gridding Artifacts and the Practice of Making Dilation Rates Coprime}\labsubsec{11.2.6}
+Dilation is not free. If the same dilation rate $d$ is stacked repeatedly, the input positions contributing to one output neuron all lie on a grid spaced by multiples of $d$. In formulas, the contributing positions after two layers with dilation rate $d$ are of the form $d j_1+d j_2=d(j_1+j_2)$, that is, only positions with the same remainder modulo $d$. Neighboring outputs then see only inputs of different residue classes, and a checkerboard-like grain appears in the feature map. This is called the gridding artifact.\index{gridding artifact}
+
+The remedy is to mix dilation rates so that their residue classes do not coincide. For the dilation rates $d_1,\dots,d_m$ of consecutive layers, the set of positions one neuron reaches is $\{\sum_l d_l j_l:0\leq j_l\leq k-1\}$, and for this set to cover an interval without gaps it helps if the dilation rates have no common divisor. This is the basis of the practice\sidecite{wang2018understanding} of making adjacent dilation rates coprime, or of using combinations whose greatest common divisor is $1$, such as $1,2,3$. Stated precisely, for $k=3$ the longest contiguous interval that $m$ layers can cover depends on the arrangement of the dilation rates, and if $\gcd(d_1,\dots,d_m)=g>1$, only one of the $g$ residue classes is reached, so no contiguous interval can ever be covered. Coprimality points in the direction of a necessary condition; a sufficient condition also demands the right ordering.
+
+\subsection{The Size of the Receptive Field and the Actual Use of Information}\labsubsec{11.2.7}
+To keep the conclusion of this section from being misread, let us draw a boundary. Even a wide effective receptive field does not mean ``that information is actually used in prediction,'' because that gradients can flow and that useful information is transmitted along those paths are different claims. Losing information while squeezing a wide range of it through a narrow passage happens regardless of architecture, and in graph neural networks it is formalized under the name over-squashing (\refsec{15.4}). The same problem in recurrent networks is diagnosed through the spectrum of the Jacobian in \refsec{12.3}. The receptive field is the language of necessary conditions, not of sufficient conditions. Recall this distinction whenever you hear the common sentence ``this model has a context length of so much.''
+
+\clearpage
+\section{What Stride, Pooling, and Downsampling Discard}\labsec{11.3}
+In \refsec{11.2} we saw that reducing the resolution is a shortcut that grows the receptive field exponentially. This section is the toll table for that shortcut. Every operation that thins out samples discards information, and signal processing has already answered precisely what is discarded and how. We take that answer and put three downsampling operations, strided convolution, average pooling, and max pooling, on the same scale.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item What happens when one downsamples without a low-pass filter?
+	\item How accurate is the statement that pooling provides invariance?
+\end{enumerate}
+
+\subsection{The Sampling Theorem and the Conditions under Which Aliasing Occurs}\labsubsec{11.3.1}
+We start from the classical result that holds when a continuous signal is discretized.
+
+\begin{theorem}[Nyquist--Shannon Sampling Theorem]\labthm{11.3.1-nyquist}
+	If a continuous signal $x(t)$ is band-limited with highest frequency $B$, then $x$ can be reconstructed completely from samples taken at a sampling frequency $f_s>2B$.
+\end{theorem}\index{Nyquist--Shannon sampling theorem}
+
+The proof is beyond the scope of this book and is deferred to the original paper\sidecite{shannon1949communication}; what we need is the side on which the theorem is silent, namely what happens when the sampling is not sufficient. \textbf{If the signal has components above half the sampling frequency, reconstruction is impossible, and those components do not disappear but \emph{masquerade} as lower frequencies.} Let us restate this for a discrete signal thinned by a factor of $s$. Downsampling the component $e^{\mathrm{i}\omega n}$ of angular frequency $\omega\in[-\pi,\pi]$ by a factor of $s$ gives $e^{\mathrm{i}\omega sn}$, and if $\omega s$ exceeds $\pi$, this becomes indistinguishable from another frequency $\omega'$ in $[-\pi,\pi]$. For $s=2$, in terms of the spectrum,
+\begin{equation}
+	Y(\omega)=\frac{1}{2}\left[X \left(\frac{\omega}{2}\right)+X \left(\frac{\omega}{2}+\pi\right)\right]
+	\labeq{11.3.1-folding}
+\end{equation}
+The second term is the whole problem. Components that were originally above $\pi/2$ are \emph{folded} onto the low band and added. This phenomenon is called aliasing\index{aliasing}. To prevent the folding, a low-pass filter that removes everything above $\pi/s$ must be applied before thinning. Information is still discarded, but ``high components disappearing'' and ``high components contaminating low components'' are entirely different losses.
+
+\subsection{Comparing the Three Downsampling Operations from the Viewpoint of Signal Processing}\labsubsec{11.3.2}
+Let us decompose the three operations used in neural networks from this viewpoint. All of them can be written as `compute something, then keep only one of every $s$ cells.'
+
+\begin{table*}[!htbp]
+	\centering
+	\caption{A comparison of downsampling operations}
+	\begin{tabular}{L{0.24\textwidth}L{0.33\textwidth}L{0.34\textwidth}L{0.36\textwidth}}
+		\toprule
+		\bfseries Operation & \bfseries Decomposition & \bfseries Low-pass? & \bfseries Aliasing\\
+		\midrule
+		Strided convolution & convolution $\rightarrow$ thinning & depends on what the kernel learns & occurs unless the kernel is low-pass\\
+		Average pooling & box filter $\rightarrow$ thinning & approximately & mitigated but not completely\\
+		Max pooling & $\max$ $\rightarrow$ thinning & no (nonlinear) & occurs strongly\\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+Only average pooling is downsampling preceded by a low-pass filter in the classical sense (a box filter). A box filter is not an ideal low-pass filter and does not remove high frequencies completely, but its direction is right. Max pooling is nonlinear, so the language of frequency does not apply directly, but $\max$ is an operation that follows the peaks of the signal, so it is closer to \emph{creating} high-frequency components. For strided convolution the verdict depends on the kernel, and there is no guarantee that training will learn a low-pass kernel on its own.\marginnote{So neither the statement ``using strided convolution instead of pooling avoids aliasing'' nor the statement ``average pooling is always better than max pooling'' holds. There is only one scale: what is removed before thinning.} That a common remedy is possible for all three operations is the content of \refsubsec{11.7.2}: insert an explicit low-pass (blur) filter just before thinning.
+
+\subsection{Where Frequencies Fold in Twofold Downsampling}\labsubsec{11.3.3}
+\begin{example}
+	Let us thin the cosine $x[n]=\cos(3\pi n/4)$ of angular frequency $\omega_0=3\pi/4$ with $s=2$.
+	\begin{equation*}
+		y[n]=x[2n]=\cos \left(\frac{3\pi}{2}n\right)=\cos \left(2\pi n-\frac{3\pi}{2}n\right)=\cos \left(\frac{\pi}{2}n\right).
+	\end{equation*}
+	The component $3\pi/4$, which exceeded the Nyquist limit $\pi/2$, appears in the thinned signal as a perfectly ordinary low-frequency component at $\pi/2$. Since $\pi/2$ in the thinned signal is $\pi/4$ on the original scale, an observer cannot tell whether it was originally $3\pi/4$ or $\pi/4$.
+\end{example}
+
+\begin{exercise}
+	For downsampling with $s=2$, find the frequency $\omega'$ at which a general frequency $\omega_0\in(\pi/2,\pi]$ arrives after folding. Also derive the folding rule for $s=3$.
+\end{exercise}
+
+\subsection{Measuring Output Consistency under a One-Pixel Shift}\labsubsec{11.3.4}
+The practical symptom of aliasing is \emph{shift fragility}. The equivariance of \refthm{11.1.2-equivariance} breaks because of the subsampling grid that the stride creates: shifting the input by $1$ pixel turns the values on the output grid not into a shifted copy but into a different set of samples. In this experiment we shift the input circularly and measure, with a shift consistency metric, how much the output wobbles along each downsampling path.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.47\textwidth]{images/fig_11_3_4.pdf}
+	\caption[{Measuring Output Consistency under a One-Pixel Shift}]{(a) An input signal with strong high-frequency components and the result of $2$-fold thinning, (b) confirmation of the spectral folding of \refeq{11.3.1-folding}, (c) output change as a function of the shift (the three downsamplings compared), (d) the improvement when a low-pass filter is applied first}
+	\labfig{11.3.4-fig1}
+\end{figure*}
+
+Panel (b) of \reffig{11.3.4-fig1} confirms directly in the spectrum the folding predicted by \refeq{11.3.1-folding}. In (c), the output of the max-pooling path fluctuates strongly under a $1$-pixel shift and average pooling less so, and when a low-pass filter is applied explicitly before thinning, as in (d), the fluctuation drops sharply on all three paths. Verifying the same remedy at the level of classification accuracy is left to \refsubsec{11.7.4}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH11/11_3_4_shift_consistency.ipynb}.}.
+
+\subsection{The Trade of Gaining Local Invariance and Losing Positional Information}\labsubsec{11.3.5}
+The standard argument for pooling is invariance. Even if a feature moves a cell or two within the window, $\max$ gives the same value, so pooling provides invariance to \emph{local} shifts. But that invariance was bought with a loss of information of exactly the same size, because ``where in the window it was'' has been erased.
+
+Whether this trade is a loss is decided by the task. For tasks whose final output does not depend on position, such as image-level classification, it is a good deal. On the other hand, in tasks where \emph{the output itself is a position}, such as detection, segmentation, and pose estimation, the lost position must be restored, and the standard remedy is the skip connection, which joins the features of high-resolution layers onto the low-resolution path\sidecite{ronneberger2015u}. The principle of Part~3, that choosing an architecture is choosing what to discard, is reproduced here at the level of a single operation.\marginnote{This is the same story as the viewpoint of \refsec{2.12}, that the loss decides how much information may be discarded. Invariance is not a free property but a list of erased information.}
+
+\subsection{The Locality and Approximateness of the Invariance That Pooling Provides}\labsubsec{11.3.6}
+Let us state the conclusion of this section so that no misunderstanding remains. The common statement ``pooling provides translation invariance'' is inaccurate in two places.
+
+First, \textbf{it is local}. The shift that pooling with window size $p$ absorbs is at most $p-1$ cells, and a larger shift hands the feature over to another window and changes the output. Stacking layers widens the absorbed range, but that is not invariance; it is ``approaching invariance.'' Second, \textbf{it is approximate}. A feature sitting on a window boundary switches windows even under a one-cell shift, and the aliasing of \refsubsec{11.3.1} changes the values themselves depending on how the shift aligns with the stride grid. Cases in which deep classification networks change their predicted probabilities greatly under a $1$-pixel shift have in fact been reported repeatedly\sidecite{azulay2019deep}. The accurate statement is this: \textbf{pooling provides a local and approximate tolerance to shifts, and where that approximation breaks is decomposed cause by cause in \refsec{11.7}.}
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{\boldmath$1\times1$ Convolution and Channel Mixing}\labsec{11.4}
+Looking at \refeq{11.1.1-conv2d} again, a convolutional layer does two kinds of mixing at once: along the spatial axes it mixes the neighbors within the window, and along the channel axis it mixes all the channels. This section deals with the extreme in which the spatial window is shut down to $1\times1$, that is, a layer that mixes only channels. This special case, which looks trivial, is the component that dominates the computational budget of modern architectures, and it is the starting point of the viewpoint of \emph{designing spatial mixing and channel mixing separately}.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item What is revealed by separating spatial mixing from channel mixing?
+	\item In what computation does the bottleneck structure gain?
+\end{enumerate}
+
+\subsection{\boldmath$1\times1$ Convolution as a Per-Pixel Linear Transformation}\labsubsec{11.4.1}
+Substituting $k=1$ into \refeq{11.1.1-conv2d}, the spatial sums disappear and only
+\begin{equation*}
+	y[c',i_1,i_2]=b[c']+\sum_{c=1}^{C_\text{in}}W[c',c] x[c,i_1,i_2]
+\end{equation*}
+remains. That is, the $1\times1$ convolution\index{1x1 convolution@$1\times1$ convolution} is \textbf{a per-pixel linear transformation that applies the same matrix $W\in\bbR^{C_\text{out}\times C_\text{in}}$ at every spatial position}\sidecite{lin2014network}. It is accurate to read it as the channel vector $x[\cdot,i_1,i_2]\in\bbR^{C_\text{in}}$ of each pixel passing through $W$ independently.
+
+Dividing the work of a convolutional layer into \emph{spatial mixing} (gathering information from neighboring positions) and \emph{channel mixing} (recombining features within one position), a $k\times k$ convolution is a layer that does both at once, and $1\times1$ is a layer that does only channel mixing. Is there, then, a layer that does only spatial mixing? There is: the depthwise convolution, which applies a separate spatial filter to each channel, and it is the protagonist of \refsec{11.5}. Once the two axes are separated, architecture design becomes a combinatorial problem of ``in what order and at what cost to arrange the two kinds of mixing.''
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize]
+		% input channel stack (C_in = 4)
+		\foreach \c/\op in {0/0.16, 1/0.28, 2/0.40, 3/0.55}{
+			\fill[okSky, opacity=\op] (\c*0.28,\c*0.22) rectangle ++(2.6,1.9);
+			\draw[black!40] (\c*0.28,\c*0.22) rectangle ++(2.6,1.9);
+		}
+		\node[slab, anchor=north] at (1.7,-0.25) {input $C_\text{in}{=}4$};
+		% the channel column at one position
+		\foreach \c in {0,1,2,3}
+			\fill[okVerm] (1.75+\c*0.28, 1.05+\c*0.22) circle (2.2pt);
+		\draw[okVerm, line width=0.9pt] (1.75,1.05) -- (1.75+3*0.28,1.05+3*0.22);
+		\node[slab, okVerm, anchor=south west] at (3.3,2.5) {channel vector at one position, $x[\cdot,i_1,i_2]\in\bbR^{4}$};
+		% W
+		\node[box, fill=okOrange!18, minimum width=1.35cm, minimum height=1.0cm] (W) at (6.05,1.35) {$W$\\[-2pt]{\scriptsize $2\times4$}};
+		\draw[flow] (3.6,1.35) -- (W);
+		% output channel stack (C_out = 2)
+		\begin{scope}[xshift=7.6cm]
+			\foreach \c/\op in {0/0.30, 1/0.50}{
+				\fill[okGreen, opacity=\op] (\c*0.28,\c*0.22) rectangle ++(2.6,1.9);
+				\draw[black!40] (\c*0.28,\c*0.22) rectangle ++(2.6,1.9);
+			}
+			\foreach \c in {0,1}
+				\fill[okVerm] (1.47+\c*0.28, 0.83+\c*0.22) circle (2.2pt);
+			\node[slab, anchor=north] at (1.5,-0.25) {output $C_\text{out}{=}2$};
+		\end{scope}
+		\draw[flow] (W) -- (7.5,1.35);
+		\node[slab, anchor=north] at (6.05,0.6) {the same $W$ at every position};
+	\end{tikzpicture}
+	\caption[{\boldmath$1\times1$ Convolution as a Per-Pixel Linear Transformation}]{The $1\times1$ convolution is a per-pixel linear transformation. It does not look at spatial neighbors at all; the channel vector at each position passes independently through the same matrix $W\in\bbR^{C_\text{out}\times C_\text{in}}$. The spatial resolution stays the same and only the number of channels changes.}
+	\labfig{11.4.1-oneone}
+\end{figure}
+
+\subsection{Analyzing the Computation of the Bottleneck Structure}\labsubsec{11.4.2}
+The representative use of $1\times1$ is the bottleneck structure, which makes the expensive spatial mixing run on cheap channels\sidecite{he2016deep}. Applying a $k\times k$ convolution directly to a feature map with $C$ channels costs $k^2C^2$ multiplications per position. The bottleneck replaces this with three layers: it reduces the channels $C\rightarrow C/r$ with a $1\times1$, performs the $k\times k$ on the narrow channels, and restores $C/r\rightarrow C$ with a $1\times1$. Counting the multiplications per position directly gives
+\begin{equation*}
+	\underbrace{C\cdot\frac{C}{r}}_{1\times1\ \text{reduce}}+\underbrace{k^2\left(\frac{C}{r}\right)^{ 2}}_{k\times k}+\underbrace{\frac{C}{r}\cdot C}_{1\times1\ \text{restore}}
+	=C^2\left(\frac{2}{r}+\frac{k^2}{r^2}\right)
+\end{equation*}
+and the ratio to the direct $k^2C^2$ is $2/(k^2r)+1/r^2$. For $k=3$ and $r=4$ it is about $0.12$, more than eight times cheaper. This arithmetic is exactly the device by which ResNet-50 kept its computation in check while increasing the depth of ResNet-34 about $1.5$-fold.\marginnote{Whether the low-dimensional passage that the bottleneck forces harms the representation is a legitimate question. The standard answer is that the residual connection (\refsec{9.2}) provides a detour, so the bottleneck does not become a passage that forcibly erases information.}
+
+\subsection{An Exercise in Counting Parameters and Operations}\labsubsec{11.4.3}
+Computing the numbers yourself is half the purpose of this section. The rules for counting parameters and multiply--accumulate (MAC) operations take two lines. A $k\times k$ convolutional layer has $C_\text{in}C_\text{out}k^2(+C_\text{out})$ parameters, and its MAC count is the parameter count multiplied by the output spatial size $H_\text{out}W_\text{out}$.
+
+\begin{example}
+	Let us compare two designs for an input of $56\times56\times256$. (i) The direct $3\times3$, $256\rightarrow256$ convolution has $256\times256\times9\approx5.9\times10^5$ parameters, and its MAC count, multiplying by $56^2$, is about $1.85\times10^9$. (ii) The bottleneck $1\times1$ ($256\rightarrow64$) $\rightarrow$ $3\times3$ ($64\rightarrow64$) $\rightarrow$ $1\times1$ ($64\rightarrow256$) has $256\cdot64+64\cdot64\cdot9+64\cdot256\approx6.9\times10^4$ parameters and about $2.2\times10^8$ MACs, a saving of about $8.5$ times.
+\end{example}
+
+\begin{exercise}
+	Compare two stacked $3\times3$ convolutional layers ($C\rightarrow C\rightarrow C$), as in one stage of VGG, with a single $5\times5$ layer. Compute the receptive field, the parameter count, and the MAC count of each, and summarize in a table on which axes the gain arises.
+	\labexercise{11.4.3-vgg}
+\end{exercise}
+The conclusion of \refexercise{11.4.3-vgg}, that stacking small kernels obtains the same receptive field with fewer parameters and more nonlinearity, is recovered in \refsubsec{11.9.1} as one of the principles running through the lineage. Such hand calculations are extended in \refsec{13.12} to the parameter, FLOP, and KV cache counts of transformers.
+
+\subsection{The Computation--Performance Curve as a Function of the Number of Bottleneck Channels}\labsubsec{11.4.4}
+The bottleneck ratio $r$ reduces the computation to around $1/r^2$, but it also narrows the passage of the representation. How far can it be reduced? In this experiment we sweep the number of bottleneck channels on a synthetic task and draw the computation--performance curve. The task is designed to require cooperation between channels: discriminating requires combining pattern fragments split across several channels.
+
+\begin{figure}[!htbp]
+	\centering
+	\includegraphics[width=.98\textwidth]{images/fig_11_4_4.pdf}
+	\caption[{The Computation--Performance Curve as a Function of the Number of Bottleneck Channels}]{(a) Accuracy--computation curve as a function of the number of bottleneck channels, (b) comparison placing all configurations (bottleneck width sweep, direct convolution, factorization, two blocks) together on the computation--accuracy plane}
+	\labfig{11.4.4-fig1}
+\end{figure}
+
+In (a) of \reffig{11.4.4-fig1}, as the bottleneck width $r$ is reduced, the accuracy is nearly maintained down to the width $r=6$ used as the reference when building the task (the design reference width), and drops clearly when the width gets narrower. What deserves attention is that the collapse is not a cliff but gradual. Features after ReLU are not just linear combinations, so even a narrow bottleneck can cram in part of the information nonlinearly. The design reference width, which reflects the number of combinations the task requires, shows up not as the location of a cliff but as the place where a gradual collapse begins. Panel (b) places all configurations together on the budget--performance plane. The factorization into $1\times1$ and $3\times3$ buys the same accuracy as the direct convolution for about $70\%$ of the budget, and narrowing the bottleneck to the design reference width cuts the budget to $1/3$ at the price of a small loss of accuracy. In contrast, the two-block configuration, which reinvests the saved computation in depth, gains nothing on this task, because the transformation the task requires is itself shallow. The conclusion of this experiment extends this far: the gain of the bottleneck and the gain of reinvestment are both, in the end, functions of the task; that is, \emph{the value of moving computation depends on whether the place it moved to is actually used}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH11/11_4_4_bottleneck.ipynb}.}.
+
+\subsection{Cases in Which a Name Makes One Misunderstand the Structure}\labsubsec{11.4.5}
+The name $1\times1$ `convolution' invites two misunderstandings. The first is that it looks at space. $1\times1$ does not look at neighbors at all, so it entirely lacks locality, the first property of convolution. What remains is only weight sharing, that is, ``the same transformation at every position.'' The second is that it is a special operation. At the implementation level, a $1\times1$ convolution is a single matrix product after unrolling the feature map into a $(HW)\times C_\text{in}$ matrix, and it takes the same code path as a fully connected layer. The name has survived as a convention, but when reading it is more accurate to translate it as `a linear layer shared across positions.'\marginnote{We meet the same kind of naming problem again in \refsubsec{11.6.2} (deconvolution). The inertia left by a name is strong, so instead of proposing to change names, this book chooses to place an accurate translation beside them.}
+
+\subsection{The Lineage of the Viewpoint That Separates Space and Channels}\labsubsec{11.4.6}
+The separation of spatial mixing and channel mixing has become a design grammar that continues beyond this chapter. Let us preview its lineage. The depthwise separable convolution (\refsec{11.5}) explicitly separates the two kinds of mixing into two layers. MLP-Mixer\sidecite{tolstikhin2021mlp} discards both convolution and attention and implements the two kinds of mixing merely by applying MLPs alternately along the patch axis and the channel axis. ConvNeXt\sidecite{liu2022convnet} rebuilt its block, following the arrangement of the transformer, from a large-kernel depthwise convolution (space) and a $1\times1$ (channels). And the fact that the transformer block itself alternates attention (mixing across tokens) with an MLP (mixing across channels) is formalized in \refsubsec{13.8.2}. Architectures from different eras sit at different coordinates of the same dichotomy, and the way of reading that this lineage offers is to ask first, on meeting a new architecture, ``what does the spatial mixing and what does the channel mixing.''
+
+\clearpage
+\section{Separable Convolution and Computational Efficiency}\labsec{11.5}
+Having separated out channel mixing in \refsec{11.4}, let us now separate the other piece as well. The subject of this section is the depthwise separable convolution, which splits a standard convolution into two layers, one purely spatial and one purely channel-wise, to cut the computation greatly, and at its conclusion sits one of the most practical warnings of this whole part. \textbf{Operation counts and speed are not the same thing.}
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item By how much does the depthwise separable convolution reduce computation?
+	\item When the operation count drops, does it actually get faster?
+\end{enumerate}
+
+\subsection{The Reduction Ratio of the Depthwise Separable Convolution}\labsubsec{11.5.1}
+\begin{definition}[Depthwise Separable Convolution]
+	The depthwise separable convolution is the composition of two layers.
+	\begin{enumerate}
+		\item \textbf{Depthwise convolution}: apply an independent $k\times k$ filter to each channel. There is no channel mixing.
+		\item \textbf{Pointwise convolution}: mix the channels with a $1\times1$ convolution.
+	\end{enumerate}
+\end{definition}\index{depthwise separable convolution}\index{pointwise convolution}\index{depthwise convolution}
+
+\begin{theorem}[Reduction Ratio of Computation]\labthm{11.5.1-sep}
+	For $C_\text{in}$ input channels, $C_\text{out}$ output channels, a $k\times k$ kernel, and output spatial size $H\times W$, the MAC ratio of the depthwise separable convolution to the standard convolution is
+	\begin{equation*}
+		\frac{HW C_\text{in}k^2+HW C_\text{in}C_\text{out}}{HW C_\text{in}C_\text{out}k^2}=\frac{1}{C_\text{out}}+\frac{1}{k^2}.
+	\end{equation*}
+\end{theorem}
+
+\begin{proof}
+	The standard convolution has $C_\text{in}C_\text{out}k^2$ MACs per position (the rule of \refsubsec{11.4.3}). The depthwise stage costs $k^2$ per channel, so $C_\text{in}k^2$ per position, and the pointwise stage costs $C_\text{in}C_\text{out}$ per position. Multiplying the three quantities by the common factor $HW$ and taking the ratio gives the formula above.
+\end{proof}
+
+With $k=3$ and $C_\text{out}=256$ the ratio is $1/256+1/9\approx0.115$, a saving of about $8.7$ times. Since the $k^2$ term dominates, most of the saving comes from ``not keeping a separate spatial filter for every channel pair.'' The mobile family of architectures\sidecite{howard2017mobilenets, sandler2018mobilenetv2} and Xception\sidecite{chollet2017xception} were built on this component.
+
+\subsection{Reading Spatial Separation as a Low-Rank Approximation of the Kernel}\labsubsec{11.5.2}
+Separation has another axis as well: spatial separation, which replaces a $k\times k$ kernel with the composition of a $k\times1$ followed by a $1\times k$. The two-dimensional response produced by composing two one-dimensional kernels $u,v\in\bbR^k$ is the outer product $uv^\top$, so a spatially separable convolution \textbf{restricts the kernel matrix to rank $1$}. Writing a general kernel $W\in\bbR^{k\times k}$ by its singular value decomposition $W=\sum_i\sigma_iu_iv_i^\top$ (Appendix A.3), the rank-$1$ approximation is the optimal approximation that keeps only the first term, and the approximation error is the sum of squares of the discarded singular values. That many classical filters, such as the Gaussian blur and the Sobel filter, have rank exactly $1$ speaks for the plausibility of this approximation, and that learned kernels are mostly not of rank $1$ speaks for its limits.\marginnote{The same grammar of a low-rank constraint recurs in \refsubsec{13.3.2} (the per-head rank limit of multi-head attention) and in the LoRA of \refch{CH55}. ``A large matrix as a product of small matrices'' is the economy that reappears most often in this book.}
+
+\subsection{Comparing Operation and Parameter Counts with the Standard Convolution}\labsubsec{11.5.3}
+\begin{example}
+	Let us fill in by hand the size of one MobileNet block, $112\times112\times64\rightarrow112\times112\times128$, $k=3$.
+	\begin{center}
+		\begin{tabular}{lll}
+			\toprule
+			& \bfseries Parameters & \bfseries MAC\\
+			\midrule
+			Standard $3\times3$ & $64\cdot128\cdot9\approx7.4\times10^4$ & $\times112^2\approx9.2\times10^8$\\
+			Depthwise $3\times3$ & $64\cdot9=576$ & $\approx7.2\times10^6$\\
+			Pointwise $1\times1$ & $64\cdot128\approx8.2\times10^3$ & $\approx1.0\times10^8$\\
+			\bfseries Separable total & $\approx8.8\times10^3$ & $\approx1.1\times10^8$\\
+			\bottomrule
+		\end{tabular}
+	\end{center}
+	For both parameters and MACs, the ratio agrees with the $1/128+1/9\approx0.119$ given by \refthm{11.5.1-sep}.
+\end{example}
+
+\subsection{The Mismatch between Reductions in Operations and in Wall-Clock Time}\labsubsec{11.5.4}
+Does an $8.7$-fold saving in MACs, then, become an $8.7$-fold speedup? This experiment confronts that question with measurements that say no. On the same hardware we measure the MAC counts and the wall-clock times of the standard and separable convolutions together, and sweep the number of channels and the spatial size to see how the two ratios diverge.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.47\textwidth]{images/fig_11_5_4.pdf}
+	\caption[{The Mismatch between Reductions in Operations and in Wall-Clock Time}]{(a) MAC reduction ratio and measured time reduction ratio as a function of the number of channels, (b) comparison of arithmetic intensity (FLOP/byte), (c) different running times of two operations with the same MACs, (d) change of the gap with batch and resolution}
+	\labfig{11.5.4-fig1}
+\end{figure*}
+
+The result in (a) of \reffig{11.5.4-fig1} is not merely a shortfall. The MACs dropped to about $1/9$, yet in this implementation the time actually \emph{increased}. Panel (b) summarizes the cause. The depthwise convolution must read and write tens of times more memory per arithmetic operation, that is, it is an operation of low arithmetic intensity, so the bottleneck becomes memory bandwidth rather than the arithmetic units, and it does not benefit from the dense optimizations of matrix multiplication libraries either. In frameworks with dedicated kernels the time ratio drops below $1$, but never as far as the MAC ratio. The point of (c) is the warning of this section: \textbf{even with the same FLOP count, times can differ several-fold}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH11/11_5_4_flops_walltime.ipynb}.}.
+
+\subsection{Operation Counts Are Only a Proxy for Speed}\labsubsec{11.5.5}
+Let us promote the measurement just made to a principle. FLOPs are merely the count of arithmetic operations; running time is determined jointly by the operation count, memory access, parallelizability, and hardware utilization. For an operation bottlenecked on memory, no amount of FLOP reduction makes it faster, and conversely there are rearrangements that become faster while increasing FLOPs (FlashAttention in \refsubsec{13.7.3} is the representative case). The theoretical framework of this observation, arithmetic intensity and the roofline model, is set up formally in \refsec{53.3}. For Part~3 we leave only a map of the fact that the same warning is repeated four times: here, \refsubsec{13.7.8}, \refsubsec{14.5.7}, and \refsubsec{17.6.7} are the places, and the reason it is repeated four times is that it is an inference that goes wrong that often.\marginnote{Reading ``a faster model'' off only the FLOPs column of a paper's table is the typical form of this inference. Benchmarks must always be measured times on the target hardware.}
+
+\subsection{The Spatial Interactions across Channels That Separation Loses}\labsubsec{11.5.6}
+Finally, let us state the price of separation explicitly. The hypothesis space of the depthwise separable convolution is a proper subset of that of the standard convolution. A standard $k\times k$ layer can create in one layer a feature in which \emph{spatial offsets and channel pairs are entangled}, such as ``bind the left value of channel $c$ and the right value of channel $c'$ into one weighted sum.'' In the separable structure the spatial filter is confined within a channel and the channel mixing cannot see space, so such a feature is not representable by one layer. Stacking layers can approximate it, but that is paying with depth. The standard compromise in practice is to reinvest the budget saved by separation in channel width or depth, and whether that reinvestment pays off must be judged, as the warning of \refsubsec{11.5.5} says, not by FLOPs but by measurement.
+
+\clearpage
+\section{Transposed Convolution and Upsampling}\labsec{11.6}
+The operations so far preserved or reduced the resolution. There are also places where it must be \emph{increased}, such as segmentation decoders, super-resolution, and generative models. This section deals with the most widely used upsampling operation, the transposed convolution. This operation holds a special place in the narrative of this book, because it is not a new invention but an operation already met in \refch{CH05}: the backpropagation of convolution promoted to the position of a forward pass. And since one defect inherent in its structure has a history of leading to quality problems in generated images, it is a good specimen for observing the fingerprints that an architectural choice leaves on the results of learning.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item Is the transposed convolution the inverse of convolution?
+	\item Under what conditions do checkerboard artifacts arise?
+\end{enumerate}
+
+\subsection{A Backpropagation Operation Promoted to a Forward Operation}\labsubsec{11.6.1}
+In \refsubsec{11.1.3} we wrote convolution as a matrix $A$. A convolution $y=Ax$ with stride $s$ reduces the resolution to $1/s$. As seen in \refsubsec{5.3.2}, the VJP of this layer is multiplication by $A^\top$, and $A^\top$ returns the low-resolution gradient to the high resolution. The transposed convolution\index{transposed convolution} adopts exactly this $A^\top$ as a forward operation.
+
+\begin{definition}[Transposed Convolution]
+	When the convolution with kernel $w$ and stride $s$ is represented by the matrix $A$, the map $z\mapsto A^\top z$ is called the transposed convolution with the same kernel and stride. In components, each entry $z[i]$ of the input $z$ is \emph{scattered} to the output positions $si,si+1,\dots,si+k-1$ multiplied by the entries of $w$, and overlapping positions are summed.
+	\begin{equation*}
+		y[o]=\sum_{\substack{i, j: o=si+j\\ 0\leq j\leq k-1}}z[i] w[j].
+	\end{equation*}
+\end{definition}\index{transposed convolution}
+
+\begin{lstlisting}[language=Python, style=kaolstplain, caption={A scattering implementation of the transposed convolution. Overlapping positions are summed, and the unevenness of the overlap count across output positions becomes the subject of \refsubsec{11.6.3}.}, captionpos=t]
+def tconv1d(z, w, s):
+    k, n = len(w), len(z)
+    y = [0.]*(s*(n-1)+k)
+    # for each input entry
+    for i in range(n):      	  
+    	# stamp the kernel
+        for j in range(k):    
+            y[s*i+j] += z[i]*w[j]
+    return y
+\end{lstlisting}
+
+If convolution is an operation that slides a window and \emph{gathers}, the transposed convolution slides and \emph{scatters}. One low-resolution value is stamped onto $k$ high-resolution positions, and the stamps overlap at intervals of $s$ cells and are summed. With this picture in mind, the defect analysis of the following subsections becomes self-evident.
+
+\subsection{Why the Name Deconvolution Is Wrong}\labsubsec{11.6.2}
+The transposed convolution was long called deconvolution, and traces of that name remain in code and papers today. The name is wrong twice.
+
+First, \textbf{it is not an inverse}. $A^\top$ is not $A^{-1}$. To begin with, $A$ is a map that reduces resolution, so it is not injective and has no inverse. $A^\top A$ is not the identity, and the transposed convolution does not restore the information lost to convolution. For the transpose to be an inverse we would need $A^\top A=I$, but an $A$ that reduces resolution is a wide matrix, so even if its rows are orthonormal, $A^\top A$ cannot be the identity. Then $A^\top$ is at best a pseudoinverse and the lost information does not come back, and a learned kernel has no reason to satisfy even that orthonormality condition. Second, \textbf{it has nothing to do with deconvolution in signal processing}. In signal processing, deconvolution refers to the inverse problem of \emph{estimating} the original signal $x$ from an observation $y=x*b+\epsilon$ mixed with a blur $b$. Because the shared name makes readers from the two fields imagine different things, this book uses transposed convolution throughout.\marginnote{After \refsubsec{11.4.5}, this is the second case of a name that makes one misunderstand the structure. It is a safe habit to identify an operation not by its name but by its matrix.}
+
+\subsection{Checkerboard Artifacts from Uneven Contribution Counts}\labsubsec{11.6.3}
+Images made with transposed convolutions often shimmer with a checkered grid\sidecite{odena2016deconvolution}. The primary cause of this checkerboard artifact\index{checkerboard artifact} is not a failure of learning but arithmetic: the number of overlapping stamps differs from one output position to another.
+
+\begin{theorem}[Periodicity of Contribution Counts]\labthm{11.6.3-checker}
+	In a one-dimensional transposed convolution (kernel $k$, stride $s$), the number of contributions received by an output position $o$ sufficiently far from the boundary is
+	\begin{align*}
+		N(o)&=\#\{j:0\leq j\leq k-1,\ j\equiv o\ (\mathrm{mod}\ s)\}\\
+		&=\left\lfloor\frac{k-1-(o\bmod s)}{s}\right\rfloor+1
+	\end{align*}
+	and it is a function of period $s$ that depends only on $o\bmod s$. A necessary and sufficient condition for $N(o)$ to be the same for all $o$ is $s\mid k$.
+\end{theorem}
+\begin{proof}
+	The inputs contributing to output $o$ are the $i$ satisfying $o=si+j$, $0\leq j\leq k-1$. Ignoring the boundary, $i$ is determined by $j$, so the number of contributions is the number of $j$ satisfying the condition, that is, the number of integers in $\{0,\dots,k-1\}$ with the same remainder as $o$ modulo $s$. For the remainder $\rho=o\bmod s$, such $j$ are $\rho,\rho+s,\rho+2s,\dots$, so their number is $\lfloor(k-1-\rho)/s\rfloor+1$. For this value to be independent of $\rho$ it suffices that $k$ be a multiple of $s$ ($\lfloor(k-1-\rho)/s\rfloor=k/s-1,\ \forall\rho$), and conversely, if $s\nmid k$, the values differ at $\rho=0$ and $\rho=s-1$.
+\end{proof}
+
+If $s\nmid k$, the output is born with a grid in which the expected brightness itself oscillates with period $s$. In two dimensions the unevenness along the two axes multiplies into a checkerboard of period $s\times s$. In principle the kernel could cancel the unevenness through learning, but that requires the kernel entries to interlock precisely, and gradient descent has no reason to keep that narrow manifold stable. A bias created by the architecture is not erased by learning; it is superimposed on it.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.62]
+		% input row (coarse)
+		\foreach \i in {0,...,4} {
+			\node[draw, line width=0.7pt, minimum size=0.5cm, fill=okSky!25] (z\i) at (2*\i, 3.2) {\footnotesize $z_{\i}$};
+		}
+		% output row (fine)
+		\foreach \o in {0,...,10} {
+			\node[draw, line width=0.7pt, minimum size=0.44cm] (y\o) at (\o, 0) {};
+		}
+		% arrows: each input i writes to outputs 2i,2i+1,2i+2 (k=3, s=2)
+		\foreach \i in {0,...,4} {
+			\pgfmathtruncatemacro{\a}{2*\i}
+			\pgfmathtruncatemacro{\b}{2*\i+1}
+			\pgfmathtruncatemacro{\c}{2*\i+2}
+			\draw[flow, black!50, line width=0.5pt] (z\i.south) -- (y\a.north);
+			\draw[flow, okBlue, line width=0.5pt] (z\i.south) -- (y\b.north);
+			\draw[flow, black!50, line width=0.5pt] (z\i.south) -- (y\c.north);
+		}
+		% counts
+		\foreach \o/\n in {0/1,1/1,2/2,3/1,4/2,5/1,6/2,7/1,8/2,9/1,10/1} {
+			\node[slab] at (\o, -0.75) {$\n$};
+		}
+		\node[slab, anchor=north west, align=left] at (-0.5, -1.25) {contribution counts: $2,1,2,1,\dots$ in the interior,\\uneven because $s\nmid k$ ($k=3$, $s=2$)};
+	\end{tikzpicture}
+	\caption[{Checkerboard Artifacts from Uneven Contribution Counts}]{The scattering structure of the transposed convolution. The top row is the input and the bottom row the output, and each input is stamped onto $k=3$ consecutive cells. Since the stride $2$ does not divide the kernel $3$, the overlap count alternates between $1$ and $2$ depending on the position.}
+	\labfig{11.6.3-fig1}
+\end{figure}
+
+\subsection{Counting Contributions as a Function of Kernel Size and Stride}\labsubsec{11.6.4}
+\begin{example}
+	Let us count \refthm{11.6.3-checker} directly for $k=3$, $s=2$. For $\rho=0$, $j\in\{0,2\}$ gives $2$ contributions, and for $\rho=1$, $j\in\{1\}$ gives $1$. The contribution counts of the interior outputs oscillate as $2,1,2,1,\dots$ (\reffig{11.6.3-fig1}). For $k=4$, $s=2$, $\rho=0$: $j\in\{0,2\}$ and $\rho=1$: $j\in\{1,3\}$ both give $2$, which is even.
+\end{example}
+
+\begin{exercise}
+	(i) Find the pattern of contribution counts for $k=5$, $s=3$. (ii) For a two-dimensional $k\times k$ kernel with stride $s\times s$, express the ratio of the maximum to the minimum contribution count in terms of $k,s$. (iii) Write in one sentence why the checkerboard may not disappear completely even when $s\mid k$ holds (hint: gradient descent scatters the gradient of the loss, not the output).
+\end{exercise}
+
+\subsection{Comparing the Results of Transposed Convolution and Upsample-Convolution}\labsubsec{11.6.5}
+The standard remedy for the checkerboard is to separate scattering from overlap: the upsample-convolution, which first raises the resolution by nearest-neighbor or bilinear interpolation and then applies an ordinary convolution with stride $1$\sidecite{odena2016deconvolution}. In this experiment we compare the outputs of the transposed-convolution path and the upsample-convolution path in the spatial and frequency domains at two points in time: at random initialization and after training on a simple super-resolution task.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.47\textwidth]{images/fig_11_6_5.pdf}
+	\caption[{Comparing the Results of Transposed Convolution and Upsample-Convolution}]{(a) The contribution-count map of \refthm{11.6.3-checker}, (b) the outputs of the two paths for a constant input, (c) per-pixel standard deviation compared with the theoretical $\sqrt{N(o)}$, (d) learning curves and the share of the Nyquist band in the residual}
+	\labfig{11.6.5-fig1}
+\end{figure*}
+
+Panel (b) of \reffig{11.6.5-fig1} is the result of feeding in a constant input that carries no information at all. The transposed-convolution path stamps a pattern with the period of the stride even before training, while the interior of the upsample-convolution path is exactly constant. This is the most direct evidence that the pattern comes not from the data but from the architecture. Panel (c) is the quantitative check of \refthm{11.6.3-checker}: the per-pixel standard deviation of the output for random inputs overlaps the theoretical curve $\sqrt{N(o)}$. With training, as in (d), the loss goes down on both paths, but when the test residual is decomposed by frequency, the share taken by the Nyquist band stays more than twice as high on the transposed path to the end. The remark of \refsubsec{11.6.3}, that a defect created by the architecture is only mitigated by learning and not removed, is confirmed by measurement\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH11/11_6_5_checkerboard.ipynb}.}.
+
+\subsection{A Structural Defect That the Discriminator Catches at Once}\labsubsec{11.6.6}
+Where this defect becomes a real problem is in generative models. In adversarial training (\refch{CH28}) the discriminator can exploit \emph{any} statistic that separates real from fake, and a generator that uses transposed convolution stamps on every output a fingerprint absent from natural images: a spectral peak at the period of the sampling grid. Once the discriminator starts telling fakes apart by this single fingerprint, the gradient flowing to the generator concentrates not on the meaning of the image but on erasing the artifact, and the entire training dynamics is distorted. It is a case in which a single architectural choice changes the balance of the objective function, and in fact research on detecting generated images long used this frequency fingerprint as a detection cue. For the same reason, in the design of diffusion model decoders (\refch{CH30}) the upsampling method is treated not as performance noise but as a first-class design variable.
+
+\subsection{Alternative Upsampling Techniques and Their Side Effects}\labsubsec{11.6.7}
+Let us close the section by summarizing the options for upsampling together with their side effects.
+
+\begin{table*}[!htbp]
+	\centering
+	\caption{A comparison of upsampling techniques}
+	\begin{tabular}{L{0.36\textwidth}L{0.38\textwidth}L{0.56\textwidth}}
+		\toprule
+		\bfseries Technique & \bfseries Principle & \bfseries Typical side effect\\
+		\midrule
+		Transposed convolution & $A^\top$ scattering & checkerboard (\refthm{11.6.3-checker})\\
+		Nearest upsampling + convolution & copy, then refine & blocky edges, limited high-frequency expressiveness\\
+		Bilinear upsampling + convolution & interpolate, then refine & blur (a low-pass filter is applied first)\\
+		Pixel shuffle & rearranges $s^2$ channels into space & sensitive to initialization, needs phase alignment across channels\\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+Pixel shuffle (sub-pixel convolution)\sidecite{shi2016real} is a rearrangement that spreads $s^2$ values prepared in the channel dimension into an $s\times s$ spatial block, so it has no overlap at all; but since different channels are responsible for different subgrids, it creates a checkerboard of its own if the channels are not aligned at initialization. This is why a separate remedy that makes the subgrids equal at initialization (ICNR) is needed. No technique is free, and the criteria for choosing are how much high frequency the task demands and how sensitive it is to artifacts.
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{How Far Does Translation Equivariance Hold?}\labsec{11.7}
+This chapter began with \refthm{11.1.2-equivariance}. We have since seen, here and there, the assumptions of that theorem break one by one in real networks. This section gathers those pieces in one place, decomposes them by cause, and summarizes the remedy for each cause and the limits of each remedy. It is the section that replaces the sentence ``CNNs are robust to translation'' with accurate sentences.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Into how many causes does the breaking of equivariance divide?
+	\item What does a nonlinearity do to the frequency components of a signal?
+	\item Is equivariance obtained by augmentation the same as equivariance enforced by architecture?
+\end{enumerate}
+
+\subsection{Separating the Three Causes That Break Equivariance}\labsubsec{11.7.1}
+The phenomenon of deep classification networks changing their predictions under a $1$-pixel shift of the input\sidecite{azulay2019deep} is the result not of one cause but of three independent causes overlapping. Their diagnoses and remedies differ, so they must be treated separately.
+
+\begin{enumerate}
+	\item \textbf{Aliasing in downsampling} (\refsec{11.3}). Thinning with stride $s$ weakens equivariance to one about ``shifts by multiples of $s$,'' and thinning without a low-pass filter contaminates even that weakened property with aliasing. A deep network stacks thinning about five times, so the exact equivariance that remains is only for shifts by multiples of $2^5=32$ pixels.
+	\item \textbf{Boundary effects of padding} (\refsubsec{11.1.6}). Zero padding makes the computation near the boundary position-dependent. The wider the receptive field, the more ``near the boundary'' becomes most of the feature map.
+	\item \textbf{High frequencies created by nonlinearities}. An activation function is a pointwise operation and so is equivariant by itself, but it spreads the frequency components of the signal upward, creating material for the next layer's thinning to fold (\refsubsec{11.7.3}). That is, the nonlinearity does not break equivariance directly but \emph{amplifies} the first cause.
+	\end{enumerate}
+
+The interaction of the three causes makes the problem hard. Even if the aliasing of one layer is prevented, the next nonlinearity widens the band again, so the remedy must be applied repeatedly at \emph{every} place where thinning occurs.
+
+\subsection{Partially Restoring Equivariance with Low-Pass Filters}\labsubsec{11.7.2}
+The remedy for the first cause was already given by \refsubsec{11.3.1}: apply a low-pass filter before thinning. The problem is operations in which a nonlinearity and thinning are fused, such as max pooling, and decomposition is the answer. Max pooling with window $p$ and stride $s$ is exactly the same as ``a dense $\max$ with stride $1$'' followed by ``$s$-fold thinning.'' Split this way, a place opens between the two stages to insert a blur filter.
+\begin{align*}
+	\operatorname{MaxPool}_{p,s}=&\operatorname{Subsample}_s\circ\operatorname{MaxPool}_{p,1}\\
+	&\longrightarrow  
+	\operatorname{Subsample}_s\circ\operatorname{Blur}\circ\operatorname{MaxPool}_{p,1}.
+\end{align*}
+\begin{marginlisting}
+	\caption{The skeleton of anti-aliased downsampling.}
+	\begin{lstlisting}[language=Python, style=kaolstplain]
+# stride 1
+a = dense_max(a, k=2) 
+# [1,2,1]/4
+a = blur(a)         
+# subsample  
+a = a[::2]            
+	\end{lstlisting}
+\end{marginlisting}
+
+The same trick applies to strided convolution (keep the convolution at stride $1$, then blur and thin) and to average pooling (replace the box filter with a better blur). Measurements show that this anti-aliasing remedy raises shift consistency greatly while raising classification accuracy as well\sidecite{zhang2019making}. But one must keep in mind that it is a \emph{partial} restoration. A blur is not an ideal low-pass filter, the boundary effects remain as they were, and within the fundamental constraint of signals on an integer grid, even the definition of a non-integer shift depends on interpolation in the first place.
+
+\subsection{Confirming That Nonlinearities Create Harmonics}\labsubsec{11.7.3}
+Let us confirm the third cause by hand. As the simplest case, we apply ReLU to a pure sine wave.
+
+\begin{example}
+	For $x(t)=\sin t$, $\relu(\sin t)$ is a half-wave rectified sine wave, and its Fourier series is
+	\begin{equation*}
+		\relu(\sin t)=\frac{1}{\pi}+\frac{1}{2}\sin t-\frac{2}{\pi}\sum_{m=1}^{\infty}\frac{\cos(2mt)}{4m^2-1}
+	\end{equation*}
+	A frequency-$1$ input has acquired, along with a DC component, harmonics at the frequencies $2,4,6,\dots$. The coefficients decay as $O(1/m^2)$ but are not $0$.
+\end{example}
+
+\begin{exercise}
+	Derive the series above. Also show, by decomposing $\relu(\sin t)=\frac{1}{2}\sin t+\frac{1}{2}|\sin t|$, that all the harmonics come from $|\sin t|$, and compare with the case of the squaring nonlinearity $x^2$.
+\end{exercise}
+
+In general: a piecewise linear activation creates kinks where the signal crosses $0$, and since a kink is a localized event, it spreads the spectrum widely. \textbf{A nonlinearity is in principle an operation that widens the bandwidth}, and it cannot be removed either, since without it there would be no need for deep networks in the first place. Designs that try to obtain nonlinearity while keeping the band limited exist (activations that filter in the continuous domain, for instance), but they are costly, so standard practice manages the symptom with the remedy of \refsubsec{11.7.2}.
+
+\subsection{Measuring the Rate of Prediction Change under Input Shifts}\labsubsec{11.7.4}
+Now we measure, at the level of classification, the total of the three causes combined. In this experiment we train a small classification network, then shift the test inputs circularly from $0$ to $8$ pixels and measure the fraction of samples whose predicted class changes (the shift fragility rate) and the variation of the output probabilities. We repeat the same measurement before and after inserting anti-aliasing, and for a model trained with shift augmentation.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.47\textwidth]{images/fig_11_7_4.pdf}
+	\caption[{Measuring the Rate of Prediction Change under Input Shifts}]{(a) Rate of prediction change as a function of the shift (baseline vs blur inserted vs shift augmentation), (b) trajectory of the class probabilities as one sample is shifted, (c) decomposition of the shift fragility rate (interior shifts vs entering the boundary), (d) behavior of the augmented model for shifts of sizes outside the training distribution}
+	\labfig{11.7.4-fig1}
+\end{figure*}
+
+In (a) of \reffig{11.7.4-fig1}, the baseline network changes its prediction on $13\%$ of the samples under a mere $1$-pixel shift, and inserting a blur cuts this rate to about half. As the shift grows, all three curves saturate and come together, which means that what the remedies fix is the fragility to small shifts, not invariance to large shifts. The probability trajectory in (b) shows, for a sample near the decision boundary, a jaggedness that meshes with the downsampling grid: the fingerprint of aliasing. Panel (c) splits the fragile cases into those whose pattern touches the boundary and those whose pattern does not, confirming that the boundary effect contributes as a separate cause at small shifts. Panel (d) previews the following subsections. The gain of the model trained with shift augmentation is largest within the augmentation range, and beyond that range it falls back to a level indistinguishable from the baseline model\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH11/11_7_4_shift_robustness.ipynb}.}.
+
+\subsection{Absolute Position Information Leaked by Zero Padding}\labsubsec{11.7.5}
+The second cause, the boundary, has a more surprising side. That equivariance breaks means that the computation differs with position; put the other way around, it means that \textbf{the network becomes able to compute absolute position}. And so it does. When the features of a CNN are read out to predict the absolute coordinates of each pixel regardless of the image content, the coordinates are recovered with considerable accuracy from the features of a network with zero padding\sidecite{islam2020much}. The causal path is the boundary. The band of $0$s that padding creates engraves the distance from the boundary into the features, and once the receptive field reaches the size of the image, every position can sense some boundary. Controlled experiments have even confirmed that, depending on the padding scheme, a classifier that exploits absolute position is learned with a single layer\sidecite{kayhan2020translation}.
+
+This is both a defect and a capability. In data where absolute position is a valid cue, as in ``sky above, road below,'' it helps performance. But that help lasts only as long as the framing of the shots matches the training distribution, and it means that, contrary to the expectation that ``being a CNN, it generalizes regardless of position,'' a position bias can be learned covertly. It is added to the list of this section as the most concrete case showing the limits of the statement that convolution is equivariant.
+
+\subsection{The Difference between Approximate and Structural Equivariance}\labsubsec{11.7.6}
+One last question remains. If it is not perfect anyway, why not let the network learn equivariance through data augmentation instead of enforcing it by architecture? Mixing shifted copies into the training data (\refsec{10.4}) is indeed standard practice, and it works. But the two approaches give different \emph{kinds} of guarantees.
+
+Structural equivariance is an identity. Within the range where \refthm{11.1.2-equivariance} holds, it holds however training went and whatever the input. Equivariance obtained by augmentation is a statistical property. It holds only for transformations within the augmentation distribution, only for inputs resembling the training data, and only in the form of a lowered risk. As (d) of \reffig{11.7.4-fig1} showed, the guarantee vanishes the moment one leaves the augmentation range, and the only way to check on which inputs it holds is not an identity check but evaluation on samples.\marginnote{The direction of the cost is opposite as well. Structural equivariance is paid for at design time (a smaller hypothesis space, including the risk of \refsubsec{11.1.7}), and augmentation is paid for at training time (more data and computation). In \refsec{18.3} this comparison is extended to general group symmetries.}
+
+In summary, the answer to the title of this section is this: the translation equivariance of CNNs is true \emph{sufficiently far from the boundary, as far as the thinning grid allows, and to the extent that aliasing is managed}. Outside that range, behavior that looks equivariant was given not by the architecture but by the training distribution, and it disappears when the distribution changes.
+
+\clearpage
+\section{Seeing Convolution as a Special Case of Attention}\labsec{11.8}
+The next two chapters of Part~3 are recurrence (\refch{CH12}) and attention (\refch{CH13}). This section is their trailer: borrowing attention, not yet defined, in only its minimal form, it settles in advance its formal relation to convolution. The conclusion can be stated precisely in both directions: attention can represent convolution, and convolution is a special case of attention. But the distinction of \refsubsec{1.7.6}, that being representable differs from being reached by learning, returns here for the third time, and in its most practical guise.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Under what conditions does attention become convolution?
+	\item What weights can convolution not create?
+	\item Does being representable mean being reachable by learning?
+\end{enumerate}
+
+\subsection{Attention Fixed as a Function of Relative Position Alone}\labsubsec{11.8.1}
+Let us take only the minimal form of attention. There is a sequence with a vector $x_i\in\bbR^d$ at each position $i$, and the output is the weighted average of the values
+\begin{equation}
+	y_i=\sum_{j}a_{ij} W_Vx_j,\  \sum_j a_{ij}=1
+	\labeq{11.8.1-attn}
+\end{equation}
+The identity of attention is that the weights $a_{ij}$ are computed from the content $x$ (the precise definition is in \refsec{13.1}), but for now we treat $a_{ij}$ as free parameters and specialize.
+
+\begin{proposition}[Fixed Relative-Position Weights Are Convolution]\labprop{11.8.1-attn-conv}
+	In \refeq{11.8.1-attn}, suppose the weights are fixed as a function of relative position alone, independent of the content; that is, $a_{ij}=\alpha_{j-i}$, with $\alpha$ equal to $0$ outside a finite interval. Then
+	\begin{equation*}
+		y_i=\sum_{j}\alpha_{j-i} W_Vx_j=\sum_{u}\alpha_u (W_Vx_{i+u})
+	\end{equation*}
+	and this is the cross-correlation with kernel $\alpha$ of the signal obtained by applying $W_V$ to each entry, that is, a convolutional layer.
+\end{proposition}
+
+The proof is the single line of the index substitution $u=j-i$, so what is written above stands in for it. But which convolution comes out must be stated precisely. The channel mixing at each offset is tied up as the product of a scalar $\alpha_u$ and a common matrix $W_V$, and by the condition in \refeq{11.8.1-attn} the kernel is also normalized to sum to $\sum_u\alpha_u=1$; so what one head gives is not an arbitrary kernel but a convolution \emph{restricted} in this way, and an arbitrary convolution needs the multiple heads of \refsubsec{11.8.2}. Turning the direction around, then, \textbf{a restricted convolution is the special case of attention whose weights are constrained to ``not look at content; look only at relative position.''} This is exactly the same grammar as reading convolution as a constraint on a fully connected layer in \refsubsec{11.1.3}; the only difference is that this time the object of the constraint is not the weight matrix but \emph{the rule that makes the weights}.
+
+\subsection{Conditions under Which Multi-Head Attention Represents Convolution}\labsubsec{11.8.2}
+Real attention does not treat $a_{ij}$ as free parameters but computes them from the content, so \refprop{11.8.1-attn-conv} alone does not answer ``can a real attention layer represent convolution?'' The answer is yes, and even the conditions are precisely known.
+
+\begin{theorem}[Statement Only; Convolutional Representation by Multi-Head Self-Attention]\labthm{11.8.2-heads}
+	A multi-head self-attention layer with relative positional encoding can represent any $k\times k$ convolutional layer exactly if the number of heads is at least $k^2$ and the dimension of each head is at least the output dimension\sidecite{cordonnier2020relationship}.
+\end{theorem}
+
+The idea of the construction is this. One head takes charge of one relative offset. Using the positional encoding, the attention distribution of head $h$ can be made into one that ``concentrates its mass at offset $\Delta_h$'' (lowering the temperature of the softmax herds the mass to the desired position), and then each head becomes a lookup operation that reads $x_{i+\Delta_h}$. When $k^2$ heads each read one cell of the $k\times k$ window, the output projection that combines the head outputs takes the role of the kernel weights, and the convolution is complete. The details, especially the part that lifts the softmax approximation to an exact representation, are deferred to the original paper. The narrative of this theorem extends as far as the experimental observation of cases in which the early layers of attention trained on images actually learn such local lookup patterns.
+
+\subsection{The Constraint That Content-Dependent Weights Cannot Be Made}\labsubsec{11.8.3}
+The opposite direction is not inclusion but exclusion. The weights of a convolution are constants once training is over, and at inference the same kernel is applied whatever the input. Formally, convolution is the set of maps $y_i=\sum_u\alpha_u W_Vx_{i+u}$ with $(\alpha,W_V)$ independent of $x$, and attention includes maps with $a_{ij}=a_{ij}(x)$. The following is a minimal case showing what is lost.
+
+\begin{example}
+	Consider, within a sequence, the task ``gather the content of the positions whose value equals that of the reference token.'' The positions to gather differ from input to input, so no fixed kernel $\alpha$ can implement this map in one layer. Attention implements it in one layer by letting $a_{ij}(x)$ measure the content match.
+\end{example}
+
+It is not that convolution cannot solve such tasks at all. Stacking depth, it can approximate arbitrary relations within the receptive field (\refsec{1.7}). What is lost is not representability but \emph{the list of things that one layer can do}, and the difference in that list shows up as differences in required depth and sample efficiency. This is exactly where the prior knowledge of attention, ``content decides what matters,'' and that of convolution, ``relative position decides what matters,'' part ways.
+
+\subsection{Observing Whether Learned Attention Converges to Local Patterns}\labsubsec{11.8.4}
+\refthm{11.8.2-heads} is a statement of representability. Does actual training, then, find that representation? In this experiment we set up a single-layer multi-head attention with relative position biases over a sequence of one-dimensional signal values, and give it a task in which local combination is essential: a pattern $s\cdot(+1,-1)$ is planted at a random position of the signal, and the network must guess the sign of $s$. The pattern sums to $0$, so the global average carries no signal, and flipping $s$ leaves the multiset of values unchanged, so the task cannot be solved by pointwise statistics that ignore position either. The answer lies only in which value is to the right of which, that is, in the order of neighbors. The value vectors are left as the signal itself ($v_j=x_j$), so that what each head does shows up fully as ``which relative position it reads.'' The design is meant to see whether the construction of \refthm{11.8.2-heads} (lookups in which one head takes one offset) appears through training.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.47\textwidth]{images/fig_11_8_4.pdf}
+	\caption[{Observing Whether Learned Attention Converges to Local Patterns}]{(a) Attention mass distribution per head before and after training (in relative-position coordinates), (b) training trajectories of the mean $|j-i|$ per head, (c) the locality metric moving together with test accuracy, (d) local mass of the most localized head and accuracy as a function of the amount of data}
+	\labfig{11.8.4-fig1}
+\end{figure*}
+
+In (a) of \reffig{11.8.4-fig1}, among the attention heads, which start uniform, one head converges to a de facto lookup operation that places more than half of its mass on offset $+1$. This is the specialization of \refprop{11.8.1-attn-conv}, fixed relative-position weights formed by learning, and a miniature of the construction of \refthm{11.8.2-heads}. Panel (b) is a balancing observation: not every head becomes like that; the trajectories diverge and some remain broad. A representation theorem does not guarantee the destination. In (c), the accuracy rises over the same stretch in which the locality metric (the mean relative distance of the attention mass) falls. On this task, localization is not decoration but the solution. Finally, in (d), the less data there is, the less local even the most localized head is, and the lower the accuracy. That the data pays the cost of folding the freedom of content dependence into a relative-position rule is the subject of the next subsection\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH11/11_8_4_attention_locality.ipynb}.}.
+
+\subsection{The Third Encounter between Representability and Learnability}\labsubsec{11.8.5}
+Placing \refthm{11.8.2-heads} beside \refsubsec{11.8.4}, we see this book running into the same wall for the third time. \refsubsec{1.7.6} showed a case in which gradient descent fails to find a representable function, and \refsubsec{1.8.3} showed it by measurement; here that gap appears as a question of architectural choice. Attention can represent convolution, so in terms of the inclusion of hypothesis spaces, attention is the larger. But \textbf{inclusion promises nothing about sample efficiency}. The cost of finding the right subspace within the larger space is paid by the data, and when data is scarce that cost cannot be paid.
+
+The early history of vision transformers is a large-scale demonstration of this logic. The original paper itself reported that ViT surpasses CNNs of comparable size under large-scale pretraining but falls behind them when trained from scratch on mid-sized data\sidecite{dosovitskiy2021image}, and the follow-up remedy that closed that gap without additional data through strong augmentation and distillation\sidecite{touvron2021training} can be read as a technique that supplements the missing inductive bias with training signal. Which side wins is not a fixed fact but a function of the amount of data, and that is the spectrum of the next subsection.
+
+\subsection{A Spectrum of Inductive Bias along the Axis of Data Quantity}\labsubsec{11.8.6}
+Let us summarize the conclusion of this chapter in one figure. Taking as the axis the strength of the constraint placed on the rule that makes the weights, convolution, local attention (content-dependent only within a window), and global attention lie on a single spectrum.
+
+\begin{figure*}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=1]
+		% axis
+		\draw[axis, line width=1pt] (-0.5,0) -- (13.2,0);
+		\node[slab, anchor=west, align=left] at (13.25,0) {weak\\constraint};
+		\node[slab, anchor=east, align=right] at (-0.55,0) {strong\\constraint};
+		% boxes
+		\node[box, fill=okSky!22, minimum width=3.2cm, minimum height=1.05cm] (c) at (1.6,1.15) {convolution\\ \footnotesize relative position\\ \footnotesize decides the weights};
+		\node[box, fill=okGreen!18, minimum width=3.6cm, minimum height=1.05cm] (l) at (6.3,1.15) {local attention\\ \footnotesize content decides\\ \footnotesize within a window};
+		\node[box, fill=okPurple!18, minimum width=3.6cm, minimum height=1.05cm] (g) at (11.1,1.15) {global attention\\ \footnotesize content decides\\ \footnotesize over everything};
+		\foreach \n in {c,l,g} \draw[faint] (\n.south) -- (\n.south|-0,0);
+		% lower annotations
+		\node[slab, okBlue, anchor=west] at (-0.2,-0.45) {favorable with little data};
+		\node[slab, okVerm, anchor=east] at (13.0,-0.45) {favorable with much data};
+		\draw[flow, okBlue] (4.2,-0.75) -- (1.2,-0.75);
+		\draw[flow, okVerm] (8.6,-0.75) -- (11.6,-0.75);
+		\node[slab, black!60, anchor=north, text width=12.6cm, align=center] at (6.4,-1.35) {The hypothesis space grows toward the right. The optimal point is decided not by a property of the architecture but by the amount of data.};
+	\end{tikzpicture}
+	\caption[{A Spectrum of Inductive Bias along the Axis of Data Quantity}]{The spectrum of inductive bias. The left end is the constraint of \refprop{11.8.1-attn-conv}; toward the right the constraint is relaxed and the hypothesis space grows.}
+	\labfig{11.8.6-fig1}
+\end{figure*}
+
+Toward the left, the right answer is engraved in advance in the hypothesis space, so sample efficiency is high, and if that engraving mismatches the problem, there is no recovering from it. Toward the right, anything can be learned, and the cost of learning is paid in data. Therefore \textbf{neither ``attention is better than convolution'' nor its converse is a proposition that holds; only ``which point is optimal at this amount of data'' is a question with an answer}. This observation, that the optimal point moves to the right as data grows, is met again in \refsubsec{18.6.6} for equivariant architectures in general, and in the scaling discussion of Part~6. Since it is a principle running through all of Part~3, let us write it down here once: \textbf{the value of an inductive bias is a function of the amount of data.}
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{The Lineage of CNN Design and the Principles within It}\labsec{11.9}
+Before closing the chapter, let us see how the components so far were assembled in the actual history of architectures. The purpose is not a chronicle. Model names and benchmark numbers grow old quickly, but \emph{choices that were right repeatedly} across several generations remain as design principles. This section extracts those principles and ends with the most important methodological lesson of this part: how easily the experiment of comparing architectures itself goes wrong.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item Which principles were repeatedly right in the lineage of architectures?
+	\item What were the reported architecture improvements actually improvements of?
+\end{enumerate}
+
+\subsection{Reading the Lineage Not as a Catalog but as Repeated Principles}\labsubsec{11.9.1}
+We set up only five milestones. AlexNet\sidecite{krizhevsky2012imagenet} combined GPU training, ReLU, and dropout to show that deep convolutional networks could be overwhelming at large-scale classification. VGG\sidecite{simonyan2015very} showed that unifying the components into a single $3\times3$ and merely increasing depth was enough; ResNet\sidecite{he2016deep}, that residual connections break open the limit on that depth; EfficientNet\sidecite{tan2019efficientnet}, balanced scaling of depth, width, and resolution; and ConvNeXt\sidecite{liu2022convnet}, that CNNs remain competitive when the training recipes and design grammar of the transformer era are transplanted into them.\marginnote{At the root of the lineage lie the observation of local receptive fields in the cat visual cortex\cite{hubel1962receptive}, the neocognitron that carried it into a computational model\cite{fukushima1980neocognitron}, and the first practical CNNs whose kernels were learned by backpropagation\cite{lecun1989backpropagation, lecun1998gradient}.}
+
+Distilling the principles repeated across these five generations gives the following list.
+
+\begin{itemize}
+	\item \textbf{Stack small kernels deep:} the same receptive field is obtained with fewer parameters and more nonlinearity (\refexercise{11.4.3-vgg}). Even the reintroduction of large kernels (the $7\times7$ of ConvNeXt) happened on top of the economizing device of depthwise separation.
+	\item \textbf{Double the channels when halving the resolution:} the computation per position is roughly preserved at each stage, and spatial information is gradually exchanged for channel information.
+	\item \textbf{Rearrange computation with bottlenecks:} the saved computation is reinvested in depth (\refsec{11.4}).
+	\item \textbf{Secure optimizability with normalization and residuals:} the path for gradients to flow comes before the expressive power of the architecture (\refch{CH08}, \refch{CH09}).
+	\item \textbf{Strong augmentation and regularization contribute as much as architectural improvements:} this item foreshadows the following subsections.
+\end{itemize}
+
+\subsection{Compound Scaling of Depth, Width, and Resolution}\labsubsec{11.9.2}
+Where to spend an increased budget was a question running through the whole lineage. For depth $L$, width (channels) $C$, and input resolution $R$, the computation of a standard CNN is roughly
+\begin{equation*}
+	F(L,C,R)\propto L C^2R^2
+\end{equation*}
+(by the counting rule of \refsubsec{11.4.3}: linear in the number of layers, quadratic in the channels, quadratic in space). Writing the accuracy as $A(L,C,R)$, scaling design is the constrained optimization
+\begin{equation*}
+	\max_{L,C,R}\ A(L,C,R)\quad\text{s.t.}\quad F(L,C,R)\leq F_0
+\end{equation*}
+It is an empirical observation that all three axes show diminishing returns and that enlarging one axis increases the marginal gain of the others (raising the resolution makes deeper and wider networks useful), so a solution that enlarges only one axis cannot be optimal. In terms of the Lagrange conditions, at the optimum \emph{the marginal accuracy gain per unit of computation must be equal on the three axes}, and this is why the three axes must be enlarged together. The compound scaling of EfficientNet\sidecite{tan2019efficientnet} implements this logic with the power rules $L\propto\alpha^\phi$, $C\propto\beta^\phi$, $R\propto\gamma^\phi$. It imposes the constraint $\alpha\beta^2\gamma^2\approx2$ so that the computation doubles when the budget exponent $\phi$ is raised by one, fixes $(\alpha,\beta,\gamma)$ by a small grid search, and then increases only $\phi$ to create a model family.\marginnote{The exact ratio of the balance is an empirical quantity that depends on the task and the data. What remains as a principle is not the value of the ratio but the form ``all three axes together, at a fixed ratio.''}
+
+\subsection{Allocating the Three Axes under a Given Compute Budget}\labsubsec{11.9.3}
+\begin{exercise}
+	A reference model uses computation $F_0$ at $(L_0,C_0,R_0)$. (i) When the budget grows to $8F_0$, compute how an allocation that spends it all on depth and compound scaling with $\alpha=1.2$, $\beta=1.1$, $\gamma=1.15$ ($\phi=3$) each change $(L,C,R)$. (ii) Compute $\alpha\beta^2\gamma^2$ and check whether the budget constraint is approximately kept. (iii) Why is an allocation that only enlarges the resolution by a factor of $2\sqrt{2}$ usually the worst? Answer in one sentence from the viewpoint of the receptive field (\refthm{11.2.1-rf}).
+\end{exercise}
+
+\subsection{Re-Comparing Architectures with the Training Recipe Controlled}\labsubsec{11.9.4}
+This experiment reproduces at small scale the methodological core of this section, and perhaps of this part: when comparing different architectures, if the training recipe (learning rate schedule, number of epochs, augmentation, regularization) is not controlled, one cannot know what is being measured. On synthetic data we (i) compare different allocations of the same compute budget (depth-heavy, width-heavy, balanced) with the same recipe, and (ii) perform a cross comparison that gives the new recipe to the old architecture and the old recipe to the new architecture.
+
+\begin{figure}[!htbp]
+	\centering
+	\includegraphics[width=\textwidth]{images/fig_11_9_4.pdf}
+	\caption[{Re-Comparing Architectures with the Training Recipe Controlled}]{(a) Performance of depth, width, and balanced allocations at the same budget, (b) architecture $\times$ recipe cross-comparison matrix, (c) change in the ranking between architectures before and after controlling the recipe, (d) learning curves by allocation}
+	\labfig{11.9.4-fig1}
+\end{figure}
+
+In (a) of \reffig{11.9.4-fig1}, even at the same budget, allocations that pour everything into one axis lose out, and (b) and (c) show something more important. In the cross comparison, the contribution of the recipe is larger than the gap between architectures, and even the effect of residual connections is conditional on the recipe: it helps greatly under the old recipe, where optimization is hard, but falls slightly short under the new recipe. As a result, as in (c), a comparison in which architecture and recipe changed together reads as ``a large improvement thanks to residuals,'' yet with the recipe fixed, the ranking flips. If even a palm-sized experiment behaves this way, it is self-evident how trustworthy comparisons with mixed recipes are in experiments hundreds of times larger\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH11/11_9_4_budget_recipe.ipynb}.}.
+
+\subsection{Confusing Architecture Improvements with Training Recipe Improvements}\labsubsec{11.9.5}
+The observation just made actually happened at large scale. The representative case is the reassessment in which ResNet-50 of 2015, retrained with the recipe of 2021 (longer training, modern augmentation and regularization, an improved schedule), gained several percentage points of ImageNet accuracy over the original report, recovering with the recipe alone a considerable part of the gains claimed by the various `architecture improvements' of the intervening years\sidecite{wightman2021resnet}. The design process of ConvNeXt itself is circumstantial evidence for this fact, because its step-by-step ablations show that a large share of the gap by which transformers were known to lead CNNs was a generational difference not in architecture but in training methods\sidecite{liu2022convnet}.
+
+Let us write the lesson in general form. \textbf{In an experiment comparing two systems, if anything other than the variable of interest changed as well, the experiment tells us nothing about the variable of interest.} New architectures are usually announced together with new recipes, so architecture comparisons in the literature are by default exposed to this confound. \refsubsec{4.5.5} treats the same problem from the viewpoint of the hyperparameter search budget, and \refch{CH56} extends it to a problem of evaluation in general. Together with the component-level results of this chapter (the FLOPs warning of \refsubsec{11.5.5}, for example), it is no exaggeration to say that this lesson is the most valuable thing to take away from Part~3.
+
+\subsection{Principles in the Text, Numbers in the Notebooks}\labsubsec{11.9.6}
+That this section does not write the ImageNet numbers of particular models into the text is deliberate. Absolute numbers are tied to the dataset, the recipe, and the hardware, so they grow old faster than the lifetime of a book, and, as just seen, the premises of comparisons themselves often collapse. What is worth holding in the text is the repeatedly verified principles and the conditions under which they hold; concrete numbers and reproduction procedures rightly belong in version-controlled notebooks. The whole book follows the same convention for the benchmark numbers of public models. A reader who needs such numbers obtains the values at the time of running from the original papers and the experiment notebooks, and the text confines itself to explaining why those numbers come out as they do.
+
+\clearpage
+This chapter has surveyed one architecture, convolution, from its definition to its lineage. The next chapter turns the axis from space to time. The belief that ``the same feature is useful anywhere'' translates on the time axis into ``the same update rule is useful at any time,'' and the architecture that this translation creates is the recurrent neural network. And a problem that did not exist when weights were shared \emph{along space}, namely that the same matrix is \emph{multiplied repeatedly}, comes to dominate everything on the time axis.
+
+\vfill
+
+\begin{marginfigure}[-2.5cm]
+	\includegraphics{images/fig_11_hubel.jpg}
+	\includegraphics{images/fig_11_wiesel.png}
+	\caption{David Hubel (top) and Torsten Wiesel (bottom)}
+\end{marginfigure}
+
+\begin{kaobox}[title=The cat visual cortex experiments]
+	In 1959 David Hubel (1926--2013) and Torsten Wiesel (1924-) were recording the responses of individual neurons in the visual cortex of cats. When a stimulus was presented at one narrow spot of the visual field, only some neurons responded, and which cells responded depended on the shape and orientation of the stimulus. Some cells responded only to complex stimuli that combined the signals of simple cells.
+	
+	Through these experiments the two learned that the neurons of the visual cortex have local receptive fields, responding only to stimuli within a certain range of the visual field. The picture of such local receptive fields combining layer upon layer to make up vision as a whole also came from this research. For this work the two received the 1981 Nobel Prize in Physiology or Medicine.
+	
+	The first to carry this picture into a computational model was Kunihiko Fukushima's neocognitron (1980). Yann LeCun (1960-) attached backpropagation to the same architecture, building a neural network that, instead of connecting adjacent layers completely, connects only local regions and learns those connections. This is the CNN used today in computer vision and many other fields.
+\end{kaobox}

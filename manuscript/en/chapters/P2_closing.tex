@@ -1,0 +1,210 @@
+% translated-from: d44eeea chapters/P2_closing.tex
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%  Part 2 closing data
+%  Design document item "Part 2 closing data": 5 misconceptions / 4 running principles /
+%  18 self-check questions (6 derivation, 6 diagnosis, 6 design) / 3 open problems /
+%  estimation exercise (activation memory by hand + checkpointing savings, preparation for Chapter 53) / connection map
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\setchapterstyle{lines}
+\chapter*{Part 2 Closing}
+\addcontentsline{toc}{chapter}{Part 2 Closing}
+\labch{part2-closing}
+\markboth{Part 2 Closing}{Part 2 Closing}
+
+Part~2 was the story of making signals flow. We opened up the machine that obtains gradients automatically and counted the memory that machine demands (\refch{CH05}). We clarified what choosing a nonlinearity really chooses (\refch{CH06}), and wrote down as a recursion how the variance changes through the layers (\refch{CH07}). We dissected the devices that continually readjust that variance (\refch{CH08}), and opened identity paths to make depth actually trainable (\refch{CH09}). Finally, we dealt with how to limit the capacity thus obtained (\refch{CH10}). This closing is the reckoning done before we close the six chapters, and it has six parts:
+\begin{enumerate}
+	\item We picked the five misconceptions that arise most often in this part and wrote down why they are wrong and where to look again.
+	\item We set apart as principles four ideas that appeared repeatedly across several chapters.
+	\item We provide eighteen self-check questions to confirm that the six chapters have really been digested.
+	\item We leave three questions that this part could not honestly answer, unresolved as they stand.
+	\item We set an estimation exercise that measures activation memory by hand and computes the savings of checkpointing.
+	\item We drew, in one map, where each chapter of Part~2 leads in Parts~6, 7, and 9.
+\end{enumerate}
+
+\section*{Five Misconceptions}
+\addcontentsline{toc}{section}{Five Misconceptions}
+
+From among the warnings of the six chapters, we picked the five that come up again most often in exam answers, in practical code, and in paper abstracts. The format is the same as in the Part~1 closing (the Part~3 closing follows the same format too): the common misconception first, then why it is wrong, then a pointer to the place in the text that holds the answer.
+
+\paragraph{Misconception 1: batch normalization works by reducing internal covariate shift.}
+This is the original paper's explanation, but there is a refuting experiment. Even when noise is deliberately injected after normalization to \emph{shake the distribution of layer inputs strongly again}, training is as fast as with normalization. In our scaled-down reproduction too, the noise version was \emph{the largest on both} the distribution-shift metric and the gradient-shift metric (0.547 and 1.732, larger than the 0.476 and 0.623 of the unnormalized version), yet its loss at step 150, 0.105, stayed close to the normalized version's 0.063. More troubling is that the formalization itself wavers. Depending on what is used to measure ``the change in the distribution of layer inputs,'' the metrics give different rankings, and under no definition is the correlation with speed stable. The two alternative explanations (landscape smoothing and adjustment of the effective learning rate) each have partial evidence, but neither explains everything on its own. \textbf{The exact statement is ``there is still no agreed single explanation of why it works''}\footnote{See the whole of \refsec{8.2}, in particular \refsubsec{8.2.2} and \refsubsec{8.2.5} for the refuting experiment and \refsubsec{8.2.6} for the confirmation that there is no consensus.}.
+
+\paragraph{Misconception 2: residual connections came out to solve gradient vanishing.}
+What the original paper targeted was \textbf{degradation}, not vanishing. Degradation is the phenomenon in which stacking more layers lowers even the \emph{training} accuracy, and it happens even with the gradients brought under control by normalization and clipping. Our reproduction shows this distinction as it is. Even with batch normalization and gradient clipping on, the plain network of depth 56 stayed at training accuracy 0.205, while the residual network of the same depth reached 1.000. And the initial gradients measured in the same version leaned not toward vanishing but toward \emph{explosion}: 14612 at the first block versus 0.55 at the last, a factor of 26657, against 11.5 for the residual network. Since there was degradation without vanishing, degradation cannot be explained by vanishing. But the imbalance on the explosion side remained, so this experiment alone does not allow us to go so far as to say that degradation is entirely unrelated to gradient problems. It is true that residual connections also improve gradient flow, but that is a consequence, not the motivation\footnote{See \refsubsec{9.1.2} (the real motivation) and \refsubsec{9.1.5} (distinguishing the two phenomena); the reproduction is in \refsubsec{9.1.4}.}.
+
+\paragraph{Misconception 3: the sparsity of ReLU saves computation.}
+That half the activations are 0 is true, but the problem is that \emph{one does not know in advance where those 0s will fall}. Dense matrix multiplication is fast thanks to regular memory access and vectorization, and with unstructured sparsity, whose positions change from input to input, the cost of carrying indices around and irregular access eats up the savings. For a real gain, the sparsity must be \emph{structured}: block-wise, channel-wise, or a fixed pattern supported by hardware such as 2:4, and even then the gain is much smaller than the theoretical FLOPs savings. This misconception is the same disease as ``sparse activation means fast inference,'' to be treated in the Part~3 closing, and in both places the prescription is one: \textbf{keep the FLOPs ledger and the wall-clock ledger separately, and make speed claims only from measurements on your own hardware}\footnote{See \refsubsec{6.3.6}. The large-scale version of the same pitfall is in \refsubsec{17.6.6}.}.
+
+\paragraph{Misconception 4: weight decay on the weights before a normalization layer is regularization.}
+The weights right before a normalization layer are \emph{scale-invariant}. Multiplying $w$ by $c$ leaves the function the network computes entirely unchanged, because normalization undoes that factor. Then $\|w\|$ is a quantity unrelated to the complexity of the function, and penalizing it is not penalizing complexity. What decay actually does is reduce the norm and raise the \textbf{effective learning rate} $\eta/\|w\|^2$, so $\lambda$ is not a regularization knob but a \emph{learning rate knob}. This fact is also confirmed by measurement: across 12 settings, $\sqrt{\eta\lambda}$ and $\eta/\|w\|^2$ folded onto one curve with correlation 0.914 and slope 1.147 (theoretical value 1), but \emph{accuracy did not fold}. The practical consequence is also clear: when carrying over a decay coefficient, one must match not $\lambda$ alone but a combined quantity such as $\sqrt{\eta\lambda}$\footnote{See \refsubsec{8.5.6} (what it really is), \refsubsec{8.5.3} (the effective learning rate), and \refsubsec{8.5.5} for the measurements. For the separation by optimizer, see \refsubsec{10.3.5}.}.
+
+\paragraph{Misconception 5: automatic differentiation always gives the exact derivative.}
+Automatic differentiation is exact with respect to \emph{the computational graph that was executed}. If a program has branches, it is a different function for each input, and automatic differentiation gives the derivative of \emph{the branch selected} this time. There is no guarantee that the result is the derivative (or a subgradient) of the original function. Three things are involved together. First, the value a framework takes at a nonsmooth point is not a theorem but a \emph{convention} (whether $\mathrm{ReLU}'(0)$ is 0, 1, or 0.5 is decided by the implementation). Second, writing mathematically identical expressions differently can change the gradient. Third, when we use idioms that \emph{deliberately} cut gradients, such as stop-gradient and the straight-through estimator, the very objective being minimized differs from what we wrote. This last item is a favorite spot for silent bugs\footnote{See \refsubsec{5.5.6} (the selected branch), \refsubsec{5.5.2} (the convention at the origin), \refsubsec{5.5.3} (same formula, different gradients), and \refsubsec{5.8.7} (missing and excessive gradient detachment).}.
+
+\section*{Four Principles Running through Part 2}
+\addcontentsline{toc}{section}{Four Principles Running through Part 2}
+
+While writing the six chapters, the same sentences appeared again and again on different stages. Repetition is a signal not of chance but of a principle, so we write those four down separately as principles.
+
+\paragraph{Principle 1: create an invariance, and the parameters along that axis start doing a different job.}
+Normalization creates scale invariance, and at that moment the \emph{magnitude} of the weights withdraws from determining the function and moves to determining the \emph{step size}. That is why decay becomes a learning rate (Misconception 4), the gradient is orthogonal to the weights so that the norm grows monotonically (\refsubsec{8.6.2}; relative error between the Pythagorean prediction and the measurement below $10^{-5}$), and the stage of optimization changes to a sphere (\refsubsec{8.5.4}). The same story repeats in the positive homogeneity of \refch{CH06} (\refsubsec{6.3.1}), the weight normalization of \refch{CH08}, and the separation of parameter groups in \refch{CH10} (\refsubsec{10.3.5}). \textbf{When some symmetry is built into the structure, the parameters in the direction of that symmetry do not lose their meaning but change it.} When designing a new layer, there are two things to ask: ``what does this layer make invariant?'' and ``then which parameters become free?''
+
+\paragraph{Principle 2: that a mechanism exists and that the mechanism dominates are different claims.}
+We wrote this sentence four times in Part~2. The observation that batch normalization reduces distribution shift is true, but the claim that it is the cause of the speed was refuted (Misconception 1). The derivation that dropout creates a variance shift behind normalization is exact, but in the measurements the combination of the two was rather slightly better (0.990 versus 0.976). The derivation that Mixup enforces linearity along straight lines is right, but the nonlinear deviation measured on pairs of test samples actually grew as $\alpha$ increased ($0.104\to0.264$). The logic that adaptive gradient clipping handles differences in per-layer scale is correct, but in a network with uniformly shaped layers it had the same number of safe cells as absolute clipping (6/8 versus 6/8). \textbf{The existence of a mechanism is shown by derivation; its dominance is shown only by measurement.} Both when reading papers and when writing up one's own results, the two sentences must be written separately.
+
+\paragraph{Principle 3: what is held fixed in the measurement changes the conclusion.}
+The most dramatic case is in \refch{CH08}. The well-known claim that ``batch normalization is the first to collapse at small batch sizes'' comes from comparisons with \emph{epochs} fixed; with \emph{steps} fixed, at batch size 2 batch normalization reaches 0.825 and layer normalization 0.101, completely reversing the order. The same disease repeats in \refch{CH06} (a gating comparison that does not match parameter budgets gives $+18\%$, a matched one $-9\%$), \refch{CH09} (why the word ``efficiency'' must be used with its axis), and \refch{CH10} (a noise comparison not normalized by natural scales compares things of different orders of magnitude). Written as a procedure: \textbf{when reading a comparison, first find what was held fixed, and when designing your own experiment, first declare what you will hold fixed.} If what was held fixed differs, it is a different experiment, not a failure to reproduce.
+
+\paragraph{Principle 4: the problem of depth is not one but three.}
+The single symptom ``deep networks do not train'' has at least three causes, and Part~2 placed each of the three in a different chapter. If the \emph{size} of the signal is the problem, initialization and scaling are the answer (\refch{CH07}; read in unified form through a single Lyapunov exponent, the logarithm of the average factor by which the signal size changes through one layer); if the \emph{statistics} of the signal drift from layer to layer, normalization is the answer (\refch{CH08}); and if there is no \emph{path} for the signal to pass through, the identity path is the answer (\refch{CH09}). Lumping the three together tangles the prescriptions. In fact, residual connections alone could not prevent variance accumulation, so scaling was needed separately (\refsubsec{9.2.5}), and normalization alone could not prevent degradation (Misconception 2). \textbf{The first step of diagnosis is to separate which of the three axes hurts}, and the experiments that separate them are in \refsubsec{7.6.3}, \refsubsec{8.8.3}, and \refsubsec{9.1.4}, respectively. The experiment for the statistics axis places side by side a version with normalization simply removed and a version with the per-layer variance budget set by hand, to see whether matching the statistics alone wins back the place of normalization.
+
+\section*{Eighteen Self-Check Questions}
+\addcontentsline{toc}{section}{Eighteen Self-Check Questions}
+
+Six derivations, six diagnoses, and six designs. The derivation questions ask not whether the results were memorized but whether the hand goes all the way through. A diagnosis question is passed not by getting the answer but by writing down, in order, \emph{a procedure that narrows the candidate causes}. The reference at the end of each question is where the answer is.
+
+\subsection*{Derivation}
+
+\begin{enumerate}
+	\item Derive the backpropagation of batch normalization completely. Do not leave out that there are three paths, since both the mean and the variance depend on $x$. \hfill (\refsubsec{8.1.2})
+	\item Derive the constant 2 of He initialization from the fact that a rectifying activation halves the variance, and say where it parts from Xavier. \hfill (\refsubsec{7.2.2}, \refsubsec{6.6.1})
+	\item Show that the effective learning rate of a scale-invariant parameter is $\eta/\|w\|^2$, and derive the monotone growth of the norm from the fact that the gradient is orthogonal to $w$. \hfill (\refsubsec{8.5.3}, \refsubsec{8.6.2})
+	\item Derive the adjoint equation of the neural ODE, $\dot a=-a^{\top}\partial f/\partial x$, and explain why it gives constant-memory backpropagation. \hfill (\refsubsec{9.6.1}, \refsubsec{9.6.2})
+	\item Derive that in linear regression the expected loss of dropout over masks becomes L2 weighted by the second moments of the features, down to the penalty strength $\frac{1-q}{q}$. \hfill (\refsubsec{10.1.2})
+	\item Find the shrinkage factors of $t$ steps of gradient descent on least squares in singular-value coordinates, and show that they approximate the shrinkage factors of ridge regression at $\lambda\approx1/(\eta t)$. \hfill (\refsubsec{10.7.1})
+\end{enumerate}
+
+\subsection*{Diagnosis}
+
+\begin{enumerate}
+	\setcounter{enumi}{6}
+	\item Accuracy during training is good, yet only the deployed model's accuracy is low. What should be suspected first, and how is it settled with a determinism check? \hfill (\refsubsec{8.1.6}, \refsubsec{8.1.4})
+	\item The evaluation score of the same model differs depending on how batches are grouped. With what experiment does one separate whether this is a bug or a property? \hfill (\refsubsec{8.7.5}, \refsubsec{8.7.4})
+	\item Adding layers lowered not only the test accuracy but also the \emph{training} accuracy. What should be measured to separate a gradient problem from degradation? \hfill (\refsubsec{9.1.5}, \refsubsec{9.1.4})
+	\item The weight norm keeps growing as training proceeds. In what cases is it normal and in what cases a disease? \hfill (\refsubsec{8.6.4}, \refsubsec{8.6.3})
+	\item Without warmup training diverges, and with it training works. What are the candidate causes, and in which structure does this dependence disappear? \hfill (\refsubsec{8.4.4}, \refsubsec{7.7.5})
+	\item The gradient measured by finite differences does not match the result of automatic differentiation. How does one separate a precision problem, a nonsmoothness problem, and a bug? \hfill (\refsubsec{5.7.5}, \refsubsec{5.7.6})
+\end{enumerate}
+
+\subsection*{Design}
+
+For all six questions, first declare what is held fixed and what is measured (Principle 3), and write down the grounds for each choice at each stage.
+
+\begin{enumerate}
+	\setcounter{enumi}{12}
+	\item A system must run inference with batch size 1 and is updated online. Which normalization should it use, and why? If none, what replaces it? \hfill (\refsubsec{8.3.2}, \refsec{8.8})
+	\item Design an experiment that compares two activation functions fairly. How are the parameter budget and the tuning budget each controlled? \hfill (\refsubsec{6.5.5}, \refsubsec{6.4.5})
+	\item Design an experiment that measures the \emph{effective} depth of a trained residual network. How is a plain network used as a control? \hfill (\refsubsec{9.3.2}, \refsubsec{9.3.3})
+	\item Maximize the batch size within a fixed memory budget. In what order are the costs of checkpointing, selective recomputation, and offloading examined? \hfill (\refsubsec{5.6.3}, \refsubsec{5.6.6})
+	\item You want to compare two regularization techniques ``at the same strength.'' What do you take as a common scale for measuring strength, and how do you justify that choice? \hfill (\refsubsec{10.6.5}, \refsubsec{10.8.5})
+	\item A network of depth 100 must be trained without normalization layers. How do you design the variance budget by hand, and what do you set as the criterion for success? \hfill (\refsubsec{8.8.1}, \refsubsec{7.7.3})
+\end{enumerate}
+
+\section*{Three Open Problems}
+\addcontentsline{toc}{section}{Three Open Problems}
+
+We leave three questions that the tools of Part~2 can describe but cannot answer. The reference of each item is the place in the text where that gap was honestly marked.
+
+\paragraph{A unified explanation of why batch normalization works.}
+As seen in Misconception 1, the state of affairs is one refuted explanation and two only partly supported ones. The landscape-smoothing explanation has the evidence that the loss rise under enlarged steps differs 30-fold, but the stability of the gradient direction failed to separate the presence and absence of normalization (0.605 versus 0.599). The effective learning rate explanation has the solid mathematics of scale invariance, but that alone does not explain why layer normalization works in a different way. And no explanation answers the quantitative question \emph{why exactly this much speed-up}. That several mechanisms work at once and the dominant one changes with the conditions is the most honest statement for now, and there is no theory characterizing those conditions\footnote{See \refsubsec{8.2.6}, and \refsubsec{8.2.7} on the phenomenon of refuted explanations persisting in the literature.}.
+
+\paragraph{How to reconcile short effective path lengths with the expressivity results on depth.}
+Path expansion says that a residual network of depth $L$ has $2^L$ paths but that the contributions are concentrated on short paths. In our measurements the mean effective length at depth 24 was 7.83, with 90\% within length 11. Deleting one block left the accuracy unmoved from 0.951 at 0.951, and deleting eight still gave 0.940. Is this network, then, in effect an ensemble of shallow networks? Yet theoretical results that depth increases expressivity exponentially exist separately, and in practice increasing depth raises performance. The two facts are not contradictory, but there is no explanation of \emph{how they are compatible}. There is not even a standard experimental design for separately measuring what short paths do and what long paths do\footnote{\refsubsec{9.3.5} explicitly left this gap open. The path distribution is in \refsubsec{9.3.1} and the deletion experiments in \refsubsec{9.3.3}.}.
+
+\paragraph{A theory predicting the hyperparameter sensitivity of training without normalization.}
+In \refch{CH08} we confirmed directly that designing the variance budget by hand lets a deep network train without normalization layers (0.115 for the naive design, whose per-layer activation variance collapses by five orders of magnitude, versus 0.990 for the designed version). But the same experiment also revealed learning rate sensitivity. Looking only at the best accuracy, the difference is small, 0.997 versus 0.985, but \emph{the number of learning rate cells with good performance} was 8/8 versus 4/8, half. That is, the price of removing normalization is not performance but \textbf{width}. There is no theory predicting in advance what determines this width and how much it narrows as a function of depth, width, and activation. The current practice of rederiving scaling constants for every new architecture (\refsubsec{7.7.6}) is the practical face of this gap\footnote{\refsubsec{8.8.5} distinguished the two claims (peak and width). The hand design is in \refsubsec{8.8.1} and the measurements in \refsubsec{8.8.3}.}.
+
+\section*{Estimation Exercise: Measuring Activation Memory by Hand}
+\addcontentsline{toc}{section}{Estimation Exercise: Measuring Activation Memory by Hand}
+
+In the Part~1 closing we counted parameters, FLOPs, and optimizer states. What was put off then is activation memory, and Part~2 has given all the tools for counting it. Two significant figures without a calculator are enough, and both exercises lead straight into the budget problems of \refch{CH53}.
+
+\subsection*{Exercise 1: The Activation Memory Needed to Survive One Step}
+
+\begin{quote}
+	A Pre-LN transformer with $n_l=24$ layers, width $d=1024$, $d_{\mathrm{ff}}=4d$, $h=16$ heads, context $L=4096$, and batch $B=8$ is trained in FP16. Count how many activations per layer per token must be stored for backpropagation, and estimate the total activation memory in GiB. Compute separately for an implementation that materializes the attention score matrix and one that does not. \hfill (\refsubsec{5.6.5}, \refsec{13.12})
+\end{quote}
+
+\paragraph{Solution.}
+What to count are \emph{the tensors the backward pass must read again}. In the attention block: the normalization input $d$; $Q$, $K$, and $V$, $3d$ together; the softmax output $P$, $h\cdot L$ per token; the weighted-sum result $d$; and the output after projection $d$, for $6d+hL$ (the output after projection, $d$, and the output of the second linear layer below, $d$, pass only through a residual addition, so real implementations sometimes discard them; this count is therefore a slightly generous upper bound). In the FFN block: the normalization input $d$, the first linear output $4d$, the activation output $4d$, and the second linear output $d$, for $10d$. Altogether, per layer per token,
+\begin{equation*}
+	16d+hL\ \text{entries}
+	\quad\longrightarrow\quad
+	16\times1024+16\times4096=16{,}384+65{,}536=81{,}920\ \text{entries}
+\end{equation*}
+and the single score term is four times all the rest. Multiplying by the 2 bytes of FP16 gives 160KiB per token per layer, 640MiB per layer for one sequence ($L=4096$), 15GiB for 24 layers, and \textbf{about 120GiB} for batch 8. It does not fit on one 80GB (about 75GiB) accelerator. In an implementation that does not materialize the score matrix (as we will see again in Misconception 4 of the Part~3 closing, this is \emph{not an approximation but a rearrangement}), the $hL$ term disappears, leaving $16d=16{,}384$ entries per layer per token, that is, 32KiB. That is 128MiB per layer per sequence, 3.0GiB for 24 layers, and \textbf{about 24GiB} for batch 8. The formula computed and the result are the same, yet the memory is five times smaller.
+
+Let us now set this beside the numbers of the Part~1 closing. The parameters are $12d^2\approx1.26\times10^7$ per layer, $3.0\times10^8$ for 24 layers. FP16 weights take 0.56GiB, FP32 master weights 1.12GiB, and Adam's two states 2.24GiB, for a standing occupancy of about 3.9GiB. \textbf{Activations 24GiB versus states 3.9GiB} --- at this scale what dominates memory is not the parameters but the activations, and since activations are proportional to batch and context, they are \emph{a quantity we can choose}. That is the starting point of the next exercise.
+
+\subsection*{Exercise 2: What Checkpointing Buys and What It Sells}
+
+\begin{quote}
+	Apply activation checkpointing to the setting above (the implementation that does not materialize the score matrix, activations 24GiB). Compute both the conventional scheme of storing only layer boundaries and recomputing the inside of each layer, and the optimal segment placement of \refsubsec{5.6.2} ($k=\sqrt{n_l}$), and compare the savings and the additional computation. Which one wins, and why? \hfill (\refsubsec{5.6.1}, \refsubsec{5.6.2}, \refsubsec{5.6.3})
+\end{quote}
+
+\paragraph{Solution.}
+\emph{Layer level.} What is stored is only the layer input $d$, so it is 2KiB per token per layer, 8MiB per layer per sequence, 192MiB for 24 layers, and 1.5GiB for batch 8. Add to this 1.0GiB at batch 8, since the activations $16d$ of a layer stay resident while backpropagation revives that layer. Altogether it is \textbf{about 2.5GiB, about 10 times less than 24GiB.} The price is running the forward pass once more, so the computation of one training step is roughly $4/3$ times (taking backpropagation as twice the forward pass, the original $1+2=3$ gets one more forward pass added).
+
+\emph{Segment level.} Dividing $n_l=24$ into $k$ segments, the storage is $k$ boundaries, and the residents during recomputation are one segment's worth of $n_l/k$ layers. Since the total is proportional to $k+n_l/k$, it is minimized at $k=\sqrt{24}\approx4.9$, that is, 5 segments, where its value is $2\sqrt{24}\approx9.8$. Putting in numbers, the 5 boundaries are small, 40MiB per sequence, but reviving one segment requires about 5 layers' worth ($5\times128$MiB $=640$MiB) to be alive at once, so it is 680MiB per sequence and \textbf{about 5.3GiB} at batch 8. That is more than twice as bad as the 2.5GiB of the layer level.
+
+\emph{Why did it reverse?} The $\sqrt{n}$ rule is the optimum under the premise that ``the inside of a segment must be revived wholesale.'' But a single transformer layer provides \emph{16-fold internal compression}, reducing $16d$ to $d$ within itself. When the unit of storage becomes this cheap, splitting into finer segments always wins, and the optimal $k$ is pushed not to $\sqrt{n}$ but toward $n$. \textbf{Check not the formula but the premises the formula stands on}; that is the answer to this exercise, and putting the unit of storage and the unit of recomputation separately into the cost model of \refsubsec{5.6.1} shows that shift as it is. Practical judgment parts here. After reducing to 2.5GiB, the states of 3.9GiB become dominant again, so the next place to touch is not the activations but the optimizer states (the distributed state partitioning of \refch{CH53} is that place). And the $4/3$ times computation bought with the savings is \emph{sold back by enlarging the batch}: if the batch can be raised fourfold, throughput rises even though the computation per step increases\footnote{The same scale was measured in actual step time in \refsubsec{5.6.3}. And the fact that activations are memory also puts a price on architectural choices: dense connections (\refsubsec{9.4.3}) have good parameter efficiency but blow up activations, while reversible blocks (\refsubsec{9.7.2}) and the adjoint method (\refsubsec{9.6.2}) eliminate activation storage altogether at the price of recomputation and numerical error. All three options sit on the scale of this section.}.
+
+\section*{Connection Map: Where Part 2 Leads}
+\addcontentsline{toc}{section}{Connection Map: Where Part 2 Leads}
+
+Each of the six chapters of Part~2 reopens in some later chapter. The colors indicate the part to which the destination belongs: green is Part~6 (generalization and training dynamics), orange is Part~7 (the lens of statistical physics), and purple is Part~9 (systems).
+
+\begin{center}
+	\begin{tikzpicture}[scale=1,
+		link/.style   = {line width=0.8pt},
+		arr/.style    = {-{Stealth[length=2.4mm]}, line width=0.8pt},
+		mid/.style    = {font=\scriptsize, inner sep=2pt, align=center,
+			text width=2.9cm}]
+		\node[tag] at ({0},{7.9}) {the six chapters of Part~2};
+		\node[tag] at ({5.7},{7.9}) {what carries over};
+		\node[tag] at ({11.4},{7.9}) {where it reopens};
+		\node[box, fill=okSky!14, minimum width=3.5cm] (c5)  at ({0},{6.7}) {Ch.~5 autodiff and memory};
+		\node[box, fill=okSky!14, minimum width=3.5cm] (c6)  at ({0},{5.5}) {Ch.~6 activation functions};
+		\node[box, fill=okSky!14, minimum width=3.5cm] (c7)  at ({0},{4.3}) {Ch.~7 initialization\\and signal propagation};
+		\node[box, fill=okSky!14, minimum width=3.5cm] (c8)  at ({0},{3.1}) {Ch.~8 normalization layers};
+		\node[box, fill=okSky!14, minimum width=3.5cm] (c9)  at ({0},{1.9}) {Ch.~9 residuals and depth};
+		\node[box, fill=okSky!14, minimum width=3.5cm] (c10) at ({0},{0.7}) {Ch.~10 regularization};
+		\node[mid, okPurple] (m1) at ({5.7},{7.0}) {recomputation cost model};
+		\node[mid, okGreen]  (m2) at ({5.7},{6.0}) {large singular directions first};
+		\node[mid, okOrange] (m3) at ({5.7},{5.0}) {order--chaos phase transition};
+		\node[mid, okOrange] (m4) at ({5.7},{4.0}) {effective learning rate};
+		\node[mid, okPurple] (m5) at ({5.7},{3.0}) {synchronizing batch statistics};
+		\node[mid, okPurple] (m6) at ({5.7},{2.0}) {activation storage and invertible structures};
+		\node[mid, okGreen]  (m7) at ({5.7},{1.0}) {bias made by trajectories};
+		\node[mid, okGreen]  (m8) at ({5.7},{0.0}) {valid range of early stopping};
+		\node[box, fill=okGreen!16,  minimum width=3.6cm] (d35) at ({11.4},{6.6}) {Ch.~35 neural tangent kernel};
+		\node[box, fill=okPurple!18, minimum width=3.6cm] (d53) at ({11.4},{5.2}) {Ch.~53 training systems};
+		\node[box, fill=okOrange!18, minimum width=3.6cm] (d43) at ({11.4},{3.8}) {Ch.~43 mean field\\and phase transitions};
+		\node[box, fill=okGreen!16,  minimum width=3.6cm] (d34) at ({11.4},{2.4}) {Ch.~34 implicit\\regularization};
+		\node[box, fill=okGreen!16,  minimum width=3.6cm] (d33) at ({11.4},{1.0}) {Ch.~33 double descent};
+		\draw[link, okPurple!55] (c5.east)  -- (m1.west);
+		\draw[link, okGreen!55]  (c6.east)  -- (m2.west);
+		\draw[link, okOrange!55] (c7.east)  -- (m3.west);
+		\draw[link, okOrange!55] (c8.east)  -- (m4.west);
+		\draw[link, okPurple!55, densely dashed] (c8.east)  -- (m5.west);
+		\draw[link, okPurple!55] (c9.east)  -- (m6.west);
+		\draw[link, okGreen!55]  (c10.east) -- (m7.west);
+		\draw[link, okGreen!55, densely dashed]  (c10.east) -- (m8.west);
+		\draw[arr, okPurple] (m1.east) -- (d53.west);
+		\draw[arr, okGreen]  (m2.east) -- (d35.west);
+		\draw[arr, okOrange] (m3.east) -- (d43.west);
+		\draw[arr, okOrange] (m4.east) -- (d43.west);
+		\draw[arr, okPurple, densely dashed] (m5.east) -- (d53.west);
+		\draw[arr, okPurple] (m6.east) -- (d53.west);
+		\draw[arr, okGreen]  (m7.east) -- (d34.west);
+		\draw[arr, okGreen, densely dashed]  (m8.east) -- (d33.west);
+	\end{tikzpicture}
+\end{center}
+
+Put in sentences, the map says this. The memory ledger counted in \refch{CH05} and the activation storage problem of \refch{CH09} return as real budgets in \refch{CH53}; the two estimation exercises above are their trailer. The order--chaos phase transition of \refch{CH07} is rederived in Part~7 in the language of mean-field theory, and the effective learning rate of \refch{CH08} meets it in the same place. The order ``directions with large singular values are learned first,'' seen in the deep linear network experiment of \refch{CH06}, reappeared in the early stopping of \refch{CH10} and is formalized in \refch{CH35} as the spectrum of the neural tangent kernel. And the last two sections of \refch{CH10} --- the valid range of early stopping and the regularization made by trajectories --- lead straight into \refch{CH33} and \refch{CH34} of Part~6. The question raised in this part, ``why does it generalize even with all regularization switched off?'', was not answered here, and \refch{CH34} is where an answer is attempted.
+
+\begin{center}
+	\decorule
+\end{center}
+
+This is the end of Part~2. We learned how to make signals flow, obtained the devices that continually adjust that flow and the identity paths that let us actually use depth, and finally measured exactly, one by one, the tools that limit the capacity thus obtained. But what the experiment of the last section left was not an answer but a question: if generalization does not collapse even with all explicit regularization switched off, what creates generalization? Answering this question requires looking not at structures and losses but at \emph{the trajectory that training has traveled}, and that is the subject of Part~6. But before that, there is something to ask first: what on earth do the outputs of the layers, which we have been calling ``signals,'' represent? Part~3, which prepays the regularities of data as structure, and Part~4, which measures the representations thus obtained, are the two faces of that question.

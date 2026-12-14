@@ -1,0 +1,669 @@
+% translated-from: d44eeea chapters/CH12.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Recurrence and State}\labch{CH12}
+
+%% part, chapter, section, subsection
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}C}{onvolution} shared weights along the spatial axis. This chapter applies the same principle to the time axis. Instead of learning a separate rule for processing a sequence at each time step, \textbf{one update rule is applied repeatedly at every time step}: that is the recurrent neural network (RNN). The prior knowledge this architecture asserts can also be written in one sentence. \textbf{All that is needed to summarize a sequence is a state of fixed size and a single update rule independent of time.} And this claim comes with a price that weight sharing in space did not have. In space the same kernel is applied \emph{in parallel} to different positions, but in time the same matrix is multiplied \emph{repeatedly} into a single state. The exponential vanishing and explosion that repeated multiplication creates, the gating that circumvents it, and the sequentiality that repetition itself enforces are all there is to this chapter\footnote{This chapter draws on \refsec{5.1} (the chain rule and unrolling in time), \refsec{7.6} (spectral analysis of signal propagation), and \refsec{9.2} (residual connections). The notation follows Appendix I, and in this chapter $T$ is not a temperature but the sequence length.}.
+
+At the end of this chapter we reach the fundamental limit of recurrence, the impossibility of parallelizing along the sequence, and see how that limit prepares the arrival of attention (\refch{CH13}) and, unexpectedly, even the revival of recurrence (\refch{CH14}).
+
+\section{The State Update and Unrolling in Time}\labsec{12.1}
+Recurrence is defined by a single equation. This section reads that equation from three directions: as a computational procedure (unrolled, it is a deep network), as a symmetry (it is equivariant to time shifts), and as an implementation (the pitfalls that variable length creates). It is exactly the same order as in \refch{CH11}.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What kind of deep network does unrolling in time create?
+	\item What do recurrence and causal convolution have in common, and how do they differ?
+	\item Where do implementations for variable-length sequences most often go wrong?
+\end{enumerate}
+
+\subsection{The State Update and Depth with Shared Weights}\labsubsec{12.1.1}
+\begin{definition}[State Update of a Recurrent Neural Network]\labdef{12.1.1-rnn}
+	For an input sequence $x_1,\dots,x_T$ ($x_t\in\bbR^{d}$), a model that updates the state $h_t\in\bbR^{m}$ by
+	\begin{equation}
+		h_t=\phi(W_hh_{t-1}+W_xx_t+b),\  t=1,\dots,T
+		\labeq{12.1.1-update}
+	\end{equation}
+	is called a recurrent neural network. $W_h\in\bbR^{m\times m}$ is the state transition, $W_x\in\bbR^{m\times d}$ the input projection, and $\phi$ an elementwise activation function; the initial state $h_0$ is specified separately.
+\end{definition}\index{recurrent neural network}\index{state update equation}
+
+Look at where $t$ is \emph{absent} in \refeq{12.1.1-update}. There is no time subscript on any of $W_h$, $W_x$, or $b$: every time step uses the same parameters. Unrolling this equation from $t=1$ to $T$ gives
+\begin{equation*}
+	h_T=\phi(W_h \phi(W_h \phi(\cdots)+W_xx_{T-1}+b)+W_xx_T+b)
+\end{equation*}
+and this is \textbf{a feedforward neural network of depth $T$}. It differs from an ordinary deep network in only two ways: one external input $x_t$ is injected at each layer, and all layers share weights. This rewriting is called unrolling in time\index{unrolling in time}. The insight that unrolling gives is immediate. A recurrent network that processes a sequence of length $1000$ is \emph{a network of a thousand layers}, and it will inherit every signal propagation problem of deep networks seen in \refch{CH07}, and in a more virulent form at that. Why it is more virulent is the subject of \refsec{12.3}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=1]
+		% recurrent form (left)
+		\node[box, fill=okSky!22, minimum width=1.5cm, minimum height=0.9cm] (h) at (0,0) {$h$};
+		\node[box, fill=black!6, minimum width=1.2cm, minimum height=0.8cm] (x) at (0,-1.8) {$x_t$};
+		\draw[flow] (x) -- (h) node[slab, midway, anchor=west, xshift=2pt]{$W_x$};
+		\draw[flow, okBlue] (h.north) .. controls (0.9,1.15) and (-0.9,1.15) .. (h.north west)
+			node[slab, pos=0.25, anchor=south]{$W_h$};
+		\node[slab, anchor=north] at (0,-2.5) {recurrent form};
+		% equals
+		\node at (2.3,-0.7) {$=$};
+		% unrolled form (right)
+		\foreach \t/\xx in {1/5.6, 2/8.0, 3/10.4} {
+			\node[box, fill=okSky!22, minimum width=1.1cm, minimum height=0.85cm] (h\t) at (\xx,0) {$h_{\t}$};
+			\node[box, fill=black!6, minimum width=1.0cm, minimum height=0.75cm] (x\t) at (\xx,-1.8) {$x_{\t}$};
+			\draw[flow] (x\t) -- (h\t);
+		}
+		\node[box, fill=okSky!12, minimum width=1.1cm, minimum height=0.85cm] (h0) at (3.3,0) {};
+		\node at (3.3,0) {$h_0$};
+		\draw[flow, okBlue] (h0) -- (h1) node[slab, midway, anchor=south]{$W_h$};
+		\draw[flow, okBlue] (h1) -- (h2) node[slab, midway, anchor=south]{$W_h$};
+		\draw[flow, okBlue] (h2) -- (h3) node[slab, midway, anchor=south]{$W_h$};
+		\node[slab, anchor=west] at (11.2,0) {$\cdots$};
+		\node[slab, anchor=north] at (8.0,-2.5) {unrolled form: a network of depth $T$ with shared weights};
+		\draw[gap] (6.6,0.85) .. controls (8.0,1.5) .. (9.4,0.85);
+		\node[slab, okVerm, anchor=south] at (8.0,1.42) {the same $W_h$ is multiplied repeatedly};
+	\end{tikzpicture}
+	\caption[{The State Update and Depth with Shared Weights}]{The recurrent form and the unrolled form are the same computation. Unrolled, it becomes a network whose depth is the sequence length, and the fact that every time arrow uses the same matrix $W_h$ is the root of the trouble throughout this chapter.}
+	\labfig{12.1.1-fig1}
+\end{figure*}
+
+\subsection{Translation Equivariance in Time Compared with Causal Convolution}\labsubsec{12.1.2}
+Let us write the time version of \refthm{11.1.2-equivariance}. Let $(T_vx)_t=x_{t-v}$ be the input sequence shifted $v$ steps later, and let $F:(x_1,x_2,\dots,x_T)\mapsto(h_1,h_2,\dots,h_T)$ be the map that outputs the whole sequence of states. Since the update rule is independent of time, $F(T_vx)=T_vF(x)$ holds when the boundary (the initial state) is ignored. The proof is the same index substitution as for \refthm{11.1.2-equivariance}, so we do not repeat it. Note the condition instead. Just as boundary conditions broke equivariance in space (\refsubsec{11.1.6}), in time \emph{the initial state $h_0$ is the boundary}. While the influence of $h_0$ remains, equivariance is only approximate, and how long that influence remains is again decided by the spectrum in \refsec{12.3}.
+
+Comparing with another architecture that has the same symmetry makes the identity of recurrence clear. A causal convolution, that is, a one-dimensional convolution whose window opens only to the past so that it does not see the future, is also equivariant to time shifts. The difference is the receptive field.
+
+\begin{table*}[!htbp]
+	\centering
+	\caption{A comparison of causal convolution and recurrence}
+	\begin{tabular}{L{0.32\textwidth}|L{0.56\textwidth}L{0.40\textwidth}}
+		\toprule
+		& \bfseries Causal convolution ($L$ layers, kernel $k$) & \bfseries Recurrence\\
+		\midrule
+		Time equivariance & yes & yes (except at the boundary)\\
+		Range of the past seen & finite: $1+L(k-1)$ (\refthm{11.2.1-rf}) & \textbf{infinite in principle}\\
+		Storage of past information & intermediate feature maps (proportional to length) & fixed-size state $h_t$\\
+		Computation per time step & parallelizable & sequential (\refsec{12.7})\\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+The promise of recurrence is `an infinite past with a fixed-size state,' and the promise of convolution is `a finite past, in parallel.' That both promises are only half true, that is, that the infinite receptive field of recurrence is effectively finite (\refsec{12.3}) and that the parallelism of convolution is traded against window size, is the narrative of the middle of Part~3, and the attempt to pursue both promises at once is the state space model of \refch{CH14}.
+
+\subsection{The Turing Completeness of Recurrent Networks and Its Practical Significance}\labsubsec{12.1.3}
+The strongest statement about the expressive power of recurrent networks is Turing completeness. If rational weights and states of infinite precision are allowed, a recurrent network with saturated linear activations can simulate any Turing machine\sidecite{siegelmann1995computational}. The proof is a construction that encodes the contents of the tape in the digits of the expansion of the state vector, and since it is beyond the scope of this book it is deferred to the literature.
+
+This theorem must be treated the same way as the universal approximation theorem of \refsec{1.7}: we must also write down what it does not tell us. The construction depends on \textbf{infinite precision}. Since it is an encoding that packs infinite information into one state, it does not hold at the finite precision of float32, and it collapses with even a little noise. At finite precision the state space itself is finite, so strictly speaking a recurrent network is a (very large) finite state machine. What it can actually do within that depends on the architecture. Recurrent networks with saturating activations and GRUs behave like finite state machines, whereas LSTMs and ReLU recurrent networks implement counting and recognize languages like $a^nb^n$ up to practical lengths\sidecite{weiss2018practical}. Either way, this is far from the construction of Turing completeness. The distinction of \refsubsec{1.7.6}, that a theorem of representability does not promise reachability, is repeated here too.\marginnote{Even so, the theorem is not meaningless. It settles the formal power of the computational model of `repeated computation with a state,' and it is summoned again in the contrast with the finite context of attention (\refsubsec{13.7.2}).}
+
+\subsection{Checking Parameter Sharing in a Three-Step Unrolling}\labsubsec{12.1.4}
+\begin{example}
+	Unrolling $T=3$ by hand gives
+	\begin{align*}
+		h_1&=\phi(W_hh_0+W_xx_1+b)\\
+		h_2&=\phi(W_hh_1+W_xx_2+b)\\
+		h_3&=\phi(W_hh_2+W_xx_3+b).
+	\end{align*}
+	In all three lines there is only one set of parameters, $(W_h,W_x,b)$, where a fully connected three-layer network would have had three sets $(W^{(1)},W^{(2)},W^{(3)})$. Writing the gradient of the loss $L(h_3)$ with respect to $W_h$ by the chain rule, $W_h$ appears in three places, so the contributions of the three paths are \emph{summed}.
+	\begin{equation*}
+		\frac{\partial L}{\partial W_h}
+		=\frac{\partial L}{\partial h_3}\left[
+		\frac{\partial h_3}{\partial W_h}\bigg|_{\text{direct}}
+		+\frac{\partial h_3}{\partial h_2}\frac{\partial h_2}{\partial W_h}\bigg|_{\text{direct}}
+		+\frac{\partial h_3}{\partial h_2}\frac{\partial h_2}{\partial h_1}\frac{\partial h_1}{\partial W_h}\bigg|_{\text{direct}}
+		\right].
+	\end{equation*}
+	This is the rule of \refsubsec{5.1.5}, that gradients accumulate when the same tensor is used several times, appearing on the time axis, and this sum is the skeleton of the BPTT of the next section.
+\end{example}
+
+\subsection{Implementing Padding and Masking for Variable-Length Sequences}\labsubsec{12.1.5}
+In practice sequences vary in length, and to group them into a batch the short sequences must be filled with padding. This is where recurrent implementations most often go wrong. Padding must be handled separately in two places. In the \textbf{state update}, the previous state must be passed through unchanged at padded time steps so that the state is not contaminated, and in the \textbf{loss}, the terms at padded positions must be excluded from the sum. With a mask $m_t\in\{0,1\}$, the update is $h_t\leftarrow m_t \tilde{h}_t+(1-m_t) h_{t-1}$ and the loss is $L=\sum_t m_t \ell_t /\sum_t m_t$.
+
+\begin{marginlisting}[-3cm]
+	\caption{The two places of masking. Handling only one of the state and the loss makes a silent bug.}
+	\begin{lstlisting}[language=Python, style=kaolstplain]
+h = m[t]*h_new + (1-m[t])*h
+L = (m*losses).sum()/m.sum()
+	\end{lstlisting}
+\end{marginlisting}
+
+In this experiment we leave out the masking step by step and see directly what happens. The task is to guess the sign of the last valid token of a variable-length sequence, designed so that it can be solved only if the masking is right.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.47\textwidth]{images/fig_12_1_5.pdf}
+	\caption[{Implementing Padding and Masking for Variable-Length Sequences}]{(a) Padding and masks of a variable-length batch, (b) learning curves by masking treatment, (c) divergence between loss and performance when the loss masking is omitted, (d) accuracy by length when the state masking is omitted}
+	\labfig{12.1.5-fig1}
+\end{figure*}
+
+Panels (b, c) of \reffig{12.1.5-fig1} are the point of this subsection. Omitting the loss masking makes two things happen at once. The conventional label at padded positions is a constant and easily predicted, so the \emph{reported} loss comes out lower than the true loss over valid positions alone; meanwhile, because the padded positions, where the state is frozen, share the same state with the last valid position, a conflict arises in which the same input is asked for different answers, dragging down the performance at valid positions. What got worse is hidden and only good-looking numbers remain: a typical silent bug. Omitting the state masking in (d) goes wrong in the opposite direction. The per-step predictions are fine, but the summary read from the final state is damaged, and the shorter the sequence, the more the state is washed out by noise during the padded stretch, so that performance splits into steps according to length\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH12/12_1_5_padding_masking.ipynb}.}.\marginnote{Framework tools of the \texttt{packed sequence} kind do both of these for you, but even when using such tools one must know what is being handled. The failures that tools hide are dealt with in \refsubsec{12.1.7}.}
+
+\subsection{The Effect of the Choice of Initial State on Short Sequences}\labsubsec{12.1.6}
+The initial state $h_0$ looks like a trivial design choice, but the three standard choices carry different claims. $h_0=0$ claims ``there is no information before the start,'' a learnable $h_0$ claims ``there is a prior context shared by all sequences,'' and a random $h_0$ is a kind of regularization. The differences among the three show up only at the early time steps, where the influence of $h_0$ is alive, so \textbf{the shorter the sequence, the more this choice decides the result}. In long sequences the vanishing of \refsec{12.3} erases the traces of $h_0$ exponentially, and the difference disappears whatever was chosen. It is the practical version of the fact previewed in \refsubsec{12.1.2}, that the range of influence of the boundary condition is decided by the spectrum.
+
+\subsection{The Silent Bug Made by Padding without Masking}\labsubsec{12.1.7}
+Let us promote the observation of \refsubsec{12.1.5} to a general form of pitfall. \textbf{A bug that only lowers the loss value while worsening performance cannot be caught by the loss curve.} Including padding in the loss is the representative mistake, and the missing mask (future leakage) of \refsubsec{13.5.5} is a more severe form of the same disease. The diagnosis comes from the same frame: suspect the places where what the loss measures and what we want can diverge, measure metrics over valid positions separately, and confirm the source of ``good-looking numbers'' with sanity checks such as random labels. It is also worth remembering, as a practical sense, that the larger the padding fraction of a dataset (natural language data with widely varying lengths is typical), the greater the damage of this pitfall.
+
+\clearpage
+\section{Backpropagation through Time and Truncation}\labsec{12.2}
+If the unrolled network is an ordinary deep network, its gradient will also be computed by ordinary backpropagation. That specialization bears the name backpropagation through time (BPTT)\sidecite{werbos1990backpropagation}. This section derives BPTT and deals with truncation, the compromise its cost forces. The conclusion of this section is that truncation is not a harmless approximation but a structural choice that changes \emph{what can be learned}.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Why is the gradient of BPTT a sum of contributions from each time step?
+	\item Which gradients does truncated BPTT discard, and what does it become unable to learn as a result?
+	\item Why are keeping the state and letting gradients flow different problems?
+\end{enumerate}
+
+\subsection{Deriving Backpropagation through Time and Its Memory Cost}\labsubsec{12.2.1}
+Let the loss be the sum of per-step losses, $L=\sum_{t=1}^{T}\ell_t(h_t)$. The goal is $\partial L/\partial W_h$.
+
+\begin{theorem}[Backpropagation through Time]\labthm{12.2.1-bptt}
+	In the recurrent network of \refeq{12.1.1-update}, setting $z_t=W_hh_{t-1}+W_xx_t+b$ and $D_t\triangleq\operatorname{diag}(\phi'(z_t))$,
+	\begin{equation*}
+		\frac{\partial L}{\partial W_h}=\sum_{t=1}^{T}\delta_t h_{t-1}^\top,\ 
+		\delta_t\triangleq\frac{\partial L}{\partial z_t}
+		=D_t\left(\frac{\partial \ell_t}{\partial h_t}+W_h^\top\delta_{t+1}\right)
+	\end{equation*}
+	with $\delta_{T+1}\triangleq0$. That is, the error signal $\delta_t$ flows recursively backward in time, and the weight gradient is the sum of outer-product contributions from all time steps.
+\end{theorem}\index{backpropagation through time}
+\begin{proof}
+	$W_h$ appears in $z_t$ at every time step, so by the accumulation rule of \refsubsec{5.1.5}, $\partial L/\partial W_h=\sum_t(\partial L/\partial z_t)(\partial z_t/\partial W_h)=\sum_t\delta_t h_{t-1}^\top$. The recursion for $\delta_t$ comes from the two paths by which $z_t$ affects $L$: one is the direct path through $h_t$ to the current loss $\ell_t$, and the other is the path by which $h_t$ enters $z_{t+1}$ and goes on to the entire future. Since $h_t=\phi(z_t)$, $\partial h_t/\partial z_t=D_t$, and since $z_{t+1}=W_hh_t+\cdots$, the contribution of the future path is $D_tW_h^\top\delta_{t+1}$. Adding the two paths gives the recursion.
+\end{proof}
+
+Let us record the computational cost. The forward and backward passes both take $O(T)$ operations, linear in time, and to form $D_t$ the backward pass must \textbf{store for every time step} the intermediate values $z_t$ (or $h_t$) of the forward pass, so the memory is also $O(Tm)$. For a sequence of length $10^5$, storing the states alone is enough to blow up memory, and two branches of compromise come out of this: gradient checkpointing, which recomputes instead of storing (\refsec{5.6}), and the truncation of the next subsection, which does not let gradients flow into the distant past at all.
+
+\begin{lstlisting}[language=Python, style=kaolstplain, caption={The skeleton of truncated backpropagation through time (chunked). Within a window the recursion of \refthm{12.2.1-bptt} runs as is; at a window boundary the state is passed on but the gradient is cut.}, captionpos=t]
+h = h0
+# length-K windows
+for chunk in split(sequence, K):     
+	# keep state, cut gradient
+    h = detach(h)                    
+    loss = 0
+    # forward K steps
+    for x_t, y_t in chunk:           
+        h = phi(W_h @ h + W_x @ x_t + b)
+        loss += loss_fn(h, y_t)
+    # BPTT within the window
+    loss.backward()                  
+    update(W_h, W_x, b)
+\end{lstlisting}
+
+\subsection{The Gradient Bias That Truncation Creates}\labsubsec{12.2.2}
+Truncated BPTT\index{truncated backpropagation through time} cuts the sequence into windows of length $K$ and backpropagates only within a window\sidecite{williams1990efficient}. Memory drops to $O(Km)$ and updates can be made more often, but the price must be stated precisely. The analysis below takes as its reference the form that gives each loss a window of length $K$, that is, the form in which every $\ell_t$ reaches back exactly $K$ steps. In implementations that cut the sequence into fixed chunks, as in the listing above, the distance reached back varies from $1$ to $K$ with the position within the chunk, but that is only a cheap approximation, and the conclusion that ``the learnable dependency distance is blocked at $K$'' stands.
+
+\begin{proposition}[The Bias of Truncation]\labprop{12.2.2-bias}
+	The gradient that truncated BPTT computes is the sum of \refthm{12.2.1-bptt} with every term beyond the time distance $K$, that is, every contribution of $\ell_t$ to a $z_s$ more than $K$ steps in the past ($t-s\geq K$), set to $0$. It is therefore not an unbiased estimate of the true gradient but a \textbf{systematically biased} one, and the direction of the bias is fixed ``toward ignoring long-range dependencies.''
+\end{proposition}
+
+Comparing the definitions suffices as a proof: since the flow of $\delta$ is cut at window boundaries, paths of distance $K$ or more disappear from the sum. What matters is the interpretation. The noise of stochastic gradients (\refsec{3.1}) has mean $0$, so it washes out as steps accumulate, but \textbf{the bias of truncation has a mean that is not $0$, so it does not disappear however long one trains.} The very signal to learn dependencies beyond distance $K$ has been erased from the objective.
+
+\subsection{Keeping the State While Cutting Only the Gradient}\labsubsec{12.2.3}
+Let us read precisely what \texttt{detach} in the listing above does. When moving to the next window, the \emph{value} of the state $h$ is passed on as the initial state of the next window, but the \emph{gradient} with respect to the past that made that state does not flow. This is exactly the stop-gradient operation $\operatorname{sg}[\cdot]$ of \refsec{5.8}. As a result, the function that the forward pass sees and the function that the backward pass differentiates differ. The forward pass computes a function of the entire sequence, while the backward pass differentiates ``a function of length $K$ whose initial state is given as a constant.'' This mismatch is a design, not a bug, but the fact of the mismatch remains. Information from the distant past \emph{can be carried} in the state, but the \emph{learning signal that fixes} $W_h$ to carry that information well is created only within the window.
+
+\subsection{Checking the Contribution of Each Time Step in a Three-Step Unrolling}\labsubsec{12.2.4}
+\begin{example}
+	Let us check, with the unrolling of \refsubsec{12.1.4}, what disappears under truncation with $T=3$, $K=2$. In the full $\partial L/\partial W_h$, the contribution of $\ell_3$ had three terms. Truncation with $K=2$ erases the term $\frac{\partial h_3}{\partial h_2}\frac{\partial h_2}{\partial h_1}\frac{\partial h_1}{\partial W_h}$ among them, that is, the term that reaches back a distance of $2$. What remains is only the direct term and the distance-$1$ term. If $x_1$ is what determines the correct answer for $\ell_3$, the gradient that would learn that connection was exactly in the erased term; that is the design of the next experiment.
+\end{example}
+
+\begin{exercise}
+	For length $T$ and truncation window $K$, find the number of terms in the full BPTT sum and the number of terms that remain after truncation (with a loss at every time step). Explain why the remaining fraction is not $K/T$ but larger.
+	\labexercise{12.2.4-count}
+\end{exercise}
+
+\subsection{Long-Range Dependency Task Performance as a Function of Truncation Length}\labsubsec{12.2.5}
+This experiment uses two standard synthetic tasks for long-range dependency. The copy task reproduces at the end a few symbols from the beginning of the sequence, and the adding problem adds the values at two marked positions\sidecite{hochreiter1997long}. The point of both tasks is that we can control exactly ``the distance at which the information needed for the answer lies.'' Fixing the dependency distance $\Delta$ and sweeping the truncation length $K$, the prediction of \refprop{12.2.2-bias} is sharp: with $K>\Delta$ the task can be learned, and with $K\leq\Delta$ it must be impossible to learn however long one trains.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.47\textwidth]{images/fig_12_2_5.pdf}
+	\caption[{Long-Range Dependency Task Performance as a Function of Truncation Length}]{(a) Structure of the adding problem, (b) final performance as a function of the truncation length $K$ (dependency distance $\Delta$ fixed), (c) success map sweeping $K$ and $\Delta$ together, (d) flat learning curves for $K\leq\Delta$}
+	\labfig{12.2.5-fig1}
+\end{figure*}
+
+In (b, c) of \reffig{12.2.5-fig1}, success and failure split like a staircase at the boundary $K\approx\Delta$. Looked at closely, the boundary has a slack of a couple of steps, because even with the gradient cut, the state carries information for a few steps (\refsubsec{12.2.3}) and the readout layer picks it up. The difference between information being carried and being trained to carry it well shows up in the numbers. Panel (d) is the practically important part. The failure for $K\leq\Delta$ is not one in which the loss fluctuates and fails to come down, but one in which it comes down only to the performance obtainable from local statistics and \emph{quietly flattens}. Since it does not look like undertraining, the suspicion that the truncation length is the cause does not easily arise\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH12/12_2_5_truncation_length.ipynb}.}.
+
+\subsection{The Truncation Length Is a Structural Upper Bound on Dependency Length}\labsubsec{12.2.6}
+Let us write the measurement just made as a principle. \textbf{The truncation length $K$ is not a hyperparameter to tune for a few percent of accuracy but a structural upper bound on the learnable dependency distance.} A dependency beyond $K$ does not merely lower performance a little; it does not exist in the objective. So $K$ must be set not by ``as much as memory allows'' but by the criterion ``longer than the dependency distance of the task,'' and if the dependency distance of the task is unknown, estimating it comes first. This viewpoint is repeated in the same form for the context length of attention in \refsubsec{13.4.8} and for the state size of state space models in \refsec{14.3}. An upper bound set by the architecture cannot be crossed with data and computation.
+
+\subsection{The Independence of Keeping State and Passing Gradients}\labsubsec{12.2.7}
+Finally, let us separate the most common confusion of this section. ``Keeping the state'' and ``letting gradients flow'' are two independent choices. The scheme of \refsubsec{12.2.3} keeps the state but cuts the gradient. Conversely, one can reset the state at every window and learn only within the window (common for data with clear document boundaries), and in theory a design that cuts the state and lets only gradients flow along a separate path is possible too. The four combinations that the two choices create (including full BPTT, which does both) each compute a different function and learn different things. Another pitfall to remember: when a deployment that keeps the state indefinitely at inference (streaming) is combined with truncation at training time, \textbf{inference runs on a distribution of states of lengths never experienced in training}. The asymmetry between training and inference is confronted head-on in \refsubsec{12.7.3}.
+
+\clearpage
+\section{The Linear Algebra of Vanishing Gradients}\labsec{12.3}
+This section is the heart of this chapter. The fact that recurrent networks find it hard to learn long-range dependencies\sidecite{bengio1994learning} is not a mystery but linear algebra, and it is summarized in two lines: gradients flow into the past along a product of Jacobians, and \textbf{when the same matrix is multiplied repeatedly, the product grows or dies exponentially.} The growth rate is set by the spectral radius, and powers of the largest singular value bound it from above. When we analyzed signal propagation in deep networks as a product of layerwise Jacobians in \refsec{7.6}, a \emph{different} random matrix was multiplied at each layer. That product also grows or dies exponentially in depth, but its growth rate is a value averaged over directions, and no single direction is stretched consistently at every layer. In recurrence the same matrix repeats, so the most stretched direction accumulates unchanged at every step.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Why is the vanishing of gradients in recurrence fundamentally more virulent than vanishing in deep feedforward networks?
+	\item What are the exact conditions for vanishing and for explosion, and which is a necessary condition and which a sufficient one?
+	\item Why are ``the gradient is small'' and ``vanishing has occurred'' different statements?
+\end{enumerate}
+
+\subsection{The Spectral Problem Created by Repeated Products of the Same Matrix}\labsubsec{12.3.1}
+Unrolling the recursion of \refthm{12.2.1-bptt}, the sensitivity linking the error at time $T$ to the state at time $t$ is
+\begin{equation}
+	\frac{\partial h_T}{\partial h_t}=\prod_{s=t+1}^{T}\frac{\partial h_s}{\partial h_{s-1}}
+	=\prod_{s=t+1}^{T}D_sW_h
+	\labeq{12.3.1-jacprod}
+\end{equation}
+$D_s=\operatorname{diag}(\phi'(z_s))$ differs from time step to time step but is bounded ($\phi'\in(0,1]$ for $\tanh$), while $W_h$ is \textbf{common to every factor}. This is the decisive difference from \refsec{7.6}. In the Jacobian product $\prod_lD^{(l)}W^{(l)}$ of a deep feedforward network, each $W^{(l)}$ is a different matrix drawn independently, so there is no guarantee that a direction stretched at one layer is stretched at the next, and the growth rate is averaged over directions. The fact that the product grows or dies exponentially remains (\refsec{7.6}); what changes is the value of the exponent. In recurrence the same $W_h$ repeats, so there is no such averaging. If $W_h$ stretches some direction even slightly but consistently, that direction is stretched \emph{at every step}, and if it shrinks it, it shrinks at every step. Repetition amplifies a small asymmetry into an exponential.\marginnote{That the behavior of the matrix power $W_h^{ k}$ is governed by its eigenvalues is a basic fact of linear algebra (Appendix A.2), and that the skeleton of the conclusion survives the intervention of the stochastic factors $D_s$ is the content of the next subsection.}
+
+\subsection{Necessary and Sufficient Conditions for Exponential Vanishing and Exponential Explosion}\labsubsec{12.3.2}
+For a precise statement we prepare notation. $\sigma_{\max}(A)$ is the largest singular value and $\rho(A)$ the spectral radius (the largest absolute value of the eigenvalues), and for any matrix $\rho(A)\leq\sigma_{\max}(A)$ (Appendix A.4).
+
+\begin{theorem}[Spectral Conditions for Vanishing and Explosion]\labthm{12.3.2-spectrum}
+	In \refeq{12.3.1-jacprod}, suppose $\phi'$ is bounded by $\gamma\triangleq\sup_z|\phi'(z)|$.
+	\begin{enumerate}
+		\item \textbf{(A sufficient condition for vanishing)} If $\gamma \sigma_{\max}(W_h)<1$, then
+		\begin{equation*}
+			\left\lVert\frac{\partial h_T}{\partial h_t}\right\rVert_2\leq\big(\gamma \sigma_{\max}(W_h)\big)^{T-t}\longrightarrow0
+		\end{equation*}
+		holds, at an exponential rate. No direction's contribution survives.
+		\item \textbf{(Explosion: a sufficient condition in the linear case)} In a linear recurrence ($\phi=\operatorname{id}$), if $\rho(W_h)>1$, then $\lVert W_h^{T-t}\rVert_2\geq\rho(W_h)^{T-t}\rightarrow\infty$, an exponential explosion. For a general $\phi$, $D_s$ can approach $0$ in the saturating regime, so $\rho>1$ alone does not guarantee explosion. That is, once a nonlinearity is involved, $\gamma\rho(W_h)>1$ is not a sufficient condition for explosion, and since $D_s$ varies from step to step it is not a necessary condition either. The necessary condition for explosion is $\gamma\sigma_{\max}(W_h)\geq1$, the contrapositive of (i).
+	\end{enumerate}
+\end{theorem}
+\begin{proof}
+	(i) Use the submultiplicativity of the operator norm: from $\lVert AB\rVert_2\leq\lVert A\rVert_2\lVert B\rVert_2$, $\lVert\prod_sD_sW_h\rVert_2\leq\prod_s\lVert D_s\rVert_2\lVert W_h\rVert_2\leq(\gamma\sigma_{\max})^{T-t}$. (ii) In the linear case, $\prod_sD_sW_h=W_h^{T-t}$, and the lower bound follows from $\rho(A)^k\leq\rho(A^k)\leq\lVert A^k\rVert_2$. The direction of the counterexample is checked as follows. Even with $\rho(W_h)>1$, if the state stays in the saturating region of $\phi$, $D_s\approx0$ can kill the product. For instance, in a $\tanh$ recurrence whose state is saturated by a large input bias, the gradient vanishes however large $\sigma_{\max}(W_h)$ is.
+\end{proof}
+
+Note the asymmetry of the two conditions. The condition for vanishing is a clean \emph{sufficient condition} in terms of a single norm, but on the explosion side it becomes conditional the moment a nonlinearity is involved. The practical conclusion is this. Once in the regime $\gamma\sigma_{\max}(W_h)<1$, long-range gradients surely die, and in the regime where $\rho$ exceeds $1$, explosion \emph{can happen}, and when it does it is exponential. In between, only the narrow band where the spectrum lies near $1$, the edge of chaos (\refsec{7.4}), is the region where long-range signals live, and training must find its own way into that band.\index{vanishing gradients}\index{exploding gradients}
+
+\subsection{Lyapunov Exponents and the Information-Theoretic Limits of Long-Range Dependency}\labsubsec{12.3.3}
+Extending the spectral condition to products whose factors change at every time step gives the Lyapunov exponent: the limit, measured on a log scale, of how many times the norm of the repeated product \refeq{12.3.1-jacprod} grows per step on average. $\lambda\triangleq\lim_{k\rightarrow\infty}\frac{1}{k}\log\lVert\prod_{s\leq k}D_sW_h\rVert$ exists (the Oseledets theorem); if $\lambda<0$, trajectories contract and the initial condition is forgotten, and if $\lambda>0$, they diverge chaotically and information from the distant past becomes indistinguishable from noise. Either way, \textbf{long-range information transfer and learning-signal transfer collapse together}: that is the information-theoretic reading. The rigorous development is beyond the scope of this book and is deferred to the literature\sidecite{pascanu2013difficulty}, but we take one sentence away: critical dynamics near $\lambda=0$ is a necessary condition for long-range dependency, and gating (\refsec{12.4}) is a device that builds that criticality by hand.
+
+\subsection{Hand Calculation of the Boundary between Vanishing and Explosion in a Two-Dimensional Example}\labsubsec{12.3.4}
+\begin{example}
+	Let us touch the boundary with $2\times2$ cases of linear recurrence.
+	(i) If $W_h=\begin{pmatrix}a&0\\0&b\end{pmatrix}$, then $W_h^k=\operatorname{diag}(a^k,b^k)$. If $|a|>1>|b|$, one direction explodes and the other vanishes: vanishing and explosion can happen \emph{simultaneously}.
+	(ii) For a rotation $W_h=r\begin{pmatrix}\cos\theta&-\sin\theta\\\sin\theta&\cos\theta\end{pmatrix}$, the eigenvalues are $re^{\pm\mathrm{i}\theta}$ and $\lVert W_h^k\rVert_2=r^k$. If $r=1$, information rotates with its norm preserved and survives indefinitely. Complex eigenvalues create an oscillating memory.
+	(iii) If $W_h=\begin{pmatrix}1&1\\0&1\end{pmatrix}$, both eigenvalues are $1$, but $W_h^k=\begin{pmatrix}1&k\\0&1\end{pmatrix}$, so the norm grows \emph{polynomially}. This is a counterexample showing that $\rho=1$ does not mean norm stability, and it is where the gap in $\rho(A)\leq\sigma_{\max}(A)$ actually opens.
+\end{example}
+
+\begin{exercise}
+	Does putting a $\tanh$ nonlinearity on the rotation matrix of (ii) preserve the conservation at $r=1$? Check in which state $\gamma=\sup|\tanh'|=1$ is attained with equality, and answer.
+\end{exercise}
+
+\subsection{The Learnable Dependency Length as a Function of Spectral Radius Control}\labsubsec{12.3.5}
+In this experiment we translate \refthm{12.3.2-spectrum} into the language of learning. When initializing $W_h$ we control the spectral radius $\rho$ artificially from $0.5$ to $1.3$, train on the adding problem with dependency distance $\Delta$, and measure \textbf{the maximum learnable dependency length} as a function of $\rho$.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.47\textwidth]{images/fig_12_3_5.pdf}
+	\caption[{The Learnable Dependency Length as a Function of Spectral Radius Control}]{(a) Decay of the gradient norm $\lVert\partial h_T/\partial h_t\rVert$ with distance for each initial $\rho$, (b) map of training success on the $\rho$--$\Delta$ plane, (c) maximum learnable dependency length for each $\rho$, (d) trajectory of $\rho$ during training}
+	\labfig{12.3.5-fig1}
+\end{figure*}
+
+Panel (a) of \reffig{12.3.5-fig1} is a direct confirmation of the theorem. The decay is a straight line on the log axis, and even the curves with $\rho>1$ decay, if slowly. This is because the saturation of $\tanh$ shaves $D_t$ and pulls the effective gain below $1$: the real-life form of \refthm{12.3.2-spectrum}(ii), which said that the explosion condition is not a sufficient condition. In (b, c), the peak of the learnable dependency length lies not at the raw $\rho=1$ but slightly above it, because the raw radius must compensate for what saturation shaves off; raise it much further and saturation intensifies and things collapse again. That long-range signals live not at a raw radius but in \emph{a narrow band where the effective gain is near $1$} is the precise meaning of the critical band. Panel (d) is the interesting part. Even a $\rho$ initialized away from $1$ is observed to be dragged toward $1$ by training in order to solve the task, but the speed of that dragging itself depends on the vanished gradient, so the farther away it starts, the slower it is. This is the recurrent version of why initialization matters (\refch{CH07})\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH12/12_3_5_spectral_radius.ipynb}.}.
+
+\subsection{Vanishing Is a Matter Not of Absolute Size but of Relative Proportion}\labsubsec{12.3.6}
+This is the most important conceptual correction of this section. Reading vanishing gradients as ``the problem of gradients becoming small'' leads to the wrong remedy. The total gradient is the sum $\sum_t\delta_th_{t-1}^\top$ of \refthm{12.2.1-bptt}, and the \emph{size} of this sum can be made as large as you like by the terms from recent time steps. The problem is not the size but the \textbf{composition}. Since the contribution at distance $k$ dies as $(\gamma\sigma_{\max})^k$, the sum is dominated by terms from the near past, and the terms from the distant past are \emph{buried within the sum}. This is why the gradient norm looks fine when measured while only the long-range dependency fails to be learned.\marginnote{Missing this distinction leads to the remedy ``the gradient is small, so enlarge it,'' that is, responding with a larger learning rate or with clipping. The learning rate enlarges all terms together and so cannot change the composition, and clipping is a device that shrinks in the first place. \refsec{12.5} states precisely what clipping actually fixes.} To be a remedy, it must fix the \emph{ratio}: building into the architecture a path along which contributions from the distant past can pass without decay. That is the gating of the next section.
+
+\subsection{Why the Remedies for Explosion and Vanishing Are Asymmetric}\labsubsec{12.3.7}
+Finally, let us summarize the asymmetry of the two diseases. \textbf{Explosion is a disease that can be managed; vanishing is a disease that requires changing the architecture.} Explosion has loud symptoms (loss spikes, NaN), is detected when it occurs, and yields to a local treatment that shrinks the size of that step's update (clipping, \refsec{12.5}). Vanishing has no symptoms. Training proceeds and the loss goes down, but only the long range quietly fails to be learned (it looks just like the flat curves of \refsubsec{12.2.5}), and since there is no step at which it occurs, local treatment is impossible: the signal that would have to be enlarged and revived after the fact has already disappeared within the sum. This asymmetry is what makes the next section inevitable. The remedy for vanishing must be not a training trick but a change in the \emph{structure} of the Jacobian.
+
+\clearpage
+\section{Gating Mechanisms}\labsec{12.4}
+The diagnosis of \refsec{12.3} was `the repeated product $\prod D_sW_h$ is the problem.' The remedy, then, is clear: \textbf{clear the $W_h$ products away} from the path into the distant past. Gating is the device that does this, and LSTM\sidecite{hochreiter1997long} and GRU\sidecite{cho2014learning} are its two standard implementations. The goal of this section is not to memorize gate formulas but to compute one Jacobian and know precisely \emph{what gating changes and what it cannot change}.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What is the Jacobian of the cell-state path, and why does $W_h$ not appear in it?
+	\item In what sense are gating and residual connections the same remedy?
+	\item Does gating remove vanishing, or make it controllable?
+\end{enumerate}
+
+\subsection{The Structure in Which the Jacobian of the Cell State Is the Forget Gate Itself}\labsubsec{12.4.1}
+LSTM divides the state in two: the hidden state $h_t$, which is exposed to the outside, and the cell state $c_t$, for long-term memory. Writing out the full update,
+\begin{equation}
+	\begin{aligned}
+		f_t&=\sigma(W_f[h_{t-1};x_t]+b_f) &&\text{(forget gate)}\\
+		i_t&=\sigma(W_i[h_{t-1};x_t]+b_i) &&\text{(input gate)}\\
+		g_t&=\tanh(W_g[h_{t-1};x_t]+b_g) &&\text{(candidate value)}\\
+		o_t&=\sigma(W_o[h_{t-1};x_t]+b_o) &&\text{(output gate)}\\
+		c_t&=f_t\odot c_{t-1}+i_t\odot g_t\\
+		h_t&=o_t\odot\tanh(c_t)
+	\end{aligned}
+	\labeq{12.4.1-lstm}
+\end{equation}
+\index{LSTM}\index{forget gate}The forget gate $f_t$, however, was not in the original paper of 1997 but was added later\sidecite{gers2000learning}; today LSTM usually refers to this form. The equations of the three gates and the candidate value look dizzying, but the point of this section lies in one line, the fifth: in $c_t=f_t\odot c_{t-1}+i_t\odot g_t$, $c_{t-1}$ passes through \textbf{neither a matrix product nor a nonlinearity}. There is only one elementwise product.
+\begin{figure*}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize,
+		op/.style   = {circle, draw, fill=white, line width=0.7pt, inner sep=1.6pt},
+		bus/.style  = {-{Stealth[length=2.4mm]}, line width=0.8pt, black!55},
+		junc/.style = {circle, fill=black!55, inner sep=0pt, minimum size=3.2pt},
+		cjunc/.style= {circle, fill=okGreen, inner sep=0pt, minimum size=4.4pt}]
+		
+		% ---------- cell-state conveyor ----------
+		\draw[okGreen, line width=2.2pt, -{Stealth[length=3mm]}] (-0.35,2.85) -- (9.40,2.85);
+		\node[slab, anchor=south west] at (-0.30,2.98) {$c_{t-1}$};
+		\node[slab, anchor=south east] at ( 9.30,2.98) {$c_t$};
+		\node[slab, okGreen!55!black, anchor=south] at (3.15,3.00) {no matrix product};
+		
+		\node[op] (mulf) at (2.10,2.85) {$\odot$};
+		\node[op] (add)  at (4.20,2.85) {$+$};
+		\node[cjunc] (br) at (6.10,2.85) {};
+		
+		% ---------- gates ----------
+		\node[box, fill=okOrange!18] (f) at (2.10,1.18) {$\sigma$\, $f_t$};
+		\node[box, fill=okOrange!18] (i) at (3.40,1.18) {$\sigma$\, $i_t$};
+		\node[box, fill=okSky!22]    (g) at (5.00,1.18) {$\tanh$\, $g_t$};
+		\node[box, fill=okOrange!18] (o) at (7.40,1.18) {$\sigma$\, $o_t$};
+		
+		\node[op] (mulig) at (4.20,2.05) {$\odot$};
+		\node[box, fill=okSky!22] (ctanh) at (6.10,2.05) {$\tanh$};
+		\node[op] (mulo) at (7.40,2.05) {$\odot$};
+		
+		% ---------- from the gates to the conveyor ----------
+		\draw[flow] (f.north)  -- (mulf);
+		\draw[flow] (i.north)  -- (mulig);
+		\draw[flow] (g.north)  -- (mulig);
+		\draw[flow] (mulig)    -- (add);
+		
+		% ---------- output path ----------
+		\draw[flow] (br)       -- (ctanh);
+		\draw[flow] (ctanh)    -- (mulo);
+		\draw[flow] (o.north)  -- (mulo);
+		\draw[flow] (mulo)     -- (8.75,2.05);
+		\node[slab, anchor=west] at (8.85,2.05) {$h_t$};
+		
+		% ---------- input bus: passes under the gates and rises vertically ----------
+		\node[box, fill=black!6] (in) at (0.80,0.25) {$[h_{t-1};x_t]$};
+		\draw[line width=0.8pt, black!55] (in.east) -- (7.40,0.25);
+		\foreach \x/\n in {2.10/f, 3.40/i, 5.00/g, 7.40/o}{
+			\draw[bus] (\x,0.25) -- (\x,{1.18-0.30});
+		}
+		\foreach \x in {2.10,3.40,5.00}{ \node[junc] at (\x,0.25) {}; }
+		
+	\end{tikzpicture}
+	\caption[{The Structure in Which the Jacobian of the Cell State Is the Forget Gate Itself}]{The wiring of the LSTM cell \refeq{12.4.1-lstm}. The thick green line is the straight road of the cell state. From $c_{t-1}$ to $c_t$ there is not a single matrix product or saturating nonlinearity; it passes only an elementwise product $\odot f_t$ and an addition. The Jacobian $\operatorname{diag}(f_t)$ of \refprop{12.4.1-celljac} is the algebraic expression of this wiring.}
+	\labfig{12.4.1-cell}
+\end{figure*}
+
+
+\begin{proposition}[The Jacobian of the Cell Path]\labprop{12.4.1-celljac}
+	In \refeq{12.4.1-lstm}, ignoring for the moment the indirect dependence that flows through the gates (treating the gates as constants),
+	\begin{equation*}
+		\frac{\partial c_t}{\partial c_{t-1}}=\operatorname{diag}(f_t)
+	\end{equation*}
+	and so the sensitivity of the cell path over distance $k$ is $\prod_{s}\operatorname{diag}(f_s)$, that is, componentwise $\prod_sf_s$.
+\end{proposition}
+
+The proof is the single line of differentiating the definition of $c_t$ with respect to $c_{t-1}$. Let us place the result beside \refeq{12.3.1-jacprod}. The Jacobian of recurrence was a product of $D_sW_h$, a repetition of \emph{a matrix whose spectrum is fixed independently of the input and the time}. The Jacobian of the cell path is a product of $\operatorname{diag}(f_s)$, that is, \textbf{the very values that the network computes from the data at each time step}. The decay rate has been promoted from a constant of the architecture to an \emph{output} of the model, and that is all there is to gating: `how much to remember' has become a learnable function. Removing the approximation that treats the gates as constants adds terms in which $f_t,i_t,g_t$ depend on $c_{t-1}$ through $h_{t-1}$. Those terms again contain matrix products, so the full Jacobian has the form $\operatorname{diag}(f_t)$ + (vanishing correction terms). A straight road and winding roads coexist, and the point is that the straight road exists.
+
+
+\subsection{Gating Read as the Time Version of Residual Connections}\labsubsec{12.4.2}
+Placing $c_t=f_t\odot c_{t-1}+i_t\odot g_t$ beside the residual connection $h^{(l+1)}=h^{(l)}+F(h^{(l)})$ of \refsec{9.2}, the correspondence is exact. The residual made an identity path in the depth direction and changed the Jacobian to $I+\partial F$; gating makes a gated identity path in the time direction and changes the Jacobian to $\operatorname{diag}(f_t)$. If $f_t=\mathbf{1}$, it is exactly an identity path, the time version of the residual. The principle established in Part~2, \textbf{secure one highway along which gradients flow without multiplication}, is implemented in depth (residuals) and in time (gating), and it reappears a third time in the transformer block of \refch{CH13} (the residual stream) and a fourth time in the state space model of \refch{CH14} (the linear state path). We have secured here one design grammar that runs through Part~3.
+
+\begin{figure*}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=1.12]
+		% cell state highway
+		\foreach \t/\xx in {0/0, 1/3.0, 2/6.0, 3/9.0} {
+			\node[pt, fill=okBlue] (c\t) at (\xx, 1.6) {};
+			\node[slab, anchor=south] at (\xx, 1.75) {$c_{\t}$};
+		}
+		\draw[flow, okBlue, line width=1.4pt] (c0) -- (c1) node[slab, midway, anchor=south]{$\odot f_1$};
+		\draw[flow, okBlue, line width=1.4pt] (c1) -- (c2) node[slab, midway, anchor=south]{$\odot f_2$};
+		\draw[flow, okBlue, line width=1.4pt] (c2) -- (c3) node[slab, midway, anchor=south]{$\odot f_3$};
+		% lower recurrent path
+		\foreach \t/\xx in {0/0, 1/3.0, 2/6.0, 3/9.0} {
+			\node[pt, fill=black!55] (h\t) at (\xx, 0) {};
+			\node[slab, anchor=north] at (\xx, -0.15) {$h_{\t}$};
+		}
+		\draw[flow, black!55] (h0) -- (h1) node[slab, midway, anchor=north]{$W\cdot$, $\phi$};
+		\draw[flow, black!55] (h1) -- (h2) node[slab, midway, anchor=north]{$W\cdot$, $\phi$};
+		\draw[flow, black!55] (h2) -- (h3) node[slab, midway, anchor=north]{$W\cdot$, $\phi$};
+		% vertical couplings
+		\foreach \t/\xx in {1/3.0, 2/6.0, 3/9.0} {
+			\draw[faint] (h\t) -- (c\t);
+			\draw[faint] (c\t) .. controls (\xx+0.35,0.8) .. (h\t);
+		}
+		\node[slab, okBlue, anchor=west] at (9.6, 1.6) {straight road: only the gates multiply};
+		\node[slab, black!55, anchor=west] at (9.6, 0) {winding road: $W$ repeats};
+	\end{tikzpicture}
+	\caption[{Gating Read as the Time Version of Residual Connections}]{The two paths that gating creates. The straight road of the cell state has no matrix products, only elementwise gates. It is the time version of the same remedy as the residual connection of \refsec{9.2}.}
+	\labfig{12.4.2-fig1}
+\end{figure*}
+
+\subsection{The Update of GRU and What Large-Scale Comparisons Tell Us}\labsubsec{12.4.3}
+GRU implements the same principle with fewer parts: it merges the cell and the hidden state into one and reduces the gates to two.
+\begin{align*}
+	z_t&=\sigma(W_z[h_{t-1};x_t])\\
+	r_t&=\sigma(W_r[h_{t-1};x_t])\\
+	h_t&=(1-z_t)\odot h_{t-1}+z_t\odot\tanh(W[r_t\odot h_{t-1};x_t])
+\end{align*}
+The update gate $z_t$ in effect ties the forget--input gate pair of LSTM together as $f_t=1-z_t$, $i_t=z_t$ (a convex-combination constraint has been added), and the reset gate $r_t$ decides how much of the past to use in computing the candidate.\index{GRU} This convention of attaching $z_t$ to the new candidate is the notation of later comparative studies; the original paper and several implementations (including \texttt{PyTorch}) put $z_t$ on the $h_{t-1}$ side instead. Since this only swaps $z$ and $1-z$, the family of functions represented is the same, but when comparing with someone else's code one must check which side it is. The parameter count is $3/4$ that of LSTM at the same hidden size.
+
+Which is better? The conclusions of large-scale architecture searches and comparative studies are modest. Searching thousands of variants found no cell that beats LSTM and GRU \emph{consistently}\sidecite{jozefowicz2015empirical}, and systematic ablations of eight LSTM variants (gate removal, coupling, and so on) showed no meaningful difference from the standard form, while identifying the forget gate and the output activation as the most important parts\sidecite{greff2017lstm}. Here is how to read this: \textbf{what makes performance is not the details of the cell but the principle of the straight road}, and the differences among implementations sharing the principle are at the level of noise. It is a rare case in which the reason to learn principles rather than details is confirmed by experiment.
+
+\subsection{Computing the Decay When the Forget Gate Is Constant}\labsubsec{12.4.4}
+Let us check this with an example.
+\begin{example}
+	Let us correct with one calculation the misconception that gating \emph{removes} vanishing. If the forget gate is a constant $f_s=c\in(0,1)$, then by \refprop{12.4.1-celljac} the sensitivity of the cell path over distance $k$ is $c^k$ componentwise. With $c=0.9$, $0.9^{50}\approx0.005$ at $k=50$; only with $c=0.99$ does $0.99^{200}\approx0.13$ survive at $k=200$. It is still exponential decay. What changed is the \emph{source} of the decay rate. In \refeq{12.3.1-jacprod} it was $\gamma\sigma_{\max}(W_h)$, a value fixed independently of the input and the time, but here, if the network judges that ``this component must be remembered for a long time,'' it can pin $f$ to $1$ and slow the decay at will. \textbf{Gating does not eliminate vanishing; it makes it controllable.}
+\end{example}
+
+\begin{exercise}
+	If you want to make the memory retention period $\tau$ steps (with sensitivity $1/e$ as the criterion), what should $f$ be? With the parameterization $f=\sigma(a)$, find the required logit $a$ as a function of $\tau$, and compute the values for $\tau=10,100,1000$.
+	\labexercise{12.4.4-tau}
+\end{exercise}
+
+\subsection{The Distribution of Forget Gates by Task and Position}\labsubsec{12.4.5}
+Whether the gates really work as `learned memory controllers' can be seen by looking at the gate values. In this experiment we train the same LSTM on two tasks with different dependency distances (a detection task with short dependencies and an adding problem with long dependencies) and track the distribution of forget gate values by sequence position and by task.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.47\textwidth]{images/fig_12_4_5.pdf}
+	\caption[{The Distribution of Forget Gates by Task and Position}]{(a) Distribution of forget gate values before and after training, (b) differentiation of the gate distributions by task (short/long dependency), (c) gate trajectories around the marker signal in the long-dependency task, (d) the decay calculation of \refexercise{12.4.4-tau} against the measured sensitivity}
+	\labfig{12.4.5-fig1}
+\end{figure*}
+
+In \reffig{12.4.5-fig1}, the observations of (a, b) are central. The gate distribution, bunched near $0.5$ right after initialization, splits in the long-dependency task into a peak near $1$ (remembering components) and a peak at low values (immediately forgetting components). In the short-dependency task the split is weak: the decay rate is adjusted only as much as the task requires. Panel (c) is evidence that the gates also work in time: right after a signal that must be remembered comes in, the $f$ of the corresponding components climbs up to $1$, and it comes down after the answer is produced. Panel (d) shows that the constant-gate calculation of \refexercise{12.4.4-tau} approximates the skeleton of the measured sensitivity well\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH12/12_4_5_forget_gates.ipynb}.}.
+
+\subsection{Gating Does Not Remove Vanishing}\labsubsec{12.4.6}
+Let us rewrite the calculation of \refsubsec{12.4.4} in the form of a list of misconceptions. The statement ``gating solved the vanishing gradient'' is inaccurate in two places. First, components with $f<1$ still decay exponentially; it is not a solution but a \emph{delegation} of the decay rate. Second, the guarantee that the delegated gate works correctly must come from learning, but the gradient that adjusts the gates flows along the same path, so if the initial gates are small, `the signal for learning how to remember' is the first thing to vanish. This architecture therefore has an initialization trap that is hard to escape on its own, and the initialization practice of the next subsection is the practical response to that trap. What gating actually achieved can be written in one sentence: \textbf{it moved long-range memory from `an accident of the spectrum' to `a learnable decision.'} History's verdict is that this alone changed the practical situation.
+
+\subsection{The Practice of Initializing the Gate Bias and the Risk of Saturation}\labsubsec{12.4.7}
+The basis of the practice of initializing the forget gate bias $b_f$ to $1$ or $2$\sidecite{gers2000learning, jozefowicz2015empirical} is exactly the calculation of \refexercise{12.4.4-tau}. With $b_f=1$ training starts from $f\approx\sigma(1)\approx0.73$, and with $b_f=2$ from $\approx0.88$, so from the beginning of training a memory on the scale of a few steps (retention periods $-1/\ln f$ of about 3 and 8 steps, respectively) is alive, and so is the gradient for `learning how to remember.' The trap in the opposite direction comes from the same sigmoid. The saturation seen in \refsec{6.2} applies to gates as well: if $f$ sticks completely to $1$ (or $0$), $\sigma'\approx0$ and the gradient that would adjust the gate itself dies. A perfect memory is also a memory that no longer learns anything; this is why observing the distribution of gate values (as in \reffig{12.4.5-fig1}) should be part of training diagnostics.
+
+\clearpage
+\section{What Gradient Clipping Actually Does}\labsec{12.5}
+In \refsubsec{12.3.7} we called explosion ``a disease that can be managed.'' This section deals with its management tool, gradient clipping. The goals are two: to state exactly what operation clipping is (and what it does not do), and to learn how to use clipping not as first aid but as a \emph{diagnostic indicator}.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item How do norm clipping and value clipping differ?
+	\item What does frequent triggering of clipping signal?
+\end{enumerate}
+
+\subsection{Clipping That Preserves Direction and Clipping That Does Not}\labsubsec{12.5.1}
+\begin{definition}[Norm Clipping and Value Clipping]
+	For a gradient $g$ and a threshold $\theta_c>0$,
+	\begin{gather*}
+		\operatorname{clip}_{\text{norm}}(g)=g\cdot\min\left(1,\ \frac{\theta_c}{\lVert g\rVert}\right),
+		\\
+		(\operatorname{clip}_{\text{val}}(g))_j=\max(-\theta_c,\min(\theta_c,g_j))
+	\end{gather*}
+	are called norm clipping and value clipping, respectively.
+\end{definition}\index{gradient clipping}\index{norm clipping}\index{value clipping}
+
+\begin{marginlisting}
+	\caption{Norm clipping. Two lines are all it takes.}
+	\begin{lstlisting}[language=Python, style=kaolstplain]
+n = norm(g)
+if n > c:
+    g = g * (c / n)
+	\end{lstlisting}
+\end{marginlisting}
+
+The difference between the two is geometric. Norm clipping multiplies $g$ by a positive scalar, so \textbf{the direction is preserved exactly} and only the size is pressed down to $\theta_c$. Value clipping cuts componentwise, so the weight of large components is shaved off and \textbf{the direction changes}. The gradient at an explosion step is usually dominated by a few components, so value clipping systematically distorts the update direction at such steps. This is why norm clipping is the default unless there is a special reason to believe that the directional information need not be protected\sidecite{pascanu2013difficulty}.
+
+\subsection{Convergence Guarantees for Unbounded Gradients}\labsubsec{12.5.2}
+Clipping also has a theoretical standing beyond first aid. The standard convergence analysis (\refsec{3.2}) assumes that the Lipschitz constant $l$ of the gradient is a global constant, but for real landscapes, including those of recurrent networks, a relaxed smoothness in which the curvature grows with the size of the gradient, of the form $\lVert\nabla^2 L\rVert\lesssim l_0+l_1\lVert\nabla L\rVert$, is a better model (in this paragraph the capital $L$ is the loss, and the smoothness constant that \refsec{3.2} wrote as $L$ is rewritten in lowercase as $l,l_{0},l_{1}$). Under this condition there is a result that gradient descent with a fixed learning rate can diverge, whereas \textbf{gradient descent with clipping is guaranteed to converge and can be theoretically faster than with a fixed learning rate}\sidecite{zhang2020gradient}. The idea of the proof lies in an adaptivity: clipping makes the effective learning rate $\eta\cdot\min(1,\theta_c/\lVert g\rVert)$, automatically shortening the step in regions where the gradient is large (and hence the curvature is large). The details are deferred to the literature. The point is that clipping is not ``a practical trick without theory'' but an algorithm that follows naturally once one assumption about the properties of the landscape is changed.
+
+\subsection{Reading Clipping as a Trust Region}\labsubsec{12.5.3}
+A third reading of the same algorithm is the trust region. A single gradient descent step $-\eta g$ stands on the belief that the first-order approximation of the loss is valid, and the valid radius of that approximation is narrower the larger the curvature. An explosion step is exactly a point where ``the gradient and the curvature are large together,'' so it is the most dangerous moment to trust the first-order approximation and take a large step. Norm clipping caps the step size at $\eta\theta_c$, which is the same as \textbf{declaring a trust region of radius $\eta\theta_c$}. This reading previews the calculation of \refsubsec{12.5.4}: at the moment clipping triggers, the learning rate and the threshold act only through the product $\eta\theta_c$, so the two are not independent knobs.
+
+\subsection{The Relation between the Clipping Threshold and the Effective Learning Rate}\labsubsec{12.5.4}
+\begin{example}
+	When triggered, the update is $-\eta\theta_c g/\lVert g\rVert$. Hence (i) in a regime where clipping triggers almost always, the update size is always $\eta\theta_c$, the same as normalized SGD: $(\eta,\theta_c)=(0.1,1)$ and $(0.01,10)$ become the identical algorithm. (ii) Only in a regime where it triggers occasionally do $\eta$ and $\theta_c$ work independently: $\eta$ sets the usual stride and $\theta_c$ the cap in exceptional situations. When tuning the threshold one must first check which regime one is in, and the way to check is the record of trigger frequency in the next experiment.
+\end{example}
+
+\subsection{Setting the Threshold from the Distribution of Gradient Norms}\labsubsec{12.5.5}
+A rational procedure for setting the threshold is to look first at the distribution of gradient norms. In this experiment we record the per-step gradient norm throughout the training of a recurrent network and plot its distribution, carry out the procedure of choosing a threshold from that distribution, and then check how the trigger frequency and training stability change with the threshold.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.47\textwidth]{images/fig_12_5_5.pdf}
+	\caption[{Setting the Threshold from the Distribution of Gradient Norms}]{(a) Distribution of gradient norms over the whole of training (log axis) and its tail, (b) time series of the norm and the explosion steps, (c) trigger frequency and final performance by threshold, (d) stability of the learning curves with and without clipping}
+	\labfig{12.5.5-fig1}
+\end{figure*}
+
+In (a) of \reffig{12.5.5-fig1}, the norm distribution consists of a narrow body and a long tail that jumps by orders of magnitude from the median of the body\marginnote{The statistics of the body must be measured over the early part of training, before the first explosion. The record after an explosion is a record of an already diseased landscape, and the body itself moves upward as training proceeds. This is what a short pilot run does in practice.}. The place for the threshold is clear: \textbf{the point that cuts only the tail without touching the body}, conventionally a point in the top few percent of the body distribution. Panel (c) shows the basis. If the threshold digs into the body (triggering practically 100\% of the time), it becomes normalized SGD, passing into regime (i) of \refsubsec{12.5.4} and losing out within the same budget; if it moves outside the tail, the explosion steps of (b) pass through and it is no different from no clipping. The best lies in between, near the p90 of the body in our experiment. Panel (d) shows what the gain bought by that threshold really is. Of ten runs without clipping, four failed to recover after an explosion, while all ten runs with clipping succeeded. The gain of clipping lies not in the average of the curves but in reducing \emph{the frequency of failed runs}, that is, the variance of the outcome.
+
+Let us leave one honest note. This experiment deliberately set a large learning rate so that the cliffs would actually be stepped on, and so even at the optimal threshold the trigger frequency is close to half. The threshold is the p90 of the body measured early in training, but the body itself moves upward as training proceeds, so the later trigger frequency becomes much larger than 10\%. That triggering is this frequent is itself the signal that \refsubsec{12.5.7} will describe, namely that the learning rate is large for the landscape; indeed, halving the learning rate makes explosions rare, and the failures disappear even without clipping. The sentence of the next subsection, that clipping relieves symptoms and that the cause has its own remedy, is confirmed in advance with a single knob\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH12/12_5_5_grad_norm_clipping.ipynb}.}.
+
+\subsection{Clipping Relieves Symptoms and Does Not Remove the Cause}\labsubsec{12.5.6}
+Let us state the limits of clipping explicitly. Clipping only prevents the \emph{damage} of explosion steps; it does not remove what causes explosions, namely a spectrum above $1$ and the cliffs of the landscape. In \refsubsec{7.6.5} we established the distinction that initialization is the causal remedy for signal propagation and normalization layers the symptomatic remedy, and the same distinction applies here. The remedies on the side of the cause are initialization that tames the spectrum (\refsec{7.4}) and gating (\refsec{12.4}), while normalization layers (\refch{CH08}) are on the side of suppressing symptoms by constantly readjusting the signal scale. Training that holds out with clipping alone is like driving along a cliff trusting only the seat belt: the outcome becomes sensitive to the length of the belt called the threshold. And above all, as settled in \refsubsec{12.3.7}, clipping does nothing for vanishing. A device that shrinks cannot revive a dead signal.
+
+\subsection{Using the Clipping Trigger Frequency as a Diagnostic Indicator}\labsubsec{12.5.7}
+This is the practical conclusion of this section. The clipping trigger frequency is a diagnostic indicator obtained for free, so always record it. Here is how to read it. If triggering is \textbf{rare and sporadic}, the regime is normal. If triggering is \textbf{persistently frequent} (say, continuing at a level above a few percent of steps), clipping is not solving the problem but \emph{hiding} it, and it is usually a signal that the learning rate is large for the landscape. The remedy is not to tighten the threshold but to lower the learning rate or add warmup, or to fix the architecture on the side of the cause (initialization, gating). If triggering \textbf{suddenly increases late in training}, it means entry into a different region of the landscape; suspect a schedule problem. One indicator distinguishes three different diseases.
+
+\subsection{Places Where the Same Operation Appears for Entirely Different Purposes}\labsubsec{12.5.8}
+Finally, one guard against confusion. ``Clipping'' also appears in differentially private training (DP-SGD, \refch{CH52}), but only the name and the formula are the same; the purpose is entirely different. The clipping of this section is applied to the gradient of \emph{the whole batch} to stabilize optimization, and the rarer its triggering, the better. The clipping of DP-SGD is applied to \emph{per-sample} gradients to enforce an upper bound on the influence that a single sample can have on an update, that is, the sensitivity. Since the privacy guarantee comes from this bound, there clipping is \emph{always} applied by design, and information beyond the bound is deliberately discarded. The same operation is exception handling on one side and the very body of a guarantee on the other. That the same name does not mean the same purpose is this part's third naming warning, after \refsubsec{11.4.5} and \refsubsec{11.6.2}.
+
+\clearpage
+\section{Encoder--Decoder and the Origin of Attention}\labsec{12.6}
+The first stage of large-scale success for recurrent networks was machine translation; on that stage the next limit of recurrence was exposed, and attention was born as first aid for that limit. This section reconstructs that history not as a narrative but as a \emph{flow of information}. The fact that attention was not invented in \refch{CH13} but was born in \refch{CH12} to get around the bottleneck of recurrence has educational value beyond historical accuracy: knowing \emph{what attention is an answer to} makes the designs of \refch{CH13} read as inevitable.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Why is a fixed-length context vector a bottleneck?
+	\item What are the prototypes of query, key, and value in additive and multiplicative attention?
+	\item Why is an alignment matrix looking interpretable different from its being an explanation?
+\end{enumerate}
+
+\subsection{The Information Bottleneck of the Fixed-Length Context Vector}\labsubsec{12.6.1}
+The sequence-to-sequence (seq2seq) architecture\sidecite{sutskever2014sequence} is two recurrent networks in series. The encoder reads the input sequence $x_1,\dots,x_S$ and summarizes it into a single final state $c\triangleq h_S^{\text{enc}}\in\bbR^m$, and the decoder receives that $c$ as its initial state and generates the output sequence.\index{seq2seq}
+
+The bottleneck is engraved in the architecture. Everything the decoder knows about the input must pass through $c$, and the size of $c$ is $m$, \textbf{fixed regardless of the input length}. In the language of information, even though $c$ is a real vector, the information it can hold at finite precision is bounded at the level of $O(m)$ bits, whereas the information an input of length $S$ demands grows with $S$. From some length on, \emph{what to discard} must be decided by force, and since what will be needed depends on what the decoder is generating, the encoder cannot make that decision correctly. In fact the quality of early translation systems was observed to collapse markedly with sentence length\sidecite{bahdanau2015neural}, and the typical symptom was a translation that reflected only the beginning of a long sentence.\marginnote{The observation that the trick of feeding the input in reverse improved performance\cite{sutskever2014sequence} supports the same diagnosis. Reversal places the beginning of the sentence (the part the decoder generates first) close to $c$ in time, rearranging the decay of \refsec{12.3} favorably.}
+
+\subsection{Additive and Multiplicative Attention, and the Roots of Query, Key, and Value}\labsubsec{12.6.2}
+The remedy is to give up summarizing. Keep \emph{all} the states $h_1^{\text{enc}},\dots,h_S^{\text{enc}}$ of the encoder, and let the decoder \textbf{look up what it needs, when it needs it,} with its own state $s_t$ at each time $t$. To make the lookup differentiable, a softmax-weighted average is used.
+\begin{equation}
+	e_{t,j}=\operatorname{score}(s_t,h_j^{\text{enc}}),\ 
+	\alpha_{t,j}=\frac{\exp(e_{t,j})}{\sum_{j'}\exp(e_{t,j'})},\ 
+	c_t=\sum_{j=1}^{S}\alpha_{t,j} h_j^{\text{enc}}.
+	\labeq{12.6.2-attn}
+\end{equation}
+The only change is that the context went from a constant $c$ to a per-step $c_t$, and two prototypes of the score function left their names. Additive attention computes $\operatorname{score}(s,h)=v^\top\tanh(W_ss+W_hh)$ with a small neural network\sidecite{bahdanau2015neural}, and multiplicative attention uses the inner product $\operatorname{score}(s,h)=s^\top W h$ (or simply $s^\top h$)\sidecite{luong2015effective}.\index{additive attention}\index{multiplicative attention}
+
+\refeq{12.6.2-attn} already has all three roles of \refch{CH13}. The side asking where to look ($s_t$) is the query; the representation by which each position exposes itself to lookup ($h_j$, the one used in computing the score) is the key; and the content carried in by the weighted average ($h_j$, the one summed) is the value. Here one vector doubles as both key and value; separating the two roles with separate learned projections ($W_Q,W_K,W_V$), unifying the score in multiplicative form, and turning the object of lookup from another (the encoder) to oneself gives the self-attention of \refsec{13.1}. The QKV of the transformer is not an invention but a separation of the roles in \refeq{12.6.2-attn}.
+
+\subsection{Reading It as a Soft Search over the Set of Encoder States}\labsubsec{12.6.3}
+Let us nail down the precise reading of \refeq{12.6.2-attn}. Attention does not \emph{eliminate} the bottleneck. The decoder state $s_t$ is still of fixed size, and so is the per-step context $c_t$. What changed is the \textbf{location and timing} of the bottleneck. seq2seq decided ``what to discard'' once, at encoding time, without knowing what the decoder would need. Attention makes that decision again \textbf{at each generation step, conditioned on the query}. Summarization still happens, but each time a summary suited to the purpose is made anew. In return, the entire set of encoder states ($S\times m$) must be kept, so memory became proportional to length. The trade between the bottleneck of a fixed state and memory proportional to length, and the scale for weighing that trade, run through \refsubsec{12.7.5}, \refsec{13.7}, and all of \refch{CH14}.
+
+\subsection{An Exercise in Interpreting Alignment Matrices}\labsubsec{12.6.4}
+\begin{example}
+	Drawing $\alpha_{t,j}$ as a matrix in translation gives an alignment matrix. Consider the English--Korean pair ``the cat sat'' $\rightarrow$ ``\korean{고양이가 앉았다}'' (\emph{goyangi-ga anjatda}: \emph{goyangi} `cat,' \emph{-ga} a subject marker, \emph{anjatda} `sat'). The pattern expected in the alignment matrix of a well-trained model is that the mass concentrates on \texttt{cat} when generating ``\korean{고양이가}'' and on \texttt{sat} when generating ``\korean{앉았다}.'' For language pairs with different word orders, a twisted path appears instead of a diagonal, and when one output token refers to several inputs (compounds, for instance), the mass splits. It is also a useful exercise to observe where the mass goes for a token with no corresponding expression, such as the article \texttt{the}. The problem of handling the mass of a query without a sharp answer leads to the attention sink of \refsec{13.9}.
+\end{example}
+
+\subsection{The Bottleneck Confirmed by Performance as a Function of Sequence Length}\labsubsec{12.6.5}
+In this experiment we confirm the bottleneck argument of \refsubsec{12.6.1} with a controlled experiment. The task is a synthetic recall task designed so that the bottleneck shows up precisely: a sequence of key--value pairs is input, and at the end one query key is given and the corresponding value must be answered. Sweeping the input length $S$, we compare the fixed-context seq2seq with an attention-equipped model under the same conditions. The experimental design includes two controls: the keys and values are bound into pairs in the input in advance, and the query is given directly to the readout rather than to the encoder. In pilot experiments without these controls, the fixed-context model got stuck, even at $S=2$, in the shortcut of ``answering the most recent value.'' Only by removing the separate difficulty of learning the key--value \emph{binding} does the remaining failure become a pure bottleneck of summarization capacity.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.47\textwidth]{images/fig_12_6_5.pdf}
+	\caption[{The Bottleneck Confirmed by Performance as a Function of Sequence Length}]{(a) Structure of the recall task, (b) accuracy of the two models as a function of the length $S$, (c) the shift when the state size $m$ of the fixed-context model is increased, (d) alignment matrix of the learned attention}
+	\labfig{12.6.5-fig1}
+\end{figure*}
+
+In (b) of \reffig{12.6.5-fig1}, the accuracy of the fixed-context model collapses steeply with length ($0.99$ at $S=2$, $0.32$ at $S=8$), while the attention model holds up to the end. Panel (c) is the finishing blow of the bottleneck diagnosis: increasing the state size $m$ pushes the collapse point to the right, which means that the cause of failure is not learning but \emph{capacity}. In the alignment matrix of (d), mass can be seen concentrating at the position of the correct key at query time. It confirms that the model actually learned lookup, and it is also a trailer for the ``temptation of the picture'' that \refsubsec{12.6.7} will warn about\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH12/12_6_5_bottleneck_attention.ipynb}.}.
+
+\subsection{The Historical Origin of Attention and the Contribution of the Transformer}\labsubsec{12.6.6}
+Let us write the history accurately. \textbf{Attention was not invented in the transformer.} Attention was born in 2014--2015 as a remedy for the bottleneck of recurrent encoder--decoders\sidecite{bahdanau2015neural, luong2015effective}, and for the following two years it was widely used as an \emph{accessory} of recurrent networks. The contribution of the transformer in 2017 was not the invention of attention but a claim: that \emph{one can remove recurrence altogether and attention alone suffices}, together with the accessory designs that make that claim hold (making self-attention multi-headed, positional encoding, the block structure). This distinction matters because misreading the lineage leads to misreading the concepts. If one remembers attention as an invention of the transformer, one reads ``recurrence versus attention'' as an either-or choice, but knowing the origin, one sees that the two are \emph{two responses to the same bottleneck problem}, that they can be mixed freely, and that they actually have been. The state space model of \refch{CH14} is precisely the present form of that mixing.
+
+\subsection{The Difference between Looking Interpretable and Being an Explanation}\labsubsec{12.6.7}
+The alignment matrix is the most fascinating by-product that attention has left. It seems to show in a single picture ``where the model is looking,'' and in fact there are many cases, like the alignments of translation, that match the structure of the task. But there is a boundary to plant here. \textbf{That a picture is plausible and that the picture is an explanation of the model's prediction are different claims.} The former is confirmed by eye, but the latter demands counterfactual verification. Only by answering questions such as whether changing the positions carrying the attention mass actually changes the prediction, and whether entirely different attention distributions yield the same prediction, does it earn the title of an explanation. And that the results are unpleasant when that verification is actually carried out is the content of \refsec{13.11}. Here we only plant the seed. The gap between \emph{what is seen} and \emph{what explains} is the theme of all of Part~8, and the alignment matrix entered this book as the first case of that gap.
+
+\clearpage
+\section{The Fundamental Limit of Recurrence: No Parallelization along the Sequence}\labsec{12.7}
+Vanishing had its detour in gating, explosion in clipping, and the bottleneck in attention. The limit of this section is different. It is engraved in the very form of \refeq{12.1.1-update}, so no trick gets around it; it is the real reason recurrence stepped down from the leading role in large-scale training, and at the same time the reason recurrence is reviving on the stage of inference. That a limit of computational structure is not solved by hardware, and that \emph{the bottleneck of training differs from the bottleneck of inference}, are the two conclusions of this section.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Why can a nonlinear recurrence not be parallelized along the sequence?
+	\item Which recurrences can be parallelized, and at what price?
+	\item Where is the sentence ``recurrence is slow'' true, in training or in inference?
+\end{enumerate}
+
+\subsection{The Parallel Time Complexity of Sequential Dependence}\labsubsec{12.7.1}
+Let us state the problem precisely. To compute $h_T$ from $h_t=\phi(W_hh_{t-1}+W_xx_t+b)$, $h_{T-1}$ must be available first, and inductively everything from $h_1$ on, in order. No matter how many processors there are, does this chain not shorten?
+
+In general it does not. Viewing the computation as a dependency graph, the lower bound on parallel time is the longest path (the depth) of the graph, and the dependency graph of \refeq{12.1.1-update} contains the chain $h_0\rightarrow h_1\rightarrow\cdots\rightarrow h_T$ of length $T$. For arbitrary $\phi$ and $W_h$ there is no general way to regroup this composition into depth $o(T)$. To shorten the composition $f_T\circ\cdots\circ f_1$ in parallel, partial compositions would have to be combinable \emph{in advance, independently of the values}, but compositions of nonlinear functions do not close in a concise closed form. Parallelism in the layer direction (input batch, hidden dimension) is available in abundance, but \textbf{the depth $T$ along the sequence is an intrinsic constant of nonlinear recurrence}.\marginnote{Strictly speaking this is the statement ``no method is known for general $\phi$,'' and that things are different for special $\phi$ is the very next subsection. An unconditional lower-bound proof of the impossibility of parallelizing general nonlinear recurrences touches unsolved areas of computational complexity.}
+
+\subsection{Why Linear Recurrences Are Parallelized by the Associative Law}\labsubsec{12.7.2}
+There is one exception, and that exception opens the door to the next chapter. If the state transition is linear (precisely, affine), that is, of the form
+\begin{equation*}
+	h_t=A_th_{t-1}+b_t
+\end{equation*}
+the situation changes completely. Viewing each step as an affine map $g_t:h\mapsto A_th+b_t$, compositions are computed in closed form:
+\begin{equation*}
+	(g_s\circ g_t)(h)=A_sA_th+(A_sb_t+b_s),
+\end{equation*}
+that is, the composition of affine maps is again an affine map, and the composition operation satisfies the \textbf{associative law}. It is a classical fact that the prefix accumulation (prefix sum, or scan) of a binary operation satisfying the associative law can be computed by a parallel tree in depth $O(\log T)$, so the entire state sequence of a linear recurrence comes out in parallel depth $O(\log T)$\sidecite{martin2018parallelizing}.\index{parallel scan}
+
+The price is expressive power. Having given up the per-step nonlinearity $\phi$, this is a linear system as far as the state path is concerned. The nonlinearity must be put not \emph{between} steps but elsewhere: where $A_t,b_t$ are made functions of the input, and in the output path that reads out the state. Here arises the design problem of how to combine ``the expressive power of nonlinear recurrence'' with ``the parallelism of linear recurrence,'' and the answer sheet is the parallel scan of \refsec{14.5} and the whole state space model of \refch{CH14}. A reader who remembers \refsubsec{12.4.1} can see one more piece of foreshadowing: the cell path of LSTM, $c_t=f_t\odot c_{t-1}+i_t\odot g_t$, is a \emph{diagonal linear recurrence} with $A_t=\operatorname{diag}(f_t)$. The straight road was of a parallelizable form from the beginning.
+
+\begin{marginlisting}
+	\caption{The combining operation of the parallel scan. That this operation satisfies the associative law is all there is to it.}
+	\begin{lstlisting}[language=Python, style=kaolstplain]
+def combine(f, g):
+	# f = (A_f, b_f), g = (A_g, b_g)
+	A_f, b_f = f; A_g, b_g = g
+	return (A_f @ A_g, A_f @ b_g + b_f)
+	\end{lstlisting}
+\end{marginlisting}
+
+\subsection{The Asymmetry between Parallel Training and Sequential Inference}\labsubsec{12.7.3}
+Before putting attention on the scale of parallelism, one more axis of the comparison must be made precise. The same model has \textbf{different parallelism in training and in inference}.
+
+In training that predicts the next element, as in language models, the standard is a scheme like teacher forcing, which feeds the ground-truth sequence as input instead of the model's generated output. The transformer then computes the predictions at all positions in parallel in a single forward pass (\refsubsec{13.5.2}). A recurrent network, even with teacher forcing, is sequential over $T$ steps because of the state chain. The gap in training parallelism was the real driving force behind the switch to transformers.
+
+In inference, that is, autoregressive generation, the picture flips. The next token can be made only after the previous token has been generated, so \textbf{the transformer is sequential too}. Moreover, to produce one token the transformer must refer to the keys and values of the entire past, costing $O(T)$ computation and $O(T)$ memory (the KV cache, \refsubsec{13.12.3}) per token, while a recurrent network only needs to update one state, costing $O(1)$ computation and $O(1)$ memory per token. \textbf{The winner of training and the winner of inference are different.}
+
+\subsection{Measuring Training and Inference Time and Memory as a Function of Length}\labsubsec{12.7.4}
+In this experiment we measure the asymmetry just described in the four combinations (training, inference) $\times$ (recurrence, attention). Matching the two models to the same state size and sweeping the sequence length $T$, we measure the wall-clock time of one training step, the time per generated token, and the memory that must be kept.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.47\textwidth]{images/fig_12_7_4.pdf}
+	\caption[{Measuring Training and Inference Time and Memory as a Function of Length}]{(a) Training step time by length (recurrence vs attention), (b) time per generated token by length, (c) memory kept during generation, (d) summary of the four combinations}
+	\labfig{12.7.4-fig1}
+\end{figure*}
+
+The slopes of the four curves in \reffig{12.7.4-fig1} summarize this section. (a) In training, the time of recurrence is a straight line of slope $1$ on log--log axes, that is, the $O(T)$ of a sequential loop. Attention shows two faces. In the short range it is \emph{faster} than recurrence, thanks to processing the whole time axis with a few large matrix products, but from the range where the $T^2$ term dominates it bends to slope $2$ and is overtaken. That parallelizability is traded against an $O(T^2)$ cost is revealed by two curves. (b) In generation the positions flip: the per-token time of recurrence is constant while that of attention grows linearly with the length of the past (a difference of about $80$ times at a context of $2048$), and (c) for memory, too, recurrence is a horizontal line and attention (the KV cache) is linear. The summary table of (d) backs the sentences of \refsubsec{12.7.5} with numbers\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH12/12_7_4_train_infer_scaling.ipynb}.}.\marginnote{This measurement is the wall-clock time of single-threaded \texttt{NumPy}. The `parallelism' of attention appears here only as vectorization, so on a GPU that actually spreads the time axis over thousands of cores, the training gap in (a) widens greatly. The generation asymmetry of (b) and (c), on the other hand, is a structural fact independent of hardware.}
+
+\subsection{The Advantage of the Recurrent Structure in Inference}\labsubsec{12.7.5}
+Let us write the conclusion in the form of a pitfall correction. \textbf{``Recurrence is slow'' is a story about training.} In inference the relation flips. $O(1)$ time per token and $O(1)$ memory regardless of length are structural advantages on the side of recurrence in streaming, long-form generation, and deployment environments where memory is precious, and the advantage grows as the context lengthens. This asymmetry is the key to why recurrent-family models have recently drawn attention again. An architecture that trains in parallel (linear recurrence + parallel scan, \refsubsec{12.7.2}) and infers with recurrent $O(1)$ updates, that is, \textbf{a design that tries to take only the good side of both worlds}, is the state space model, and \refch{CH14} is a chapter built on the premise of two subsections of this section (\refsubsec{12.7.2} and \refsubsec{12.7.5}). Recurrence is not dead. It stepped down from the stage of training and is returning on the stage of inference.
+
+\subsection{The Impossibility of Parallelization Is a Problem Not of Hardware but of Computational Structure}\labsubsec{12.7.6}
+Let us block one last pitfall and close the chapter. The expectation that ``when better GPUs come out, recurrence will get faster too'' confuses categories. What a GPU provides is \emph{width}, the number of operation slots that can run at once, while what the chain of \refsubsec{12.7.1} sets is \emph{depth}, the number of stages that must wait in order. Width does not reduce depth. Even with infinitely many processors, a chain of length $T$ takes $T$ stages, and this fact stays the same across hardware generations. What actually improves is the latency of one step, not the number of steps. In contrast, the parallel scan of \refsubsec{12.7.2} reduced the depth to $\log T$ not by changing the hardware but by changing \emph{the algebraic structure of the computation}. Determining first which category a bottleneck belongs to, a problem of width or of depth, is, together with the roofline analysis of \refsec{53.3}, a fundamental skill of systems thinking.
+
+\begin{center}
+	\decorule
+\end{center}
+
+The recurrence of this chapter was the claim `the entire past with one fixed state,' and we have seen three prices of that claim: the spectrum of repeated products kills long-range signals (detoured by gating), the fixed state becomes an information bottleneck (detoured by attention), and sequentiality blocks the parallelization of training (detoured by linearization). The next chapter pushes the second detour to the extreme: an architecture that discards the state altogether and at every time step looks up the \emph{entire} past by content, a new prior knowledge that ``content decides what matters.'' What its price will be can now be predicted: memory proportional to length, and computation proportional to the square of the length.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_12_elman.jpg}
+	\caption{Jeffrey Elman}
+\end{marginfigure}
+
+\begin{kaobox}[title=The concept of a word]
+	In 1990 Jeffrey Elman (1948--2018) proposed an architecture that feeds the hidden state back as input at the next time step, the architecture called the Elman network today. Notably, Elman was not an engineer but a linguist. The dominant view in linguistics at the time was that a considerable part of human grammatical knowledge is innate. Elman wanted to observe whether a network into which no grammar had been planted, that is, a network without prior knowledge, would produce something resembling syntactic structure from data alone.
+	
+	Elman analyzed over time the prediction error of a network trained on characters, and the error spiked at word boundaries. That is, the network had found the boundaries of words though it had never been given the concept of a word. This is the same thing that the autoregressive language models drawing attention today do, already attempted at the character level in 1990. The fact that the difficulty of prediction reveals structure was also already discovered in 1990.
+\end{kaobox}
