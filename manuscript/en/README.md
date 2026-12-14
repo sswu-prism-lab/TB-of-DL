@@ -20,6 +20,7 @@ en/
     sync_status.py      한국어판이 바뀐 뒤 다시 옮길 문단 찾기
     glossary_subset.py  한 장에 필요한 용어만 뽑기
     shadow_sty.py       kaotheorems·kaorefs 의 영문 사본 생성 (빌드가 자동으로 부른다)
+    make_en_figs.py     노트북 그림의 영문판 생성 (images/ 에 같은 이름으로)
     pseudo.py           파이프라인 시험용 가짜 번역 (결과를 chapters/ 에 넣지 말 것)
 ```
 
@@ -59,8 +60,18 @@ KO_AUX_DIR=/path/to/korean/build/chapters ./build-en.sh draft CH06   # 4) PDF �
 ./build-en.sh all              # 전 장이 번역된 뒤 → out/main-en.pdf
 ```
 
-보고서에 한국어 그림을 쓴 목록이 나온다. 영문 그림은 노트북을 영문 라벨로 다시 실행해 같은 이름으로 `images/`에 넣는다
-(노트북의 `lab(ko, en)`이 이미 영어 라벨을 갖고 있다).
+보고서에 한국어 그림을 쓴 목록이 나온다.
+
+## 영문 그림
+
+```bash
+pip install -r ../../requirements.txt        # 노트북을 만든 버전 (그림의 수치가 본문과 같게)
+python3 tools/make_en_figs.py CH06 --skip fig_6_4_4
+```
+
+노트북은 그대로 두고 `KO_FONT = None`(영어 라벨), `SAVE_PDF = True`로 실행하며, 글꼴(NanumGothic)과 크기(580.9×364.9 pt)를
+한국어 그림에 맞춘다. 그 전에 그 장 노트북의 `lab(ko, en)` 영어 쪽을 한국어 라벨의 번역으로 고친다(한국어 출력은 바뀌지 않는다).
+만든 그림은 한국어 그림과 곡선·수치를 대조하고, 노트북이 본문의 수치를 재현하지 못하는 그림은 만들지 않고 한국어 그림을 둔다.
 
 ## 한국어판이 바뀌었을 때
 

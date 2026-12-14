@@ -13,7 +13,10 @@ Errors (exit code 1):
   * different sequence of environments, sectioning commands, labels, citation keys,
     included graphics, footnotes, index entries or lettrines
   * a math span that differs (text inside \\text{...} etc. is ignored), or a different
-    number of math spans
+    number of math spans. When the paragraphs are aligned the spans are compared as a
+    multiset per paragraph (English word order may move a span within its paragraph);
+    otherwise as one sequence. A bare $\\cdot$ between words is the Korean interpunct,
+    not mathematics, and is left out (English writes "and", a comma or a slash there).
   * a different number of paragraphs (the translation is paragraph-aligned)
   * the shared macro block of en/main.tex differs from ../main.tex
 Warnings:
@@ -236,20 +239,34 @@ def audit(unit, glossary):
             errors.append(f'{name} differ: Korean {len(a)}, English {len(b)}; first difference at #{i + 1}: '
                           f'{a[i] if i < len(a) else "-"} vs {b[i] if i < len(b) else "-"}')
 
-    # math
-    km, em = [norm_math(x[2]) for x in math_spans(k)], [norm_math(x[2]) for x in math_spans(e)]
-    if len(km) != len(em):
-        errors.append(f'math spans: Korean {len(km)}, English {len(em)}')
-    bad = [(i, a, b) for i, (a, b) in enumerate(zip(km, em)) if a != b]
-    for i, a, b in bad[:10]:
-        errors.append(f'math span #{i + 1} differs: {a[:70]!r} vs {b[:70]!r}')
-    if len(bad) > 10:
-        errors.append(f'... {len(bad) - 10} more math differences')
-
     # paragraphs
     kpar, epar = paragraphs(k), paragraphs(e)
     if len(kpar) != len(epar):
         errors.append(f'paragraphs: Korean {len(kpar)}, English {len(epar)} (translation must stay paragraph-aligned)')
+
+    # math (a bare \cdot between words is the Korean interpunct, not mathematics)
+    def spans_of(t):
+        return [m for m in (norm_math(x[2]) for x in math_spans(t)) if m != '\\cdot']
+    km, em = spans_of(k), spans_of(e)
+    if len(km) != len(em):
+        errors.append(f'math spans: Korean {len(km)}, English {len(em)}')
+    if len(kpar) == len(epar):
+        nbad = 0
+        for n, (kp_, ep_) in enumerate(zip(kpar, epar), 1):
+            a, b = Counter(spans_of(kp_)), Counter(spans_of(ep_))
+            if a != b:
+                nbad += 1
+                if nbad <= 10:
+                    errors.append(f'paragraph {n}: math differs: Korean-only {[x[:50] for x in (a - b).elements()][:3]} / '
+                                  f'English-only {[x[:50] for x in (b - a).elements()][:3]}')
+        if nbad > 10:
+            errors.append(f'... {nbad - 10} more paragraphs with math differences')
+    else:
+        bad = [(i, a, b) for i, (a, b) in enumerate(zip(km, em)) if a != b]
+        for i, a, b in bad[:10]:
+            errors.append(f'math span #{i + 1} differs: {a[:70]!r} vs {b[:70]!r}')
+        if len(bad) > 10:
+            errors.append(f'... {len(bad) - 10} more math differences')
 
     # macro drift
     if shared_macros(MAN / 'main.tex') != shared_macros(EN / 'main.tex'):

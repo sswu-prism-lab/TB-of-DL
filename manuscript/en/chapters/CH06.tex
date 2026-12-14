@@ -1,0 +1,588 @@
+% translated-from: d44eeea chapters/CH06.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Activation Functions and Nonlinearity}\labch{CH06}
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}B}{ackpropagation} carries the learning signal by multiplying local derivatives layer by layer. If we look back at what those local derivatives actually were, everything that remains once the $W^{\top}$ of the linear layers is set aside is the derivative $\phi'$ of a nonlinear function that we \emph{chose to insert}. This chapter is about that choice. Starting from why nonlinearity must be there at all (without it, depth cannot increase expressivity), we follow, through the lens of derivatives, why the sigmoid and tanh withdrew from hidden layers, what ReLU solved and what it newly broke (dead neurons), and by what logic modern standards such as GELU and SwiGLU came to take their place. Two honest conclusions of this chapter are worth stating in advance. First, the activation function is a component \textbf{designed as a single unit with} initialization and normalization, not an independent hyperparameter (\refsec{6.6}; all of \refch{CH07} unfolds this sentence). Second, the performance differences among hidden activations are smaller than the literature suggests, whereas the choice of output activation is far more critical than its reputation (\refsec{6.4} and \refsec{6.7}). Where to spend one's effort follows from this contrast.
+
+\section{Why Nonlinearity Is Needed}\labsec{6.1}
+However many linear layers are stacked, the result is a single linear layer. Two strands branch out from this seemingly trite fact: a story about \textbf{expressivity} and a story about \textbf{optimization}. This section treats the two separately. A deep linear network has the same expressivity as a shallow one, yet its loss landscape is nonconvex, and the stepwise learning curves that this landscape produces recur in nonlinear networks as well.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Why does stacking linear layers, however many, not increase expressivity?
+	\item Why should expressivity and optimization dynamics be viewed separately?
+	\item Which activations does the universal approximation theorem exclude?
+\end{enumerate}
+
+\subsection{The Equivalence of Composed Linear Layers and the Nature of Expressivity}\labsubsec{6.1.1}
+\begin{proposition}[Collapse of Linear Composition]\labprop{6.1.1-collapse}
+	An $L$-layer network without activations, $f(x)=W_L\cdots W_2W_1x+(\text{bias terms})$, is exactly the same function class as a single linear layer $f(x)=\tilde Wx+\tilde b$. Hence, from the standpoint of expressivity, the depth of a deep linear network means nothing.
+\end{proposition}\index{deep linear network}
+
+\begin{proof}
+	The matrix product $\tilde W=W_L\cdots W_1$, together with $\tilde b$ obtained by pushing the biases forward and collecting them, gives one direction. For the other direction, set $W_1=\tilde W$ and $W_{l>1}=I$. Since each function class contains the other, the two are equal. Strictly speaking, if the layers narrow in the middle, the rank of $\tilde W$ is limited to the minimum width and one inclusion becomes a partial one; but that constraint, too, stays within a linear family, namely the rank-constrained linear maps.
+\end{proof}
+
+The proof takes two lines, but its implication is the backbone of the book. Depth buys expressivity only when it \emph{passes through} nonlinearities between layers, and blessings of depth such as the exponential growth in the number of piecewise linear regions seen in \refch{CH01} (\refsubsec{1.8.1}) are owed entirely to nonlinearity. Let us also mark where this proposition reappears in practice. A pair of consecutive linear layers with no activation in between, such as the $V$ projection and the output projection of attention, is a single matrix as far as expressivity goes (the reason for keeping two anyway is the parameter saving of a low-rank factorization), and LoRA-style adapters exploit exactly this observation in reverse. ``Is there an activation between these two layers?'' is a question to ask every time one reads an architecture.
+
+\subsection{The Nonconvex Landscape of Deep Linear Networks and Stepwise Learning Curves}\labsubsec{6.1.2}
+Is the deep linear network, then, not worth studying? In terms of expressivity it is not, but in terms of \textbf{optimization dynamics} the opposite holds. Although the function class is linear, the parameterization is a product $W_L\cdots W_1$, so the loss is nonconvex in the parameters, the landscape has saddle points (\refsubsec{6.1.3}), and the trajectory of gradient descent moves entirely differently from that of a single linear layer. The representative phenomenon is the stepwise learning curve. For a deep linear network under squared loss, a closed-form analysis shows that the singular directions of the input--output correlation matrix are learned \emph{one after another, largest first, with a plateau near a saddle point in between}\sidecite{saxe2014exact}. Instead of decreasing smoothly, the loss curve alternates between flat plateaus and sharp drops. We place this separation (expressivity versus dynamics) at the head of the chapter because the whole discussion of activation functions moves back and forth between these two axes. Some activations are needed for the conditions of expressivity (\refsubsec{6.1.5}), while the ranking of others is purely a matter of dynamics (whether the gradient flows well; \refsec{6.2}, \refsec{6.3}), and mixing the two yields doubly wrong answers such as ``a linear network is convex, so it is easy.'' Deep linear networks return in Part~6 as models whose learning dynamics can be solved exactly (a preview of \refch{CH35} and \refch{CH36}).
+
+\subsection{Saddle Points Created by the Rank Constraint in a Two-Layer Linear Network}\labsubsec{6.1.3}
+\begin{example}
+	Fit the target $y=x$ with squared loss using a scalar two-layer linear network $f(x)=w_2w_1x$. Show that the origin $(0,0)$ is a critical point when the population loss is $L(w_1,w_2)=\frac12(w_2w_1-1)^2$, and determine its nature.
+\end{example}
+
+The gradient is $\nabla L=(w_2(w_2w_1-1),\ w_1(w_2w_1-1))$, which vanishes as $(0,0)$ at the origin. The Hessian at the origin is
+\begin{equation*}
+	H(0,0)=\begin{pmatrix}w_2^2&2w_2w_1-1\\2w_2w_1-1&w_1^2\end{pmatrix}\Bigg|_{(0,0)}=\begin{pmatrix}0&-1\\-1&0\end{pmatrix}
+\end{equation*}
+with eigenvalues $\pm1$; that is, the origin is neither a minimum nor a maximum but a \textbf{saddle point}. The escape direction is $(1,1)$, the eigenvector of the eigenvalue $-1$, which grows the two weights \emph{together with the same sign}, and on the diagonal $w_1=w_2$ the loss becomes the double well $\frac12(w^2-1)^2$. This two-line calculation contains the prototype of the deep network landscape. The product parameterization creates a flat saddle region where both weights are near 0 (small initializations start here), and since the gradient is proportional to $w$ itself, the smaller the weights, the more slowly they grow. The plateaus of \refsubsec{6.1.2} are precisely the residence time in this region, and the example is the smallest concrete instance of the fact from \refch{CH04} that high-dimensional critical points are mostly saddles (\refsubsec{4.4.1}).
+
+\subsection{Observing That Directions with Larger Singular Values Are Learned First}\labsubsec{6.1.4}
+The experiment in this subsection reproduces the analysis of \refsubsec{6.1.2} numerically. We construct an input--output map with clearly distinct singular values, train a two-layer linear network by gradient descent from a small initialization, and track, along with the loss curve, the mode strengths obtained by projecting $W_2W_1$ onto the singular directions of the target map. There are three predictions. The loss descends in steps, the modes switch on one after another starting from the largest singular value, and the acquisition time of each mode is delayed in inverse proportion to its singular value. The results are shown in \reffig{6.1.4-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_6_1_4.pdf}
+	\caption[{Observing That Directions with Larger Singular Values Are Learned First}]{(a) The stepwise loss curve of a deep linear network and the smooth curve of a single linear layer, (b) time trajectories of the strength of each singular mode: sequential acquisition starting from the largest singular value, (c) mode acquisition time versus singular value (log--log), overlaid on the theoretical scaling $1/s$, (d) the trajectory on the scalar two-layer landscape $\frac12(w_2w_1-1)^2$: residence in the saddle region}
+	\labfig{6.1.4-fig1}
+\end{figure*}
+
+Panels (a) and (b) of \reffig{6.1.4-fig1} show the main point of this section as a pair. The function class is the same (linear), yet merely because the parameterization differs, the single layer descends smoothly and the two-layer product descends in steps. Each step corresponds exactly to one mode switching on in (b), and in (c) the acquisition times follow the reciprocal scaling of the singular values. This order---learning strongly signaled structure first and weak structure later---is the prototype that is later extended to spectral bias (measured in \refch{CH16}) and to the mode-wise convergence of the NTK (\refch{CH35}). Panel (d) places the actual trajectory on the hand-computed landscape of \refsubsec{6.1.3}, and the long residence near the saddle at the origin and the diagonal escape are plainly visible\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH06/6_1_4_linear_net_modes.ipynb}.}.
+
+\subsection{Why Polynomial Activations Are Excluded from Universal Approximation}\labsubsec{6.1.5}
+Does any nonlinearity work? Almost, but not exactly. Recall the condition that the universal approximation theorem of \refsubsec{1.7.1} imposed on the activation: it had to be continuous and \textbf{not a polynomial}. The reason polynomial activations are excluded is clean. If a polynomial of degree $p$ is used as the activation, then however many layers are stacked and however wide they are made, the whole network is a polynomial in the input, and at depth $L$ its degree is at most $p^L$, which is \emph{finite}. Since the space of polynomials of bounded degree is not dense in the space of continuous functions (for example, approximating $\lvert x\rvert$ uniformly on a bounded interval requires unboundedly high degree), some continuous functions cannot be approximated. Read the other way, the condition is surprisingly lenient. Kinked functions (ReLU), saturating functions (tanh), and smooth gates (GELU) are all nonpolynomial and pass, and so universal approximation cannot serve as grounds for \emph{choosing} an activation. This settles why, in the rest of this chapter, the criteria that separate activations are never expressivity but always dynamics (the shape of the derivative). One numerical aside. The real reason polynomial activations dropped out in practice, before approximation theory even enters, is blow-up. Even with $x^2$, values grow doubly exponentially through the depth, which makes the variance control of \refch{CH07} impossible in principle.
+
+\subsection{Distinguishing Statements of Expressivity from Statements of Learnability}\labsubsec{6.1.6}
+Let us make explicit the line this section has drawn twice. \refsubsec{6.1.1} and \refsubsec{6.1.5} are statements of expressivity (what this function class contains), whereas \refsubsec{6.1.2} through \refsubsec{6.1.4} are statements of learnability (which of those functions gradient descent reaches, and when). The deep linear network was a case where the two statements diverge dramatically: a class that is trivial in terms of expressivity turned out, in terms of dynamics, to be a nontrivial problem with steps and saddles. When reading the literature on activation functions, this distinction works as consumer protection. The sentence ``with activation $\phi$, a network of width $m$ approximates anything'' answers none of the practical questions of this chapter (it is a test that every candidate activation passes); the actual ranking is decided by whether the derivative of that activation survives a product over depth $L$, and whether gradient descent can walk the landscape that the activation creates. This is this chapter's version of the principle established in Part~1, representability$\ne$learnability (\refsubsec{1.7.6}), and the next two sections are its concrete catalogue.
+
+\clearpage
+\section{Saturating Activations: The Sigmoid and tanh}\labsec{6.2}
+The sigmoid and tanh were the first activation functions of deep learning, and they were also the main culprits in the era when deep networks could not be trained. This section derives the reason from the repeated product of derivatives, and also examines a separate problem: not being zero-centered couples the signs of the gradient and makes the update trajectory zigzag. It then sums up where these two activations remain the standard.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What does the difference between the maximum derivatives of the two activations imply?
+	\item What does zero-centeredness do to the gradient of the next layer?
+	\item Where is the sigmoid still the standard?
+\end{enumerate}
+
+\subsection{Closed-Form Derivatives and Maximum Slopes of the Two Activations}\labsubsec{6.2.1}
+We write down the two standards of early neural networks together with their derivatives.
+\begin{gather*}
+	\sigma(x)=\frac{1}{1+e^{-x}},\  \sigma'=\sigma(1-\sigma)\\
+	\tanh(x)=\frac{e^{x}-e^{-x}}{e^{x}+e^{-x}},\  \tanh'=1-\tanh^2
+\end{gather*}
+The two closed-form derivatives matter for implementation convenience (backpropagation needs only the forward values; in the VJP of \refch{CH05}, only the output has to be stored), but the protagonist of this section is their \textbf{maximum}. $\sigma'$ attains its maximum $\frac14$ at $\sigma=\frac12$, and $\tanh'$ attains its maximum $1$ at the origin. That is, the sigmoid is an attenuator that cuts the signal to a quarter even at its best point, whereas tanh is a pass-through that preserves the signal at its best point. Let us also note that the two are in fact two scalings of the same function ($\tanh(x)=2\sigma(2x)-1$). They are siblings that differ only by a shift and a scale factor, yet that scale factor separates their maximum derivatives by a factor of 4, and, as the next subsection shows, this factor of 4 rides on an exponent equal to the depth.
+
+\subsection{Vanishing Gradients from the Repeated Product of Derivatives}\labsubsec{6.2.2}
+Applying the backpropagation of \refch{CH05} to a chain of depth $L$, the gradient at the layers near the input is multiplied by one factor of $\phi'$ per layer. Elementwise, this gives an upper bound of the form
+\begin{equation*}
+	\left\lvert\frac{\partial L}{\partial h^{(1)}}\right\rvert\ \lesssim\ \left(\prod_{l=1}^{L}\max\lvert\phi'\rvert\cdot\lVert W_l\rVert\right)\times(\text{output-side factor})
+\end{equation*}
+and if the weight norms are set to order 1, the sigmoid cannot escape a factor of $(1/4)^L$ \textbf{even in the best case}. For $L=20$ this is $4^{-20}\approx10^{-12}$, an attenuation that swallows all the significant digits of float32. In reality, neurons whose activations have entered the saturation region (derivative $\approx0$) are mixed in, so the situation is worse than the bound. Since the maximum derivative of tanh is 1, it has no such \emph{structural} attenuation, but it, too, dies once it enters saturation, so the attenuation is merely relaxed from inevitable to conditional. Two remarks in advance. First, this calculation looks only at the first cause of vanishing gradients (the derivative of the activation); combining it with the second cause (the spectrum of the weight product) is the job of the signal propagation analysis in \refch{CH07}. Second, in the recurrent networks of \refch{CH12} the same factor is multiplied along the time axis and the same disease recurs; the remedy there (gates) appears in \refsubsec{12.4.1}.
+
+\begin{marginfigure}
+	\begin{tikzpicture}[scale=1.32]
+		\draw[axis] ({-1.7},{0}) -- ({1.7},{0}) node[lab, right] {$\partial_{w_1}$};
+		\draw[axis] ({0},{-1.7}) -- ({0},{1.7}) node[lab, above] {$\partial_{w_2}$};
+		\fill[okOrange!22] ({0},{0}) rectangle ({1.45},{1.45});
+		\fill[okOrange!22] ({0},{0}) rectangle ({-1.45},{-1.45});
+		\node[lab] at ({0.72},{1.2}) {\scriptsize allowed $(+,+)$};
+		\node[lab] at ({-0.72},{-1.2}) {\scriptsize allowed $(-,-)$};
+		\draw[flow, okVerm] ({-1.2},{-0.5}) -- ({-0.5},{-1.05}) -- ({0.25},{-0.4}) -- ({0.9},{0.6}) -- ({0.4},{1.1});
+		\node[lab, okVerm] at ({1.25},{-0.9}) {\scriptsize target direction};
+		\draw[->, black!60] ({0.15},{-1.5}) -- ({1.1},{-1.15});
+	\end{tikzpicture}
+	\caption[{Sign Coupling}]{Sign coupling. If all inputs are positive, the gradient of one neuron's weights has the same sign in every coordinate, so updates can move only within two quadrants (orange). If the lower-right direction (red arrow) is the target, it can be approached only by zigzagging.}
+	\labfig{6.2.3-zigzag}
+\end{marginfigure}
+
+\subsection{Zero-Centeredness and the Coupling of Gradient Signs}\labsubsec{6.2.3}
+The second argument for ``tanh is better than the sigmoid'' concerns not the derivative but the \textbf{mean of the output}. The output of the sigmoid lies in $(0,1)$ and is always positive, whereas that of tanh lies in $(-1,1)$ and is zero-centered. Why this difference reaches learning is shown at once by the outer-product formula of \refch{CH05}. The weight gradient of a layer was $\delta_W=\delta x^{\top}$, or in components $\partial L/\partial W_{ij}=\delta_i x_j$ (\refsubsec{5.3.3}). Here $x$ is the \emph{input} of that layer, that is, the activation output of the previous layer. If the previous layer is a sigmoid so that every $x_j>0$, the gradient signs of the entire weight row of neuron $i$ are \textbf{tied to the single value} $\mathrm{sign}(\delta_i)$. The weights in that row can only all increase or all decrease in one step, and an update that increases some components while decreasing others becomes impossible within a single step. If the direction to be reached has mixed signs (as it usually does), the trajectory becomes a zigzag that alternates between the two allowed quadrants, and convergence becomes sluggish (\reffig{6.2.3-zigzag}). A zero-centered activation mixes the signs of the inputs and releases this coupling. The same logic is one root of the normalization of \refch{CH08} (layers that bring the activation distribution back to the center) and of the practice of standardizing inputs, and the coupling is measured in \refsubsec{6.2.4} and \refsubsec{6.2.5}.\index{zero-centeredness}\index{sign coupling}
+
+\subsection{Zigzag Update Trajectories Caused by Sign Coupling}\labsubsec{6.2.4}
+\begin{example}
+	Train a neuron with two inputs and one output, $y=w_1x_1+w_2x_2$, under squared loss. Suppose the data is a single point $x=(1,2)$, the target is $y^{*}=0$, and the initial value is $w=(1,-0.4)$. Compute the gradient and the direction of the first update, and check how the fact that all inputs are positive constrains the update direction. What happens if the optimum lies in the direction of $w^{*}=(0.2,-0.1)$ (for example, when other data are present as well)?
+\end{example}
+
+The prediction is $y=1-0.8=0.2$, the error is $\delta=y-y^{*}=0.2$, and the gradient is $\nabla=\delta x=(0.2,0.4)$. The point is that the two components have the same sign. Since $x_1,x_2>0$, for any $\delta$ the gradient is either $(+,+)$ or $(-,-)$, and the update $-\eta\nabla$ is likewise confined to two quadrants. If the move needed now is to decrease $w_1$ and increase $w_2$ (mixed signs), it is impossible in one step, and the best one can do is a two-step zigzag that goes far in $(-,-)$ and then comes back in $(+,+)$. Generalizing the hand calculation: under positive inputs, the set of reachable update directions is not the whole plane but the union of two quadrants, and the larger the angle between the target direction and this set, the more steps are needed. Note also that this is a \emph{different} disease from the condition-number zigzag of \refch{CH03} (\refsubsec{3.1.4}). There the cause is the curvature of the landscape, here it is the sign of the inputs, so the remedies differ as well (momentum for the former, zero-centering for the latter).
+
+\subsection{Comparing Layerwise Gradient Norms Across Activations}\labsubsec{6.2.5}
+The experiment in this subsection measures \refsubsec{6.2.2} and \refsubsec{6.2.3} on a single stage. We build depth-20 MLPs with the sigmoid, tanh, and ReLU, plus a He-scaled ReLU whose weights are the same ones merely enlarged by a factor of $\sqrt2$ (a preview of \refsubsec{6.6.1}), and measure the layerwise activation statistics and backpropagated gradient norms, together with an indicator of the cause of sign coupling (the sign uniformity of each layer's \emph{output}). The results are shown in \reffig{6.2.5-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_6_2_5.pdf}
+	\caption[{Comparing Layerwise Gradient Norms Across Activations}]{(a) Layerwise backpropagated gradient norms (log): the sigmoid decays at the theoretical rate $(1/4)^{L}$ (dotted) and the Xavier-scaled ReLU at $2^{-L/2}$ (dashed), and only the He-scaled ReLU stays flat, (b) layerwise activation standard deviation of the same networks: the progression of saturation (sigmoid) and shrinkage (Xavier-ReLU), (c) sign uniformity of each layer's output: both the sigmoid and ReLU stick to 1, and only tanh stays near 0, (d) the update trajectory of a single shallow neuron: zigzag under positive inputs and a straight path under centered inputs}
+	\labfig{6.2.5-fig1}
+\end{figure*}
+
+Panel (a) of \reffig{6.2.5-fig1} is the main result of this section, with a preview attached. The gradient norm of the sigmoid network collapses along a straight line on the log axis as one goes down the layers, and its slope parallels the theoretical rate $(1/4)^L$. At the bottom of the 20 layers the gradient is twelve orders of magnitude smaller than at the top, so those layers are effectively excluded from learning. Yet the ReLU with the same Xavier scaling \emph{also} decays, at the rate $2^{-L/2}$ (measured ratio $4\times10^{-3}$). What differs is the remedy. The decay of ReLU is caused by a gain mismatch, the activation halving the variance of the signal, so enlarging the weights by a factor of $\sqrt2$ (He scaling) flattens the curve. The decay of the sigmoid comes from the derivative bound $\frac14$ and is not cured that easily. Taking large weights pushes the preactivations into the saturation band, where the derivative shrinks again, so the gain and the bias must be tuned together to stand at an equilibrium point (the edge of chaos, \refsec{7.4}). It is known that adding orthogonal initialization even makes dynamical isometry possible\sidecite{pennington2017resurrecting}. This distinction between a decay that is easy to fix and one that is hard to fix is the doorway to \refsubsec{6.6.1} and \refch{CH07}. Panel (b) tells the same story from the activation side: the sigmoid heads into the saturation band, the activation standard deviation of the Xavier-ReLU shrinks to the order of $10^{-3}$ at layer 20, and the He scaling holds near 1. Panel (c) measures the cause of sign coupling. Since coupling arises when the signs of a layer's \emph{inputs} are one-sided, we measure the sign uniformity of each layer's output; not only the sigmoid (range $(0,1)$) but also ReLU (range $[0,\infty)$) sticks to 1, and only tanh stays near 0. This observation, that ReLU fixes the decay but not the coupling, foreshadows the activations that keep a negative region (ELU and GELU in \refsubsec{6.3.3}). Panel (d) shows the consequence of coupling: the actual two-dimensional trajectory traces exactly the zigzag of \reffig{6.2.3-zigzag}, while centered inputs go almost straight. One caution. These measurements describe the \emph{moment of initialization}; the complete picture of vanishing gradients (the product with the weight spectrum, the balance conditions across depth) is completed in \refch{CH07}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH06/6_2_5_layerwise_gradients.ipynb}.}.
+
+\subsection{Where the Sigmoid Is Still the Standard}\labsubsec{6.2.6}
+Having read this far, one is tempted to throw the sigmoid away, but that would misread the conclusion. The sigmoid is not an obsolete component but a \textbf{component that does not fit the slot of a hidden layer}. What a hidden layer demands is to carry the signal along the depth without loss, and that is where the sigmoid failed. But in a slot where the output must be a probability (the output layer of binary classification), the range $(0,1)$ and the probabilistic interpretation of the logit (\refsubsec{2.6.3}) are exactly the requirements, and in slots where something must be \emph{regulated} as a fraction in $[0,1]$ (the gates of an LSTM, \refsubsec{12.4.1}; the GLU of the next section; the routing probabilities of \refch{CH17}), saturation is not a defect but a function. A gate is a component that needs stable extremes, fully closed and fully open, so an activation without saturation is actually unfit for it. The same function can be the standard or be disqualified depending on its slot.\marginnote{The recurring theme of this chapter, that a component must always be evaluated together with the demands of its slot, appears here for the first time.}
+
+\subsection{Why Losses Should Take Logits Directly}\labsubsec{6.2.7}
+A sigmoid at the output layer brings along the numerical rule established in \refsubsec{2.3.5}. The naive composition, which computes $\sigma$ in the forward pass and feeds it into $\log$, collapses by underflow at large $\lvert z\rvert$ (in \refch{CH05} we built a stable VJP with exactly this function; \refsubsec{5.3.4}), and the stable version is a fused loss that takes the logits directly.
+
+\begin{lstlisting}[caption={Two implementations of binary cross-entropy. The naive composition is already NaN at $z=-40$, while the logit-fused version is safe over the whole range. This is what the rule to use a framework's \texttt{with\_logits} family amounts to.}, language=Python, style=kaolstplain, captionpos=t]
+def bce_naive(z, y):
+    # underflows: log(sigmoid(-40)) = log(0) = -inf
+    p = 1 / (1 + exp(-z))
+    return -(y * log(p) + (1 - y) * log(1 - p))
+
+def bce_with_logits(z, y):
+    # stable rewrite: max(z,0) - z*y + log(1+exp(-|z|))
+    return maximum(z, 0) - z * y + log1p(exp(-abs(z)))
+\end{lstlisting}
+
+The same rule holds for softmax$+$cross-entropy (the log-sum-exp trick). We repeat this point after \refch{CH02} because the way things fail has changed. In \refch{CH02} the problem was a NaN in the loss value; now that we have been through \refch{CH05}, the viewpoint of the \emph{gradient} is added. The fused version has as its VJP the single stable expression $\sigma(z)-y$, whereas the separated version is a composition of two VJPs with a factor of $1/p$ in between, so even when the value survives, the gradient can blow up first. Output activation and loss are not separate components but a joint design. \refsec{6.7} completes this principle as a table.
+
+\subsection{Computing the Attenuation Factor and Sign Coupling of Saturating Activations}\labsubsec{6.2.8}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{6.2.8}
+	Use the two activations of \refsubsec{6.2.1} and their closed-form derivatives as they are.
+	\begin{enumerate}
+		\item From $\sigma'=\sigma(1-\sigma)$ and $\tanh'=1-\tanh^2$, find the maximum of each derivative and the $x$ at which it is attained. Differentiate $\tanh(x)=2\sigma(2x)-1$ to show that the ratio of the two maxima is exactly 4.
+		\item With the weight norms set to 1 in the bound of \refsubsec{6.2.2}, a sigmoid network of depth $L$ incurs a factor of $(1/4)^{L}$ even in the best case. Compute its value for $L=10,20$, and find the smallest $L$ for which this factor falls below the float32 relative precision $1.2\times10^{-7}$. What changes when the same calculation is applied to tanh?
+		\item Extend the example of \refsubsec{6.2.4} to two samples: $y=w_1x_1+w_2x_2$, squared loss, $w=(1,-0.4)^{\top}$, $x^{(1)}=(1,2)^{\top}$, $x^{(2)}=(3,1)^{\top}$, and both targets 0. Compute the per-sample gradients and the full-batch gradient, and check whether the two components have the same sign. Show whether centering the inputs by their sample mean can make the signs differ.
+		\item Show algebraically, separating the cases $z\geq0$ and $z<0$, that the stable version $\max(z,0)-zy+\log(1+e^{-|z|})$ of \refsubsec{6.2.7} equals the naive composition $-[y\log p+(1-y)\log(1-p)]$. Compare the values of the two implementations at $z=-40$, $y=1$, and state which one breaks down and why.
+		\item Summarize the conclusion of \refsubsec{6.2.6} in two sentences. State the property that a hidden layer requires and the property that a gate requires, and explain, through the difference between these two requirements, why the sigmoid is disqualified for one and the standard for the other.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{ReLU and Its Family---The Dead Neuron Problem}\labsec{6.3}
+ReLU made deep networks trainable by eliminating saturation, and in exchange it brought in a new disease. A neuron that has once switched off has zero gradient and cannot come back on its own. This section derives the conditions for this as a function of the initialization variance and the learning rate, and sums up what each of the variants aimed at this problem tried to fix.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What symmetry does positive homogeneity create, and how far do its effects reach?
+	\item Why do dead neurons not come back to life?
+	\item Is the sparsity of ReLU a computational gain?
+\end{enumerate}
+
+\subsection{Scale Symmetry from Piecewise Linearity and Positive Homogeneity}\labsubsec{6.3.1}
+Two algebraic properties of $\mathrm{ReLU}(x)=\max(x,0)$\sidecite{nair2010rectified} form the skeleton of this section and of later chapters. The first is piecewise linearity. Being the junction of two linear pieces, its derivative is either 0 or 1, and the attenuation-factor problem of \refsec{6.2} vanishes at its source in the positive region. Without saturation, the product of derivatives does not shrink through the depth (on the activation side); this is the property with which ReLU opened the door to deep networks. The second is positive homogeneity:
+\begin{equation}
+	\mathrm{ReLU}(ax)=a \mathrm{ReLU}(x)\ (a>0)
+	\labeq{6.3.1-homog}
+\end{equation}
+The ripples of the symmetry created by this one line travel far. Since the function of the network stays exactly the same when two adjacent layers trade scale as $(W_1,W_2)\mapsto(aW_1,\frac1aW_2)$, the loss landscape contains continuous valleys of solutions that compute the same function. This is one source of the non-uniqueness of optima seen in \refsubsec{4.3.5}, and since the loss is flat along the valley direction, it also connects to the reason why every indicator that reads flatness as curvature is shaken by reparameterization (\refsec{4.3}). The practical ripples follow later in two strands. Weight decay plays the role of pinning down this scale degree of freedom in a particular way (\refch{CH10}), and in networks with normalization layers the weight norm itself loses its meaning, so the notion of an effective learning rate becomes necessary (\refch{CH08}). An algebraic property of a single activation thus affects all three chapters on optimization, regularization, and normalization.\index{piecewise linearity}\index{positive homogeneity}
+
+\begin{marginfigure}[-2cm]
+	\begin{tikzpicture}[scale=1.3]
+		\draw[axis] ({-1.8},{0}) -- ({1.8},{0});
+		\draw[axis] ({0},{-1.8}) -- ({0},{1.8});
+		\fill[okSky!35] ({-1.05},{0.55}) circle (0.06);
+		\fill[okSky!35] ({-0.6},{1.1}) circle (0.06);
+		\fill[okSky!35] ({-1.3},{1.15}) circle (0.06);
+		\fill[okSky!35] ({-0.35},{0.5}) circle (0.06);
+		\fill[okSky!35] ({-0.95},{1.55}) circle (0.06);
+		\fill[okSky!35] ({-1.55},{0.35}) circle (0.06);
+		\draw[okVerm, thick] ({-1.8},{-1.05}) -- ({1.5},{1.7});
+		\node[lab, okVerm, rotate=38] at ({0.85},{0.75}) {\scriptsize $w^{\top}x+b=0$};
+		\node[lab] at ({-0.95},{2.0}) {\scriptsize data cloud};
+		\node[lab] at ({1.05},{-0.9}) {\scriptsize active half-plane};
+		\draw[->, black!60, thin] ({1.0},{-0.55}) -- ({1.35},{-0.25});
+	\end{tikzpicture}
+	\caption[{Geometry of a Dead Neuron}]{Geometry of a dead neuron. If the hyperplane places the entire data cloud on the inactive side, the output and the gradient are 0 for every input. Since the very signal that could move the boundary is 0, there is no escape.}
+	\labfig{6.3.2-dead}
+\end{marginfigure}
+
+\subsection{Conditions for Dead Neurons and the Impossibility of Recovery}\labsubsec{6.3.2}
+On the negative side of the kink the derivative is exactly 0, and the failure peculiar to ReLU comes from here. Consider the moment when a neuron's preactivation $w^{\top}x+b$ becomes negative \textbf{for every training input}. Its output is always 0, and by the VJP of \refch{CH05}, the gradient passing through that neuron is multiplied by $\phi'=0$, so the gradients of $w$ and $b$ are exactly 0. Since the gradient is 0, $w,b$ no longer move, and since they do not move, the sign of the preactivation stays the same forever. This structure, in which \textbf{death locks itself in}, is the dead ReLU, and the path to recovery lies not with the neuron itself but only outside it (a change in the previous layer that shifts the distribution of $x$). The typical route there is a large learning rate. If a large update at some step throws the bias deep into the negative (or flips the weights away from the data cloud), the hyperplane leaves the cloud at that moment (\reffig{6.3.2-dead}), and the lock engages from the next step on. Even at initialization, setting the biases negative or making the variance too large produces neurons that are dead from birth (\refsubsec{6.3.4}). A note on terminology. An output that is all zeros on the current batch may be only a temporary inactivity. Death is defined as zero over the \emph{entire training distribution}, and in measurements it is judged by whether zero activation persists over the whole training set (\refsubsec{6.3.5}).\index{dead neurons}
+
+\subsection{What Leaky ReLU, PReLU, and ELU Each Aimed At}\labsubsec{6.3.3}
+The variants of ReLU are three answers to how the negative region should be treated, and each aimed at a different disease. Leaky ReLU\sidecite{maas2013rectifier} leaves a small slope $\alpha x$ ($\alpha\approx0.01$) in the negative region. Its target is precisely the lock of \refsubsec{6.3.2}. Because the derivative is $\alpha$ instead of 0, a faint signal flows even in the dead zone, opening an escape route. PReLU\sidecite{he2015delving} is the version that promotes that $\alpha$ to a learned parameter, letting the data decide how much to leak. ELU\sidecite{clevert2016elu} replaces the negative region with the smooth saturation $\alpha(e^{x}-1)$. It has two targets: pulling the activation mean toward 0 by allowing negative outputs (relieving the sign coupling of \refsubsec{6.2.3}), and becoming insensitive to noise by saturating at deep negatives. Put as a lookup table: if death is the problem, Leaky ReLU or PReLU; if the mean shift is the problem, ELU (the GELU family of the next section also has a negative region); and neither is a cure-all. We add an honest caveat as well. In large-scale measurements the performance differences among these variants are generally small and task dependent, so the engineering question of whether the simplicity and speed of ReLU suffice comes first, and the choice of variant comes after (\refsubsec{6.4.4} measures the size of this difference itself).
+
+\subsection{Initialization Variance and the Fraction of Dead Neurons}\labsubsec{6.3.4}
+\begin{example}
+	Let the preactivation be $z=w^{\top}x+b$, and suppose that at initialization the distribution of $z$ over the data is approximately $\mathcal{N}(b,\sigma^2)$ (random weights, standardized inputs). With a training set of size $N$, estimate the fraction of neurons that are dead from birth in terms of $b$ and $\sigma$.
+\end{example}
+
+The probability of being inactive on one input is $p=\Pr(z<0)=\Phi(-b/\sigma)$. Since death means inactivity on \emph{all} $N$ inputs, under the approximation that the inputs are independent,
+\begin{equation*}
+	\Pr(\text{death})\approx\Phi(-b/\sigma)^{N}.
+\end{equation*}
+Let us put in numbers. If $b=0$, this is $(1/2)^N$, so for $N\geq50$ it is already below $10^{-15}$, effectively 0. This is why the standard practice (zero bias initialization) is safe. If instead $b=-2\sigma$, it is $\Phi(2)\approx0.977$ raised to the $N$th power, about $10\%$ at $N=100$, and at $N=1000$ it is again close to 0, $0.977^{1000}\approx10^{-10}$. That is, \textbf{death at birth becomes rarer the more data there is}, and the estimate leads to the conclusion that the main culprit behind dead neurons in practice is not initialization but large updates during training (although the independence approximation becomes optimistic as the inputs become correlated, so for a narrow data cloud the measurement is worse than the estimate). The dependence on the learning rate has no closed form, so the experiment of the next subsection takes over.
+
+\subsection{Tracking the Fraction of Dead Neurons Across Learning Rates}\labsubsec{6.3.5}
+The experiment in this subsection tracks death throughout training. On a one-hidden-layer ReLU network for a two-dimensional three-class spiral (a task that needs capacity, so death is charged to performance at once), we sweep the learning rate and, at every step, measure the fraction of neurons whose preactivations are negative on the entire training set; we draw a survival timetable of individual neurons to confirm the lock (once dead, always dead), and contrast it with a Leaky version under the same conditions. There is a reason the stage is not regression. The residual of squared loss is unbounded, so an accident at a large learning rate erupts as divergence before it shows up as death, whereas the error signal $p-y$ of cross-entropy is bounded, so a large step quietly kills neurons without numerical blow-up (an example of the output--loss pairing of \refsec{6.7} deciding even the mode of failure). The results are shown in \reffig{6.3.5-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_6_3_5.pdf}
+	\caption[{Tracking the Fraction of Dead Neurons Across Learning Rates}]{(a) Time trajectories of the fraction of dead neurons for each learning rate: mass death early on at large learning rates, (b) final fraction of dead neurons versus learning rate, rising together with the final loss, (c) survival timetable of each neuron (dark = dead): a row that has once turned dark stays dark to the end, (d) Leaky ReLU on the same stage: the damage threshold moves, but at very large learning rates it diverges (marked $\times$)}
+	\labfig{6.3.5-fig1}
+\end{figure*}
+
+In panels (a) and (b) of \reffig{6.3.5-fig1}, death is a steep function of the learning rate. Below a threshold it hardly occurs (0--2\% for $\eta\leq2$), but past the threshold more than half of the neurons are wiped out within the first few dozen steps (88\% at $\eta=3.2$, with a median time of death of 45 steps), and the loss and the accuracy collapse together (accuracy from 1.00 to 0.73). Note also that the deaths happen almost entirely early in training. The window in which a large learning rate overlaps with large initial gradients is the danger zone, and here lies the meaning of the warmup of \refch{CH03} (\refsec{3.6}) as insurance for ReLU networks. Panel (c) is the measurement of the lock argument of \refsubsec{6.3.2}. On this stage the input of the hidden layer is the fixed data itself, so the argument must hold exactly, and indeed not once does a row that has turned dark in the timetable light up again. In the Leaky version of (d) there is, by definition, no death. Measured by the same indicator (negative on all inputs), it is a revolving door: even at learning rates where more than half of the neurons are in that state, thousands of escapes are observed, and accuracy stays at 1.00. The difference between a grave and a revolving door is all in $\alpha=0.01$. The measurements also tell us, however, that Leaky ReLU is not a cure-all. The damage threshold itself only moves and does not disappear, and Leaky ReLU at very large learning rates diverges (because the leaking gradient keeps passing the signal along). Paradoxically, ReLU in the same place freezes the network through mass death and cannot even diverge. Death and divergence (\refsubsec{3.1.3}) are separate diseases, and their remedies differ as well\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH06/6_3_5_dead_neurons.ipynb}.}.
+
+\subsection{Why Unstructured Sparsity Is Not a Computational Gain}\labsubsec{6.3.6}
+The sentence ``half the activations of ReLU are 0, so half the computation is saved'' is an accounting error. Which elements become 0 is decided differently for each input, at random positions. To skip multiplications with such unstructured sparsity, one must determine at run time where the zeros are and rearrange memory accesses to touch only those positions, and on hardware optimized for dense matrix multiplication, the cost of that determination and rearrangement eats up the gain of the skipped multiplications. This is exactly the principle we will establish in \refch{CH17}. For savings on the FLOPs ledger to carry over to the wall-clock ledger, there must be a \emph{structure} that the hardware can exploit (\refsubsec{17.6.6}), and activation sparsity has no such structure. Contrasting cases sharpen the boundary. Weight sparsity enforced in contiguous blocks or fixed patterns (the structured pruning of \refch{CH54}) and conditional computation that skips whole units at the granularity of tokens (the MoE of \refch{CH17}) have structure, and their wall-clock gains are real. The true value of ReLU sparsity lies not in computation but in the discussion of representations (which subnetwork responds to which input), a story we pick up in Part~4.\index{unstructured sparsity}
+
+\subsection{The Vanishing Second Derivative of Piecewise Linear Functions}\labsubsec{6.3.7}
+For the second-order structure of ReLU networks, we already built a precise version in \refch{CH05} (\refsubsec{5.4.5}). To recall the summary: what the fact that the activation's second derivative is 0 almost everywhere erases is the \emph{activation curvature block} of the Hessian (the diagonal block within a layer), while the cross-layer blocks, built from $\phi'$ alone, remain, so $H=$ Gauss--Newton does not hold as it stands. The measurements showed that the approximation improves only in combination with shrinking residuals. What this subsection adds are two ripples for what lies ahead. First, in methods that need second derivatives (the list in \refsubsec{5.4.7}, and the smooth densities required by score-based generative models; \refch{CH29}), piecewise linear activations become an obstacle in principle, and that camp uses smooth activations by default (\refsubsec{6.4.7}). Second, the kinks also remain in the landscape. The loss landscape of a ReLU network is fragmented by boundaries where the activation pattern changes, and the gradient jumps the moment a boundary is crossed. This is why, when we read Hessian spectra in \refch{CH04}, the smooth quadratic approximation was valid only within a local piece, and the tool that confronts this fragmentation head-on was the generalized gradient of \refsec{5.5}.
+
+\subsection{Hand Calculations of Scale Symmetry and the Probability of Death}\labsubsec{6.3.8}
+\begin{exercise}\labexercise{6.3.8}
+	Consider a ReLU network with a single hidden unit, $f(x)=W_2\,\mathrm{ReLU}(W_1x)$, with $W_1=(1,2)$ and $W_2=3$.
+	\begin{enumerate}
+		\item Use \refeq{6.3.1-homog} to show that $(W_1,W_2)\mapsto(aW_1,W_2/a)$ ($a>0$) does not change $f$. Check this directly with $a=2$ at $x=(1,1)^{\top}$ and $x=(1,-1)^{\top}$.
+		\item Write $\lVert W_1\rVert_F^2+\lVert W_2\rVert_F^2$ as a function of $a$, and find the $a$ that minimizes it and the minimum value. Is this $a$ determined when there is no decay term? Explain, using this calculation, the role of weight decay foretold in \refsubsec{6.3.1}.
+		\item Compute the estimate $\Pr(\text{death})\approx\Phi(-b/\sigma)^{N}$ of \refsubsec{6.3.4} for each of $b=0$, $b=-2\sigma$, and $b=-3\sigma$ at $N=100$ and $N=1000$ ($\Phi(2)\approx0.9772$, $\Phi(3)\approx0.99865$). How does the conclusion that ``large updates during training, not death at birth, are the main culprit'' follow from this table?
+		\item Show the lock of \refsubsec{6.3.2} through the VJP chain of \refch{CH05}. For a neuron whose preactivation is negative on every training input, write $\partial L/\partial w$ and $\partial L/\partial b$ and show that they are exactly 0, and identify the only path by which this neuron can come back to life. Write, in terms of $\alpha$, how that path changes for Leaky ReLU.
+		\item Of the two terms of \refeq{5.4.5-gn}, distinguish the term that the vanishing second derivative of ReLU erases from the term it leaves. Discuss why the difference between ``0 almost everywhere'' and ``always 0'' mentioned in \refsubsec{6.3.7} matters for this distinction.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Smooth Gating Activations: GELU, SiLU, and Swish}\labsec{6.4}
+The default activation of modern transformers is not ReLU but GELU or SiLU. This section derives these functions by reading them as stochastic gates and examines what their non-monotonicity in the negative region actually does. It also takes up why controlled experiments that change only the activation are so rare, and how gains get mixed up with tuning budgets.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item From what probabilistic interpretation is GELU derived?
+	\item In what limit does SiLU converge to ReLU?
+	\item How large is the actual gain from changing the activation?
+\end{enumerate}
+
+\subsection{The Stochastic-Gate Interpretation and Derivation of GELU}\labsubsec{6.4.1}
+GELU\sidecite{hendrycks2016gaussian}, which has become the default activation of modern transformers, is probabilistic from its very definition. Consider a gate that lets the input through with some probability. Draw a standard normal variable $Z\sim\mathcal{N}(0,1)$, pass $x$ if $Z\leq x$, and output 0 otherwise; that is, a \textbf{stochastic ReLU in which larger inputs survive more easily}. Its expectation is GELU.
+\begin{equation}
+	\mathrm{GELU}(x)=\bbE[x\cdot\bbone\{Z\leq x\}]=x \bbP(Z\leq x)=x \Phi(x).
+	\labeq{6.4.1-gelu}
+\end{equation}
+The derivation is one line, but there is much to read in it. If ReLU is the deterministic gate by sign, $x\cdot\bbone\{x>0\}$, then GELU is the expectation of that gate softened by the normal distribution, so near the origin, instead of a deterministic decision, there is a smooth slope that averages stochastic passing. The derivative is also in closed form: $\mathrm{GELU}'(x)=\Phi(x)+x\varphi(x)$ (with $\varphi$ the standard normal density), continuous everywhere, with a nonmonotonic stretch in the negative region that passes through small negative values (\refsubsec{6.4.3}). The connection to dropout is also visible directly in the derivation. As the expectation of stochastic zero-masking, GELU can be read as the deterministic average of a dropout that depends on the size of the input, and that synthesis was exactly the motivation of the original paper.
+
+\subsection{The Approximate Relation Between SiLU and GELU, and the ReLU Limit}\labsubsec{6.4.2}
+Its twin from the same period is SiLU (Swish)\sidecite{ramachandran2017swish}.
+\begin{equation*}
+	\mathrm{SiLU}_{\beta}(x)=x \sigma(\beta x),\  \mathrm{SiLU}_{1}=x \sigma(x).
+\end{equation*}
+Its structure is the same $x\times$(S-shaped gate) as \refeq{6.4.1-gelu}, and since the normal cumulative distribution function $\Phi(x)$ and the logistic $\sigma(1.702x)$ are numerically close, the approximate relation $\mathrm{GELU}(x)\approx\mathrm{SiLU}_{1.702}(x)$ holds (the maximum error is of order $10^{-2}$, so there is effectively no difference in practical performance, and which one to call the standard is a matter of each camp's convention). Let us also confirm a limit that unites the lineages of the two functions.
+
+\begin{proposition}[ReLU Limit]\labprop{6.4.2-limit}
+	For every $x$, $\mathrm{SiLU}_{\beta}(x)\to\mathrm{ReLU}(x)$ as $\beta\to\infty$, and the convergence is uniform. Specifically,
+	\begin{equation*}
+		\sup_{x\in\bbR}\lvert x \sigma(\beta x)-\mathrm{ReLU}(x)\rvert=\frac{c}{\beta},\  c=\sup_{u>0}u \sigma(-u)\approx0.278.
+	\end{equation*}
+\end{proposition}
+
+\begin{proof}
+	For $x>0$ the error is $x(1-\sigma(\beta x))=x \sigma(-\beta x)$, for $x<0$ it is $\lvert x\rvert\sigma(\beta x)=\lvert x\rvert\sigma(-\beta\lvert x\rvert)$, and at $x=0$ it is 0, so in either case the substitution $u=\beta\lvert x\rvert$ turns the error into $\frac{1}{\beta}u \sigma(-u)$. The function $g(u)=u\sigma(-u)$ is bounded for $u>0$ and attains its maximum at the solution $u^{*}\approx1.278$ of $u\sigma(u)=1$, where $g(u^{*})\approx0.278$; hence the bound $c/\beta$ holds uniformly and goes to 0 as $\beta\to\infty$.
+\end{proof}
+
+The picture the proposition gives is a temperature knob. $\beta$ is the sharpness of the gate, ReLU is its deterministic version in the limit, and GELU and SiLU are soft versions at finite temperature. Exactly the same grammar as the softmax temperature of \refch{CH17} (\refsubsec{17.3.1}) lives inside the activation function, and so does the same exchange between what smoothness buys (gradients everywhere, second derivatives) and what it blunts (the decisiveness of selection).
+
+\subsection{What Non-Monotonicity in the Negative Region Does}\labsubsec{6.4.3}
+The feature that catches the eye in the graphs of GELU and SiLU is the shallow trough in the negative region. $\mathrm{SiLU}_1$ is a \textbf{nonmonotonic} function that passes through its minimum $\approx-0.278$ at $x^{*}\approx-1.278$ and returns to 0 (the constant $c$ of \refprop{6.4.2-limit} is exactly the depth of this trough). We read what this trough does separately in the forward and the backward pass. In the forward pass, small negative inputs, instead of being deterministically erased to 0, survive as small negative values and are passed on to the next layer. A channel remains for weak counterevidence that ReLU would have discarded, and the mean-shift relief that ELU aimed at (\refsubsec{6.3.3}) comes along as well. In the backward pass, it means that the derivative becomes negative to the left of the trough, so there is a stretch where increasing the input decreases the output. The practical point is that there is no stretch where the derivative is exactly 0 (it only converges to 0 at deep negatives), so in principle there is no dead-neuron lock, and since the trough is shallow, at a depth of 0.278, this reversal stretch does not shake the dynamics much either. We attach an honest note as well. There is no decisive theory of why nonmonotonicity helps, and the basis in the original paper, too, is the empirical fact that this shape survived a large-scale search\sidecite{ramachandran2017swish}. This subsection is an anatomy of the shape, not a proof of superiority; the size of any superiority is measured in the next subsection.
+
+\subsection{Results of a Controlled Experiment That Changes Only the Activation}\labsubsec{6.4.4}
+The experiment in this subsection puts the claims of this section on the scale. With the same network (depth 12), the same data, and the same number of steps, we train while changing \emph{only the activation} among ReLU, GELU, SiLU, and tanh, and set the differences in final performance between activations side by side with the fluctuation across seeds. Two fairness conditions are fixed in advance. Initialization is corrected by the gain factor $1/\sqrt{g}$, where each activation's gain $g=\bbE[\phi(z)^2]/\nu$ ($\nu$ is the variance of the preactivation; \refsubsec{6.6.1}) is obtained by numerical integration (the constant of \refsubsec{6.6.1}; each activation gets its best initialization), and the same four-point learning-rate grid is assigned to all, so that each one's best is compared with the others' best (the first line of the checklist in \refsubsec{6.4.5}). Measured alongside are the approximation of \refsubsec{6.4.2} (GELU versus $\mathrm{SiLU}_{1.702}$) and the scaling of the $\sup$ error in \refprop{6.4.2-limit}. The results are shown in \reffig{6.4.4-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_6_4_4.pdf}
+	\caption[{Results of a Controlled Experiment That Changes Only the Activation}]{(a) Learning curves of each activation at its own best learning rate (seed mean; bands show the standard deviation): the curves nearly coincide, (b) seed scatter of the final test accuracy: mean gap between activations of 0.41 percentage points versus a seed spread of 0.29 percentage points, (c) a learning-rate sweep on the same budget: the vertical range within one activation (12.8 percentage points on average) is thirty times the gap between activations, (d) the $\sup$ error as a function of $\beta$ and the theoretical line $c/\beta$ (\refprop{6.4.2-limit}); the dotted line is the maximum difference of 0.020 between GELU and $\mathrm{SiLU}_{1.702}$}
+	\labfig{6.4.4-fig1}
+\end{figure*}
+
+Panels (a) and (b) of \reffig{6.4.4-fig1} are the honest conclusion of this section, and a stronger conclusion than expected. The curves of the four activations, each given its best learning rate, nearly overlap, and the gap between the bests is 0.41 percentage points, only 1.4 times the seed spread of 0.29 percentage points. In an experiment with four seeds, a difference of this size gives no grounds for claiming that a difference exists. Even the inferiority of tanh foretold in \refsec{6.2} does not show up on this stage (98.05\% versus the best 98.46\%), because at depth 12 with gain-corrected initialization the attenuation does not grow large enough to block learning. This confirms that the ranking of activations is not a property of the activation alone but is decided together with depth and initialization. Read it side by side with the depth-20 curves of \refsubsec{6.2.5}. There, the sigmoid collapsed by twelve orders of magnitude because the network was deep and there was no gain correction, not because of the name of the activation.
+
+Panel (c) is therefore a measurement of priorities. Merely sweeping the learning-rate grid within the same activation produces a vertical range of 12.8 percentage points on average, thirty times the gap between activations. Since the range created by initialization, learning rate, and normalization is far larger than the range one can expect to gain by changing the activation, the practical rule that the tuning budget should go there first is contained in this one panel. Take in as well that the \emph{way} of collapsing differs by activation. At the largest learning rate, ReLU plunges to 74.3\% with 31\% of its hidden neurons dead (the bill of \refsubsec{6.3.5} arriving as performance), tanh degrades gently to 93.6\% (saturation does not kill), and GELU holds up best at 96.4\%. That the gain from swapping activations is small and that activations fail in different ways are separate facts, and the latter remains a basis for choice in modern practice, which pushes hard with large learning rates. Panel (d) measures the two mathematical claims of this section, confirming that the $\sup$ error dies off exactly at the rate $c/\beta$ and that the maximum difference of 0.020 between GELU and $\mathrm{SiLU}_{1.702}$ is too small to reach the spread in (b). This is as far as this small-scale measurement can speak, but its direction agrees with the controlled re-evaluations in the large-scale literature. \textbf{The gain from swapping hidden activations is usually small.}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH06/6_4_4_activation_swap.ipynb}.}
+
+\subsection{Confusing the Gain from Swapping Activations with the Tuning Budget}\labsubsec{6.4.5}
+Let us translate the rule for reading reports in the literature that activation $A$ was $x\%$ better than $B$ into the fair-comparison protocol established in \refsubsec{4.5.5}. The typical trap in papers that swap activations is that the new activation is granted a generous hyperparameter search budget while the baseline gets the default values. Since the optimal learning rate and initialization scale move along when the activation changes (\refsec{6.6}), a comparison that tracks that movement for only one side ends up reporting the effect of the activation and the effect of tuning summed together. The seed spread of \reffig{6.4.4-fig1}(b) adds a second trap on top. On a stage where the gap between activations is 1.4 times the seed spread, a single-run comparison is no different from a coin toss. Hence the reading checklist has three lines. Were both sides assigned the same search budget? Were seed repetitions and their spread reported? How many times the spread is the gain? The third line is especially important, because if the gain lies within two or three times the spread, four seeds decide nothing (all the more so when counting in standard errors rather than standard deviations). The difference between activations that remains after passing this yardstick is the real difference, and its size is generally of the scale shown in (a) and (b). Conversely, this yardstick also applies to the experiments of our own book. That is why we state explicitly that \reffig{6.4.4-fig1} is a small-scale measurement of four seeds $\times$ four learning rates.
+
+\subsection{Accidents Born of Mismatched Approximate and Exact Implementations}\labsubsec{6.4.6}
+GELU harbors a trap born of historical accident. To save the cost of computing $\Phi(x)$, early implementations used the tanh approximation
+\begin{equation*}
+	\mathrm{GELU}_{\tanh}(x)=\frac{x}{2}(1+\tanh(\sqrt{2/\pi}(x+0.044715x^{3})))
+\end{equation*}
+and as frameworks later made the exact version (based on \texttt{erf}) the default, \textbf{two functions with the same name} came to coexist in the ecosystem. The difference in value between the two versions is small, of order $10^{-3}$, but not zero, and accumulated over hundreds of layers it makes representations drift slightly. The typical accident happens in the combination of pretraining and fine-tuning. If weights pretrained with the tanh approximation are loaded into code implementing the exact version and fine-tuned, every activation starts slightly displaced from its learned distribution, producing a performance drop whose cause is hard to pinpoint. The reverse combination is the same. Diagnosis and prevention are modest. When transplanting weights, treat even the \emph{implementation variant} of the activation as part of the configuration and follow the original model's choice (distinctions such as \texttt{gelu} versus \texttt{gelu\_new} in configuration files are exactly this), and right after the transplant, run one check that compares the layerwise activations on the same input against the original implementation. This can be called the activation version of the lesson about expressions in \refch{CH05} (\refsubsec{5.5.6}): it is the expression, not the name of the function, that defines the model.
+
+\subsection{Situations That Actually Require Smoothness}\labsubsec{6.4.7}
+Closing this section, we gather the answers other than performance to the question of why smooth activations are needed. The place where the requirement is one of principle is second derivatives. Methods that put the gradient inside the loss (SAM, gradient penalties, meta-learning; the list in \refsubsec{5.4.7}) multiply by $\phi''$ in double backpropagation, and the $\phi''=0$ of ReLU erases the activation curvature block within a layer (the cross-layer blocks remain; \refsubsec{5.4.5}, \refsubsec{6.3.7}). So the methods do work, but they lose part of the curvature information. In problems where higher derivatives of the output are themselves part of the loss, such as physics-informed neural networks, and in problems that must learn a smooth gradient of the log density, such as score-based generative models (\refch{CH29}), piecewise linear activations lie outside what must be represented. A place where the requirement is practical will be met in \refch{CH16}: the essential property of the sine activation of coordinate networks is that it stays in the same family under differentiation (all of its higher derivatives remain alive) (\refsubsec{16.4.2}). Conversely, knowing where smoothness is \emph{not} needed matters just as much. On the standard stage of training classification and regression with first-order methods, the kink was empirically no problem at all (\refsec{5.5}), and on that stage smoothness is a matter of taste, not a requirement. The specification of a component follows from the specification of the task.
+
+\clearpage
+\section{Gating Units: GLU, SwiGLU, and GeGLU}\labsec{6.5}
+A gating unit is not a variant of the activation function but a change in the structure of the layer. Because it multiplies the outputs of two linear maps, second-order interactions arise and the number of parameters grows. This section looks at what that second-order term does and confirms by calculation that \textbf{a comparison that does not match parameter budgets says nothing}.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How does a multiplicative interaction differ from an additive MLP?
+	\item How should the hidden dimension be adjusted to match the number of parameters?
+	\item From where to where does the lineage of gating run?
+\end{enumerate}
+
+\begin{marginfigure}
+	\begin{tikzpicture}[scale=0.8]
+		\node[box, fill=okSky!14, minimum width=0.7cm] (x) at ({0},{0.75}) {$x$};
+		\node[box, fill=okGreen!14, minimum width=1.1cm] (a) at ({1.9},{1.5}) {$W_a x$};
+		\node[box, fill=okOrange!18, minimum width=1.1cm] (b) at ({1.9},{0.0}) {$\sigma(W_b x)$};
+		\node[pt, label={right:{\scriptsize $\odot$}}] (m) at ({3.4},{0.75}) {};
+		\node[box, fill=okGreen!14, minimum width=0.9cm] (o) at ({4.6},{0.75}) {$W_o$};
+		\draw[flow] (x) -- (a); \draw[flow] (x) -- (b);
+		\draw[flow] (a) -- (m); \draw[flow] (b) -- (m);
+		\draw[flow] (m) -- (o);
+		\node[lab] at ({1.9},{-0.75}) {\scriptsize value branch $\times$ gate branch};
+	\end{tikzpicture}
+	\caption[{The GLU Unit}]{The GLU unit. The same input splits into a value branch and a gate branch, which meet in an elementwise product. Replacing the gate with $\mathrm{SiLU}$ gives SwiGLU, and with GELU gives GeGLU.}
+	\labfig{6.5.1-glu}
+\end{marginfigure}
+
+\subsection{Definition of the GLU and the Second-Order Terms of Multiplicative Interaction}\labsubsec{6.5.1}
+Promoting the gate to the level of a neuron gives the gated linear unit\sidecite{dauphin2017language}.\index{gated linear unit}
+\begin{equation}
+	\mathrm{GLU}(x)=(W_a x+a)\odot\sigma(W_b x+b)
+	\labeq{6.5.1-glu}
+\end{equation}
+that is, the elementwise product of a value branch and a gate branch that come from the same input. Setting the gate activation to $\mathrm{SiLU}$ instead of $\sigma$ gives SwiGLU, and setting it to GELU gives GeGLU; the SwiGLU family is the standard MLP block of modern language models\sidecite{shazeer2020glu}. The structural difference from an additive MLP is the \textbf{product of inputs}. Expanding $\sigma$ near the origin gives $\sigma(u)\approx\frac12+\frac{u}{4}$, so
+\begin{equation*}
+	\mathrm{GLU}(x)_i\approx\frac12(W_ax)_i+\frac14(W_ax)_i(W_bx)_i+\cdots
+\end{equation*}
+and a \emph{quadratic form} in the input components enters the leading terms of the output. A single additive layer has the form $\phi(\sum w_jx_j)$, so producing products of input components requires a combination of several neurons, whereas a GLU directly expresses, within a single unit, context-dependent modulation such as ``if $x_j$ is large, amplify the contribution of $x_k$.'' From this viewpoint the GLU is a relative of the attention of \refch{CH13}. If attention is content-dependent weighting \emph{between} tokens, the GLU is content-dependent weighting \emph{within the feature dimension}, and both are different resolutions of the same grammar, in which the weights are functions of the input.
+
+\subsection{Calculating the Hidden-Dimension Adjustment That Matches the Parameter Budget}\labsubsec{6.5.2}
+There is a piece of arithmetic that one must go through when putting the GLU family into an MLP block. The standard form of the transformer MLP block is two matrices $d\to d_{\mathrm{ff}}\to d$, with about $2 d d_{\mathrm{ff}}$ parameters. The SwiGLU block uses \textbf{three} matrices for value, gate, and output, $W_a,W_b\in\bbR^{h\times d}$ and $W_o\in\bbR^{d\times h}$, so it has $3 d h$ parameters. Requiring the same budget gives
+\begin{equation}
+	3 d h=2 d d_{\mathrm{ff}}\ \Longrightarrow\  h=\frac{2}{3} d_{\mathrm{ff}}
+	\labeq{6.5.2-budget}
+\end{equation}
+so the replacement is fair only if \textbf{the hidden width is reduced to two-thirds}. Under the convention $d_{\mathrm{ff}}=4d$, the hidden width of SwiGLU is $h=\frac83d$, and the $\frac83d$ seen in the configuration files of public models (sometimes rounded for hardware alignment) is exactly the trace of this calculation. Let us also confirm that the computational cost is matched in the same ratio. Since matrix-multiplication FLOPs are proportional to the number of parameters (the counting rules of \refsec{13.12}), \refeq{6.5.2-budget} matches parameters and FLOPs at the same time. What happens if they are not matched is the topic of \refsubsec{6.5.5}, and the measurement of the matched comparison is \refsubsec{6.5.4}.
+
+\subsection{Decision Boundaries of Multiplicative Gating Versus Additive Units}\labsubsec{6.5.3}
+\begin{example}
+	Consider an XOR-type task in two dimensions in which the classes are separated by $x_1x_2>0$ (quadrants 1 and 3 versus quadrants 2 and 4). Show whether a minimal GLU unit whose value and gate each take a single direction, $g(x)=(w_a^{\top}x) \sigma(\beta w_b^{\top}x)$, can produce this boundary, and why a single additive neuron $\phi(w^{\top}x)$ cannot.
+\end{example}
+
+The level sets of a single additive neuron are the parallel lines $w^{\top}x=\text{const}$, so its decision boundary is a single line. An XOR-type boundary (the crossing of two lines) is impossible in principle and requires a combination of several hidden neurons (recalling the XOR discussion of \refch{CH01}). With $w_a=e_1$, $w_b=e_2$, and a large $\beta$, the GLU unit becomes $g(x)\approx x_1\cdot\bbone[x_2>0]$, which is positive in the first quadrant, negative in the second quadrant, and 0 in the lower half-plane. Here the limitation of the sigmoid gate shows plainly. Since $\sigma>0$, the unit cannot escape $\mathrm{sign}\,g(x)=\mathrm{sign}\,x_1$, and its zero set is only the single line $x_1=0$, so one unit cannot complete the XOR sign pattern. Only when the gate is moved to be zero-centered, as $2\sigma(\beta x_2)-1=\tanh(\beta x_2/2)$, does the unit become $g(x)\approx x_1 \mathrm{sign}(x_2)$, whose sign follows that of $x_1x_2$, and the decision boundary at threshold 0 becomes exactly the crossing of the two axes. For small $\beta$ it is a pure quadratic term of the form $g(x)\approx\frac{\beta}{2}x_1x_2$, which makes hyperbolic level sets. The point is not to advertise that the GLU is more powerful but to confirm a \textbf{tilt in representation}. Since an additive network can approximate the same function with a few neurons, the expressivity class is no different. What differs is which functions are represented \emph{by a single unit, with few parameters}, and the accurate statement is the conditional one: on tasks where products are natural (modulation, conditional scaling), the inductive bias of the GLU is advantageous.
+
+\subsection{Comparing an MLP and a Gating Unit at the Same Parameter Budget}\labsubsec{6.5.4}
+The experiment in this subsection runs, side by side, a comparison that obeys the arithmetic of \refeq{6.5.2-budget} and one that violates it. We place a task that actually contains multiplicative structure (a regression whose target includes products of input pairs) next to a task for which addition suffices, and train an MLP versus SwiGLU at the same budget, together with a SwiGLU whose budget is not matched (hidden width left at $d_{\mathrm{ff}}$). The results are shown in \reffig{6.5.4-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_6_5_4.pdf}
+	\caption[{Comparing an MLP and a Gating Unit at the Same Parameter Budget}]{(a) Parameter-count check: the standard MLP, the budget-matched SwiGLU ($h=\frac23d_{\mathrm{ff}}$), and the unmatched SwiGLU ($h=d_{\mathrm{ff}}$, $1.51$ times as many), (b) learning curves on the multiplicative task: at the same budget SwiGLU is ahead by $47\%$, (c) learning curves on the additive task: at the same budget it is instead behind by $9\%$, (d) decomposition of the unmatched comparison: on the additive task, the share of the structure ($-9\%$) and the gain that the unmatched comparison would report ($+18\%$) have opposite signs}
+	\labfig{6.5.4-fig1}
+\end{figure*}
+
+Panels (b) and (c) of \reffig{6.5.4-fig1} measure the conditional statement, and the result is sharper than the preview. On the task whose target contains products, SwiGLU at the same budget beats the MLP by $47\%$ (test MSE $0.0349\to0.0186$). But on the task for which addition suffices, the two do not merely overlap; \emph{the sign flips}, and SwiGLU at the same budget falls behind by $9\%$ ($0.0339\to0.0368$). Multiplicative gating is not a free component that adds performance but a trade that buys one inductive bias and sells another, and the gain of a structure is cashed in only when it matches the structure of the task. This is the activation version of a principle repeated throughout Part~3.
+
+Panel (d) is this section's consumer protection and the most important single cell of this experiment. Look at the additive task. The true share of the structure is $-9\%$ (a loss), but a comparison against a SwiGLU whose hidden width was not reduced reports $+18\%$ (a gain). A single factor of 1.5 in parameters reversed the sign of the conclusion. On the multiplicative task, conversely, the share of the budget comes out negative ($-10$ percentage points), because at the same number of steps the larger network is less trained. The accurate statement is therefore not that an unmatched comparison inflates the effect of the structure but that it \textbf{reports a value unrelated to the effect of the structure}. If it were inflation, one could at least trust the direction, but in the measurements the two tasks were opposite even in the sign of the budget's share. The question to ask when reading gating comparisons in the literature (how was the hidden width matched?) is contained in this single figure\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH06/6_5_4_budget_matched_glu.ipynb}.}.
+
+\subsection{The Meaninglessness of Comparisons That Do Not Match Parameter Counts}\labsubsec{6.5.5}
+Let us harden the lesson of \reffig{6.5.4-fig1}(d) into a rule. If parameters and FLOPs changed along with replacing component $A$ by $B$, the performance difference is the sum of the effect of the component $+$ the effect of the budget, and the two shares can be separated only by experimental design. The reason this trap is unusually frequent in the gating literature is structural. Because the replacement turns two matrices into three, a naive implementation that leaves the hidden width untouched automatically inflates the budget by a factor of 1.5. There are two standard designs for the separation. Either match the budgets as in \refeq{6.5.2-budget} so that only the component remains, or sweep the budget as an axis and overlay the \emph{curves} of the two components (the vertical difference at the same budget is the component's share). The latter is the stronger design, and the fair comparison of \refch{CH11} (\refsubsec{11.9.5}) and the budget protocol of \refch{CH04} (\refsubsec{4.5.5}) play the same role here. One caution in the opposite direction, too. For some components the conclusion can differ depending on whether the budget is matched in parameters, FLOPs, or wall-clock time (for example, sparse components; \refsubsec{17.6.6}). For gating, fortunately, the three are proportional and one scale suffices, but the habit of stating what was matched is a general rule.
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[scale=1.3]
+		\draw[flow, black!50] ({0},{3.3}) -- ({0},{-0.4});
+		\node[box, fill=okSky!14, anchor=west, minimum width=2.35cm] at ({0.25},{3.1}) {\scriptsize LSTM gates (Ch.~12)};
+		\node[box, fill=okGreen!14, anchor=west, minimum width=2.35cm] at ({0.25},{2.2}) {\scriptsize GLU, SwiGLU (Sec.~6.5)};
+		\node[box, fill=okOrange!18, anchor=west, minimum width=2.35cm] at ({0.25},{1.3}) {\scriptsize selective SSM (Ch.~14)};
+		\node[box, fill=okVerm!14, anchor=west, minimum width=2.35cm] at ({0.25},{0.4}) {\scriptsize MoE routing (Ch.~17)};
+		\node[lab, rotate=90] at ({-0.35},{1.5}) {\scriptsize what gets multiplied};
+	\end{tikzpicture}
+	\caption[{The Lineage of Gating}]{The lineage of gating. From the pass rate of a state (LSTM) and the modulation of features (GLU) to the update rate of a state (SSM) and the mixture of experts (MoE), the single grammar of multiplying by a $\sigma$-type gate repeats at changing resolutions.}
+	\labfig{6.5.6-lineage}
+\end{marginfigure}
+
+\subsection{The Lineage of Gating: From Recurrent Gates to Routing}\labsubsec{6.5.6}
+Closing this section, we place gating on the map of the book. The grammar of modulating a flow by multiplying it with an S-shaped gate appears four times in this book, each time at a different resolution. The LSTM gates of \refch{CH12} multiply the pass rate of the state along the \emph{time direction} (the Jacobian of the cell state is precisely the forget gate; \refsubsec{12.4.1}), the GLU of this section multiplies the contributions along the \emph{feature dimension}, the selective SSM of \refch{CH14} modulates the \emph{state update rate} itself with an input-dependent gate (\refsubsec{14.4.7}), and the routing of \refch{CH17} promotes the gate to a probability of \emph{module selection} (\refsubsec{17.1.6}). The common mathematics of the four is the conditional computation created by multiplication, and their common practice is the use of saturating functions as gate activations (recalling \refsubsec{6.2.6}). The reason for drawing the lineage is predictive power. When the reader meets, in a new architecture, a component that multiplies something by $\sigma(\cdot)$, the reader can now ask within the same frame what it is the pass rate of (time, feature, state, or module), where the gradient is cut off when the gate closes (the lesson of \refsubsec{12.4.6}), and why the stable extremes of saturation are needed.
+
+\subsection{Calculations for Budget-Matched Gating Units}\labsubsec{6.5.7}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{6.5.7}
+	The standard form of the transformer MLP block is two matrices $d\to d_{\mathrm{ff}}\to d$, and the SwiGLU block is three matrices, $W_a,W_b\in\bbR^{h\times d}$ and $W_o\in\bbR^{d\times h}$.
+	\begin{enumerate}
+		\item For $d=512$ and $d_{\mathrm{ff}}=2048$, count the parameters of each block, and find the $h$ required by \refeq{6.5.2-budget}. If the budget is not matched and $h=d_{\mathrm{ff}}$, by what factor do the parameters and the FLOPs each grow?
+		\item Substitute $\sigma(u)\approx\frac12+\frac u4$ into \refeq{6.5.1-glu} and write $\mathrm{GLU}(x)_i$ up to the quadratic terms. If the value and gate branches are swapped ($W_a\leftrightarrow W_b$), which of the linear and quadratic terms stays the same and which changes?
+		\item Substitute $w_a=e_1$ and $w_b=e_2$ into the minimal unit $g(x)=(w_a^{\top}x)\sigma(\beta w_b^{\top}x)$ of \refsubsec{6.5.3}. As $\beta\to\infty$, write the sign of $g$ in each of the four quadrants and find the zero set. Then write how the sign and the zero set change when the gate is replaced by $2\sigma(\beta x_2)-1$.
+		\item Expand the zero-centered gate version of (3) to first order in $\beta$ for small $\beta$, and describe the shape of the level sets $g(x)=c$. Explain, through the geometry of level sets, why a single additive neuron $\phi(w^{\top}x)$ cannot produce the same level sets.
+		\item Summarize the analogy with attention mentioned in \refsubsec{6.5.1}. State along which axis each of the two operations applies content-dependent weighting, and answer the question ``the expressivity class is the same, so what differs?'' with the conclusion of \refsubsec{6.5.3}.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Coupling the Activation Function with Initialization and Normalization}\labsec{6.6}
+The activation function cannot be chosen on its own, because the initialization constant is derived from the gain of the activation, and the presence or absence of normalization changes whether the activation saturates. This section binds the three into a single design problem and examines the fixed point of self-normalization, in which the activation itself is made to maintain the variance, and how narrow its conditions are.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item How does the gain of the activation enter the formula for the initialization variance?
+	\item Why are self-normalizing activations not widely used?
+\end{enumerate}
+
+\subsection{The Gain of an Activation and the Origin of the He Initialization Constant}\labsubsec{6.6.1}
+Why the activation forms a single unit with the initialization can be summed up in one calculation: how does the variance change when the signal passes through one layer? If the preactivation $z\sim\mathcal{N}(0,\nu)$ passes through the activation $\phi$, the second moment of the next layer's input is $\bbE[\phi(z)^2]$, and the ratio of this value to $\nu$ is the \textbf{gain} of that activation. Let us compute the gain of ReLU directly.
+
+\begin{proposition}[Gain of ReLU and the He Constant]\labprop{6.6.1-gain}
+	If $z\sim\mathcal{N}(0,\nu)$, then
+	\begin{equation}
+		\bbE[\mathrm{ReLU}(z)^2]=\frac{\nu}{2}
+		\labeq{6.6.1-half}
+	\end{equation}
+	Hence, to preserve the preactivation variance from layer to layer in a layer with fan-in $n$, the weight variance must be $\operatorname{Var}[w]=2/n$\sidecite{he2015delving}.
+\end{proposition}\index{activation gain}
+
+\begin{proof}
+	Since $\mathrm{ReLU}(z)^2=z^2\bbone[z>0]$, where $z^2$ is an even function and $\bbone[z>0]$ is an event of probability $\frac12$ under a symmetric distribution, $\bbE[z^2\bbone[z>0]]=\frac12\bbE[z^2]=\frac{\nu}{2}$. Cutting away half of the distribution halves the second moment exactly. Let us connect this to propagation through a layer. For the next layer's preactivation $z'=\sum_{j=1}^{n}w_jh_j$ (with $h_j=\mathrm{ReLU}(z_j)$ and $w$ independent with mean 0), $\operatorname{Var}[z']=n \operatorname{Var}[w] \bbE[h^2]=n \operatorname{Var}[w] \frac{\nu}{2}$, and requiring $\operatorname{Var}[z']=\nu$ gives $\operatorname{Var}[w]=2/n$.
+	\end{proof}
+
+That the famous constant 2 of He initialization is the compensation for \refeq{6.6.1-half}, the fact that ReLU halves the second moment exactly, is the first coupling of this section.
+
+Here we add a rarely mentioned privilege. The conditions that initialization must satisfy are in fact \emph{two}: a forward condition that preserves the activation variance ($n\operatorname{Var}[w] \bbE[\phi(z)^2]/\nu=1$) and a backward condition that preserves the gradient variance ($n\operatorname{Var}[w] \bbE[\phi'(z)^2]=1$); if the two gains $\bbE[\phi(z)^2]/\nu$ and $\bbE[\phi'(z)^2]$ differ, a single constant cannot satisfy both at once. For ReLU, however, the two gains are \textbf{the same number}. The reason is the positive homogeneity of \refsubsec{6.3.1}. If $\phi(ax)=a\phi(x)$, then by Euler's identity $\phi(z)=z\phi'(z)$, hence $\phi(z)^2=z^2\phi'(z)^2$, and when, as for ReLU and Leaky ReLU, $\phi'$ depends only on the sign of $z$, splitting the expectation gives
+\begin{equation*}
+	\frac{\bbE[\phi(z)^2]}{\nu}=\bbE[\phi'(z)^2]
+\end{equation*}
+(both sides are $\frac12$ for ReLU and $0.505$ for Leaky ReLU with $\alpha=0.1$; this is measured in \refsubsec{6.6.3}). So when the input and output widths are equal, the He scaling is the unique value that solves the forward and backward conditions \emph{simultaneously}, and no compromise is needed (the $n$ of the forward condition is the fan-in, and the $n$ of the backward condition is the fan-out). For non-homogeneous activations the two conditions split and a compromise becomes unavoidable; that Xavier initialization is defined in the awkward form of the harmonic mean of the variances $1/n_{\mathrm{in}}$ and $1/n_{\mathrm{out}}$ required by the two conditions is precisely the trace of that compromise (\refch{CH07}). An algebraic property of a single activation thus sets the difficulty of initialization theory.
+
+The same procedure gives one gain per activation: 1 for the identity (the place of Xavier\sidecite{glorot2010understanding}), about 1 for tanh by the linear approximation with slope 1 at the origin (assuming small inputs), $(1+\alpha^2)/2$ for Leaky ReLU, and constants obtained by numerical integration for SiLU and GELU. The \texttt{gain} argument of framework initialization functions is the $g$ of this table converted into $1/\sqrt{g}$, and here the coupling is established: \textbf{if the activation changes, the gain changes, and if the gain changes, the initialization must change}. The systematic development of this calculation (forward and backward, and the compromise between the two conditions) is the subject of \refch{CH07}, and this subsection, as its preview, settles only the birth of the constant 2.
+
+\subsection{The Fixed Point of Self-Normalization and Its Conditions}\labsubsec{6.6.2}
+Instead of matching the variance by initialization, could we \textbf{make the activation itself restore the variance}? The most serious answer to that question is SELU\sidecite{klambauer2017self}.
+\begin{equation*}
+	\mathrm{SELU}(x)=\lambda\begin{cases}x&x>0\\ \alpha(e^{x}-1)&x\leq0\end{cases},\ 
+	\lambda\approx1.0507,\ \alpha\approx1.6733.
+\end{equation*}
+The two constants are not advertising but solutions of equations. If the map of one layer is summarized as input (mean, variance) $\mapsto$ output (mean, variance) (with weights at LeCun initialization $\operatorname{Var}[w]=1/n$ and mean 0), the requirement of self-normalization is that this two-dimensional map have $(0,1)$ as a \textbf{fixed point} and that the fixed point be an \textbf{attractor} (eigenvalues of the Jacobian smaller than 1 in magnitude). $\lambda,\alpha$ are the values solved to satisfy the two conditions exactly under the assumption of normal inputs, and the content of the theorem is that the activation statistics then contract automatically toward $(0,1)$ at every layer, so the statistics of a deep network stay stable even without normalization layers. We also attach the intuition that the design squeezes the variance from both sides, with a slope $\lambda>1$ in the positive region (expansion) and saturation in the negative region (contraction). Transcribing the conditions as they stand gives the user manual of this theorem: LeCun initialization; standardized inputs; if dropout is used, a dedicated version that preserves the statistics (alpha dropout); and \emph{no component that changes the layer map itself}. The last condition foreshadows the subsection after next.\index{self-normalization}
+
+\subsection{Tracking Activation Variance and Gradient Variance Together}\labsubsec{6.6.3}
+The experiment in this subsection turns the two calculations of this section into a map. On a grid of activation functions (ReLU, tanh, SELU) and initialization scales $s^2$ ($\operatorname{Var}[w]=s^2/n$, so the He scaling of ReLU is $s^2=2$), we track at once the layerwise activation variance and the backpropagated gradient variance of a depth-40 network, map out the zones of explosion, vanishing, and preservation, and check whether the forward and backward ridges coincide. For SELU we separately verify the attracting property of the fixed point: starting from inputs whose statistics are deliberately disturbed, do the statistics contract toward $(0,1)$ through the layers, and what happens when residual connections are inserted? The results are shown in \reffig{6.6.3-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_6_6_3.pdf}
+	\caption[{Tracking Activation Variance and Gradient Variance Together}]{(a) Layerwise activation variance of a ReLU network: vanishing, preservation, and explosion for the initialization scales $s^2=1/2/2.6$, (b) forward (solid) and backward (dashed) amplification at depth 40: only for ReLU do the two curves cross 1 at the same place ($s^2=2$), (c) contraction under SELU: trajectories along which disturbed input statistics fold into $(0,1)$ through the layers, (d) the same SELU network with residual connections inserted: the fixed point disappears and the variance grows by a factor of about 2 per layer}
+	\labfig{6.6.3-fig1}
+\end{figure*}
+
+Panel (a) of \reffig{6.6.3-fig1} is the map version of \refprop{6.6.1-gain}. In the same ReLU network, merely moving the initialization scale to $s^2=1$ (Xavier)$/2$ (He)$/2.6$ makes the activation variance at depth 40 vanish by a factor of $3\times10^{-12}$, stay preserved, or float up by a factor of $4.6\times10^{4}$, respectively. Since the base of decay or explosion is $n\operatorname{Var}[w]\cdot\text{gain}$ and the exponent is the depth, a one-notch misalignment of the scale is amplified exponentially in the depth. This figure is why ``initialization, roughly'' does not work in deep networks.
+
+Panel (b) is the measurement of the privilege foretold in \refsubsec{6.6.1}. For ReLU, the forward curve (solid) and the backward curve (dashed) nearly coincide and cross 1 at \emph{the same place}, $s^2=2$. This is the gain identity $\bbE[\phi(z)^2]/\nu=\bbE[\phi'(z)^2]$ made visible. For non-homogeneous activations they split. Because of its boundedness, the forward amplification of tanh cannot exceed 1 however large $s^2$ is made (it is $0.93$ even at the end of the grid), while the backward one crosses 1 at $s^2\approx1.5$. For SELU the forward curve stands exactly at $s^2=1$ (LeCun, as the theorem requires), but the backward amplification at that point is 16-fold. That a single constant cannot satisfy both directions at once is the concrete reason why the compromise of \refch{CH07} is needed.
+
+Panel (c) shows the value of SELU. Whether the statistics are inflated to mean 2 and variance 9 or squashed to variance $0.02$, they fold into the neighborhood of $(0,1)$ within a few layers and stay there throughout the depth. It is not the initialization but the \emph{dynamics} that guards the statistics. And panel (d) is the honest reversal. The moment a single standard residual connection is inserted, the layer map becomes $x+f(x)$ and the fixed-point condition breaks, and not by a little. As long as $f$ maintains variance 1, the variance of $x+f(x)$ roughly doubles at every layer (measured: $2.1$ per layer), growing to the order of $10^{13}$ at 40 layers, and whatever the starting point, it undergoes the same expansion. The attractor has not moved; it has \emph{disappeared}. That is the story of the next subsection\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH06/6_6_3_variance_map.ipynb}.}.
+
+\subsection{When Self-Normalization Breaks and What It Teaches}\labsubsec{6.6.4}
+SELU has a beautiful theory, and its measurements work exactly within its conditions, yet it is hardly used in modern standard architectures. This gap is itself instructive data. The reason is that the list of conditions in \refsubsec{6.6.2} collides head-on with the list of components of modern architectures. Residual connections change the layer map and push the fixed point away (\reffig{6.6.3-fig1}(d)), normalization layers rewrite the statistics in their own way, and the softmax of attention or the product of gating (\refsec{6.5}) lies outside the assumption of normal preactivations. That is, the guarantee of SELU is a guarantee on the \textbf{closed stage of a pure MLP chain}, and that stage is one that modern architectures have left. We extract two general lessons. First, a theorem about a component must be carried together with its preconditions, and whether the preconditions are compatible with the other components of the architecture is the gateway to adoption (the answer to ``it is theoretically elegant, so why is nobody using it?'' usually lies here). Second, the same goal (stable statistics along the depth) is achieved by SELU through the activation, by the normalization of \refch{CH08} through an explicit layer, and by the residual$+$initialization combination of \refch{CH09} through architecture. The three solutions are competitors, and modern standards chose the latter two because they were \emph{robust under composition} with other components. That composability is a hidden criterion of component choice is a viewpoint that runs through the second half of Part~2.
+
+\subsection{Why the Activation and the Initialization Must Change Together}\labsubsec{6.6.5}
+We fold the conclusion of this section into a practical rule. \textbf{The activation and the initialization are a single decision, changed as a pair.} The grounds are exactly the calculation of \refprop{6.6.1-gain}. Since the correct value of the initialization variance is determined by the gain of the activation, changing only the activation while leaving the initialization breaks variance preservation, and that misalignment is amplified exponentially in the depth (the fate of moving one notch sideways from the ridge in \reffig{6.6.3-fig1}(a)). Spread out as a practical checklist: when swapping activations, change the initialization along with them to the one for the corresponding gain (trust the framework's \texttt{gain} table, but where an activation is missing from it, as GELU and SiLU are, measure $\bbE[\phi(z)^2]$ numerically and fill it in directly). Treat the learning rate, too, as something to search again (when the activation changes, the scale of the initial gradients changes; this is the same root as the trap of \refsubsec{6.4.5}). And keep in mind that in networks with normalization layers this coupling is \emph{relaxed} but does not disappear (normalization readjusts the forward statistics, but the scale of the initial gradients and the dynamics of the stages before normalization remain under the influence of initialization; \refch{CH08} treats this head-on). That choosing an activation is not choosing one function but choosing a bundle of function$+$initialization$+$learning rate is the gist of the middle of Part~2, and \refch{CH07} completes the theory of this bundle.
+
+\subsection{Hand Calculations of Activation Gains and Initialization Constants}\labsubsec{6.6.6}
+\begin{exercise}\labexercise{6.6.6}
+	Retrace the calculation of \refprop{6.6.1-gain} for Leaky ReLU, $\phi(z)=z\,(z>0)$, $\alpha z\,(z\leq0)$, with $z\sim\mathcal{N}(0,\nu)$ and fan-in $n$.
+	\begin{enumerate}
+		\item Following the derivation of \refeq{6.6.1-half}, write $\bbE[\phi(z)^2]$ in terms of $\nu$ and $\alpha$, and find the $\operatorname{Var}[w]$ that forward variance preservation requires. Compute the gain and the value of $\operatorname{Var}[w]\cdot n$ at $\alpha=0.1$.
+		\item Compute the $\bbE[\phi'(z)^2]$ required by the backward condition, and check whether it gives the same $\operatorname{Var}[w]$ as (1). Explain why the two conditions agree, using the positive homogeneity of \refeq{6.3.1-homog} and the identity $\phi(z)=z\phi'(z)$.
+		\item With $\operatorname{Var}[w]=s^2/n$, compute the total factor $(s^2\cdot\text{gain})^{40}$ of the activation variance in a depth-40 ReLU network for $s^2=1,2,2.6$. Compare it with the three fates reported in panel (a) of \reffig{6.6.3-fig1}, and state why a one-notch misalignment of the scale is amplified exponentially in the depth.
+		\item Write the two conditions required by the self-normalization of \refsubsec{6.6.2} in the language of the (mean, variance) map $T$. When $f$ maintains variance 1 and is independent of $x$, compute by what factor the residual connection $x\mapsto x+f(x)$ multiplies the variance per layer, and find the factor after 40 layers. Discuss why this is a case of ``the attractor has not moved but disappeared.''
+		\item Apply the rule of \refsubsec{6.6.5} to GELU. Write, in three steps, the procedure for setting the initialization constant of an activation without a closed-form gain, and identify which column of (3) one moves to if only the activation is changed and the initialization is left as it is.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Pairing Output-Layer Activations with Losses}\labsec{6.7}
+The activation of the output layer is decided by a logic different from that of hidden layers. \textbf{It is a matter not of expressivity but of distributional assumptions.} This section returns to the framework of \refch{CH02}, organizes the three-way correspondence of output activation, distributional assumption, and loss as a table, and explains why the common bug of applying an activation twice, once in the network and once in the loss, only quietly lowers performance.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How is the correspondence of output activation, distributional assumption, and loss organized?
+	\item What must one watch for when outputting parameters that must be positive?
+	\item With what symptoms does the double application of activation and loss appear?
+\end{enumerate}
+
+\subsection{The Three-Way Correspondence of Output Activation, Distributional Assumption, and Loss}\labsubsec{6.7.1}
+If hidden activations were a matter of dynamics, output activations are a matter of \textbf{semantics}. The output layer is the place that emits the parameters of the predictive distribution (the viewpoint of \refch{CH02}), the activation is the map that fits those parameters to their domain, and the loss is the negative log-likelihood of that distribution. The three form a set bound in a triangle, so choosing one brings the others along. We recall the correspondence established in \refch{CH02} (\refsec{2.6}) as a table from the viewpoint of the output layer.
+
+\begin{table*}[!htbp]
+	\centering
+	\caption[{The Three-Way Correspondence of Output Activation, Distributional Assumption, and Loss}]{Standard pairings of output activation, distribution, and loss. The last column is the stable version that a fused implementation must compute directly from the logits.}
+	\labtab{6.7.1-triple}
+	\begin{tabular}{llll}
+		\toprule
+		\bfseries Output meaning &\bfseries Activation &\bfseries Distributional assumption &\bfseries Loss (stable fused form) \\
+		\midrule
+		Real value & Identity & Gaussian (homoscedastic) & Squared error \\
+		Single probability & Sigmoid & Bernoulli & BCE (\texttt{with\_logits}) \\
+		Class distribution & Softmax & Categorical & CE (log-sum-exp fused) \\
+		Positive parameter & softplus $+\varepsilon$ & Variance, concentration, rate & Corresponding NLL \\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+The fourth row of the table is the newcomer of this section. \textbf{Outputs that must be positive}, such as the variance of heteroscedastic regression (\refsec{2.2}), the rates of gamma- and Poisson-type models, and concentration parameters other than mixture weights, have a slot of their own, and the trap of that slot is the subject of the next subsection. The rule for using the table is row-wise selection. The three cells of a row are adopted as a set (changing only the activation or only the loss leads to the disease of \refsubsec{6.7.5}), and the choice of row is decided by the \emph{meaning} of the output. The only substantive freedom is the activation candidate of the fourth row (softplus versus exp), and its selection criterion is also settled in the next subsection.
+
+\subsection{Positive Parameter Outputs and Numerical Safeguards}\labsubsec{6.7.2}
+The two standard maps for a positivity constraint are $\exp(z)$ and $\mathrm{softplus}(z)=\log(1+e^{z})$. Mathematically both are bijections and pose no problem, but they differ in learning dynamics. $\exp$ turns \emph{additive} errors in the logit into \emph{multiplicative} errors in the output. A logit larger by just 2 makes the output jump by a factor of $e^2\approx7.4$, and when the variance output of heteroscedastic regression jumps like this, the $1/\sigma^2$ weighting of the NLL fluctuates (\refsec{2.2}), so the first few steps of training easily become the trigger of divergence. softplus is linear with slope 1 at large $z$ and has no such amplification; its only weakness is that the output \emph{reaches} 0 as $z\to-\infty$. Since zero variance is a singularity of the NLL, with $\log\sigma^2\to-\infty$, the form $\mathrm{softplus}(z)+\varepsilon$ ($\varepsilon\approx10^{-4}$ or so), which adds a constant to lift the floor, becomes the practical standard. Folded into a rule: \textbf{for positive outputs, softplus $+\varepsilon$ is the default, and $\exp$ is used only when one is confident that the range of the logits is controlled} (for example, when the output is meaningful on the log scale itself and there is clipping). Let us mark where the same logic reappears later. The scale blow-up of attention logits (\refsubsec{13.2.4}) and the z-loss of \refch{CH17} (\refsubsec{17.2.3}) are other stages of the same principle: the logits in front of an exponential must be kept under control.
+
+\subsection{Designing the Output Layer of a Mixture Density Network}\labsubsec{6.7.3}
+\begin{example}
+	For a regression whose conditional distribution is multimodal (two branches of $y$ for the same $x$), design the output layer of a mixture density network\sidecite{bishop1994mixture} that emits the parameters of a $K$-component Gaussian mixture. The outputs are the mixture weights $\pi_{1:K}$, the means $\mu_{1:K}$, and the standard deviations $\sigma_{1:K}$.
+\end{example}
+
+Applying \reftab{6.7.1-triple} three times gives the answer. Since $\pi$ is a class distribution, it takes softmax; since $\mu$ is real, the identity; since $\sigma$ is positive, $\mathrm{softplus}+\varepsilon$; and the loss is the stable version that fuses the NLL of the mixture with log-sum-exp.\index{mixture density network}
+
+\begin{lstlisting}[caption={The MDN output layer and loss. The output of one network is split into three pieces, each piece receives the activation of Table~\ref*{tab:6.7.1-triple}, and the NLL is computed as the log-sum-exp of the per-component log densities.}, language=Python, style=kaolstplain, captionpos=t]
+def mdn_head(z, K):
+    # slice one output vector into the three parameter groups
+    logit_pi, mu, s = split(z, [K, K, K])
+    # each group gets the activation its domain demands
+    log_pi = log_softmax(logit_pi)
+    sigma = softplus(s) + 1e-4
+    return log_pi, mu, sigma
+
+def mdn_nll(log_pi, mu, sigma, y):
+    # component log densities, then a stable log-sum-exp mixture
+    comp = -0.5 * ((y - mu) / sigma) ** 2 - log(sigma) - 0.5 * log(2 * pi)
+    return -logsumexp(log_pi + comp)
+\end{lstlisting}
+
+Two design checks are worth doing by hand. First, for $K=1$ this loss reduces exactly to the heteroscedastic Gaussian NLL (\refsec{2.2}). Second, mixture models have a pathology of their own (likelihood collapse) in which the NLL diverges to $-\infty$ when the $\sigma_k$ of some component shrinks to 0 while passing exactly through one sample, and the $\varepsilon$ floor doubles as a guardrail at that cliff. The MDN is the most compressed case in this book of the view that designing an output layer is designing a distribution, and the generative models of Part~5 can be read as extending this view from a single output layer to the whole model.
+
+\subsection{When Output-Layer Saturation Actually Becomes a Disease}\labsubsec{6.7.4}
+The experiment in this subsection begins by putting a piece of conventional wisdom on the scale. In regression with targets normalized to $[0,1]$, if one puts a sigmoid on the output with the good intention of matching the range, samples with boundary targets demand deep saturation, and the $\sigma'\approx0$ there kills backpropagation, creating a bias by which \textbf{boundary samples are fit worse}. So the story goes. We measure this plausible and widely repeated claim with three designs: an identity output, a sigmoid output, and a sigmoid version with targets renormalized to $[0.1,0.9]$ (all three are evaluated after mapping back to the original scale). We then attach a second stage that keeps the same activation and changes only the loss, between squared error and BCE, and a third stage of double application of activation and loss. The results are shown in \reffig{6.7.4-fig1}.
+
+Panel (a) of \reffig{6.7.4-fig1} refutes the conventional wisdom. The test MSE in the boundary band ($y<0.05$ or $y>0.95$) is $8.1\times10^{-4}$ for the sigmoid and $5.0\times10^{-3}$ for the identity: \textbf{the sigmoid is six times better}. The reason is in (b). Plotting the per-sample gradient $\lvert\partial L/\partial z\rvert=2\lvert\hat y-y\rvert \sigma'(z)$ together with the residual $\lvert\hat y-y\rvert$ shows that at the boundary \emph{both die together}. Where $\sigma'$ goes to 0 is where the model has already arrived, so no gradient is needed there, and moreover, since the range is confined to $[0,1]$, the output cannot overshoot the boundary. That benefit outweighed the harm of saturation. That the unit of diagnosis is not the gradient but \textbf{the pair of gradient and residual} is the output-layer version of a rule this book repeats many times.
+
+The condition under which output saturation becomes a disease then narrows precisely: the state in which the residual is large but only the gradient has died, that is, \textbf{saturation on the wrong side}. Panel (c) is that stage. Starting with the output bias pushed deep to $b_0=-10$ and $-14$, and changing only the loss while the activation is fixed to the sigmoid, the squared-error version takes 900 steps to reach 90\% accuracy at $b_0=-10$ and never escapes at $b_0=-14$ (accuracy $0.50$ for all 2000 steps). BCE takes 75 and 50 steps, respectively, in the same places. Writing the gradient factors side by side gives the reason in one line: squared error gives $2(p-y) \sigma'(z)$ and BCE gives exactly $(p-y)$, so BCE is a loss designed to \emph{cancel} $\sigma'$ (this cancellation is exactly what the canonical link function of \refsec{2.6} does). That is, the disease belongs not to the activation but to the \textbf{activation--loss pair}, and the rule of adopting a row of \reftab{6.7.1-triple} as a whole proves its worth here. Let us also confirm that the target margin $[0.1,0.9]$ does not cure this disease (accuracy remains $0.50$ under the same conditions). A remedy must aim at the cause of the disease. Panel (d) is a preview of the next subsection\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH06/6_7_4_output_saturation.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_6_7_4.pdf}
+	\caption[{When Output-Layer Saturation Actually Becomes a Disease}]{(a) Final error by target-value band: contrary to conventional wisdom, the sigmoid beats the identity at the boundary, (b) per-sample gradients and residuals of the same network: both die together at the boundary, (c) where saturation becomes a disease: escape curves under wrong-side saturation with output bias $b_0=-10,-14$, with the activation fixed to the sigmoid and only the loss changed between squared error and BCE, (d) the double-application bug: learning curves and the distribution of predicted probabilities for a version that stacks a \texttt{with\_logits} loss on an output already passed through a sigmoid}
+	\labfig{6.7.4-fig1}
+\end{figure*}
+
+\subsection{The Common Bug of Applying the Activation Twice}\labsubsec{6.7.5}
+The fused stable versions of \reftab{6.7.1-triple} come at one price. Since the loss function \emph{contains} the activation, applying the activation again on the network side duplicates it. Using \texttt{BCEWithLogits} on an output already passed through \texttt{sigmoid} is the classic case: the loss assumes that what it receives are logits, but they are in fact already probabilities, so the effective prediction becomes $\sigma(\sigma(z))$. The symptom is quiet, which makes it vicious. When the range $(0,1)$ of $\sigma$ enters the logit slot, the effective probability is confined to the narrow band $(\sigma(0),\sigma(1))\approx(0.5,0.73)$, so training seems to proceed, but on samples that need confidence the loss does not bottom out, and the result is a model with passable accuracy but badly broken probability calibration (in the measurement of \reffig{6.7.4-fig1}(d), the predicted probabilities are confined exactly to the band $[0.500,0.731]$ and the cross-entropy bottoms out at $0.54$, compared with $0.24$ for the correct version. The reverse combination, a probability loss on logit outputs, puts negative numbers into $\log$ and dies loudly with NaN. The loud one is actually the lucky one). A three-line habit is enough for diagnosis. If the name of the loss contains \texttt{logits}, check that the corresponding activation is \emph{absent} from the last layer of the network; plot a histogram of the predicted probabilities once to see that they are not trapped in a narrow band; and check that the loss of a perfectly predicted sample goes down to near 0. The softmax$+$cross-entropy combination has literally the same bug (double application of log-softmax).\index{double-application bug}
+
+\subsection{Why Leave a Margin in the Target Normalization Range}\labsubsec{6.7.6}
+We close the section by honestly evaluating one practice for places where a saturating output activation cannot be avoided (outputs whose range guarantee is part of a contract, compatibility with existing pipelines): the rule of \textbf{normalizing the targets to an inner subinterval of the activation's range}. $[0.1,0.9]$ instead of $[0,1]$, or, for a tanh output, $[-0.9,0.9]$ instead of $[-1,1]$, is the custom, and the usual rationale is to avoid the infinite logits demanded by boundary targets and the zero gradient there. But the measurements of \refsubsec{6.7.4} do not support this rationale as stated. The version with a margin did not reduce the error on boundary samples (it actually rose from $8.1\times10^{-4}$ to $1.9\times10^{-3}$, the price of giving up effective resolution in proportion to the margin), nor did it cure the disease of wrong-side saturation. The value that the measurements do support lies elsewhere. If the target sits exactly on an asymptote of the activation, the logit needed to reach that value is infinite in principle, so the weights keep growing with no reason to stop; with a margin, the needed logit is pinned to a finite value (in the measurements, the maximum $\lvert z\rvert$ falls from $5.9$ to $4.0$ and the output weight norm from $1.58$ to $1.25$). That is, this practice is \textbf{not a prescription for accuracy but a safeguard that ties down weight growth and the logit range}, and it earns its keep where weight decay, numerical stability, and quantization are at stake. We also note that one should watch for clipping in the inverse transform (when inference outputs are mapped back to the original scale, values outside the margin interval do not arise, but if outliers on the data side contaminate the normalization constants, the boundary is stepped on again), and that this remedy is a mitigation, not a fundamental solution (if the meaning of the output is not a probability, the identity output is the right answer). The principle this section has repeated for the output layer is a single one: activation, loss, and target preprocessing are not separate decisions but \textbf{three pieces of a single decision, the design of the predictive distribution}.
+
+\begin{center}
+	\decorule
+\end{center}
+
+This concludes \refch{CH06}. Starting from why nonlinearity must be present, we saw how the shape of the derivative decides the life and death of the learning signal, and arrived at the coupling that makes the activation a single unit with the initialization. The calculation of that coupling (\refprop{6.6.1-gain}) was in fact a one-layer preview. Over a whole network of depth $L$, what recursion does the variance of the signal follow from layer to layer? Can forward and backward preservation be satisfied at the same time? If not, what must be traded off? Why a single roll of the dice called initialization governs learnability as a whole is the question of the next chapter.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_6_pitts.jpg}
+	\caption{Walter Pitts}
+\end{marginfigure}
+
+\begin{kaobox}[title=The Neuron Made by a Man Without a Degree]
+	In 1943, Walter Pitts (1923--1969), then a young man of twenty, wrote a paper with the neurophysiologist Warren McCulloch (1898--1969) titled ``A Logical Calculus of the Ideas Immanent in Nervous Activity.'' It modeled the neuron as an element that fires when the weighted sum of its inputs exceeds a threshold. This was the origin of the neural network layers in wide use today, and its activation function was a step function.
+	
+	Pitts was born into a poor family in Detroit and received almost no formal education; he left home at fifteen and was attending lectures at the University of Chicago without being enrolled.
+	
+	But the step function that Pitts chose had a problem. Its derivative is 0 almost everywhere, so gradient descent does not work, and this model could not learn. Today, a variety of nonlinear functions are used to solve that problem.
+\end{kaobox}
