@@ -100,6 +100,7 @@ def remove_groups(s, cmd_regex, keep=''):
 
 
 KOREAN_CMD = re.compile(r'\\korean\s*\{')
+MYCMT = re.compile(r'\\mycmt\s*\{')   # author glosses; dropped in the English edition
 
 
 def math_spans(s):
@@ -123,10 +124,15 @@ def math_spans(s):
             i += 2; continue
         if c == '$' and free(i):
             j = i + 1
+            depth = 0   # a '$' inside braces (e.g. \text{$L$ times}) does not close the span
             while j < len(s):
                 if s[j] == '\\':
                     j += 2; continue
-                if s[j] == '$':
+                if s[j] == '{':
+                    depth += 1
+                elif s[j] == '}':
+                    depth -= 1
+                elif s[j] == '$' and depth <= 0:
                     break
                 j += 1
             spans.append((i, j + 1, s[i + 1:j]))
@@ -137,6 +143,9 @@ def math_spans(s):
 
 
 def norm_math(m):
+    # Korean percentage-point unit inside math ($0.9\%p$) is translated as words
+    # ("$0.9$ percentage points", STYLE.md), so the unit is not part of the comparison
+    m = re.sub(r'\\%p(?![A-Za-z])', '', m)
     m = remove_groups(m, TEXT_IN_MATH, keep='\\text{T}')
     m = remove_groups(m, KOREAN_CMD, keep='T')
     m = re.sub(r'\\(refeq|Refeq|refsec|refsubsec|refch|refthm|refdef|refprop|reflemma|refapx)\{[^{}]*\}', 'R', m)
@@ -246,6 +255,7 @@ def audit(unit, glossary):
 
     # math (a bare \cdot between words is the Korean interpunct, not mathematics)
     def spans_of(t):
+        t = remove_groups(t, MYCMT)   # math inside a dropped gloss (\mycmt{$k$-means}) has no English counterpart
         return [m for m in (norm_math(x[2]) for x in math_spans(t)) if m != '\\cdot']
     km, em = spans_of(k), spans_of(e)
     if len(km) != len(em):
