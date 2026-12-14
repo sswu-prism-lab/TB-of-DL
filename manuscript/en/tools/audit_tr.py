@@ -16,7 +16,8 @@ Errors (exit code 1):
     number of math spans. When the paragraphs are aligned the spans are compared as a
     multiset per paragraph (English word order may move a span within its paragraph);
     otherwise as one sequence. A bare $\\cdot$ between words is the Korean interpunct,
-    not mathematics, and is left out (English writes "and", a comma or a slash there).
+    not mathematics, and is left out (English writes "and", a comma or a slash there). So is a
+    number followed by a Korean large-number unit ($25$만), which English writes out (250,000).
   * a different number of paragraphs (the translation is paragraph-aligned)
   * the shared macro block of en/main.tex differs from ../main.tex
 Warnings:
@@ -264,8 +265,12 @@ def audit(unit, glossary):
             m = norm_math(x[2])
             if m == '\\cdot':
                 continue
+            if re.match(r'\s*[만억]', t[x[1]:x[1] + 3]) and re.fullmatch(r'[\d.,{}]+', m):
+                continue     # $25$만: English converts the Korean large-number unit (250,000)
             if m.startswith('\\cdot') and m[5:] and not m[5].isalpha():
                 m = m[5:]    # an interpunct fused with the math after it ($\cdot1/\sqrt L$)
+            if m.endswith('\\cdot') and m[:-5].strip():
+                m = m[:-5]   # ... or with the math before it ($\cdot\omega_0\cdot$ in a list of words)
             parts = m.split('\\cdot')
             if len(parts) > 1 and all(re.fullmatch(r'[A-Za-z]', p) for p in parts):
                 out.extend(parts)   # a list of symbols joined by interpuncts ($Q\cdot K\cdot V$ -> $Q$, $K$, and $V$)

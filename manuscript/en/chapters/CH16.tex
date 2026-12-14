@@ -1,0 +1,577 @@
+% translated-from: d44eeea chapters/CH16.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Coordinate-Based Representations and Spectral Bias}\labch{CH16}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}D}{ata} on discrete structures, pixels on a grid (\refch{CH11}), tokens on a chain (Chapters~\hyperref[ch:CH12]{12}, \hyperref[ch:CH13]{13}, and~\hyperref[ch:CH14]{14}), nodes on a graph (\refch{CH15}), were lists of values at finitely many sites, and the network was a device for reading those lists. This chapter starts from a question that overturns that premise. \textbf{What happens if a signal is represented not as a list of values but as the function itself that takes a coordinate and returns a value?} An image becomes not an $H\times W$ array but a function $f_\theta:[0,1]^2\to \bbR^3$, and a three-dimensional scene not a voxel grid but a function $f_\theta:\bbR^5\to \bbR^4$. It is not that the network processes the data; \emph{the network is the data}.
+
+This idea immediately runs into a wall. A neural network that takes the coordinates as they are learns only the broad outline of a signal and fails to learn the details. The name of this failure is \textbf{spectral bias}, and this property, that neural networks learn from low frequencies first, is not peculiar to coordinate-based representations but a phenomenon that runs through all of deep learning (it even explains why early stopping works as regularization). The skeleton of this chapter is the structure of disease and prescription. After defining the representation and experiencing the failure in \refsec{16.1}, we diagnose the failure in the language of kernels in \refsec{16.2}, derive two branches of prescription in \refsec{16.3} (Fourier features) and \refsec{16.4} (periodic activations), and finish in \refsec{16.5} with the neural radiance field, in which all these parts are assembled. The positional encoding of \refch{CH13} reappears here as a kernel theorem (\refsubsec{16.3.3}), and the neural tangent kernel that appears in this chapter is a preview of Part~6 (\refch{CH35}).
+
+\section{Networks That Take Coordinates as Input: Implicit Neural Representations}\labsec{16.1}
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item What changes when a signal is represented not as an array but as a function?
+	\item Is this representation generalization or compression?
+\end{enumerate}
+
+\subsection{Representing a Signal as a Function Rather Than an Array}\labsubsec{16.1.1}
+\begin{definition}[Implicit Neural Representation]\labdef{16.1.1-inr}
+	Suppose a signal $s$ is given as a function $s:\mathcal{X}\to \bbR^{d_{\mathrm{out}}}$ on a coordinate space $\mathcal{X}\subset\bbR^{d_{\mathrm{in}}}$, and its observations are coordinate--value pairs $\{(\mathbf{x}_i,s(\mathbf{x}_i))\}_{i=1}^{N}$. Fitting a neural network $f_\theta:\mathcal{X}\to \bbR^{d_{\mathrm{out}}}$ with parameters $\theta$ by
+	\begin{equation*}
+		\min_\theta\ \frac{1}{N}\sum_{i=1}^{N}\lVert f_\theta(\mathbf{x}_i)-s(\mathbf{x}_i)\rVert^2
+	\end{equation*}
+	and taking $f_\theta$ itself as the representation of the signal is called an implicit neural representation (INR).
+\end{definition}
+
+Because the definition is plain, it is easy to miss what is new. What is new is not the problem setting but \emph{the status of the representation}. Regression is something we have done since \refch{CH01}, but here, after the fit is done, we throw away the data $\{(\mathbf{x}_i,y_i)\}$ and keep only $\theta$. A single image becomes `a single weight file.' This exchange buys three properties. First, \textbf{resolution independence}. Since $f_\theta$ returns a value at any coordinate, the representation has no intrinsic resolution. Querying at $1024\times1024$ a representation trained at $256\times256$ needs no additional device (whether that query gives \emph{good} values is a separate question, and this whole chapter is the answer to that question). Second, \textbf{a reorganization of memory}. The storage of a $d$-dimensional grid grows as $O(R^d)$ in the resolution $R$, but $|\theta|$ is tied only to the complexity of the signal. For signals that are ``large in volume but simple in content,'' like a smooth three-dimensional density field, this difference is decisive. Third, \textbf{analytic differentiability}. If $f_\theta$ is built from smooth activations, $\nabla_{\mathbf{x}}f_\theta$ is obtained exactly by automatic differentiation. This contrasts with finite differences, which cannot avoid errors of the grid spacing, and in applications that put differential-equation constraints into the loss (physics-informed neural networks), this property is the ticket of admission.
+
+\begin{marginfigure}[-6cm]
+	\centering
+	\begin{tikzpicture}[scale=0.82]
+		\foreach \i in {0,...,7}
+		\foreach \j in {0,...,3}
+		\pgfmathsetmacro{\g}{55+35*sin(\i*47+\j*63)}
+		\fill[black!\g] ({\i*0.42},{\j*0.42}) rectangle ({\i*0.42+0.4},{\j*0.42+0.4});
+		\node[slab] at (1.75,-0.55) {array: a value at each site};
+		\begin{scope}[yshift=-3.2cm]
+			\draw[axis] (-0.1,0.4) -- (3.6,0.4);
+			\draw[thick, okBlue, domain=0:3.4, samples=80] plot (\x,{0.9+0.55*sin(\x*220)+0.25*sin(\x*570)});
+			\fill[okVerm] (2.1,{0.9+0.55*sin(2.1*220)+0.25*sin(2.1*570)}) circle (0.07);
+			\draw[gap] (2.1,-0.15) -- (2.1,{0.75+0.55*sin(2.1*220)+0.25*sin(2.1*570)});
+			\node[slab, text=okVerm] at (2.15,-0.42) {arbitrary coordinate $\mathbf{x}$};
+			\node[slab] at (1.75,-1.15) {function: a query gives $f_\theta(\mathbf{x})$};
+		\end{scope}
+	\end{tikzpicture}
+	\caption[{Two Identities of the Same Signal}]{Two identities of the same signal. An array is a list of values at fixed sites, and an implicit representation is a continuous function that can be queried at any coordinate.}
+	\labfig{16.1.1-repr}
+\end{marginfigure}
+
+\subsection{Comparison with Discrete Representations: Storage, Querying, Editing, and Generalization}\labsubsec{16.1.2}
+Let us compare the two representations.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[{Comparison with Discrete Representations: Storage, Querying, Editing, and Generalization}]{The cost balance of the discrete array representation and the implicit neural representation. $R$ is the resolution per axis, $d$ the coordinate dimension, and $|\theta|$ the number of parameters.}
+	\labtab{16.1.2-compare}
+	\begin{tabular}{L{0.22\textwidth}L{0.30\textwidth}L{0.36\textwidth}}
+		\toprule
+		\bfseries Aspect &\bfseries Discrete array &\bfseries Implicit neural representation\\
+		\midrule
+		storage & $O(R^d)$ & $O(|\theta|)$, independent of resolution\\
+		point query & $O(1)$ lookup (+interpolation) & forward pass $O(|\theta|)$\\
+		spatial derivative & finite differences (grid error) & automatic differentiation (analytic)\\
+		local editing & modify only that element & entangled across all of $\theta$, retraining\\
+		acquisition & immediate recording & optimization (thousands of steps)\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Note two rows of the table in particular. \textbf{The reversal of query cost}: an array is expensive to store and cheap to query, and an implicit representation is the opposite. In applications that must query a signal millions of times (rendering is exactly that: it queries for every pixel and for every sample on a ray), the cost of the forward pass hurts, and the hash encoding of \refsubsec{16.5.4} is a design that attacks exactly this row. \textbf{The nonlocality of editing}: changing one pixel in an array is an assignment to one element, but in $f_\theta$ the value at one point is made by all the parameters together. The very notion of a local modification does not hold, and this is the practical reason implicit representations are hard to use as authoring tools. The asymmetry of the last row also governs practice. A camera records an array instantly, but an implicit representation is obtained only by running an optimization for each signal. It is an acquisition cost closer to a \emph{compression algorithm} than to a representation.
+
+\subsection{A Reconstruction Experiment at Coordinates off the Training Grid}\labsubsec{16.1.3}
+Let us check this with an example.
+\begin{example}
+	The signal $s(x)=\sin(2\pi x)+\frac12\sin(6\pi x)$ was observed only at the 16 points of the training grid $x_i=i/16$ ($i=0,\dots,15$) and fitted with a small MLP. At the coordinate $x=1/32$ (exactly midway between two grid points), which was not in training, what determines the reconstructed value?
+\end{example}
+
+For an array representation, the answer is determined by the interpolation formula we \emph{chose} (nearest, linear, cubic). In the implicit representation, a value comes out even though we chose no interpolation formula. What determines that value is the \textbf{inductive bias} of the network. With a ReLU network, $f_\theta$ is a piecewise linear function, so between grid points it returns values mostly close to linear interpolation; with smooth activations, smoother values. That is, that querying arbitrary coordinates ``works'' is a formal property of the representation, while \emph{what} the query returns is a matter of the interpolation rule the architecture implicitly carries. The view set up in \refsec{CH01-SEC4-hypothesis-space-and-inductive-bias} (an architecture is a declaration of a hypothesis space) appears here literally as the choice of an interpolation kernel, and \refsec{16.3} becomes the technique of designing this kernel explicitly. In fact, if we fit the signal above on the 16-point grid, everything up to the $6\pi$ component (3 periods over the whole interval) is reconstructed almost exactly even at in-between coordinates, because it is within the band the sampling theorem (\refsubsec{11.3.1}) allows. Had the signal had components beyond Nyquist, no representation could get the values between grid points right. Querying arbitrary coordinates is not a device that creates information.
+
+\subsection{The Blurry Result of Fitting without Any Processing}\labsubsec{16.1.4}
+The experiment in this subsection is the experience of failure that creates the problem of this chapter. If we fit a $96\times96$ synthetic image with details (thin stripes, sharp edges) with a coordinate MLP $f_\theta:[0,1]^2\to\bbR$ for thousands of steps, the loss decreases steadily but the result is \textbf{blurry}. The large-scale arrangement of brightness is right, but the stripes are smeared and the edges bleed. Overlaying the radial spectrum of the reconstruction on that of the target reveals exactly where the failure is: the low-frequency band agrees almost perfectly, and above a certain frequency the energy is missing entirely. It is not a lack of capacity (the same network fits the same image sharply in \refsubsec{16.3.5}). Nor did the optimization fail (the training loss keeps going down). It is a matter of \emph{which functions the network learns first}, that is, spectral bias, the subject of the next section. The results are shown in \reffig{16.1.4-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH16/16_1_4_raw_coordinate_fit.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_16_1_4.pdf}
+	\caption[{The Blurry Result of Fitting without Any Processing}]{(a) Target image: a synthetic signal with thin stripes and sharp edges placed on a smooth background, (b) fit of the MLP that takes the coordinates as they are: the outline is there but the details are not, (c) comparison of radial spectra: the low frequencies agree, and the energy at high frequencies is missing entirely, (d) 2$\times$2 comparison of coordinate normalization range and optimizer: with a fixed step size $[-1,1]$ leads, and the adaptive step size absorbs the difference in range, giving a tie.}
+	\labfig{16.1.4-fig1}
+\end{figure*}
+
+\subsection{One Network per Signal}\labsubsec{16.1.5}
+Let us cut off in advance a misunderstanding the terminology creates. Training an implicit neural representation is \textbf{compression, not generalization}. $f_\theta$ is an object fitted to \emph{one} signal and knows nothing about other signals. A network that represents one cat photo cannot represent another cat photo, and the term ``training data'' here means only the observed coordinates of the signal, not a population of signals. So the performance metric of this chapter is not test accuracy but reconstruction quality (PSNR), and overfitting comes to mean filling in the space \emph{between} the observed coordinates badly (we see exactly this disease in \refsubsec{16.3.2}). Learning a population of signals requires separate machinery: the lineages that condition the representations of many signals on a latent code ($f_\theta(\mathbf{x},\mathbf{z})$), or that meta-learn an initialization so that a new signal is fitted in a few steps (\refch{CH24}). This chapter focuses on the prototype, the representation of a single signal.
+
+\subsection{How the Coordinate Normalization Range Changes the Result}\labsubsec{16.1.6}
+We record by measurement the effect of a seemingly trivial preprocessing step. Fitting the same image with the same network on coordinates $[0,1]^2$ and $[-1,1]^2$ ((d) of \reffig{16.1.4-fig1}), the result is subtler than the folk wisdom. To state the principle first: the effective frequency of a feature $\phi(\mathbf{w}^\top\mathbf{x}+b)$ made by the first layer is set by the \emph{product} of $\lVert\mathbf{w}\rVert$ and the coordinate range, so doubling the range is the same as doubling the scale of the first layer. That is, the normalization range is a channel to the frequency scale of the first layer. The measurement shows that this channel \textbf{opens or closes depending on the optimizer}. With a fixed step size (SGD), $[-1,1]$ leads $[0,1]$ by 1.3 dB, but with Adam the per-coordinate adaptive step size absorbs the difference in the scale of the first layer within a few tens of steps, and the two ranges tie (the real-world instance of the property that the adaptive step sizes of \refch{CH03} are ``nearly scale invariant''). In an architecture whose frequencies are \emph{fixed}, however, there is no optimization path to absorb it at all. \marginnote{In the Fourier features of \refsec{16.3}, stretching the coordinates to $[-1,1]$ is identically the same as doubling every frequency $\mathbf{b}_j$ (the expansion of $\gamma(2\mathbf{x}-\mathbf{1})$ is exactly that), and in the SIREN of \refsec{16.4} the customary value $\omega_0=30$ is a constant tuned on the premise of $[-1,1]$ coordinates.} Note the form of the conclusion. Not ``normalization matters / does not matter''; it becomes a practical guideline only when we say \textbf{which part it is a knob on (the scale of the first layer) and what else touches that part (adaptive step sizes, fixed frequencies)}.
+
+\subsection{Checking the Reversal of Storage and Query Costs in Numbers}\labsubsec{16.1.7}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{16.1.7}
+	We fill the five rows of \reftab{16.1.2-compare} with actual numbers. The signal is a three-dimensional density field on a $512^3$ grid, the implicit representation is an MLP of width $256$ with $8$ hidden layers, $3$-dimensional input, and $1$-dimensional output, and everything is stored in float32.
+	\begin{enumerate}
+		\item Count the number of parameters of $f_\theta$ in \refdef{16.1.1-inr} layer by layer and sum them, compute the storage bytes of the grid representation and of the implicit representation, and find the compression ratio. If the resolution is raised to $1024^3$, by what factor does each of the two numbers grow?
+		\item Count the reversal of query cost. If $128$ samples on a ray are queried for each of $800\times800$ pixels, what is the total number of queries, and, estimating the operations per query as $2|\theta|$, what is the total number of operations? Identify which row of \reftab{16.1.2-compare} explains why this number becomes the design motivation of \refsubsec{16.5.4}.
+		\item Look again at the signal $s(x)=\sin(2\pi x)+\frac12\sin(6\pi x)$ of \refsubsec{16.1.3} and the grid $x_i=i/16$. Write the Nyquist frequency of this grid as a number of periods and determine whether the two components are within the band. If a component $\sin(2\pi\cdot10x)$ is added to the signal, compute to which frequency that component folds on the grid, and state why reconstruction between grid points is then impossible in principle.
+		\item Turn the claim of \refsubsec{16.1.6} into an identity. Derive that changing the coordinates from $x\in[0,1]$ to $\tilde{x}=2x-1\in[-1,1]$ is exactly the same as changing the first layer's $(W,b)$ to a certain $(W',b')$, and find it. State from which property the observation that adaptive-step-size optimizers absorb this difference within a few tens of steps follows.
+		\item \refsubsec{16.1.5} states firmly that the metric of this chapter is not test accuracy but reconstruction quality. By the logic of the same sentence, define exactly what ``overfitting'' means in this setting, and write as a procedure how the data must be split to measure overfitting according to that definition.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Spectral Bias and the Frequency Principle}\labsec{16.2}
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item From which frequencies does learning proceed?
+	\item What theory explains this phenomenon?
+	\item Is spectral bias only bad?
+\end{enumerate}
+
+\subsection{Formalizing and Measuring the Phenomenon of Learning Low Frequencies First}\labsubsec{16.2.1}
+We formalize the failure of \refsubsec{16.1.4} as a phenomenon. When a neural network is fitted to a regression by gradient methods, \textbf{the low-frequency components of the target function are learned before the high-frequency components}. This observation was formalized independently in two lines of research\sidecite{rahaman2019spectral,xu2020frequency} and is called the frequency principle (F-principle) or spectral bias. Let us make it not a slogan but a measurable statement. The measurement procedure is as follows: (i) at each time $t$ during training, evaluate the prediction $f_{\theta_t}$ on the observation grid, (ii) compute the discrete Fourier coefficients $\hat r_t(k)$ of the residual $r_t=s-f_{\theta_t}$, and (iii) look at the trajectories of the residual energy per frequency, $e_k(t)=|\hat r_t(k)|^2$. The quantitative content of spectral bias is that \textbf{$e_k(t)$ vanishes in order of increasing $k$}, and more strongly, that each $e_k$ dies roughly exponentially, $e_k(t)\approx e_k(0)\,e^{-t/\tau_k}$, with a time constant $\tau_k$ that increases steeply with $k$. The merit of this formalization is that it is falsifiable. Measuring $\tau_k$ and plotting it against $k$ allows a direct comparison with the power law predicted by the theory (next subsection), and in \refsubsec{16.2.5} we actually make that comparison.
+
+\subsection{The Order of Convergence Explained by the Kernel Spectrum}\labsubsec{16.2.2}
+The key to the explanation is to linearize the network early in training with respect to its parameters. Approximating $f_\theta(\mathbf{x})\approx f_{\theta_0}(\mathbf{x})+\nabla_\theta f_{\theta_0}(\mathbf{x})^\top(\theta-\theta_0)$, under the gradient flow of the squared loss the residual vector on the observation points, $\mathbf{r}_t=(f_{\theta_t}(\mathbf{x}_i)-y_i)_{i}$, follows closed dynamics.
+
+\begin{proposition}[Residual Dynamics in the Linearized Regime]\labprop{16.2.2-ntk}
+	Under the gradient flow $\dot\theta=-\nabla_\theta\frac{1}{2}\lVert\mathbf{r}\rVert^2$ and the linearization above, the residual follows
+	\begin{equation*}
+		\dot{\mathbf{r}}_t=-K\,\mathbf{r}_t,\  K_{ij}\triangleq\nabla_\theta f_{\theta_0}(\mathbf{x}_i)^\top\nabla_\theta f_{\theta_0}(\mathbf{x}_j)
+	\end{equation*}
+	Here $K$ is symmetric positive semidefinite, so it has an eigendecomposition $K=\sum_a\lambda_a\mathbf{v}_a\mathbf{v}_a^\top$, and the solution, component by component, is
+	\begin{equation*}
+		\mathbf{v}_a^\top\mathbf{r}_t=e^{-\lambda_a t}\,(\mathbf{v}_a^\top\mathbf{r}_0)
+	\end{equation*}
+	That is, \textbf{the residual vanishes independently along each eigenvector direction of $K$, at a rate proportional to the eigenvalue}.
+\end{proposition}\index{residual dynamics}
+
+\begin{proof}
+	By the chain rule, $\dot{\mathbf{r}}_t=J\dot\theta$ ($J_{i\cdot}=\nabla_\theta f(\mathbf{x}_i)^\top$), and $\dot\theta=-J^\top\mathbf{r}$, so $\dot{\mathbf{r}}=-JJ^\top\mathbf{r}=-K\mathbf{r}$. Writing the solution of the linear ordinary differential equation component by component in the eigenbasis gives the formula above.
+\end{proof}
+
+The matrix $K$ is the neural tangent kernel (NTK). That this linearization becomes valid throughout training in the wide limit, and the conditions and limits of that limit, are the subject of \refsec{35.2}, so here we only borrow it. This section needs one fact. If the $K$ of a coordinate-input MLP is computed on a uniform grid, \textbf{its eigenvectors are approximately Fourier modes, and its eigenvalues decay as a power law in frequency} (for a two-layer ReLU network on the one-dimensional circle, a decay of order $\lambda_k\sim k^{-2}$ is known\sidecite{basri2019convergence}, and if the input distribution is not uniform, the exponent changes\sidecite{basri2020frequency}). Substituting into the proposition, the time constant of the frequency-$k$ component is $\tau_k=1/\lambda_k\sim k^{2}$. It is not that low frequencies die first; \emph{all} frequencies die exponentially, but the clock of high frequencies is slower by a power law. We have already seen the same mathematics twice: in \refsubsec{10.7.2}, where early stopping becomes the same as ridge regression fitted only in the directions of large eigenvalues, and in \refsubsec{6.1.4}, where a deep linear network learns sequentially from the directions of large singular values. All three are variations of one sentence: `with a quadratic loss and a linear(ized) model, the directions of large, fast eigenvalues come first.'
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.9]
+		\begin{scope}
+			\draw[axis] (0,0) -- (3.4,0) node[below left, font=\scriptsize]{$k$};
+			\draw[axis] (0,0) -- (0,2.6) node[below left, font=\scriptsize]{$\lambda_k$};
+			\foreach \k/\h in {1/2.2, 2/0.55, 3/0.244, 4/0.137, 5/0.088, 6/0.061}
+				\draw[fill=okSky, draw=none] ({\k*0.5-0.12},0) rectangle ({\k*0.5+0.12},{\h});
+			\node[font=\scriptsize, text=okSky!70!black] at (1.7,2.3) {$\lambda_k\sim k^{-2}$};
+		\end{scope}
+		\begin{scope}[xshift=5cm]
+			\draw[axis] (0,0) -- (3.4,0) node[below left, font=\scriptsize]{$k$};
+			\draw[axis] (0,0) -- (0,2.6) node[below left, font=\scriptsize]{$\tau_k=1/\lambda_k$};
+			\foreach \k/\h in {1/0.06, 2/0.24, 3/0.54, 4/0.96, 5/1.5, 6/2.16}
+				\draw[fill=okOrange, draw=none] ({\k*0.5-0.12},0) rectangle ({\k*0.5+0.12},{\h});
+			\node[font=\scriptsize, text=okVerm] at (1.6,2.3) {$\tau_k\sim k^{2}$};
+		\end{scope}
+	\end{tikzpicture}
+	\caption[{The Order of Convergence Explained by the Kernel Spectrum}]{The arithmetic of spectral bias. If the kernel eigenvalues decay as a power law in frequency (left), the convergence time, being their reciprocal, explodes as a power law at high frequencies (right). That learning goes ``from low frequencies'' is not a choice but the arithmetic of the spectrum.}
+	\labfig{16.2.2-spectrum}
+\end{figure}
+
+\subsection{Why This Bias Is Fatal in Coordinate-Based Networks}\labsubsec{16.2.3}
+Spectral bias is present in all neural network regression, so why does it become a disaster especially in coordinate-based representations? Three circumstances overlap. First, \textbf{the details of the target are literally high frequencies}. In image classification it is hard to gauge where and how much the target function oscillates in input space, but in coordinate regression the target is the signal itself, and edges, textures, and hair are by definition the top of the spectrum. The power spectrum of natural images decays slowly, like $1/k^2$, so the energy carried at high frequencies is far from negligible. Second, \textbf{the coordinate dimension is low}. When the input is two- or three-dimensional, the same functional complexity must be expressed entirely along the frequency axis, and the power-law decay of the kernel eigenvalues translates directly, in low dimensions, into a power-law explosion of convergence time. Third, \textbf{the budget is finite}. If $\tau_k\sim k^2$, every time a stripe is made twice as thin, the number of steps required quadruples. Within a finite step budget the band that gets learned has a de facto upper limit, and the shape seen in the spectrum plot of \refsubsec{16.1.4}, ``entirely empty above a certain frequency,'' is exactly a photograph of that limit. In short, coordinate-based representations stand exactly on the spot where spectral bias hurts most (low-dimensional regression in which high frequencies are the body of the content).
+
+\subsection{Computing the Ratio of Convergence Speeds of Two Frequency Components}\labsubsec{16.2.4}
+\begin{example}
+	Let the target be $s(x)=\sin(2\pi x)+\sin(2\pi\cdot 8x)$ and the kernel eigenvalues $\lambda_k=c\,k^{-2}$. What is the ratio of the times needed for the residuals of the two components to shrink tenfold each? What about a $k=24$ component?
+\end{example}
+
+By \refprop{16.2.2-ntk}, the residual of component $k$ dies as $e^{-\lambda_k t}$, so the time for a tenfold decay is $t_k=\ln 10/\lambda_k\propto k^2$. Hence $t_8/t_1=8^2=64$ times, and for $k=24$, $576$ times. If the fundamental oscillation was learned in 3,000 steps, learning the eightfold frequency to the same quality needs 190,000 steps, and this arithmetic creates the felt experience of \refsubsec{16.1.4}, `the loss goes down but the details do not appear.' Read backward, it also gives the requirement for a prescription. Fighting with the number of steps is a fight against a power law and cannot be won; \textbf{the spectrum of the kernel itself must be changed}. That is \refsec{16.3}.
+
+\subsection{Tracking the Prediction Spectrum during Training}\labsubsec{16.2.5}
+The experiment in this subsection fits a one-dimensional signal superposing six frequencies ($k=1,2,3,4,8,24$) with a wide two-layer network and plain gradient descent, carrying out the measurement procedure of \refsubsec{16.2.1} as is. In the time--frequency map of the residual spectrum, a staircase that switches off in order from the low frequencies is visible, and reading off the vanishing time of each frequency and plotting $\log\tau_k$ against $\log k$ confirms the power law by measurement (the measured slope is 3.1; the honest comparison goes as far as this: the \emph{form} of a power law is exactly as the theory says, but the exponent 2 is the value for a particular stage, uniform inputs on the circle, and it changes when an interval domain and bias initialization come in). Repeating the same experiment with a network given Fourier features (\refsec{16.3}), the six vanishing times flatten into a narrow band and the staircase disappears; that is the whole story of this notebook. The results are shown in \reffig{16.2.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH16/16_2_5_spectral_dynamics.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_16_2_5.pdf}
+	\caption[{Tracking the Prediction Spectrum during Training}]{(a) The target superposing six frequencies and the prediction at the end of a 30,000-step budget: $k\leq4$ are obtained, and the ripples of $k=8,24$ are not there yet, (b) time trajectories of the residual energy per frequency: in order from low $k$, each vanishes exponentially ($\tau=250,2000,8000,18650$ steps), (c) time--frequency map of the residual spectrum: a staircase spreading from bottom to top, (d) log--log plot of the vanishing times $\tau_k$: a power law with measured slope 3.1 (the dashed line is the slope 2 of the theory on the circle, and hollow markers are lower bounds for components unfinished within the budget). With Fourier features, the $\tau_k$ of the same six components flatten into a band of 850--2500 steps.}
+	\labfig{16.2.5-fig1}
+\end{figure*}
+
+\subsection{Spectral Bias as Regularization Too}\labsubsec{16.2.6}
+We read the same phenomenon from the opposite side. Suppose white noise is mixed into the observations. White noise by definition puts energy evenly at all frequencies, so as long as the body of the signal is at low frequencies, \textbf{most of the noise lives in the band the network learns last}. Then stopping training at a suitable time becomes choosing the moment when ``the signal has been learned and the noise not yet.'' This is the spectral translation of why early stopping works as regularization (\refsubsec{10.7.2}). In fact, putting noise components into the solution of \refprop{16.2.2-ntk}, the prediction at time $t$ is the same as applying to the data a low-pass filter that passes only the directions with eigenvalues $\lambda_a\gtrsim 1/t$. Training time is, in effect, a knob that adjusts the cutoff frequency of the filter. This view attaches a warning to the prescription. If in \refsec{16.3} we tune the kernel to learn high frequencies fast, \emph{the noise is learned fast too}. Removing spectral bias is not free performance but a deal that gives back the regularization nature was providing, and the excess-bandwidth failure of \refsubsec{16.3.2} is the bill.
+
+\subsection{Recovering the View That Bias Is Not Always Bad}\labsubsec{16.2.7}
+We recover, in the language of this chapter, the axis set up in \refsec{CH01-SEC4-hypothesis-space-and-inductive-bias}. There is no learner without bias; the question is not whether there is bias but the \textbf{match} between the bias and the task. Spectral bias is the dynamical implementation of the prior belief that ``the functions of the world are mostly smooth,'' and in tasks where that belief is right (finding smooth rules from noisy observations, that is, ordinary supervised learning) it is an ally of generalization. Coordinate-based representations are special because the task betrays that belief: the high frequencies of the target are not noise but content. So the prescriptions of this chapter should be read not as techniques that remove bias but as techniques that \textbf{move the location of the bias}. The bandwidth $\sigma$ of Fourier features (\refsubsec{16.3.2}) and the $\omega_0$ of SIREN (\refsec{16.4}) are continuous knobs for the prior belief of ``up to which band to regard as content,'' and the honest ending of the matching view goes as far as the fact that the data do not set that value (\refsubsec{16.3.6}). Exactly the same composition as the discussion of the match between the homophily assumption and low-pass filters in \refch{CH15} (\refsubsec{15.5.5}) is being repeated on the Fourier spectrum instead of the graph spectrum.
+
+\subsection{Reading a Training Timetable off the Kernel Eigenvalues}\labsubsec{16.2.8}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{16.2.8}
+	We use the conclusion of \refprop{16.2.2-ntk} together with a spectrum of the form $\lambda_k=ck^{-\alpha}$.
+	\begin{enumerate}
+		\item From the proposition, write the time $t_k$ for the residual of component $k$ to shrink by a factor of $10$ as an expression in $\lambda_k$, and compute $t_{16}/t_{2}$ for $\alpha=2$. Recompute the same ratio with the $\alpha=3.1$ measured in \refsubsec{16.2.5}, and state what the difference between the two values means for budget planning.
+		\item From the vanishing times $\tau_1=250$, $\tau_2=2000$, $\tau_3=8000$, $\tau_4=18650$ steps reported in \refsubsec{16.2.5}, estimate the exponent $\alpha$ from each of three pairs. State how well the three estimates agree, and compute the number of steps the estimate of \refsubsec{16.2.4} predicts for $k=24$ at $\alpha=2$ and at $\alpha=3.1$.
+		\item Show directly from the definition that the $K$ of \refprop{16.2.2-ntk} is positive semidefinite, and derive from it that $\lVert\mathbf{r}_t\rVert$ does not increase. State what $K$ must have for some residual component never to shrink, and give one situation in which such a component actually arises.
+		\item Quantify the low-pass reading of \refsubsec{16.2.6}. Taking the components passed at time $t$ to be those with $\lambda_a\gtrsim1/t$, write the stopping time $t$ that passes only the first $k_0$ modes under $\lambda_k=ck^{-2}$ as an expression in $k_0$ and $c$. If the bandwidth is increased so that high frequencies are learned quickly, in which direction does this time move?
+		\item Check the first circumstance of \refsubsec{16.2.3} in numbers. For a signal with power spectrum $1/k^2$, compute the fraction of the total energy from $k=1$ to $64$ that is carried at $k>8$, and judge whether that fraction supports the statement that ``high frequencies are the body of the content.'' Repeat the same calculation for a signal with spectrum $1/k^4$ and show how the conclusion flips.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Fourier Features and the Unification of Positional Encodings}\labsec{16.3}
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item How do Fourier features change the induced kernel?
+	\item What two failures appear when the bandwidth is chosen wrongly?
+\end{enumerate}
+
+\subsection{Random Fourier Features and the Conversion to a Stationary Kernel}\labsubsec{16.3.1}
+The prescription is to change the input. Before feeding the coordinates $\mathbf{x}$ into the network, we lift them to the sine and cosine coordinates made from frequency vectors $\mathbf{b}_1,\mathbf{b}_2,\dots,\mathbf{b}_J$,
+\begin{align}
+	\gamma(\mathbf{x})\triangleq\frac{1}{\sqrt{J}}[&\cos(2\pi\mathbf{b}_1^\top\mathbf{x}),\sin(2\pi\mathbf{b}_1^\top\mathbf{x}),\nonumber\\
+	&\quad\dots,\cos(2\pi\mathbf{b}_J^\top\mathbf{x}),\sin(2\pi\mathbf{b}_J^\top\mathbf{x})]
+	\labeq{16.3.1-gamma}
+\end{align}
+and then learn $f_\theta(\gamma(\mathbf{x}))$. These are called Fourier features, and if the frequencies are drawn from a Gaussian ($\mathbf{b}_j\sim\mathcal{N}(\mathbf{0},\sigma^2 I)$), they become random Fourier features\sidecite{rahimi2007random,tancik2020fourier}. How this one-line preprocessing changes the kernel is the theorem of this section.
+
+\begin{theorem}[Fourier Features Make the Induced Kernel Stationary]\labthm{16.3.1-stationary}
+	(i) The inner product of the features themselves is a function of the coordinate difference alone.
+	\begin{equation*}
+		\gamma(\mathbf{x})^\top\gamma(\mathbf{x}')=\frac{1}{J}\sum_{j=1}^{J}\cos(2\pi\mathbf{b}_j^\top(\mathbf{x}-\mathbf{x}'))\ \triangleq\ h(\mathbf{x}-\mathbf{x}')
+	\end{equation*}
+	(ii) If $\mathbf{b}_j\sim\mathcal{N}(\mathbf{0},\sigma^2 I)$, then as $J\to\infty$ this kernel converges to the Gaussian $\bbE[h(\boldsymbol{\Delta})]=e^{-2\pi^2\sigma^2\lVert\boldsymbol{\Delta}\rVert^2}$, with a correlation length of width $1/(2\pi\sigma)$.
+	(iii) The neural tangent kernel of a network that takes $\gamma$ as its first layer has the form $K(\mathbf{x},\mathbf{x}')=\kappa\bigl(\gamma(\mathbf{x})^\top\gamma(\mathbf{x}')\bigr)$, that is, it becomes the composition of some scalar function $\kappa$ with $h(\mathbf{x}-\mathbf{x}')$, and so it is also stationary. Hence the eigenfunctions of the kernel are (on a periodic domain) Fourier modes, and the eigenvalue spectrum is controlled by $\sigma$.
+\end{theorem}
+\begin{proof}
+	(i) For each $j$, apply $\cos a\cos a'+\sin a\sin a'=\cos(a-a')$ with $a=2\pi\mathbf{b}_j^\top\mathbf{x}$, $a'=2\pi\mathbf{b}_j^\top\mathbf{x}'$, and average over $j$.
+	(ii) For $\mathbf{b}\sim\mathcal{N}(\mathbf{0},\sigma^2I)$, $u\triangleq2\pi\mathbf{b}^\top\boldsymbol{\Delta}$ is Gaussian with mean 0 and variance $4\pi^2\sigma^2\lVert\boldsymbol{\Delta}\rVert^2$, and from the Gaussian characteristic function, $\bbE[\cos u]=e^{-\operatorname{Var}(u)/2}=e^{-2\pi^2\sigma^2\lVert\boldsymbol{\Delta}\rVert^2}$. Since it is an average of independent samples, it converges by the law of large numbers. This is the sampling direction of Bochner's theorem (the Fourier duality between stationary kernels and spectral densities), the familiar pair in which a Gaussian spectral density gives a Gaussian kernel.
+	(iii) That the infinite-width NTK of a two-layer network $f(\mathbf{z})=\frac{1}{\sqrt{m}}\sum_r v_r\,\phi(\mathbf{w}_r^\top\mathbf{z})$ is a function of the input inner product and norms alone, $K(\mathbf{z},\mathbf{z}')=\kappa_0(\mathbf{z}^\top\mathbf{z}',\lVert\mathbf{z}\rVert,\lVert\mathbf{z}'\rVert)$, follows from the rotation invariance of Gaussian initialization (the only ingredient is the joint Gaussian distribution of $\mathbf{w}^\top\mathbf{z}$, and that distribution is completely determined by the inner products and norms of the two inputs; \refsec{35.3} treats the general derivation). But thanks to the normalization in \refeq{16.3.1-gamma}, $\lVert\gamma(\mathbf{x})\rVert^2=\frac{1}{J}\sum_j(\cos^2+\sin^2)=1$ is constant at \emph{every} coordinate. Since the norm factors are fixed as constants, $K$ becomes a function $\kappa(h)$ of the inner product $h(\mathbf{x}-\mathbf{x}')$ alone, and a composition with a function of the difference alone is a function of the difference alone. That the eigenfunctions of a stationary kernel are Fourier modes is the diagonalization of convolution operators (a consequence of the structure of convolution seen as matrices in \refsubsec{11.1.3} and \refsubsec{11.1.4}).
+\end{proof}
+
+Let us translate the theorem into the language of prescription. In \refsubsec{16.2.2} the cause of the disease was that the kernel spectrum of the bare-coordinate MLP was set in a shape we cannot touch (steep power-law decay). Fourier features \textbf{swap that kernel for a designable stationary kernel}. By (ii), $\sigma$ directly sets the correlation length of the kernel, so the learnable band becomes a matter not of the number of steps but of a \emph{preprocessing parameter}. What we called in \refsubsec{16.1.3} the ``interpolation rule the architecture implicitly carries'' is promoted here to an explicit object of design.
+
+\begin{figure*}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize,
+		clab/.style = {font=\scriptsize, anchor=north, align=center, text width=3.9cm},
+		dotv/.style = {okVerm}]
+		
+		% ================= (1) coordinates on a segment =================
+		\begin{scope}[shift={(1.30,0)}]
+			\draw[axis] (-1.50,0) -- (1.75,0);
+			\node[font=\scriptsize, anchor=west] at (1.85,0) {$x$};
+			\draw[line width=1.1pt, black!45] (-1.30,0) -- (1.30,0);
+			\foreach \x in {-1.30,-0.65,0,0.65,1.30}{ \fill[dotv] (\x,0) circle (0.055); }
+			\node[clab, text width=3.0cm] at (0,-1.18) {coordinates on a segment};
+		\end{scope}
+		
+		\draw[flow] (3.55,0) -- (5.75,0);
+		
+		% ================= (2) wrapping onto a circle =================
+		\begin{scope}[shift={(7.00,0)}]
+			\draw[okSky, line width=1.1pt] (0,0) circle (0.85);
+			\foreach \a in {90, 2, -86, -174, 98}{
+				\fill[dotv] ({0.85*cos(\a)},{0.85*sin(\a)}) circle (0.055); }
+			\node[clab] at (0,-1.18) {$[\cos 2\pi bx,\ \sin 2\pi bx]$: wrapping onto a circle};
+		\end{scope}
+		
+		\draw[flow] (8.15,0) -- (10.35,0);
+		
+		% ================= (3) a helix on a torus =================
+		% major radius 1.0, minor radius 0.30, 3 windings, tilt 22 degrees (sin=0.375, cos=0.93)
+		\begin{scope}[shift={(12.00,0)}]
+			\draw[okSky, line width=1.0pt] (0,0) ellipse (1.30 and 0.487);
+			\draw[okSky, line width=1.0pt] (0,0) ellipse (0.70 and 0.262);
+			\draw[okVerm, line width=0.7pt]
+			plot[domain=0:360, samples=480, variable=\u]
+			({(1.0+0.30*cos(3*\u))*cos(\u)},
+			{(1.0+0.30*cos(3*\u))*sin(\u)*0.375 + 0.30*sin(3*\u)*0.93});
+			\node[clab] at (0,-1.18) {$J$ frequencies: a helix on a torus};
+		\end{scope}
+		
+	\end{tikzpicture}
+	\caption[{Random Fourier Features and the Conversion to a Stationary Kernel}]{The geometry of Fourier features. A single coordinate is embedded, for each frequency $b$, as a point on a circle, and with $J$ frequencies as a helix on a $J$-dimensional torus. That the inner product on the helix remembers only the \emph{difference} of the original coordinates (\refthm{16.3.1-stationary}) is the geometric content of stationarity, and the sinusoidal positional encoding of \refsubsec{13.4.2} was exactly the same picture.}
+	\labfig{16.3.1-torus}
+\end{figure*}
+
+\subsection{The Range of Learnable Frequencies Set by the Bandwidth}\labsubsec{16.3.2}
+$\sigma$ is a free knob, and the two ends fail in different ways. \textbf{Too little bandwidth} ($\sigma$ small): the correlation length $\sim1/(2\pi\sigma)$ of the kernel $e^{-2\pi^2\sigma^2\lVert\Delta\rVert^2}$ is longer than the scale of the signal's details. The kernel smears neighbors widely, so the reconstruction is blurred by that width. The bare-coordinate MLP can be seen as a special case of this extreme, and the failure of \refsubsec{16.1.4} belongs here. \textbf{Too much bandwidth} ($\sigma$ large): the correlation length becomes shorter than the spacing of the observation grid. In the eyes of the kernel, neighboring observation points become unrelated points, so it memorizes each observation separately and oscillates without any constraint \emph{between} them. The training error is close to 0, and the reconstruction between observations is noise. This is exactly the ``overfitting that fills in the space between observed coordinates badly'' foretold in \refsubsec{16.1.5}, and the price of giving back the regularization called spectral bias (\refsubsec{16.2.6}) is charged here. Somewhere between the two failures there is a window that covers the band of the signal and does not exceed the Nyquist frequency of the grid. The position of the window is set jointly by the signal and the grid, so it is not a universal constant.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=1.02]
+		\draw[axis] (0,0) -- (6.9,0) node[below left, font=\scriptsize]{$\lVert\Delta\rVert$};
+		\draw[axis] (0,0) -- (0,2.3) node[below left, font=\scriptsize]{$h_\sigma(\Delta)$};
+		\draw[thick, okSky,    domain=0:6.6, samples=70] plot (\x,{2.0*exp(-\x*\x/9.5)});
+		\draw[thick, okGreen,  domain=0:6.6, samples=70] plot (\x,{2.0*exp(-\x*\x/1.1)});
+		\draw[thick, okOrange, domain=0:6.6, samples=90] plot (\x,{2.0*exp(-\x*\x/0.075)});
+		\node[slab, text=okSky!70!black] at (4.5,1.1) {$\sigma$ too small: wide kernel};
+		\node[slab, text=okGreen!60!black] at (2.15,0.62) {just right};
+		\node[slab, text=okOrange!75!black] at (1.62,-0.5) {$\sigma$ too large: narrow kernel};
+		\draw[dashed, black!55] (0.55,0) -- (0.55,2.25) node[above, font=\scriptsize, text=black!70]{grid spacing};
+		\draw[dashed, black!55] (2.6,0) -- (2.6,2.25) node[above, font=\scriptsize, text=black!70]{scale of details};
+	\end{tikzpicture}
+	\caption[{The Range of Learnable Frequencies Set by the Bandwidth}]{The two failures of bandwidth in one picture. If the kernel width is wider than the scale of the signal's details (right dashed line), the details are smeared; if it is narrower than the spacing of the observation grid (left dashed line), neighboring observations come loose and the space between observations becomes unconstrained. The right window is the choice of putting the shoulder of the kernel between the two dashed lines.}
+	\labfig{16.3.2-band}
+\end{figure}
+
+\subsection{The Fact That It Is the Same Mathematics as Positional Encoding}\labsubsec{16.3.3}
+A reader who has seen \refeq{16.3.1-gamma} will have a feeling of having seen it before. The sinusoidal positional encoding of \refsec{13.4} had exactly this form: for an integer position $t$ we built $[\sin(\omega_j t),\cos(\omega_j t)]_j$ and laid out the $\omega_j$ geometrically. Putting the three constructions in one table reveals that they are one family.
+
+\begin{table*}[!htbp]
+	\centering
+	\caption[{The Fact That It Is the Same Mathematics as Positional Encoding}]{The family of Fourier features. All three lift coordinates to sine and cosine pairs and make the inner product a function of the difference. What differs is only the choice of frequencies and its purpose.}
+	\labtab{16.3.3-family}
+	\begin{tabular}{L{0.36\textwidth}L{0.22\textwidth}L{0.30\textwidth}L{0.44\textwidth}}
+		\toprule
+		&\bfseries Coordinate &\bfseries Frequencies \boldmath$\mathbf{b}_j$ &\bfseries Design purpose\\
+		\midrule
+		sinusoidal positional encoding (\refsubsec{13.4.2}) & integer position $t$ & geometric (deterministic) & linear representation of relative shifts\\
+		RoPE (\refsubsec{13.4.3}) & integer position $t$ & geometric (deterministic) & inner product as a function of relative position alone\\
+		Fourier features (this section) & continuous $\mathbf{x}$ & random $\mathcal{N}(0,\sigma^2I)$ & design of the NTK bandwidth $\sigma$\\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+The common mathematics of the three is a single identity, \refthm{16.3.1-stationary}(i): the inner product of sine and cosine pairs keeps only the \emph{difference} of coordinates. In \refch{CH13} we used that property as a device for ``putting in the absolute to get the relative'' (the inner product becoming a function of $t-t'$ alone, \refthm{13.4.3-rope}), and in this chapter we use the same property as a device that ``makes the kernel stationary.'' Looking at the positional encoding of transformers again from the kernel viewpoint means that the attention logit decomposes into a content term and a term of a \emph{stationary kernel in relative position}, and the sense of bandwidth developed on the side of coordinate-based representations ($\sigma$ sets the resolution of positional discrimination) transplants directly. We have already seen a third face of the same identity: using Laplacian eigenvectors as coordinates of nodes on graphs (\refsubsec{15.6.2}) is the non-Euclidean version of the same grammar, ``representing position by the Fourier modes of the space.'' That the representation of position on three stages, Euclidean coordinates, sequence positions, and graph nodes, all converges to one mathematics is one of the unifications Part~3 shows at its end.
+
+\subsection{Computing the Bandwidth Dependence of the Induced Kernel in One Dimension}\labsubsec{16.3.4}
+\begin{example}
+	In one dimension, evaluate the expected kernel $h_\sigma(\Delta)=e^{-2\pi^2\sigma^2\Delta^2}$ for $\sigma\in\{1,4\}$ at a few separations to get a feel for the correlation length. When the spacing of the observation grid is $1/96$, is each $\sigma$ too small or too large?
+\end{example}
+
+$\sigma=1$: $h(0.1)=e^{-2\pi^2(0.01)}\approx0.821$, $h(0.25)\approx0.291$, $h(0.5)\approx0.007$. The kernel binds strongly out to a quarter of the coordinate range, so a signal with details finer than that is blurred. $\sigma=4$: $h(0.1)=e^{-2\pi^2\cdot16\cdot0.01}\approx0.042$, $h(1/96)\approx0.966$, $h(3/96)\approx0.735$. Correlation remains only within two or three neighboring observation cells. Measured against the grid spacing $1/96$, $\sigma=1$ is on the too-small side, with a correlation length $1/(2\pi)\approx0.159$ reaching 15 grid cells, and $\sigma=4$ is on the side close to the grid resolution, on the scale of three or four cells. If the highest effective frequency of the signal is around $k\approx20$ (period $\approx$ 5 grid cells), $\sigma$ must be raised to around 4 for the details to survive, and raising it further makes the space between observations come loose. The scale of this hand calculation is confirmed as is in the measured U-shaped curve of the next subsection.
+
+\subsection{The U-Shaped Curve of Fit Quality versus Bandwidth}\labsubsec{16.3.5}
+The experiment in this subsection returns to the image of \refsubsec{16.1.4} and brings it to a conclusion. Hiding a quarter of the pixels for validation, we sweep $\sigma$ and measure the PSNR on training pixels and on validation pixels separately. The measurement draws exactly the two curves foretold. The training PSNR rises monotonically in $\sigma$ (from 18.9 to 41.2 dB: the higher the bandwidth, the easier memorization becomes), and the validation PSNR is an inverted U with a peak of 22.2 dB at $\sigma=4$ (starting from the 18.9 dB of the bare coordinates and ending at 9.9 dB at $\sigma=32$, \emph{worse} than the blurry failure). That the peak is near 4 is the value the hand calculation of correlation lengths in \refsubsec{16.3.4} predicted in advance, and the gap between the two curves quantifies the excess-bandwidth failure of \refsubsec{16.3.2} (unconstrained oscillation between observations). The results are shown in \reffig{16.3.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH16/16_3_5_bandwidth_sweep.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_16_3_5.pdf}
+	\caption[{The U-Shaped Curve of Fit Quality versus Bandwidth}]{(a) Reconstructions at three bandwidths: too small is blurry, just right is sharp, and too large becomes noise on the validation pixels, (b) training and validation PSNR versus $\sigma$: training is monotone, validation an inverted U, (c) radial spectrum of the reconstructions: $\sigma$ pushes up the upper limit of the learned band, (d) training--validation gap versus $\sigma$: the price of excess bandwidth appears as the gap.}
+	\labfig{16.3.5-fig1}
+\end{figure*}
+
+\subsection{A Data-Dependent Hyperparameter with No Automatic Selection Method}\labsubsec{16.3.6}
+Let us write down honestly what $\sigma$ is. The right bandwidth is a value set jointly by the spectrum of the signal and the resolution of the observation grid, but \textbf{the spectrum of the signal is exactly what we are trying to learn}. It cannot be known before learning, and so there is no principled automatic selection formula. The practical answers branch three ways: choosing by the validation curve (the procedure of \refsubsec{16.3.5} is itself a selection procedure), laying out many bands together (the deterministic geometric frequencies of NeRF are on this side; laying out octaves from low to high frequencies covers whatever band is needed, but bears the cost that unneeded high-frequency channels become conduits for noise), and opening the band gradually (the family of coarse-to-fine annealing, which keeps the high-frequency channels dead early in training and opens them little by little). None of the three removes the problem of choice; they move it, and this conclusion, that ``the kernel knob is in the end set by validation,'' is the same as the old situation of kernel methods as a whole.
+
+\subsection{How Injecting High Frequencies Worsens Extrapolation}\labsubsec{16.3.7}
+The last warning concerns what lies outside the training region. Every component of Fourier features is a periodic function, so $f_\theta(\gamma(\mathbf{x}))$ stays tamely defined even outside the training region and \emph{keeps producing periodic patterns}. In contrast with a ReLU network extending linearly outside the observed range (\refsubsec{1.9.2}), a Fourier-feature network \textbf{oscillates} outside. The higher the frequencies put in for the details inside the training window, the higher the amplitude and density of the ghost patterns it makes outside. It is a trade-off in which interpolation quality and extrapolation stability hang at the two ends of the same knob, and it is the reason the use of coordinate-based representations narrows to ``dense interpolation of the observed region.'' This warning returns in \refsubsec{16.5.7}, enlarged to three dimensions: the new viewpoints a neural radiance field creates can, in the end, be trusted only \emph{between} the observed viewpoints.
+
+\subsection{Converting Bandwidth into Kernel Correlation Length}\labsubsec{16.3.8}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{16.3.8}
+	We handle the feature map of \refeq{16.3.1-gamma} by hand. The observation grid is $256$ equally spaced points on $[0,1]$.
+	\begin{enumerate}
+		\item For $J=2$, $b_1=1$, $b_2=3$, compute $\gamma(0.1)^{\top}\gamma(0.25)$ by the definition, compute it again with the formula of \refthm{16.3.1-stationary}(i), and confirm that the two values agree. Then show that $\lVert\gamma(x)\rVert$ is $1$ for every $x$, and identify at which step of (iii) of the theorem this fact is used.
+		\item Find the $\sigma$ at which the correlation length $1/(2\pi\sigma)$ of \refsubsec{16.3.4} equals the grid spacing $1/256$, and also the $\sigma$ at which it equals the scale of details when that scale is five grid cells. Write the interval of $\sigma$ lying between the two failures of \refsubsec{16.3.2} in terms of these two values.
+		\item At $\sigma=8$, compute the expected kernel $h_\sigma(\Delta)=e^{-2\pi^2\sigma^2\Delta^2}$ at $\Delta=1/256,\ 5/256,\ 20/256$. Compare the three values with the two dashed lines of \reffig{16.3.2-band} and judge whether this $\sigma$ is on the too-small side, on the too-large side, or within the right window.
+		\item Show the ghost patterns of \refsubsec{16.3.7} by calculation. For $J=1$, $b=8$, confirm that $\gamma(0.5)$ and $\gamma(1.5)$ are equal, and write the period of the pattern repeating outside the training interval $[0,1]$ as an expression in $b$. State in which direction that period moves as $b$ grows, and what trade-off it has with interpolation quality.
+		\item Replace the third row of \reftab{16.3.3-family} with deterministic frequencies. Write the highest frequency when $b_j=2^{j}$, $j=0,\dots,9$ are laid out NeRF-style, and discuss roughly what scale $\sigma$ must have to imitate that band with Gaussian random frequencies. Use this comparison to explain why \refsubsec{16.3.6} said there is no automatic selection formula.
+	\end{enumerate}
+\end{exercise}
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{Periodic Activations and SIREN}\labsec{16.4}
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item What advantage do periodic activations have for higher-order derivatives?
+	\item Why are architectures that require exact initialization fragile?
+\end{enumerate}
+
+\subsection{The Property That Derivatives Are Again Periodic Functions}\labsubsec{16.4.1}
+The second prescription changes not the features of the first layer but \textbf{the activation function itself}. The network whose activations in all layers are sines,
+\begin{equation*}
+	\mathbf{h}^{(1)}=\sin\bigl(\omega_0\,W^{(0)}\mathbf{x}+\mathbf{b}^{(0)}\bigr),\qquad
+	\mathbf{h}^{(l+1)}=\sin\bigl(W^{(l)}\mathbf{h}^{(l)}+\mathbf{b}^{(l)}\bigr)\ (l\geq1)
+\end{equation*}
+is called SIREN (sinusoidal representation network)\sidecite{sitzmann2020siren} ($\omega_0$ is the frequency scale of the first layer, with customary value 30. The implementation of the original paper multiplies $\omega_0$ into every layer and initializes the hidden-layer weights scaled down by $1/\omega_0$. The function at initialization is the same as the formula above, but at the same learning rate the effective update size of the hidden layers differs, so the training dynamics are not the same). The first advantage of the sine is the closure of differentiation. The derivative of $\sin$ is $\cos$, a sine shifted only in phase, so \textbf{the spatial derivative $\nabla_{\mathbf{x}}f_\theta$ of a SIREN is again a SIREN} (a network with the same weights and activations shifted in phase). However many times it is differentiated, the expressive power stays in the same family, and derivatives of every order are bounded and smooth. This contrasts with ReLU networks, whose second derivatives are zero almost everywhere and so carry no curvature information at all. This property is the ticket of admission for applications that put the loss not on values but on \emph{derivatives}: the Poisson problem of reconstructing a function from an observed gradient field, the $\lVert\nabla f\rVert=1$ constraint of signed distance functions (the eikonal equation), and physics-informed neural networks that use differential-equation residuals as the loss. One may say that SIREN is the architecture that pushes most seriously the view that coordinate-based representations are ``differentiable signals'' (the third property of \refsubsec{16.1.1}).
+
+\subsection{Deriving the Initialization That Preserves the Activation Distribution}\labsubsec{16.4.2}
+The sine is not free. Periodic activations are sensitive to initialization, and the practicality of SIREN is inseparable from an exact initialization prescription. Instead of memorizing the prescription, let us derive it by carrying out for the sine the method of \refsec{7.1} (computing the condition under which activation statistics are preserved through layers). The key tool is a single one, the Gaussian characteristic function.
+
+\begin{proposition}[Variance Propagation through Sine Layers and a Stable Fixed Point]\labprop{16.4.2-var}
+	If the layer inputs are componentwise $x_r=\sin(z_r)$, $z_r\sim\mathcal{N}(0,q_{\mathrm{in}})$, the weights are independent with mean 0 and variance $V$, and the fan-in is $n$, then the variance of this layer's preactivation $z'=\sum_{r=1}^{n}w_r x_r$ is
+	\begin{equation}
+		q_{\mathrm{out}}=n V\,\bbE[\sin^2 z]=\frac{nV}{2}(1-e^{-2q_{\mathrm{in}}})
+		\labeq{16.4.2-recur}
+	\end{equation}
+	With $nV=2$, the recursion $q\mapsto1-e^{-2q}$ has a stable fixed point at $q^*\approx0.797$ (convergence rate $|{\opd}q_{\mathrm{out}}/{\opd}q_{\mathrm{in}}|_{q^*}=2e^{-2q^*}\approx0.41<1$). With the uniform initialization $w\sim\operatorname{Uniform}(-a,a)$, $V=a^2/3$, so $a=\sqrt{6/n}$ gives exactly $nV=2$.
+\end{proposition}
+
+\begin{proof}
+	By independence, $\operatorname{Var}[z']=nV\,\bbE[x^2]$, and $\bbE[\sin^2 z]=\frac12(1-\bbE[\cos 2z])$, where the characteristic function of $z\sim\mathcal{N}(0,q)$ gives $\bbE[\cos 2z]=e^{-\frac12\cdot4q}=e^{-2q}$. This yields \refeq{16.4.2-recur}. When $nV=2$, the fixed-point equation $q=1-e^{-2q}$ holds at $q=0$ and at $q^*>0$, and $q^*\approx0.797$ is confirmed numerically ($1-e^{-1.594}=0.797$). As for stability, the derivative of the map, $2e^{-2q}$, is $0.41<1$ at $q^*$ and $2>1$ at $q=0$, so 0 is unstable and $q^*$ is stable. That is, even if the initial variance is off, it is pulled to $q^*$ within a few layers.
+\end{proof}
+
+This derivation is the real content of the SIREN prescription $w\sim\mathcal{U}(-\sqrt{6/n},\sqrt{6/n})$\marginnote{The original paper gives a distribution-level derivation in which the preactivations are close to standard normal and the activations follow the arcsine distribution; the calculation in the text, which tracks only the variance, reaches the same constant and also shows stability (the attractiveness of the fixed point). $\omega_0$ is a scale multiplied only into the first layer, so it does not affect this recursion.}. Note two things. First, the constant happens to coincide with the $nV=2$ of the He initialization for ReLU (\refsec{7.1}). It is the product of what the two activations share: $\bbE[\phi^2]$ comes to half the input variance (for ReLU by cutting off one half, for the sine by amplitude saturation near $q^*$). Second, that the fixed point is attracting leaves the question ``then why is it sensitive?'' The answer lies not in the variance but in the \emph{frequency}. We see it in the next two subsections.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=3]
+		\draw[axis] (0,0) -- (1.45,0) node[below left, font=\scriptsize]{$q_{\mathrm{in}}$};
+		\draw[axis] (0,0) -- (0,1.25) node[below left, font=\scriptsize]{$q_{\mathrm{out}}$};
+		\draw[black!50, dashed] (0,0) -- (1.2,1.2);
+		\node[font=\scriptsize, text=black!50] at (1.33,1.14) {$y=x$};
+		\draw[thick, okSky, domain=0:1.4, samples=60] plot (\x, {1-exp(-2*\x)});
+		\node[font=\scriptsize, text=okSky!70!black] at (0.62,1.08) {$1-e^{-2q}$};
+		\fill[okVerm] (0.797,0.797) circle (0.022);
+		\node[font=\scriptsize, text=okVerm] at (1.02,0.72) {$q^*\!\approx\!0.80$};
+		\draw[->, okOrange, thin] (0.15,0) -- (0.15,{1-exp(-0.3)});
+		\draw[->, okOrange, thin] (0.15,{1-exp(-0.3)}) -- ({1-exp(-0.3)},{1-exp(-0.3)});
+		\draw[->, okOrange, thin] ({1-exp(-0.3)},{1-exp(-0.3)}) -- ({1-exp(-0.3)},{1-exp(-2*(1-exp(-0.3)))});
+	\end{tikzpicture}
+	\caption[{Deriving the Initialization That Preserves the Activation Distribution}]{The variance recursion of \refprop{16.4.2-var} ($nV=2$). The intersection of the curve and the diagonal, $q^*\approx0.80$, is the stable fixed point, and even a small initial variance (orange staircase) is pulled there as it passes through the layers. 0 is an unstable fixed point, so the signal does not die out by itself.}
+	\labfig{16.4.2-cobweb}
+\end{figure}
+
+\subsection{Similarities and Differences with the Fourier-Feature Approach}\labsubsec{16.4.3}
+Let us put the two prescriptions side by side. \textbf{Similarities:} the first layer injects frequencies. The $\sigma$ of Fourier features and the $\omega_0$ of SIREN are knobs playing the same role (the scale of the frequencies multiplied into the input coordinates), and in fact the first layer of SIREN, $\sin(\omega_0 W^{(0)}\mathbf{x})$, can be read as Fourier features whose frequencies are the rows of $\omega_0 W^{(0)}$ and whose phases are learned too. Looking only at the first layer, the two methods are the same object in different notation. \textbf{Differences:} what comes after differs. Fourier features plus ReLU can only make piecewise linear combinations of the injected frequencies, whereas in SIREN \emph{every} layer is periodic, so the frequencies are resynthesized at each layer. When a sine goes inside a sine (the form $\sin(a\sin\omega x)$), the Bessel expansion generates harmonics at integer multiples of $\omega$, so as depth multiplies, the representable spectrum grows combinatorially. It is the difference between a network that uses only the band laid out by the first layer and a network that multiplies the band by itself, and so SIREN covers a wide band with fewer explicit frequencies at the cost of harder control of the spectrum (the generation of harmonics is not something the designer chose). The practical sense that SIREN is advantageous in derivative applications (every layer is smooth) while Fourier features are easier to handle in applications where one wants to control the band by hand comes from this structural difference.
+
+\subsection{Obtaining the Initialization Constant Directly by Variance Propagation}\labsubsec{16.4.4}
+\begin{example}
+	Iterate the recursion of \refeq{16.4.2-recur} a few times from $q_0=1$ for $nV\in\{1,2,4\}$ and check the fixed points.
+\end{example}
+
+$nV=2$: with $q\mapsto1-e^{-2q}$, $1\to0.865\to0.823\to0.807\to0.801\to0.798$. Within three layers it is near $q^*=0.797$. $nV=1$: with $q\mapsto\frac12(1-e^{-2q})$, $1\to0.432\to0.289\to0.219\to0.177\to\cdots$, shrinking at every layer and flowing to 0 (the slope of the map at 0 is exactly 1, so it dies not exponentially but slowly, algebraically; at depth 20 the preactivation variance falls below 0.05 and the sine operates effectively only in its linear region). $nV=4$: $1\to1.729\to1.938\to1.958\to1.960$, settling at an enlarged fixed point $q^*\approx1.96$. The variance itself does not diverge, but the standard deviation of the preactivations exceeds 1.4 and ranges over several periods of the sine, and as the next subsection shows, this causes a problem not of variance but of \emph{effective-frequency explosion}. The constant $nV=2$ is rightly read less as the value that `preserves the variance' than as the value that `makes the sine work within one period.'
+
+\subsection{Reproducing the Training Failure When the Initialization Constant Is Changed}\labsubsec{16.4.5}
+The experiment in this subsection repeats the same signal fit on an 8-layer SIREN while sweeping the $c$ of the initialization scale $c\cdot\sqrt{6/n}$ from $0.25$ to $4$. The measured window is as follows. Training succeeds only for $c\in[1,2]$ (from 43 dB up to memorization at machine precision); on the small side it collapses gradually (20 dB at $c\leq0.5$: the sine is trapped in its linear region, effectively a shallow low-band network), and on the large side there is a cliff (13 dB from $c=4$ on, a total collapse that gets only the mean right; the initial function itself is noise that oscillates violently under tiny changes of the coordinates, so the optimization cannot catch even the low-frequency structure, and the loss curve does not go down and stall but fluctuates and stagnates from the start). The measurement adds two footnotes. The edge of the cliff ($c=2$) is a lottery over seeds, so the same setting ends at 33 dB or at 120 dB, and repeating the same sweep with 4 layers, even $c=4$ exceeds 33 dB. The point of this experiment is that \textbf{deviations compounding layer by layer become a cliff with depth}, that is, fragility is not a constant of the architecture but an increasing function of depth. The results are shown in \reffig{16.4.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH16/16_4_5_siren_init.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_16_4_5.pdf}
+	\caption[{Reproducing the Training Failure When the Initialization Constant Is Changed}]{(a) Final reconstruction quality versus the initialization multiplier $c$: the window is $c\in[1,2]$; the small side degrades gradually, and the large side is a cliff of total collapse from $c=4$ on, (b) training curves at three multipliers: small ones crawl slowly, large ones fluctuate and stagnate, (c) a cross-section of the network output right after initialization: for large $c$ it is high-frequency noise even before training, (d) preactivation variance by layer: agreement between the fixed-point prediction of \refprop{16.4.2-var} (dashed) and the measurement. It also shows that the variance diverges at no $c$, that is, that the disease of large $c$ is not variance but effective frequency.}
+	\labfig{16.4.5-fig1}
+\end{figure*}
+
+\subsection{The Fragility of Architectures That Require Exact Initialization}\labsubsec{16.4.6}
+Let us step back and generalize the lesson. SIREN is an architecture that works only with a theoretically derived exact initialization, and we have already seen objects of the same kind. The self-normalizing activation SELU (\refsubsec{6.6.4}) had its fixed point only at a particular pair of constants, and other attempts at deep learning without normalization layers also mostly rely on precise initialization and scale conditions. Such architectures share a common fate: \textbf{the premises of the derivation break during training}. An initialization theorem is only a statement about the moment of initialization, but the weight distribution moves as training proceeds, and changing the architecture even slightly (a change of fan-in, adding a conditioning input, inserting a layer) throws the constants off. If normalization layers (\refch{CH08}) were a structural insurance that pulls all those deviations back at run time, the SIREN family relies on a precise starting point without insurance (periodic activations and normalization layers are also a poor match: changing the scale of the activations at run time shakes the effective frequency along with it). Reduced to a practical guideline: use a validated combination (activation, initialization, $\omega_0$, and depth) as a whole, and if you change anything, redo the per-layer statistics check of the kind in \reffig{16.4.5-fig1}(d). `Constants given by a theory' are valid only together with that theory's list of premises.
+
+\subsection{Multiple Optima and Aliasing Created by Periodic Activations}\labsubsec{16.4.7}
+The last two warnings are shadows of periodicity itself. First, \textbf{the multiplicity of the loss landscape}. Because of the periodicity of the sine, different weights make the same function ($\sin(z+2\pi)=\sin z$), and weights that make the same function only on the observation grid are far more numerous. True symmetric optima and fake basins that are ``optimal only on the grid'' are laid out together in the landscape, and the larger the initial frequencies, the denser the ridges between basins become, so the optimization oscillates (the failure at large $c$ in \refsubsec{16.4.5} has this shape). Second, \textbf{aliasing}. Training observations are in the end grid samples, so components above the Nyquist frequency of the grid are indistinguishable in the observations from lower frequencies (the sampling theorem of \refsubsec{11.3.1} reappears at the level of the activation function). If the network ``gets'' the details right with frequencies above Nyquist, it is perfect on the training grid, and ghost patterns appear between grid points and outside. All the tools of this section that deal with high frequencies (large $\sigma$, large $\omega_0$, deep sines) operate on top of this trap, and the line of defense is in the end the density of observations. The true upper limit of the band a representation can learn is set not by the network but by \emph{the grid of the data}.
+
+\subsection{Iterating the Sine-Layer Variance Recursion by Hand, and Effective Frequency}\labsubsec{16.4.8}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{16.4.8}
+	We run the recursion $q\mapsto\frac{nV}{2}(1-e^{-2q})$ of \refeq{16.4.2-recur} once more, outside the three values treated in \refsubsec{16.4.4}.
+	\begin{enumerate}
+		\item At $nV=3$, iterate the recursion five times from $q_0=1$ and find the fixed point to three decimal places. Compute the stability criterion $|{\opd}q_{\mathrm{out}}/{\opd}q_{\mathrm{in}}|<1$ used by \refprop{16.4.2-var} at that fixed point to confirm stability, and state, in comparison with the fixed point at $nV=2$, how much the standard deviation of the preactivations grows.
+		\item With fan-in $n=256$, find the $a$ for which the uniform initialization $w\sim\operatorname{Uniform}(-a,a)$ gives $nV=2$, and confirm that the value equals $\sqrt{6/n}$. If an initialization with $V=1/n$ were used instead, determine with the calculation of \refsubsec{16.4.4} to which fixed point the recursion goes, and state what scale the preactivation variance reaches at depth $20$.
+		\item Confirm the closure of \refsubsec{16.4.1} by formula. Write $\frac{\opd}{\opd x}\sin(wx+b)$ again in sine form, and write a general formula for how the amplitude of the $k$th derivative grows with $w$. Contrasting with the second derivative of a ReLU network, state in one sentence what is decisive for applications that put the loss on derivatives.
+		\item Turn the correspondence of \refsubsec{16.4.3} into numbers. If the standard deviation of the first-layer weight entries is $s$, the effective frequency scale of SIREN is $\omega_0s$, and that of Fourier features is $2\pi\sigma$ from \refeq{16.3.1-gamma}. Find the corresponding $\sigma$ for $\omega_0=30$, $s=1$, and compare it with the optimal $\sigma$ measured in \refsubsec{16.3.5}.
+		\item Compute the aliasing threshold of \refsubsec{16.4.7}. With an observation-grid spacing of $1/96$, write the Nyquist frequency in numbers of periods and in radians, and find, at $s=1$, the $\omega_0$ at which the first layer's effective frequency $\omega_0s$ reaches that threshold. State by what factor the customary value $30$ is away from that threshold, and, following \refsubsec{16.4.6}, state which constant must be recomputed and by what ratio if the fan-in changes from $256$ to $512$.
+	\end{enumerate}
+\end{exercise}
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{Application: Neural Radiance Fields and Coordinate-Based Generation}\labsec{16.5}
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How is the volume rendering integral discretized differentiably?
+	\item What does the transmittance term mean probabilistically?
+	\item Is this method three-dimensional reconstruction or interpolation of observed views?
+\end{enumerate}
+
+\subsection{From Coordinates to Density and Color: Deriving Volume Rendering}\labsubsec{16.5.1}
+The application of this chapter is the neural radiance field (NeRF)\sidecite{mildenhall2020nerf}. The setting is as follows. We have photographs of a scene taken from several viewpoints, and we want to obtain a three-dimensional representation of the scene and make photographs from \emph{new} viewpoints. The representation of NeRF is, exactly in the grammar of this chapter, a coordinate function: a coordinate MLP with five-dimensional input that takes a position $\mathbf{p}\in\bbR^3$ and a viewing direction $\mathbf{d}\in\mathbb{S}^2$ and returns a volume density $\tau(\mathbf{p})\geq0$ and a color $\mathbf{c}(\mathbf{p},\mathbf{d})$ (Fourier features are laid on the input, and the density is made independent of direction to separate geometry from appearance). The problem is supervision. What we observed is not three-dimensional function values but \textbf{pixels}, that is, integrals produced by a single ray passing through the scene. The bridge between the representation and the observations is volume rendering; in this subsection we derive that integral and then discretize it differentiably.
+
+Let us set up the classical model in which the light intensity $I(t)$ along the ray $\mathbf{r}(t)=\mathbf{o}+t\mathbf{d}$ corresponding to a pixel passes through an absorbing and emitting medium. On the interval $[t,t+\opd t]$ the medium extinguishes a fraction $\tau(t)\,\opd t$ of the intensity and adds $\tau(t)\,c(t)\,\opd t$ by its own emission ($\tau$ is short for the density on the ray, $\tau(\mathbf{r}(t))$). The color reaching the camera is the integral of the emission at each point, weighted by the fraction that survives on the way to the camera.
+
+\begin{theorem}[Volume Rendering Integral and Its Discretization]\labthm{16.5.1-render}
+	If the transmittance is defined as $T(t)\triangleq\exp\bigl(-\int_{t_n}^{t}\tau(s)\,\opd s\bigr)$, the rendering integral from the near plane $t_n$ to the far plane $t_f$ is
+	\begin{equation}
+		C=\int_{t_n}^{t_f}T(t)\,\tau(t)\,c(t)\,\opd t
+		\labeq{16.5.1-integral}
+	\end{equation}
+	If the ray is divided into intervals $[t_i,t_{i+1})$ ($i=1,\dots,M$, of length $\delta_i=t_{i+1}-t_i$) and $\tau,c$ are approximated on each interval by constants $\tau_i,c_i$, this integral is computed \textbf{in closed form} as
+	\begin{equation}
+		\hat C=\sum_{i=1}^{M}T_i\,\alpha_i\,c_i,\ 
+		\alpha_i\triangleq1-e^{-\tau_i\delta_i},\ 
+		T_i\triangleq\prod_{j<i}(1-\alpha_j)
+		\labeq{16.5.1-discrete}
+	\end{equation}
+	Since $\hat C$ is a smooth function of the network outputs $(\tau_i,c_i)$, the gradient of the pixel loss $\lVert\hat C-C_{\mathrm{obs}}\rVert^2$ flows through every sample.
+\end{theorem}\index{transmittance}\index{rendering integral}
+
+\begin{proof}
+	Parameterize the ray by $t$ in the direction moving away from the camera; light then comes toward the camera in the direction of decreasing $t$. Let $I(t)$ be the radiance at position $t$ heading toward the camera. Along the direction of travel of the light, extinction $-\tau I$ and emission $+\tau c$ occur, so the transfer equation in $t$ is $\frac{\opd I}{\opd t}=\tau(t)I(t)-\tau(t)c(t)$. Multiplying both sides by $T(t)$ and using $T'(t)=-\tau(t)T(t)$ gives $\frac{\opd}{\opd t}[I(t)T(t)]=-\tau(t)c(t)T(t)$. Integrating from $t_n$ to $t_f$ and using $T(t_n)=1$ gives $I(t_n)=\int_{t_n}^{t_f}T(t)\tau(t)c(t)\,\opd t+T(t_f)I(t_f)$. The color the camera sees is $I(t_n)$, and dropping the last, background term gives \refeq{16.5.1-integral}.
+	Discretization: under the piecewise-constant assumption, $T(t)=T(t_i)\,e^{-\tau_i(t-t_i)}$ for $t\in[t_i,t_{i+1})$, so
+	\begin{align*}
+		\int_{t_i}^{t_{i+1}}T(t)\tau(t)c(t)\,\opd t&=T(t_i)\,\tau_i c_i\int_{0}^{\delta_i}e^{-\tau_i u}\,\opd u\\
+		&=T(t_i)c_i(1-e^{-\tau_i\delta_i})\\
+		&=T(t_i)\alpha_ic_i
+	\end{align*}
+	and the integral over each interval closes exactly (the only approximation is the constant assumption; the integral within an interval is exact). What remains is to check $T(t_i)=\exp(-\sum_{j<i}\tau_j\delta_j)=\prod_{j<i}e^{-\tau_j\delta_j}=\prod_{j<i}(1-\alpha_j)$, and summing the contributions of the intervals gives \refeq{16.5.1-discrete}. Differentiability: $\alpha_i$ is a composition of $\tau_i$ with an exponential, so it is smooth, and $\hat C$ is polynomial in the $\alpha$'s and linear in the $c$'s.
+\end{proof}
+
+Make the structure of \refeq{16.5.1-discrete} familiar to your eye. The weight $w_i=T_i\alpha_i$ is the product `survived up front ($T_i$) and caught here ($\alpha_i$),' and later samples are whittled down by the \emph{cumulative product} of the earlier ones. The algebra we saw in the gate accumulation of \refch{CH12} (memory decay of the form $\prod$) and in the scan of \refch{CH14} (parallelization of cumulative products endowed with associativity) appears here from optics.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=1.24]
+		\draw[->, thick, black!50] (0,0) -- (7.3,0) node[below, font=\scriptsize]{$t$};
+		\node[pt, fill=okBlue, label={[font=\scriptsize]below:camera}] at (0,0) {};
+		\fill[okOrange, opacity=0.25] (2.2,0) ellipse (0.75 and 0.55);
+		\fill[okVerm, opacity=0.25] (4.9,0) ellipse (0.6 and 0.45);
+		\node[font=\scriptsize, text=okVerm] at (5.25,0.75) {density blob};
+		\foreach \x in {0.6,1.2,1.8,2.4,3.0,3.6,4.2,4.8,5.4,6.0,6.6} \fill ({\x},0) circle (0.045);
+		\draw[thick, okSky] (0.2,2.0) .. controls (2.0,1.95) and (2.3,1.1) .. (3.2,1.0) .. controls (4.2,0.92) and (4.7,0.42) .. (5.6,0.35) -- (7.0,0.33);
+		\node[font=\scriptsize, text=okSky!70!black] at (1.05,2.22) {$T(t)$: transmittance};
+		\foreach \x/\h in {1.8/0.28, 2.4/0.9, 3.0/0.42, 4.8/0.75, 5.4/0.3}
+			\draw[fill=okGreen, draw=none, opacity=0.85] ({\x-0.09},-1.3) rectangle ({\x+0.09},{-1.3+\h});
+		\draw[axis] (0.2,-1.3) -- (7.0,-1.3);
+		\node[font=\scriptsize, text=okGreen!60!black] at (0.9,-0.7) {$w_i=T_i\alpha_i$: pixel contribution};
+	\end{tikzpicture}
+	\caption[{From Coordinates to Density and Color: Deriving Volume Rendering}]{Anatomy of volume rendering. At each sample (dot) on the ray the network answers with a density and a color, and the transmittance $T(t)$ is whittled down like a staircase each time it passes a density blob. The pixel color mixes the colors with the contribution weights $w_i=T_i\alpha_i$ (bars below), and the concentration of the weights near the surface of the first blob is the quantitative content of ``the surface is visible.''}
+	\labfig{16.5.1-ray}
+\end{figure}
+
+\subsection{Deriving the Transmittance Term and Its Probabilistic Meaning}\labsubsec{16.5.2}
+The $T(t)$ of \refeq{16.5.1-integral} has a probabilistic interpretation that is useful independently of optics. If the event that a photon flying along the ray collides with a particle of the medium and is extinguished is modeled as an inhomogeneous Poisson process with rate $\tau(t)$, then \textbf{$T(t)$ is the probability that the photon survives up to $t$ without collision} (that the survival probability is $\exp(-\int\tau)$ is just the no-event probability of the Poisson process). Then the meaning of each term unravels at once. $\alpha_i=1-e^{-\tau_i\delta_i}$ is the conditional probability that ``a photon entering interval $i$ is caught within that interval,'' and $w_i=T_i\alpha_i=\prod_{j<i}(1-\alpha_j)\cdot\alpha_i$ is the probability that it ``survives intervals $1,\dots,i{-}1$ and is caught at $i$,'' that is, \textbf{the probability mass of the location of the first collision}. It is, in effect, a continuous version of the geometric distribution. Hence $\sum_i w_i\leq1$ (the remainder $1-\sum w_i=T_{M+1}$ is the probability that the ray simply passes through the scene), and the rendering formula reads as the expectation
+\begin{equation*}
+	\hat C=\bbE_{i\sim w}\bigl[c_i\bigr]\quad(\text{plus the pass-through-weighted background})
+\end{equation*}
+The pixel color is the expectation of color under the distribution of ``where the photon stops.'' This interpretation is used directly in the sampling strategy of the next subsection, and it also gives an eye for diagnosing the character of a scene by the shape of $w$: at an opaque surface (a thin shell of high density) $w$ concentrates like a delta at the depth of the surface, and in fog (thin density spread widely) $w$ spreads over the whole ray.
+
+\subsection{Hierarchical Sampling That Does Not Waste Samples on Empty Space}\labsubsec{16.5.3}
+Computing the cost of the discretization reveals the problem: $M$ samples per pixel, one forward pass of the network per sample. With $800^2$ pixels and $M=128$, that is 128 forward passes per pixel and 80 million per image (the ``reversal of query cost'' of \refsubsec{16.1.2} explodes here). Yet in a typical scene most of a ray is empty space, with $\tau\approx0$, so most samples have $w_i\approx0$. Uniform sampling spends most of the budget where there is no contribution to the pixel color at all. The prescription follows automatically from the interpretation of \refsubsec{16.5.2}. Since $w$ is a probability distribution, we can do \textbf{importance sampling that places more samples where $w$ is large} (the tool of \refsubsec{2.5.4}). The actual implementation has two stages. Evaluate a coarse network on sparse uniform samples to obtain $\hat w_i$, take it (normalized) as a probability over the intervals, draw fine samples by inverse transform sampling, and evaluate a fine network. This structure, which trains the coarse and fine networks together, is the hierarchical sampling of the original paper. \marginnote{The lesson of this subsection is that what governs rendering quality is not only network capacity but \emph{the variance of the integral}, and that the standard tools for reducing that variance come out of the old box of Monte Carlo.}
+
+\subsection{Encodings That Move Capacity from the Network to a Data Structure}\labsubsec{16.5.4}
+The second attack on query cost redesigns the representation itself. In the original NeRF, all the content of the signal is in the MLP weights, and a query at one point requires a forward pass through the whole network. At the opposite extreme is the voxel grid: a query is just a neighbor lookup and interpolation, so it is fast, but storage is $O(R^3)$. The multiresolution hash encoding\sidecite{mueller2022instant} is a compromise between these two extremes. It sets up virtual grids at several resolutions and stores learnable feature vectors at the grid vertices in a \emph{hash table}. A query ends by looking up and linearly interpolating the vertex features at each resolution, concatenating them, and passing them through a very small MLP. The coarse-resolution grids store all their vertices, while at fine resolutions the number of vertices exceeds the table size and causes \textbf{hash collisions}, but the collisions are not resolved explicitly. Entries with large gradients (near the surfaces of the scene) dominate training and absorb the collisions statistically, and the small MLP sorts out the remaining ambiguity. The effect is dramatic, with training and querying becoming tens to hundreds of times faster, but through the eyes of principle this is \textbf{a relocation of capacity}. The content of the signal moves from the network (global, slow queries) to a data structure (local, fast queries), and the network shrinks from a representation to a finishing interpreter. \marginnote{This rewrites the `storage versus query' row of the balance sheet of \refsubsec{16.1.2}, and the settled picture is that, on the continuum with the pure MLP and the pure grid at its two ends, each application chooses a different point.}
+
+\subsection{Discretizing the Rendering Equation for a Single Ray}\labsubsec{16.5.5}
+Let us check this with an example.
+\begin{example}
+	Three intervals on a ray have densities $\tau=(0.5,\,2.0,\,1.0)$ and colors $c=(0.2,\,0.9,\,0.4)$, and all intervals have length $\delta=1$. Compute the pixel color with \refeq{16.5.1-discrete}.
+\end{example}
+
+$\alpha_1=1-e^{-0.5}=0.393$, $\alpha_2=1-e^{-2}=0.865$, $\alpha_3=1-e^{-1}=0.632$. The transmittances are $T_1=1$, $T_2=1-\alpha_1=0.607$, $T_3=T_2(1-\alpha_2)=0.607\times0.135=0.082$. The weights are $w=(0.393,\,0.525,\,0.052)$, and the pass-through probability is $1-\sum w=0.030$. The pixel color is $\hat C=0.393\cdot0.2+0.525\cdot0.9+0.052\cdot0.4=0.572$. There are two things to read here. The second interval, with the largest density, takes half the contribution, while the first interval has a contribution (0.393) excessive for its density because \emph{being in front is itself a privilege} (the arithmetic of occlusion). And the gradients come out by hand too. $\partial\hat C/\partial c_2=w_2=0.525$ is immediate, and $\partial\hat C/\partial\tau_2$ is the sum of a positive term that enlarges the second term through $\alpha_2$ and a negative term that reduces the third term by whittling down $T_3$: $\delta\,e^{-\tau_2\delta}(T_2 c_2)-\delta\,w_3c_3=e^{-2}(0.607\cdot0.9)-0.052\cdot0.4\approx0.074-0.021=0.053$. The sentence ``raising the density here makes the color here more visible and occludes what is behind'' is exactly the signs of the two terms.
+
+\subsection{Checking Only the Principle with a Miniature Implementation}\labsubsec{16.5.6}
+The experiment in this subsection shrinks the whole of NeRF to two dimensions and checks the principle within a few minutes on a CPU. The scene is a density and brightness function on the plane (two disks), and the camera is an orthographic projection that shoots a bundle of parallel rays at angle $\phi$ to make a one-dimensional ``photograph'' (64 pixels). A coordinate network (with Fourier features) represents $(x,y)\mapsto(\tau,c)$, renders with the discretization of \refthm{16.5.1-render}, and reduces the squared error against the observed photographs. Backpropagation, without automatic differentiation, transcribes into code the gradient formula checked by hand in \refsubsec{16.5.5}. Training viewpoints are drawn only from part of a semicircle, and evaluation is split into (i) new angles \emph{inside} the training range (interpolation) and (ii) angles \emph{outside} it (extrapolation). That the renders at interpolation viewpoints come out right without observations, that the recovered density field resembles the real scene geometry, and that it collapses at extrapolation viewpoints (next subsection): that is the story of one notebook. The results are shown in \reffig{16.5.6-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH16/16_5_6_toy_nerf.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_16_5_6.pdf}
+	\caption[{Checking Only the Principle with a Miniature Implementation}]{(a) The true density field of the two-dimensional scene and the placement of the training viewpoints (fan) and the evaluation viewpoints, (b) comparison of the render at an interpolation viewpoint not seen in training with the true photograph, (c) the density field recovered by querying the network: the geometry comes alive in the region where observations intersect, (d) render error sweeping the viewing angle: low inside the training range (interpolation), soaring as it moves away from the range (extrapolation).}
+	\labfig{16.5.6-fig1}
+\end{figure*}
+
+\subsection{Collapsing at Unobserved Angles}\labsubsec{16.5.7}
+The right end of \reffig{16.5.6-fig1}(d) is the most important warning of this section. The accurate name of what NeRF does is not three-dimensional \emph{reconstruction} but \textbf{interpolation of observed views}. The rendering loss constrains the representation only on observed rays, so the values in space and at angles through which no ray passes are free variables filled in by the inductive bias of the network. At angles densely surrounded by training viewpoints, the intersection of many observations pins down the geometry and new viewpoints come out right, but the moment we step outside the fan of observations, unconstrained regions enter the frame and the render becomes plausible noise. It is the three-dimensional version of the same disease as the extrapolation failure of \refsubsec{1.9.2} and the ghost oscillations outside the training window of \refsubsec{16.3.7}. In practice this boundary is dangerous because it is hard to see. Renders come out \emph{smooth and confident} everywhere, so the interpolation region and the extrapolation region cannot be distinguished by looking at the output alone. The only defense is the habit of viewing a map of viewpoint coverage together with the results, and the habit of asking ``how many observations intersect at this angle?'' However elaborate the representation, the fact that the supervision lies only on rays does not change.
+
+\subsection{Keeping the Principles, Not a Catalog of Methods}\labsubsec{16.5.8}
+In this section we keep only four principles. \marginnote{This field has changed faster than any other topic in this book, and the details of particular methods go stale within the lifetime of a textbook.} \textbf{The representation as a coordinate function} (\refsec{16.1}), \textbf{encodings that design the band} (\refsec{16.3}), \textbf{a differentiable observation model} (\refthm{16.5.1-render}; gradient learning works only if the bridge between the representation and the pixels is differentiable), and \textbf{sample placement as a matter of importance} (\refsubsec{16.5.3}). Whatever method appears, it is a choice somewhere on these four axes. To give just one example, Gaussian splatting\sidecite{kerbl2023splatting}, which has settled in as an alternative to implicit representations, represents a scene not by a coordinate function but by millions of \emph{explicit} primitives (anisotropic Gaussian points), and replaces the integral in the observation model with differentiable rasterization. The notion of a query disappears and rendering becomes dramatically faster, but in exchange it gives back what the continuous function provided (queries at arbitrary points, analytic derivatives, a smooth prior). Remember the axes, not a table. The questions ``is the representation implicit or explicit, what is the observation model, and where is the capacity put?'' outlive any list of methods.
+
+\begin{center}
+	\decorule
+\end{center}
+
+Closing the chapter, let us look back from the vantage point of Part~3. This chapter has a grain different from the other chapters of Part~3. Until now an architecture was a device that absorbs the symmetries of the data (convolution absorbs translation, graph networks permutation), but in this chapter the network was not a device that processes data but \textbf{the data itself}. What that shift exposed was the spectral bias of training dynamics, and the knob that tames it was the frequency design of the first layer. The next chapter twists yet another axis. In every chapter so far, the network used \emph{all of the same parameters} whatever input came. If the path of computation is chosen differently for each input, that is, if capacity and computation are separated, what becomes possible and what collapses? It is the chapter on conditional computation.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_16_fourier.jpg}
+	\caption{Joseph Fourier}
+\end{marginfigure}
+
+\begin{kaobox}[title=The claim that any function can be represented]
+	In 1807 a paper was submitted to the Paris Academy of Sciences. Its author was Joseph Fourier (1768--1830), who had once taught analysis at the \'{E}cole Polytechnique but was at the time a prefect. Between his administrative duties he was computing the heat conduction of metal bars. Fourier's claim was bold: ``any function can be written as a sum of trigonometric functions.''
+	
+	Among the referees, Lagrange objected strongly, and his objection was justified. Fourier's mathematical argument was not rigorous, and the claim of writing a discontinuous function as a sum of continuous functions clashed with the concept of a function at the time. The 1807 paper itself was never published in its day; its content came out 15 years later, in 1822, in the book ``The Analytical Theory of Heat.''
+	
+	In 1829 Dirichlet gave the first rigorous proof of conditions for a Fourier series to converge, and in 1837 he changed the very definition of a function to today's rule of correspondence. Over the following decades, as the conditions for Fourier series to converge were worked out, Fourier's claim was accepted.
+\end{kaobox}

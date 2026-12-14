@@ -1,0 +1,537 @@
+% translated-from: d44eeea chapters/CH17.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Conditional Computation}\labch{CH17}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}T}{hat} \textbf{every parameter takes part in the computation} for every input seems an obvious premise. Whether in convolution, attention, or graph neural networks, easy inputs and hard inputs, prose tokens and formula tokens use exactly the same amount of computation along exactly the same path. This chapter treats designs that break that premise. The motivation is the simple arithmetic of scaling. The knowledge of a model grows with the number of parameters, but the cost grows with the number of parameters \emph{that take part in computation}, so if the two can be separated, capacity alone can be increased while computation stays the same.
+
+There are two axes of separation. The first axis is \textbf{which parameters to use}. Its implementation is the mixture of experts, which places several copies of a subnetwork (experts) in a layer and selects only a few of them for each input; we define it in \refsec{17.1}, and in \refsec{17.2}, \refsec{17.3}, and \refsec{17.4} we dissect in turn the three diseases peculiar to this design (routing collapse, the nondifferentiability of selection, and dropped tokens). The second axis is \textbf{how long to compute}, implemented by the early exiting and adaptive computation time of \refsec{17.5}. The last section, \refsec{17.6}, is the bill. The conditions under which the reduction in operations that conditional computation promises turns into a real reduction in time are narrower than one would think, and by computing that gap we promote to a principle a lesson repeated throughout Part~3. Part of the fun of this chapter is meeting other places of this book (the straight-through estimator of \refsubsec{5.5.7}, the discrete latent variables of \refch{CH26}) in the problem of reconciling the discrete operation of selection with gradient learning (\refsec{17.3}).
+
+\section{Mixture of Experts and Routing}\labsec{17.1}
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Why does the mixture of experts exist?
+	\item What does the choice of routing unit change?
+	\item Do experts have interpretable expertise?
+\end{enumerate}
+
+\subsection{Definition of a Layer Made of a Router and Experts}\labsubsec{17.1.1}
+\begin{definition}[Mixture-of-Experts Layer]\labdef{17.1.1-moe}
+	Given subnetworks of the same form $f_1,\dots,f_E$ (experts) and a router $g:\bbR^d\to\Delta^{E-1}$, $g(\mathbf{x})=\operatorname{softmax}(W_r\mathbf{x})$, the mixture-of-experts (MoE) layer (dense mixture) is defined as
+	\begin{equation*}
+		\mathbf{y}=\sum_{e=1}^{E}g_e(\mathbf{x}) f_e(\mathbf{x})%\ \text{(dense mixture)}
+	\end{equation*}
+	The sparse top-$k$ version keeps only the set $\mathcal{T}(\mathbf{x})$ of the $k$ experts with the largest routing probabilities and computes
+	\begin{equation}
+		\mathbf{y}=\sum_{e\in\mathcal{T}(\mathbf{x})}\tilde g_e(\mathbf{x}) f_e(\mathbf{x}),\ 
+		\tilde g_e=\frac{g_e}{\sum_{e'\in\mathcal{T}}g_{e'}}
+		\labeq{17.1.1-topk}
+	\end{equation}
+	If $k<E$, the experts not selected \emph{do no computation at all} for that input.
+\end{definition}\index{mixture of experts}\index{MoE}
+
+The dense mixture and the sparse version are defined separately because their emphases differ. The dense mixture is an old statistical model (a weighted average of experts that divide the input space among themselves) and has no problem with differentiation, but it computes every expert, so it lacks the separation of cost that is the reason this chapter exists. The sparse version\sidecite{shazeer2017outrageously} separates the cost, but in exchange, with the discrete operation of top-$k$ selection, the diseases of this chapter come in along with it. The standard placement in transformers replicates the FFN layer (the two matrices of \refsubsec{13.8.1}) as experts: attention is shared, only the FFN has $E$ copies, and $k$ of them are chosen for each token.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=1.1]
+		\node[box, fill=okSky!14, minimum width=1.35cm, minimum height=0.72cm] (x) at (0,0) {$\mathbf{x}$};
+		\node[box, fill=okYellow!30, minimum width=1.5cm, minimum height=0.72cm] (r) at (2.15,1.35) {router $g$};
+		\foreach \i/\y in {1/1.15, 2/0.35, 3/-0.45, 4/-1.25}
+			\node[box, minimum width=1.35cm, minimum height=0.58cm] (e\i) at (4.7,{\y}) {$f_{\i}$};
+		\node[box, fill=okGreen!14, minimum width=1.35cm, minimum height=0.72cm] (y) at (7.6,0) {$\mathbf{y}$};
+		\draw[flow] (x) -- (r);
+		\draw[flow] (x.east) -- (e2.west);
+		\draw[flow] (x.east) -- (e4.west);
+		\draw[faint] (x.east) -- (e1.west);
+		\draw[faint] (x.east) -- (e3.west);
+		\draw[flow] (e2.east) -- node[slab, above, sloped]{$\tilde g_2$} (y.west);
+		\draw[flow] (e4.east) -- node[slab, below, sloped]{$\tilde g_4$} (y.west);
+		\draw[gap] (r.east) .. controls (3.6,1.5) .. (4.7,1.75);
+		\node[slab, text=okVerm] at (5.85,1.82) {top-$k$ selection};
+		\node[slab, text=black!55] at (4.7,-1.85) {gray: not computed};
+	\end{tikzpicture}
+	\caption[{Definition of a Layer Made of a Router and Experts}]{A sparse mixture-of-experts layer ($E=4$, $k=2$). Only the two experts chosen by the router compute on the input, and they are combined weighted by the gate values. The other two are as good as nonexistent for this token. The separation, capacity for four and cost for two, is all there is to this figure.}
+	\labfig{17.1.1-moe}
+\end{figure}
+
+\subsection{Separating Total and Active Parameters}\labsubsec{17.1.2}
+We write the only reason the mixture of experts exists in one line of formulas. If the parameters of one expert number $P_f$ and those of the shared part (attention, embeddings, and so on) $P_s$, then
+\begin{equation*}
+	P_{\text{total}}=P_s+E P_f,\
+	P_{\text{active}}=P_s+k P_f,\
+	\text{FLOPs}\propto P_{\text{active}}
+\end{equation*}
+Increasing $E$ grows the total parameters, that is, the amount of knowledge the model can hold, linearly, but the computation per token is tied to $k$ and \emph{stays the same}. One item of the transformer cost calculation of \refsubsec{13.12.2} (the $2\times2 d d_{\mathrm{ff}}$ FLOPs of the FFN) remains only $k$-fold, while only the parameter-side ledger becomes $E$-fold. Of course it is not free. The total parameters are charged in full to \emph{memory}. The $E$-fold weights must be held somewhere, and the moment they do not fit on one device, expert parallelism, which splits the experts across several devices, is forced, and its communication cost becomes the subject of \refsec{17.6}. In short, the mixture of experts is a deal that pays for `same computation, $E$-fold capacity' `with memory and communication.'
+
+\subsection{The Choice of Routing Unit and Load-Balancing Properties}\labsubsec{17.1.3}
+There are three options for the unit by which experts are chosen, and their load-balancing properties differ. \textbf{Per-token} routing (the standard) chooses independently for each token in a sequence. Its flexibility is maximal, and experts can specialize in token-level patterns (punctuation, numbers, a particular language), but the load is left to the router's stochastic decisions, so balance is not guaranteed (the disease of \refsec{17.2}). \textbf{Per-sequence} routing has an entire document or sequence use the same expert. The number of routing decisions and the communication patterns shrink, but the granularity is coarse, so the gain is small, and the load depends on the composition of the sequences in the batch. \textbf{Expert-choice} routing reverses the direction: each expert \emph{picks up} tokens from the top, as many as its capacity. Every expert is assigned exactly the same number of tokens, so load balance is guaranteed by construction and the auxiliary loss of \refsec{17.2} becomes unnecessary, but two things are paid in exchange. Some tokens may be chosen by no one (for those tokens the layer disappears), and since the choice is made looking at the whole batch, in autoregressive generation it violates causality, with future tokens influencing the assignment of the current token, so it cannot be used as is. The routing unit is not a trivial implementation choice but a choice of ``who is responsible for load balance.''
+
+\subsection{Computing Routing Probabilities and Outputs in a Small Example}\labsubsec{17.1.4}
+\begin{example}
+	Let $E=4$, the router logits be $\mathbf{z}=(1.2, 0.3, -0.5, 0.8)$, and the expert outputs be the scalars $f_1=2.0$, $f_2=-1.0$, $f_3=0.5$, $f_4=1.0$. Compute the outputs for $k=1$ and for $k=2$.
+\end{example}
+Let us compute the softmax first. $e^{\mathbf{z}}=(3.32, 1.35, 0.61, 2.23)$, and the sum is $7.51$, so $g=(0.44, 0.18, 0.08, 0.30)$. $k=1$: the maximum is expert 1 and $\tilde g_1=g_1/g_1=1$, so $y=1\cdot f_1=2.0$. Note, however, that $\tilde g_1=g_1/g_1$ is the constant $1$, so left as is, no gradient flows to the router; how to keep the channel alive at $k=1$ is treated in \refsubsec{17.3.1}. $k=2$: the top two are $\{1,4\}$, and the renormalization gives $\tilde g=(0.44, 0.30)/0.74=(0.59, 0.41)$, so $y=0.59\cdot2.0+0.41\cdot1.0=1.60$. Experts 2 and 3 have no forward pass at all for this input. Two things should be confirmed in the hand calculation: that the output is the gate-weighted average of the selected experts, and that the selected set changing from $\{1,4\}$ to, say, $\{1,2\}$ happens discontinuously at the moment $z_4=z_2$ (the nondifferentiable point of \refsubsec{17.3.1}).
+
+\subsection{Comparison with Dense Models Matched in Active Parameters}\labsubsec{17.1.5}
+The experiment in this subsection is an existence proof for the mixture of experts. Three models compete on a synthetic regression task that follows a different rule in each region of the input space: a dense MLP matched in active parameters, a dense MLP matched in total parameters, and a mixture of experts with $E=4$, $k=1$. The computation of the mixture of experts equals that of the first and its parameters equal those of the second, so the whole question is which one its test loss sticks to. The aim is to measure the premise of this chapter, that if the router succeeds in partitioning the input regions among the experts, performance follows the total parameters, that is, ``capacity, not computation, buys performance,'' and the story goes as far as drawing the partition learned by the router on the input space and comparing it with the true structure of the task. The results are shown in \reffig{17.1.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH17/17_1_5_moe_vs_dense.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_17_1_5.pdf}
+	\caption[{Comparison with Dense Models Matched in Active Parameters}]{(a) A synthetic regression task in which four regions follow different rules, (b) test loss: the mixture of experts ($E=4$, $k=1$) beats the small dense model with the same active parameters and sticks to the curve of the large dense model with the same total parameters, (c) the partition of the input space learned by the router: it aligns with the true region structure of the task, (d) the parameter and computation ledgers of the three models: a picture of \refsubsec{17.1.7}, where the axis of comparison decides the conclusion.}
+	\labfig{17.1.5-fig1}
+\end{figure*}
+
+\subsection{The Expectations the Name ``Expert'' Creates}\labsubsec{17.1.6}
+Let us cut off in advance the misunderstanding the name creates. The word `expert' evokes a division of labor by topic (a mathematics expert, a legal expert), but when one opens up the routing of actual large models, such a semantic division of labor is \textbf{rare}. What is observed is mostly differentiation at the level of surface statistics: one expert takes punctuation and whitespace, another numbers, yet another the endings of a particular language, and even within a document on a single topic the assignment splits token by token. This is not surprising. The router's goal is reducing the loss, not a division of labor that people find readable, and the cheapest differentiation that reduces the loss at the granularity of per-token routing simply happens to be surface statistics. It is the same kind of caution as the one we exercised in \refsec{13.11} against the habit of reading attention weights as explanations. The name is only a metaphor of design; there is no guarantee anywhere that training realizes that metaphor. Per-expert assignment statistics are useful as \emph{diagnostic} data on model behavior, but promoting them to the narrative ``this expert is in charge of such-and-such'' requires an intervention experiment (what collapses when that expert is switched off).
+
+\subsection{The Problem That the Axis of Comparison Decides the Conclusion}\labsubsec{17.1.7}
+It is possible for mixture-of-experts papers and dense-model papers to beat each other at the same time, because the axes of comparison differ. \textbf{Matched in active parameters (= FLOPs)}, the mixture of experts has the advantage; naturally, since it uses more capacity with the same computation. \textbf{Matched in total parameters (= memory)}, the dense model often has the advantage; with the same capacity, the side in which every parameter takes part in every token receives more learning signal per parameter. Add wall-clock time (\refsec{17.6}) and the ranking can change again. Which axis is ``right'' depends on what the bottleneck is, so there is no universal answer. If training computation is the bottleneck, the active axis is the real comparison; if inference memory is, the total axis; if serving latency is, the wall-clock axis. Hence there is one principle: \textbf{a comparison that presents the numbers of only one axis is not a conclusion but an advertisement.} Report all three ledgers, total, active, and wall clock, and first ask in which ledger your own bottleneck lies.
+
+\subsection{Computing Top-$k$ Routing and Filling In the Two Parameter Ledgers}\labsubsec{17.1.8}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{17.1.8}
+	In the layer of \refdef{17.1.1-moe}, let $E=4$, the router logits $\mathbf{z}=(2.0,\,0.6,\,0.5,\,-1.0)$, and the expert outputs the scalars $f_1=1.0$, $f_2=-2.0$, $f_3=3.0$, $f_4=0.5$. Unlike the example of \refsubsec{17.1.4}, the boundary of the top two is narrow.
+	\begin{enumerate}
+		\item Find the softmax $g$ to four decimal places, compute the selected set $\mathcal{T}$ and the renormalized gates $\tilde g$ at $k=2$ according to \refeq{17.1.1-topk}, and write the output $y$. Also find the output for $k=3$, compare the two values, and judge which is closer to the value of the dense mixture.
+		\item Increasing only $z_3$, find the threshold at which the selected set changes from $\{1,2\}$ to $\{1,3\}$, and compute how much $y$ jumps the moment it crosses that threshold. Judge whether this discontinuity is the same as the nondifferentiable point that \refsubsec{17.3.1} will treat.
+		\item In a transformer with width $d=1024$, FFN inner width $d_{\mathrm{ff}}=4096$, and $24$ layers, only the FFN is replicated as experts. Count the parameters of one expert, $P_f=2dd_{\mathrm{ff}}$, and of the shared part per layer, $P_s=4d^2$, and with the two formulas of \refsubsec{17.1.2} compute $P_{\text{total}}$ and $P_{\text{active}}$ at $E=8$, $k=2$ and find their ratio.
+		\item In the same setting, keeping $P_{\text{active}}$ fixed, raise $E$ from $8$ to $64$: state by what factor $P_{\text{total}}$ and the FLOPs per token each grow, and, following the last sentence of \refsubsec{17.1.2}, allocate the added total parameters among the ledgers of computation, memory, and communication to which they are charged.
+		\item Put the numbers of items 3 and 4 on each of the three axes of comparison of \refsubsec{17.1.7}. Identify what the opponent of this model must be on the active axis, the total axis, and the wall-clock axis, and state in one sentence on which of the three axes alone the gray experts of \reffig{17.1.1-moe} are free.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Routing Collapse and the Load-Balancing Loss}\labsec{17.2}
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item From what feedback does routing collapse arise?
+	\item Is perfect balance optimal?
+\end{enumerate}
+
+\subsection{The Feedback in Which Selection and Learning Reinforce Each Other}\labsubsec{17.2.1}
+Let us first see what happens if sparse routing is left alone. Let $p_e$ be the fraction of the batch for which expert $e$ is selected. An expert's parameters receive gradients only from the tokens for which it is selected, so its amount of training is proportional to $p_e$, and a better-trained expert yields lower loss on more inputs, so the router's incentive to increase that expert's logit grows. The positive feedback
+\begin{equation*}
+	p_e\ \uparrow\ \Longrightarrow\ \text{training}\ \uparrow\ \Longrightarrow\ \text{relative quality}\ \uparrow\ \Longrightarrow\ p_e\ \uparrow
+\end{equation*}
+is built into the structure. Routing collapse is when a small initial asymmetry (the luck of initialization, the composition of the first batch) is amplified so that a few experts receive all the tokens and the rest become \textbf{dead experts}, whose training has stopped. Collapse is bad precisely because the reason this chapter exists disappears: if only one of the $E$ experts is used, the total parameters are $E$-fold while the effective capacity is that of a single dense model. This rich-get-richer feedback structure is not new to us. We meet the same loop again in the language of gradients in \refsubsec{17.3.6}, and the solution (injecting an exogenous pressure unrelated to wealth) takes the same form.
+
+\begin{marginfigure}
+		% feedback loop: the three boxes stand on one axis, and only the returning edge is drawn as an arc on the right.
+		% (no scale= here: it shrinks only the coordinates, not minimum width, so the boxes would overlap)
+		\begin{tikzpicture}[font=\footnotesize]
+			
+			\node[box, fill=okSky!14,   minimum width=2.9cm] (a) at (0, 1.50) {selection rate $p_e\uparrow$};
+			\node[box, fill=okOrange!18, minimum width=2.9cm] (b) at (0, 0.00) {gradient received $\uparrow$};
+			\node[box, fill=okGreen!14,  minimum width=2.9cm] (c) at (0,-1.50) {relative quality $\uparrow$};
+			
+			% forward: vertical
+			\draw[flow] (a.south) -- (b.north);
+			\draw[flow] (b.south) -- (c.north);
+			
+			% feedback: one arc on the right
+			\draw[flow] (c.east) .. controls (3.00,-1.50) and (3.00,1.50) .. (a.east);
+			\node[slab, okVerm, rotate=-90, anchor=south] at (2.72,0) {initial asymmetry amplified};
+			
+		\end{tikzpicture}
+	\caption[{The Feedback Loop of Routing Collapse}]{The feedback loop of routing collapse. None of the three arrows has a brake, so balance must be injected from outside.}
+	\labfig{17.2.1-loop}
+\end{marginfigure}
+
+\subsection{What the Load-Balancing Loss Actually Minimizes}\labsubsec{17.2.2}
+The standard prescription is an auxiliary loss. Let $T$ be the number of tokens in the batch, $\rho_e$ the fraction assigned to expert $e$ (by top-1; distinguished from the expert subnetwork $f_e$), and $P_e=\frac1T\sum_t g_e(\mathbf{x}_t)$ the batch average of the routing probabilities. The load-balancing loss of the Switch Transformer form\sidecite{fedus2022switch} is
+\begin{equation}
+	\mathcal{L}_{\text{balance}}=\alpha E\sum_{e=1}^{E}\rho_e P_e
+	\labeq{17.2.2-balance}
+\end{equation}
+Deriving \emph{what} this expression minimizes reveals the intent of the design.
+
+\begin{proposition}[What the Balance Loss Is]\labprop{17.2.2-balance}
+	(i) When $\rho=P$, $E\sum_e \rho_e P_e=E\sum_e P_e^2\geq1$, with equality only for the uniform distribution $P_e=1/E$. That is, \refeq{17.2.2-balance} is a quantity that measures the (second-order) concentration of the assignment distribution, and its minimum $\alpha$ is attained at perfect uniformity.
+	(ii) $\rho_e$ is a fraction of discrete assignments and so is not differentiable, and the gradient flows only through the continuous factor $P_e$. The gradient with respect to the logits of token $t$ is
+	\begin{equation*}
+		\frac{\partial\mathcal{L}_{\text{balance}}}{\partial z_e(\mathbf{x}_t)}
+		=\frac{\alpha E}{T} g_e(\mathbf{x}_t)\Bigl(\rho_e-\textstyle\sum_{e'}\rho_{e'} g_{e'}(\mathbf{x}_t)\Bigr)
+	\end{equation*}
+	and so it points in the direction that \textbf{lowers the probability of experts that received many assignments (large $\rho_e$) and raises that of experts that received few}.
+\end{proposition}\index{balance loss}
+\begin{proof}
+	(i) By Cauchy--Schwarz, $1=(\sum_e P_e)^2\leq E\sum_e P_e^2$, with equality when $P_e$ is constant.
+	(ii) Treating $\rho$ as constant and substituting the softmax derivative $\frac{\partial g_{e'}}{\partial z_e}=g_{e'}(\bbone[e=e']-g_e)$ into $\mathcal{L}=\frac{\alpha E}{T}\sum_t\sum_{e'}\rho_{e'}g_{e'}(\mathbf{x}_t)$ gives
+	$\frac{\partial\mathcal{L}}{\partial z_e(\mathbf{x}_t)}=\frac{\alpha E}{T}(\rho_e g_e-g_e\sum_{e'}\rho_{e'}g_{e'})$, the formula above. The parenthesis is ``the load of expert $e$'' minus ``the average load seen by that token,'' so experts heavier than average are pushed down and lighter ones are raised.
+\end{proof}
+
+Note the trick of the construction that multiplies two factors. What we really want to make uniform is the discrete assignment $\rho$, but we cannot differentiate through $\rho$, so $\rho$ is used as a marker of ``which experts to push down'' while the actual gradient flows through the continuous surrogate $P$. This trick of pushing a discrete target over to a continuous surrogate is a miniature preview of the subject of \refsec{17.3}.
+
+\subsection{Suppressing the Size of Router Logits, and Its Numerical Motivation}\labsubsec{17.2.3}
+Apart from the balance loss, one more auxiliary term has settled in practice. The router z-loss\sidecite{zoph2022stmoe}
+\begin{equation*}
+	\mathcal{L}_z=\frac{\beta}{T}\sum_{t}\left(\log\sum_{e}\exp\bigl(z_e(\mathbf{x}_t)\bigr)\right)^2
+\end{equation*}
+pushes the log-sum-exp of the logits, in effect the overall size of the logits, toward 0. The motivation is not statistical but \textbf{numerical}. When logits grow, two things get worse. The softmax saturates and routing hardens deterministically onto effectively one expert (coexisting with the boundary sensitivity in which the top-$k$ set fluctuates under small changes in the logits), and in half-precision arithmetic the $\exp$ of large logits amplifies rounding errors and destabilizes training. That the \emph{scale} of the logits is the effective temperature of the softmax is exactly the fact we saw when deriving the $1/\sqrt{d}$ of attention in \refsubsec{13.2.2}, and the form of the settled prescription (control the scale explicitly) is the same. A disease with the same root merely appeared as the variance of inner products in attention and as the growth of logits in the router.
+
+\subsection{Collapse Fixed Points and Stability in a Two-Expert Model}\labsubsec{17.2.4}
+\begin{example}
+	Suppose there are two experts and the router is summarized by a single logit difference $z$ (selection probability $p=\sigma(z)$). If we model the relative quality gap $q$ of the experts as growing in proportion to the difference in training received, $\dot q=\eta (2p-1)$, and the router as moving to follow quality, $\dot z=q$, is the balance ($z=q=0$) stable?
+\end{example}
+
+Linearizing at the balance point, $\dot q=2\eta \sigma'(0) z=\tfrac{\eta}{2}z$ and $\dot z=q$, so the matrix of the system is $\begin{pmatrix}0&\eta/2\\1&0\end{pmatrix}$ with eigenvalues $\pm\sqrt{\eta/2}$. Since there is a positive eigenvalue, \textbf{the balance is a saddle point, that is, unstable}, and any asymmetry, however small, grows exponentially and flows to $z\to\pm\infty$ (one side takes all). Adding the balance loss creates a restoring term in the router dynamics, $\dot z=q-\lambda z$, and of the eigenvalues $\frac{-\lambda\pm\sqrt{\lambda^2+2\eta}}{2}$ of the matrix $\bigl(\begin{smallmatrix}0&\eta/2\\1&-\lambda\end{smallmatrix}\bigr)$ one is still positive. In this extreme toy even a linear restoring force does not fully stabilize the saddle (because there is no term that pulls back the quality gap $q$ itself), which suggests that what actually creates balance is cutting the feedback on the $q$ side, that is, \textbf{keeping tokens flowing to lagging experts too, so that $\dot q$ is less tied to $p$}. The view that the essence of the balance loss is not merely pushing down logits but the effect of mixing the assignment itself (so the lagging side learns too) is confirmed by the measurements of \refsubsec{17.2.5}.
+
+\subsection{Usage Distribution and Performance versus the Balance-Loss Coefficient}\labsubsec{17.2.5}
+The experiment in this subsection sweeps the balance coefficient $\alpha$ from 0 to 1 and measures three things together: the expert usage distribution (and its entropy), the number of dead experts, and the test loss. The measurements (3 seeds) draw exactly the failures at both ends foretold. At $\alpha=0$ the feedback produces collapse, killing 1.7 experts on average, and the loss is bad (0.039; which expert dies is a lottery, so the variance over seeds is also large); in the window at $\alpha=0.03$ all four are alive, and the optimal assignment is differentiated \emph{nonuniformly} according to the areas of the regions (0.027); and when $\alpha$ is excessive, the router runs away to a uniform assignment that ignores the input and things get worse again (0.037; the entropy is maximal, but the loss is at the level of collapse). In addition, this window is visible only when the experimental conditions are tuned. If the experts are plentiful, the one survivor of a collapse holds everything and the left end flattens; if the task is easy, the router splits the large regions to reconcile ``uniform slack and complete specialization'' and the right end flattens; and if the task is too hard, both ends are pressed onto the same underfitting floor. \textbf{Both ends become expensive only under the narrow capacity condition in which a specialized expert can hold its share but one taking two shares cannot}, and half the reason the effect of the balance loss looks erratic from benchmark to benchmark is whether this condition is met. The notebook also plots the time trajectories of usage fractions at $\alpha=0$ to observe the rich-get-richer dynamics directly. The results are shown in \reffig{17.2.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH17/17_2_5_balance_sweep.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_17_2_5.pdf}
+	\caption[{Usage Distribution and Performance versus the Balance-Loss Coefficient}]{(a) Time trajectories of expert usage fractions at $\alpha=0$: a small initial lead is amplified and flows into winner-take-all, (b) final usage distributions at three values of $\alpha$: collapse, differentiated balance, forced uniformity, (c) usage entropy versus $\alpha$ (per-seed points and the mean), (d) test loss versus $\alpha$: a structure in which both ends (collapse 0.039, forced uniformity 0.037) are bad and only the window at $\alpha=0.03$ (0.027) is good. On the collapse side even the variance over seeds is large.}
+	\labfig{17.2.5-fig1}
+\end{figure*}
+
+\subsection{The Conflict between the Auxiliary Loss and the Main Objective}\labsubsec{17.2.6}
+The moment the balance loss is added, there is a question to ask: \textbf{is there a guarantee that perfect balance is optimal for the main objective?} There is not. If the structure of the data is not uniform (say, code tokens are a fifth of prose tokens), it is natural that the assignment minimizing the loss is not uniform either, and the balance loss fights the main objective by exactly that much. When $\alpha$ is large, the router runs away to a uniform assignment unrelated to the input, which is not learned routing but random sharding and erases the very gain of the mixture of experts (the right end of \refsubsec{17.2.5} is its measurement). So the custom is to set $\alpha$ to ``the minimum that prevents collapse,'' and from here comes a principle about auxiliary losses in general: \textbf{an auxiliary loss is not a surrogate for the main objective but a constraint.} One must be able to state what is being given up when the constraint is active (here, data-adaptive assignment), and if the answer is hard to give, it is more honest to move the constraint not into an auxiliary loss but into the structure (for example, expert-choice routing).
+
+\subsection{Imbalance Is Not in Itself Pathology}\labsubsec{17.2.7}
+The last warning concerns diagnostic criteria. Do not conclude that routing is sick merely from the observation that the usage distribution is nonuniform. The uniform distribution is optimal only when the data are uniform, and real data are not. There are two substantive criteria for pathology: \textbf{dead experts} (experts whose assignments have stuck at 0 for a long time and whose training has stopped; definitive evidence of wasted capacity) and \textbf{throughput bottlenecks} (in expert parallelism the most heavily loaded expert decides the wall clock of a step, so imbalance is charged not as a matter of performance but of speed; the situation of \refsubsec{17.4.1} and \refsec{17.6}). The former is a statistical problem, the latter a systems problem, and the prescriptions differ accordingly (mixing the assignment versus capacity factors and batch design). Asking ``imbalanced relative to what, and to which ledger is that imbalance charged?'' is better than worshipping uniformity itself.
+
+\subsection{The Value of the Balance Loss and Judging the Stability of Collapse Dynamics}\labsubsec{17.2.8}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{17.2.8}
+	In a layer with $E=4$, the batch assignment fractions were observed as $\rho=(0.70,\,0.20,\,0.06,\,0.04)$ and the batch averages of routing probabilities as $P=(0.60,\,0.25,\,0.10,\,0.05)$. The coefficient of \refeq{17.2.2-balance} is set to $\alpha=1$.
+	\begin{enumerate}
+		\item Compute the value of $\mathcal{L}_{\text{balance}}$ and state how far it is from the lower bound guaranteed by \refprop{17.2.2-balance}(i). Also compute $E\sum_e P_e^2$, with $P$ in place of $\rho$, confirm that the two values differ, and describe what the difference means.
+		\item Put the numbers above into the gradient formula of \refprop{17.2.2-balance}(ii), assuming that some token's routing probabilities equal $g=P$, and determine the sign of the logit gradient for each of the four experts. Write as a formula the value of $\rho_e$ at which the sign changes.
+		\item $\rho$ was treated as a constant in differentiation because it is not differentiable. State in one sentence what would be the problem if it were not treated as a constant, and identify what in \refsec{17.3} has the same structure as this trick of ``pushing a discrete target over to a continuous surrogate.'' Is the z-loss of \refsubsec{17.2.3} of the same kind as this structure, or of a different kind?
+		\item In the toy of \refsubsec{17.2.4}, set $\eta=0.5$ and compute the eigenvalues for restoring coefficients $\lambda\in\{0,\,0.5,\,2\}$. Confirm that a positive eigenvalue remains in all three cases, and take the limit of where that eigenvalue goes as $\lambda\to\infty$. Which of the three arrows of \reffig{17.2.1-loop} does this restoring term cut?
+		\item Assume a task in which the data are really nonuniform and the optimal assignment is $\rho^{\ast}=(0.4,\,0.3,\,0.2,\,0.1)$. Compare the value of \refeq{17.2.2-balance} at $\rho^{\ast}$ with its value at the uniform assignment, and restate ``an auxiliary loss is a constraint'' of \refsubsec{17.2.6} with these two numbers. Confirm that $\rho^{\ast}$ is caught by neither of the two criteria for pathology of \refsubsec{17.2.7}.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Circumventing the Nondifferentiability of Top-$k$ Routing}\labsec{17.3}
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item How is the nondifferentiability of the selection operation circumvented?
+	\item What happens to the experts that are not selected?
+\end{enumerate}
+
+\subsection{The Standard Workaround: Letting Gradients Flow by Multiplying by Gate Values}\labsubsec{17.3.1}
+Let us pin down exactly where \refeq{17.1.1-topk} is nondifferentiable. The selected set $\mathcal{T}(\mathbf{x})$ is a function of the logits; even as the logits change continuously, $\mathcal{T}$ stays constant and then \emph{jumps} at the boundary $z_e=z_{e'}$ where two logits become equal. That is, $\mathbf{y}$ is smooth within each of the regions into which the logit space is cut and discontinuous (or kinked) at region boundaries. The standard workaround accepts this structure as it is: \textbf{boundaries have measure zero, so ignore them and use only the gradient within each piece.} Within a piece $\mathcal{T}$ is constant, so $\partial\mathbf{y}/\partial z_e$ is well defined through the softmax derivative of the gate $\tilde g_e$, and whether the output of the selected expert was good or bad flows into the router logits through the gate. Care is needed at $k=1$. If the renormalization is left as is, $\tilde g_e=g_e/g_e\equiv1$ becomes a constant function, so $\partial\tilde g_e/\partial z\equiv0$, and the channel to the router closes completely (if this channel dies, the router receives no signal other than the balance loss). So $k=1$ implementations either skip the renormalization and multiply by the unnormalized gate $g_e$ directly, or wrap the denominator of the renormalization in a stop-gradient so that the derivative flows only through the $g_e$ in the numerator. In short, the standard workaround is a design that divides the roles into ``selection discrete, strength continuous'' and lets the learning signal flow only through the continuous side, and we already saw the same trick in \refprop{17.2.2-balance}(ii).
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.9]
+		\node[box, fill=okSky!14] (z) at (0,0) {logits $\mathbf{z}$};
+		\node[box] (top) at (2.6,0.9) {top-$k$ selection $\mathcal{T}$};
+		\node[box] (gate) at (2.6,-0.9) {gate $\tilde g_e$};
+		\node[box, fill=okGreen!14] (y) at (5.6,0) {$\mathbf{y}=\sum\tilde g_e f_e$};
+		\draw[flow] (z) -- (top); \draw[flow] (z) -- (gate);
+		\draw[flow] (top) -- (y); \draw[flow] (gate) -- (y);
+		\draw[leak] (y.south) .. controls (4.2,-1.7) .. (gate.south);
+		\draw[gap] (top.east) .. controls (4.4,1.6) .. (5.2,0.6);
+		\node[slab, text=okVerm] at (2.6,1.75) {backprop blocked (treated as constant)};
+		\node[slab, text=okVerm] at (4.9,-1.85) {gradient through the gate only};
+	\end{tikzpicture}
+	\caption[{The Standard Workaround: Letting Gradients Flow by Multiplying by Gate Values}]{Gradient paths of the standard workaround. The discrete selection $\mathcal{T}$ is treated as a constant in backpropagation (red dashed line), and the learning signal returns to the router only through the continuous gate (dotted line). It is a division of labor: ``selection discrete, strength continuous.''}
+	\labfig{17.3.1-grad}
+\end{figure}
+
+\subsection{The Relation to the Straight-Through Estimator, and Its Bias}\labsubsec{17.3.2}
+The general name for this trick, ``use the discrete operation in the forward pass and (partially) ignore it in the backward pass,'' is the straight-through estimator (STE) (\refsubsec{5.5.7} treats the general theory, and \refch{CH26} its reappearance in learning discrete latent variables). Written in the language of the STE, the true objective of the top-$k$ workaround is the gradient of the expected loss including changes of the selected set, but what we use is only the gradient within the ``selection fixed'' piece. The difference between the two is the \textbf{bias} of this estimator, and that bias has concrete consequences. The information that an expert not selected now would in fact have handled this token much better reaches the router by no path at all (the absence of counterfactuals). The router is a learner under partial observation, learning how to choose by looking only at the grades of the experts it chose. Noticing that this structure is isomorphic to the multi-armed bandit problem makes the lineage of prescriptions readable: noise injection for exploration (\refsubsec{17.3.7}), dense warm-up that computes a little of everyone, and the methods of the next subsection, which randomize the selection itself and differentiate the expectation, all parallel the classical prescriptions for bandits.
+
+\subsection{Three Alternatives and What Each Gives Up}\labsubsec{17.3.3}
+When the standard workaround is unsatisfactory, there are three alternatives, and all three give something up. \textbf{Gumbel-softmax}\sidecite{jang2017categorical,maddison2017concrete}: add Gumbel noise to the logits to reparameterize sampling, and relax the argmax to a softmax with temperature $\tau$. Large $\tau$ is smooth but close to the dense mixture (large bias, large cost), and $\tau\to0$ converges to the discrete case but the gradient variance diverges. This trade-off is navigated by annealing, lowering the temperature gradually, and what the relaxed version gives up is \emph{sparsity during training} (in the relaxed state every expert is computed). The straight-through variant, which discretizes with argmax only in the forward pass, keeps this sparsity, but in return the bias of \refsubsec{17.3.2} comes back. \textbf{Optimal-transport assignment}: pose the token--expert assignment as a transport problem with balance constraints and approximate it with Sinkhorn iterations. Balance is built in as a constraint, but in exchange one pays the cost of iterative computation and approximation error. \textbf{Soft MoE}\sidecite{puigcerver2024softmoe}: abandon discrete selection itself and have each expert process learned weighted averages of tokens (slots). The differentiation problem vanishes and no tokens are dropped, but the price is that the slots are weighted averages over the whole batch, which clashes with the causality of autoregressive generation (future tokens get mixed into the slots). The current landscape itself, in which none of the three alternatives has fully replaced the standard workaround and they coexist, is the conclusion of this section: there is no free lunch in reconciling discreteness with differentiation.
+
+\subsection{Checking That No Gradient Goes to Unselected Experts}\labsubsec{17.3.4}
+Let us check this with an example.
+\begin{example}
+	Confirm by the chain rule that at $k=1$ the gradient of the loss with respect to the parameters $\theta_{e'}$ of an unselected expert $e'\notin\mathcal{T}$ is exactly 0.
+	
+	$\theta_{e'}$ does not appear in $\mathbf{y}=\tilde g_{e^*}f_{e^*}(\mathbf{x};\theta_{e^*})$. Hence $\partial\mathcal{L}/\partial\theta_{e'}=(\partial\mathcal{L}/\partial\mathbf{y})(\partial\mathbf{y}/\partial\theta_{e'})=0$. It is a one-line check, but its implications are heavy. This is not an approximation that is 0 but \textbf{a true gradient that is 0} (within that piece, $\theta_{e'}$ really has no effect on the loss). The problem is not an error of differentiation but \emph{the absence of exploration}. The chance for $\theta_{e'}$ to improve comes only when $e'$ is selected, but selection follows current quality, so an expert without chances is without chances forever. Gradients do flow into the router's logits (the gate path), but even that signal comes from ``how well the selected expert did,'' so information about the potential of unpicked experts is generated nowhere in the system.
+\end{example}
+
+\subsection{Degree of Discretization and Training Stability versus Temperature}\labsubsec{17.3.5}
+The experiment in this subsection measures the bias--variance trade-off along the axis of the temperature $\tau$ of Gumbel-softmax routing. Measuring the standard deviation of the router gradient while redrawing only the Gumbel noise at the same point quantifies that it soars 55-fold as the temperature is lowered from $\tau=5$ to $0.2$. Yet the contest of training curves half betrays the textbook expectation. A fixed high temperature converges 17.3 times worse (0.121 versus 0.007), because the gap between training (dense mixture) and evaluation (sparse) turns directly into performance, but a fixed low temperature is on a par with annealing and does not collapse even when lowered to $\tau=0.05$, because the per-coordinate adaptive step sizes absorb the noisy gradients. \textbf{The two terms of the trade-off are not symmetric.} The bias (the training--evaluation gap) is fatal even at this scale, while Adam handled the variance. Reading annealing not as `a standard that is always needed' but as insurance for stages where the variance really bites (non-adaptive optimizers, large $E$, deep stacks) is the honest position the measurements point to. The results are shown in \reffig{17.3.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH17/17_3_5_gumbel_temperature.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_17_3_5.pdf}
+	\caption[{Degree of Discretization and Training Stability versus Temperature}]{(a) Three Gumbel-softmax samples per temperature from the same logits: high temperature is close to the dense mixture, low temperature to one-hot, with the winner changing from sample to sample, (b) standard deviation of the router gradient versus $\tau$: a measurement of the trade-off in which the variance soars up to 55-fold as the discrete limit is approached, (c) training curves for three temperature schedules (evaluation always with sparse routing): only the fixed high temperature fails, through the gap, and the fixed low temperature is on a par with annealing; the adaptive step sizes absorbed the variance, (d) degree of discretization of the training assignment (mean maximum weight): annealing moves continuously from dense to discrete.}
+	\labfig{17.3.5-fig1}
+\end{figure*}
+
+\subsection{The Structure by Which Initial Bias Becomes Entrenched}\labsubsec{17.3.6}
+Combining the zero gradient of \refsubsec{17.3.4} with the feedback of \refsubsec{17.2.1} gives the whole picture of entrenchment. Right after initialization an expert that happens to be slightly better is selected, only the selected expert learns, and the unpicked experts are frozen in their initial state with zero gradient. A frozen expert becomes \emph{relatively} worse as time passes (the other experts and the shared layers keep evolving), so its probability of being picked again actually decreases. It is the gradient version of the rich-get-richer feedback; the two are descriptions arising from the same root. The prescription also shares the root: inject, from outside, an assignment pressure unrelated to quality. The balance loss (\refsubsec{17.2.2}) does this in the language of losses, routing noise (next subsection) in the language of probability, and expert-choice routing (\refsubsec{17.1.3}) in the language of structure. Write it down as a general lesson: \textbf{any structure in which ``only the winner learns'' fossilizes the initial conditions.} The habit of first looking for the exploration device whenever you see this structure is what to carry away from this section.
+
+\subsection{The Training--Inference Mismatch Created by Noise Injection}\labsubsec{17.3.7}
+The standard form of exploration device is noisy top-$k$. Adding noise to the logits during training randomizes $\mathcal{T}$, so tokens occasionally go to lagging experts too and the entrenchment comes loose. In inference, however, deterministic routing (noise removed) is usual, and at that moment \textbf{the system seen in training and the system used in inference differ}. The network in training learned the roles of the experts under the premise that ``this token sometimes goes to other experts too,'' and inference cuts that premise, so if the noise is wide, the gap between the assignment distributions of training and inference appears as a performance gap. It is the same structure as the problem of dropout using different networks in training and inference (\refsubsec{10.1.1}), and worse in that routing has no clean correction corresponding to dropout's prescription (rescaling to match the expectation); taking the expectation would no longer be a discrete selection. The practical sense is ``exploration noise only as much as prevents collapse, reduced late in training to stick to the inference distribution,'' and once one also sees that the noise schedule is a problem isomorphic to annealing (\refsubsec{17.3.5}), it becomes visible that the tools of this section came out of one box.
+
+\clearpage
+\section{Capacity Factors and Dropped Tokens}\labsec{17.4}
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item From what system constraint is the capacity factor derived?
+	\item What does token dropping do to reproducibility?
+\end{enumerate}
+
+\subsection{Fixed Buffers Arising from the Requirement of Static Tensor Shapes}\labsubsec{17.4.1}
+The concepts of this section are derived not from statistics but from system constraints. Efficient execution on accelerators requires \textbf{tensors of predetermined shapes}. Compiled kernels, interdevice communication buffers, and memory layouts all presuppose static shapes, but the number of tokens assigned to each expert is a \emph{dynamic} quantity that differs from batch to batch. The standard solution is to allocate a fixed-size buffer to each expert. With $T$ tokens in a batch and $E$ experts, a uniform assignment brings $kT/E$ tokens to each expert, so, multiplying by a slack factor $\phi$ (the capacity factor), we reserve
+\begin{equation*}
+	C=\Bigl\lceil\phi \frac{kT}{E}\Bigr\rceil
+\end{equation*}
+slots\sidecite{lepikhin2021gshard}. $\phi$ is the knob of ``how much load imbalance to tolerate.'' $\phi=1$ accommodates only perfect uniformity, and increasing $\phi$ absorbs imbalance but enlarges the buffers (memory, communication, padding computation) by that much. What happens the moment an assignment exceeds $C$ is the subject of the next subsection.
+
+\begin{marginfigure}
+	\begin{tikzpicture}[font=\footnotesize]
+		
+		\def\bw{0.85}    % buffer width
+		\def\pitch{1.12} % buffer spacing
+		\def\sh{0.46}    % slot height
+		\def\cap{6}      % capacity C
+		\pgfmathsetmacro{\htop}{\cap*\sh}
+		
+		\foreach \e/\n in {0/5, 1/8, 2/2, 3/4}{
+			\pgfmathsetmacro{\x}{\e*\pitch}
+			
+			% slots
+			\foreach \j in {1,...,8}{
+				\pgfmathsetmacro{\yy}{(\j-1)*\sh}
+				\ifnum\j>\n\relax
+				\ifnum\j<7\relax
+				\draw[dashed, black!28, line width=0.4pt]
+				({\x+0.06},{\yy+0.04}) rectangle ({\x+\bw-0.06},{\yy+0.40});
+				\fi
+				\else
+				\ifnum\j>6\relax
+				\fill[okVerm!75] ({\x+0.06},{\yy+0.04}) rectangle ({\x+\bw-0.06},{\yy+0.40});
+				\else
+				\fill[okSky!70]  ({\x+0.06},{\yy+0.04}) rectangle ({\x+\bw-0.06},{\yy+0.40});
+				\fi
+				\fi
+			}
+			
+			% buffer outline (up to capacity only)
+			\draw[black!60, line width=0.7pt] ({\x},0) rectangle ({\x+\bw},\htop);
+			\node[slab] at ({\x+\bw/2},-0.28) {$f_{\the\numexpr\e+1}$};
+		}
+		
+		\pgfmathsetmacro{\xend}{3*\pitch+\bw}
+		
+		% capacity line
+		\draw[dashed, okVerm, line width=1.0pt] (-0.25,\htop) -- ({\xend+0.25},\htop);
+		\node[slab, okVerm, anchor=south east] at (\xend,{\htop+0.10}) {capacity $C$};
+		
+		\node[slab, okVerm, anchor=north, align=center, text width=4.7cm]
+		at ({\xend/2},-0.68) {red = dropped, \; dashed cell = padding waste};
+		
+	\end{tikzpicture}
+	\caption[{Fixed Buffers and Dropped Tokens}]{Fixed buffers and dropped tokens. Expert 2 overflows and drops two tokens, and expert 3 is underfilled and wastes slots. Dropping and waste are two sides of the same imbalance.}
+	\labfig{17.4.1-capacity}
+\end{marginfigure}
+
+\subsection{Three Ways to Handle Excess Tokens}\labsubsec{17.4.2}
+The fate of tokens that overflow a buffer branches three ways. \textbf{Token dropping}: excess tokens do not pass through that expert layer at all. Thanks to the residual connection the value does not vanish; it \emph{skips} the layer with $\mathbf{y}=\mathbf{x}$ (without residuals, dropping would be signal loss, a design that would not work in the first place; the residual view of \refch{CH09} reappears here as a safety net of the system). Being the simplest to implement, it became the standard, but from the viewpoint of the loss, the layers of some tokens disappear in an \emph{order-dependent} way that is not even random. \textbf{Second-choice rerouting}: send overflowing tokens to the next-ranked expert by routing probability that has room. Computation is preserved, but the assignment logic becomes complicated and an extra round of communication may be needed. \textbf{Probabilistic priority}: since not everything can be accepted anyway, decide which tokens to accept by gate-value order or at random. Gate-order priority, ``tokens the router is confident about first,'' sounds plausible, but it interacts with a positional bias in which tokens at the front of a sequence are systematically favored (buffers also fill in order of arrival). All three share the feature that decisions not present in the loss function change the actual function of the model, and its extreme consequence is \refsubsec{17.4.5}.
+
+\subsection{Computing Capacity and Wasted Memory}\labsubsec{17.4.3}
+\begin{example}
+	In a layer with $T=1024$ tokens, $E=8$, $k=1$, and $\phi=1.25$, the actual assignment was $(310, 240, 150, 120, 90, 60, 34, 20)$. Compute the capacity, the number of dropped tokens, and the buffer waste.
+\end{example}
+
+$C=\lceil1.25\cdot1024/8\rceil=160$. Dropping is the sum of the excesses over capacity, $(310-160)+(240-160)=150+80=230$ tokens, 22\% of the total. Waste is the sum of the shortfalls, $(160-150)+(160-120)+(160-90)+(160-60)+(160-34)+(160-20)=10+40+70+100+126+140=486$ slots, 38\% of the buffer of $8\times160=1280$. To make dropping 0 for this assignment we need $C\geq310$, that is, $\phi\geq310\cdot8/1024\approx2.42$, and then the buffer grows to $8\times310=2480$ slots and the waste rate rises to 59\%. \textbf{Dropping and waste are two scales measuring a single imbalance from either side}, so they cannot both be made good at once, and the conclusion of this arithmetic is that the only way for both to improve together is to reduce the imbalance itself (\refsec{17.2}).
+
+\subsection{Drop Rate, Memory, and Performance versus the Capacity Factor}\labsubsec{17.4.4}
+The experiment in this subsection trains the mixture of experts of \refsubsec{17.1.5} with capacity limits while sweeping $\phi$. Four things are measured: the drop rate, the buffer waste rate, the test loss, and the reproducibility experiment of \refsubsec{17.4.5} (how much the output changes when the same token is put into a batch of different composition). The expectation is a saturation curve: when $\phi$ is small, dropping cuts performance; from some point on, dropping sticks to 0 and performance flattens; and beyond that only memory grows. Where the knee of the performance curve is, and how much reproducibility gap remains near the knee, are the points of the measurement. The results are shown in \reffig{17.4.4-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH17/17_4_4_capacity_sweep.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_17_4_4.pdf}
+	\caption[{Drop Rate, Memory, and Performance versus the Capacity Factor}]{(a) The distribution of expert loads during training and three capacity lines: the same load becomes dropping or waste depending on $\phi$, (b) drop rate and buffer waste rate versus $\phi$: reducing one increases the other, (c) test loss versus $\phi$: flat after the knee where dropping disappears, (d) reproducibility experiment: the degree to which the output for the same input varies with the tokens batched together with it. It is larger the smaller $\phi$ is, and becomes 0 only when dropping is 0.}
+	\labfig{17.4.4-fig1}
+\end{figure*}
+
+\subsection{Dropped Tokens Skipping Layers, and Reproducibility}\labsubsec{17.4.5}
+We write down separately the strangest consequence of dropping. Which tokens are dropped is a function not of the token alone but of \textbf{the whole batch}. Buffers fill through competition within the batch, so the same token passes in one batch (the expert is idle) and is dropped in another (many tokens want the same expert). As a result, with \emph{the same input and the same weights}, the output varies with the neighbors processed together with it. The model becomes not a function $f(\mathbf{x})$ but $f(\mathbf{x};\text{batch})$. The list of practical incidents this creates is long. Changing the evaluation batch size changes the score, online serving (batch size 1 or dynamic batching) and offline evaluation (large batches) give different outputs, and retries of the same request give different answers. Diagnosis is tricky too, because there is no error in any layer; everything is the result of operating `as designed.'
+
+\subsection{The Return of the Pathology in Which Batch Composition Changes Individual Predictions}\labsubsec{17.4.6}
+We have already seen this disease once: the problem in which batch normalization draws statistics from the batch, so that one sample's output depends on its batch mates (\refsubsec{8.7.5}). The causes are entirely different, shared normalization statistics there and competition for fixed buffers here, but the symptom is exactly the same: \textbf{sample independence, a property we assume unconsciously, breaks in the details of implementation.} When the same disease has appeared twice for different reasons, its name deserves the status of a principle. We promote it to a principle of evaluation protocol and write it down: \emph{before evaluating a model, first check whether the output for a sample is independent of batch composition, batch size, and padding.} If it is not, the batch configuration must be stated in the evaluation documentation for the numbers to be reproducible, and in serving, applications that need determinism (billing, medicine, systems subject to audit) must enforce a drop-free setting (sufficient $\phi$, or routing without dropping). The standard mitigation at inference is to set $\phi$ larger than in training, which is charged to the cost ledger of \refsec{17.6}.
+
+\subsection{Filling In the Ledgers of Dropping and Waste by Sweeping the Capacity Factor}\labsubsec{17.4.7}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{17.4.7}
+	In a layer with $T=1024$, $E=8$, $k=2$, and $\phi=1.25$, the per-expert assignment was $(520,\,430,\,300,\,250,\,200,\,160,\,120,\,68)$. Unlike the example of \refsubsec{17.4.3}, $k=2$, so the total assignment is $2T$.
+	\begin{enumerate}
+		\item Find the capacity $C$ with the formula of \refsubsec{17.4.1}, first checking that the sum of the assignment matches $kT$. Compute the number of dropped tokens and the drop rate, and the number of wasted buffer slots and the waste rate.
+		\item Find the minimum $\phi$ that makes dropping $0$, and compute the buffer size and waste rate at that point. Write the two waste rates of items 1 and 2 side by side and confirm in numbers the claim of \reffig{17.4.1-capacity} that ``dropping and waste are two sides of the same imbalance.''
+		\item Can both indicators be improved at once by adjusting only $\phi$, leaving the assignment as it is? If not, state the reason in terms of a single ratio, that of the maximum assignment to the mean assignment, and argue that the only path to bringing that ratio close to $1$ is \refsec{17.2}.
+		\item Apply each of the three handling methods of \refsubsec{17.4.2} to this assignment, and state for each method where the excess passed over by experts $1$ and $2$ goes. If second-choice rerouting is used, check whether there are enough spare slots by the sum of the remaining capacities of the other experts.
+		\item Suppose $\phi$ is raised from $1.25$ to $2.5$ at inference. Compute by what factor the buffer memory grows, and judge whether, in return, the batch dependence described in \refsubsec{17.4.5} disappears for this assignment. Write the basis of your judgment as one line of the evaluation-protocol principle of \refsubsec{17.4.6}.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Early Exiting and Adaptive Computation Time}\labsec{17.5}
+This section treats the other axis of conditional computation, namely \emph{how long} to compute. Even with the same parameters, varying the number of layers each input passes through changes the result and the cost. The crux is making ``when to stop'' differentiable, because whether to stop is inherently a discrete decision.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item What are the two axes of conditional computation?
+	\item What is the risk of deciding to exit by confidence?
+\end{enumerate}
+
+\subsection{Which Parameters to Use, and How Long to Compute}\labsubsec{17.5.1}
+The four sections so far concerned one axis of conditional computation, the choice in the \textbf{width direction} (which parameters to use within a layer). This section treats the other axis, the choice in the \textbf{depth direction} (how many layers to pass through). The motivation is the observation that the difficulty of inputs is not uniform. Predicting the quotation mark after a punctuation mark and predicting the next step of a mathematics problem can hardly need the same depth, yet a fixed-depth network pays for every input the computation sized for the hardest input. This section covers two implementations that fit depth to the input: adaptive computation time, which learns halting probabilities and computes with the expectation (\refsubsec{17.5.2}), and early exiting, which attaches prediction heads to intermediate layers and exits once confident (\refsubsec{17.5.3}). Let us say in advance that, just as discrete routing was the problem in the choice of width, in the choice of depth the discrete decision `stop' creates the same problem, and the structure of the solution (differentiating an expectation through a continuous relaxation) is parallel too.
+
+\subsection{Formulating Halting Probabilities and a Differentiable Expectation}\labsubsec{17.5.2}
+Suppose the state $\mathbf{s}_l$ is updated as it passes through layers $l=1,\dots,L$, and each layer also outputs a halting signal $h_l=\sigma(\mathbf{w}_h^\top\mathbf{s}_l)\in(0,1)$ (we write the state as $\mathbf{s}$ rather than $\mathbf{h}$ to avoid its being distinguished from the halting signal $h_l$ only by typeface). Making `stop at layer $l$' a probabilistic event brings differentiability along.
+
+\begin{theorem}[Differentiable Expectation of Adaptive Computation Time]\labthm{17.5.2-act}
+	For halting signals $h_1,\dots,h_L$ (with $h_L\triangleq1$ forced), if the probability of first stopping at layer $l$ is defined as
+	\begin{equation}
+		p_l=h_l\prod_{j<l}(1-h_j),\  l=1,2,\dots,L
+		\labeq{17.5.2-halt}
+	\end{equation}
+	then (i) $\{p_l\}$ is a probability distribution ($\sum_l p_l=1$). (ii) If the output is defined as the expectation $\bar{\mathbf{y}}=\sum_l p_l \mathbf{y}_l$ ($\mathbf{y}_l$ is the prediction of layer $l$), $\bar{\mathbf{y}}$ is a smooth function of all the $h_l$, and gradients flow to the halting signals of every layer. (iii) The expected computation (the expected number of layers passed through) is the sum of the survival probabilities $T_l\triangleq\prod_{j<l}(1-h_j)$,
+	\begin{equation}
+		\bbE[C]=\sum_{l=1}^{L}l p_l=\sum_{l=1}^{L}T_l
+		\labeq{17.5.2-cost}
+	\end{equation}
+	and since this too is a smooth function of $h$, it can be added to the loss as $\lambda \bbE[C]$ to make the amount of computation itself a training objective.
+\end{theorem}
+\begin{proof}
+	(i) That $\sum_{l\leq L}p_l=1-\prod_{j\leq L}(1-h_j)$ is checked by induction (adding $p_{l+1}$ to the sum up to $l$ gives $1-\prod_{j\leq l+1}(1-h_j)$). Since $h_L=1$, the last product is 0 and the sum is 1.
+	(ii) \refeq{17.5.2-halt} is a polynomial in the $h$'s, so $\bar{\mathbf{y}}$ is smooth. $\partial p_l/\partial h_j$ is $-p_l/(1-h_j)$ if $j<l$ and $p_l/h_l$ if $j=l$, all well defined.
+	(iii) The first equality is the definition. The second is the tail-sum representation of the expectation: rearranging the sum of $l p_l$ gives $\sum_l l p_l=\sum_{l}\sum_{m\leq l}p_l=\sum_{m=1}^{L}\Pr[\text{halting layer}\geq m]=\sum_m T_m$ ($\because T_m$ is exactly `the probability of entering layer $m$').
+\end{proof}
+
+You will have noticed where we saw the algebra of this theorem. $p_l=h_l\prod_{j<l}(1-h_j)$ was the distribution of a photon's first collision location in \refsubsec{16.5.2}, $w_i=\alpha_i\prod_{j<i}(1-\alpha_j)$, and the survival probability $T_l$ was the transmittance. The photon following a ray and the token following the layers use the same geometric-distribution algebra. There are two practical footnotes: the original ACT\sidecite{graves2016adaptive} is a variant that uses, instead of the expected output, a weighted average up to halting plus a remainder term; and the expectation-based formula must compute every layer during training (the savings are realized at inference through sampling or thresholding).
+
+\subsection{The Risk of Deciding to Exit by Uncalibrated Confidence}\labsubsec{17.5.3}
+The more common implementation in practice is early exiting\sidecite{teerapittayanon2016branchynet}. Light prediction heads are attached to intermediate layers, and when a head's confidence (the maximum softmax probability or the like) exceeds a threshold $\tau$, the answer is given there and the computation exits. It is a simple design that \emph{recycles} confidence as the halting signal instead of learning halting probabilities, but the recycling hides a premise: \textbf{the premise that confidence tells the accuracy, that is, calibration}. The softmax confidence of neural networks is famously off on the overconfident side (\refsec{50.6} treats this head-on), and early exiting has a structure that amplifies that misalignment. Because of the selection effect by which, once easy samples have exited early, only hard samples remain in the deep layers, the calibration of each head must be measured separately over `the samples that reached that head,' and that distribution moves depending on $\tau$. The form of the risk is concrete. Samples that are \emph{confidently wrong} are wrong fastest, cheapest, and most quietly in this system, because they deprive themselves of the chance of reexamination (deeper layers). A device whose purpose is saving computation has the side effect of changing the distribution of errors, and the measurements of \refsubsec{17.5.5} measure this side effect head-on.
+
+\subsection{Expected Computation and Its Variance from Per-Layer Exit Probabilities}\labsubsec{17.5.4}
+Let us check this with an example.
+\begin{example}
+	The halting signals of a 4-layer network are $h=(0.3, 0.5, 0.8, 1)$. Compute the halting distribution, the expected computation, and its variance.
+	
+	By \refeq{17.5.2-halt}: $p_1=0.3$, $p_2=0.5\cdot0.7=0.35$, $p_3=0.8\cdot0.7\cdot0.5=0.28$, $p_4=1\cdot0.7\cdot0.5\cdot0.2=0.07$, summing to 1 as required. The survival probabilities are $T=(1, 0.7, 0.35, 0.07)$, so by \refeq{17.5.2-cost}, $\bbE[C]=1+0.7+0.35+0.07=2.12$ layers, a 47\% saving relative to a fixed 4 layers. For the variance, $\bbE[C^2]=1\cdot0.3+4\cdot0.35+9\cdot0.28+16\cdot0.07=5.34$, so $\operatorname{Var}[C]=5.34-2.12^2=0.85$, a standard deviation of $0.92$ layers. This variance is the subject of \refsubsec{17.5.6}, because the saving of 2.12 layers \emph{on average} is only a summary of results scattered from 1 to 4 layers across samples, and what the hardware charges is not the average but the \emph{maximum} within a batch.
+	
+\end{example}
+
+\subsection{The Pareto Curve of Computation versus Accuracy across Thresholds}\labsubsec{17.5.5}
+The experiment in this subsection trains, on a synthetic classification task of mixed difficulty, a network with a prediction head on every layer, and sweeps the exit threshold $\tau$ to draw the Pareto curve of (mean number of layers used, accuracy) pairs. Two more things are measured alongside: the distribution of exit layers by difficulty (whether easy samples really exit early, that is, whether adaptation actually happens) and a measurement of the risk of \refsubsec{17.5.3} (the fraction, among early-exiting samples, of those that are highly confident but wrong). The lesson of this experiment is less how cheaply and how far the left end of the Pareto curve goes down than \emph{who} is sacrificed at that end. The results are shown in \reffig{17.5.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH17/17_5_5_early_exit_pareto.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_17_5_5.pdf}
+	\caption[{The Pareto Curve of Computation versus Accuracy across Thresholds}]{(a) A task mixing easy and hard regions, and sample difficulty, (b) the Pareto curve of mean computation versus accuracy, sweeping the threshold $\tau$, (c) distribution of exit layers by difficulty: easy samples exit early, hard samples late (a measurement of adaptation), (d) the shadow of early exiting: the confidence distribution of the wrong answers that exited early. Confidently wrong samples are wrong most cheaply.}
+	\labfig{17.5.5-fig1}
+\end{figure*}
+
+\subsection{Per-Sample Variation in Computation and Batch Processing Efficiency}\labsubsec{17.5.6}
+We write down this chapter's second case of theoretical savings failing to turn into throughput (the first is the whole of \refsec{17.6}). When samples batched together stop at different layers, a batch, which must keep step in the SIMD (single instruction, multiple data) execution of an accelerator, spends time for as many layers as \textbf{the sample that stops last}. The slots of samples that have already stopped become masked, wasted computation, and the wall clock is set not by $\bbE[C]$ but by $\bbE[\max_{i\in\text{batch}}C_i]$. The larger the batch, the closer the maximum sticks to $L$, so \textbf{the larger the batch, the more the time gain of early exiting converges to 0}. The gain is realized when the batch is small (on-device, latency-sensitive serving), when there is rebatching scheduling that removes stopped samples and packs the batch densely again, or when exiting is synchronized not per sample but per batch. The variance computed in \refsubsec{17.5.4} sets exactly the size of this gap, because with the same mean, the larger the variance, the wider the difference between the $\max$ and the mean. The sentence `a 47\% saving in expected computation' is therefore not a hardware sentence but a statistical one, and this distinction is a preview of \refsec{17.6}.
+
+\subsection{Intermediate-Layer Representations and Optimization for the Final Prediction}\labsubsec{17.5.7}
+Early exiting also hides a subtle premise on the side of representation learning. The intermediate representations of a network trained at fixed depth are optimized as \textbf{material for the next layer}, not as \emph{material for prediction}. In fact, plugging linear probes into the intermediate layers of a trained network commonly shows accuracy rising non-monotonically with depth and climbing steeply in the last few layers. So early exiting works only if the heads are \emph{trained together} (a weighted sum of the head losses of the layers), and this auxiliary loss in turn distorts the main model. When intermediate layers are pressured to produce ``predictable representations,'' there is less room for the intermediate computation for the deeper layers (partial results that are not yet answers), and final-layer accuracy can go down. This is where the principle set up in \refsubsec{17.2.6} (an auxiliary loss is a constraint, and one must be able to say what it gives up) is reapplied as is. The allocation of head weights (how much to load on the heads of shallow layers) is therefore an explicit deal between computational savings and final quality, not a free option.
+
+\subsection{The Architectural Version of Inference-Time Compute Scaling}\labsubsec{17.5.8}
+We close this section by connecting it to the big picture. The idea of ``fitting computation to the difficulty of the input'' does not live only inside architectures. The scaling of \textbf{inference-time compute}, which spends longer generation (chains of thought, majority-vote sampling, search) on hard problems with the same model, is exactly the prompting and decoding version of the same idea, and \refsec{38.6} treats its quantitative laws. Passing through more layers and generating more tokens differ only in implementation; they are the same deal of ``buying additional computation at test time,'' and the structural facts confirmed in this section hold there as they are: that the gain comes from the \emph{variance} of difficulty, that exit decisions need calibrated criteria, and that average savings and system throughput are different quantities. Before being a technique of layers, conditional computation is the view that \textbf{deciding where to spend computation is itself part of training and inference}, and we meet the largest stage of that view in Part~9.
+
+\subsection{Computing Expected Computation and the Batch Maximum from Halting Probabilities}\labsubsec{17.5.9}
+\begin{exercise}\labexercise{17.5.9}
+	The halting signals of an $L=5$-layer network are $h=(0.2,\,0.3,\,0.4,\,0.5,\,1)$. It is one layer deeper than the example of \refsubsec{17.5.4}, and its early signals are weaker.
+	\begin{enumerate}
+		\item Find the halting distribution $\{p_l\}$ with \refeq{17.5.2-halt} and confirm that it sums to $1$. List the survival probabilities $T_l$, compute $\bbE[C]$ with \refeq{17.5.2-cost}, and write the saving relative to a fixed $5$ layers as a percentage.
+		\item Compute $\operatorname{Var}[C]$ and the standard deviation. Compared with the 4-layer example of \refsubsec{17.5.4}, judge whether the ratio of the standard deviation to the mean has grown or shrunk, and state what quantity in \refsubsec{17.5.6} that ratio sets the size of.
+		\item Suppose the $B$ samples in a batch are drawn independently from this distribution. Using $\Pr[C\geq m]=T_m$, write $\bbE[\max_i C_i]$ as an expression in $B$ and compute it for $B=1,\,8,\,64$. Write the limit as $B\to\infty$, and restate with these three numbers the claim of \refsubsec{17.5.6} that ``the larger the batch, the more the gain converges to $0$.''
+		\item Suppose the $\lambda\bbE[C]$ of \refthm{17.5.2-act}(iii) is added to the loss. Find the partial derivatives of $\bbE[C]$ with respect to $h_1$ and to $h_4$, compare their signs and magnitudes, and judge whether the pressure to increase the halting signal of a shallow layer is larger or smaller than that of a deep layer.
+		\item Change this network to the early exiting of \refsubsec{17.5.3}, so that it exits when the confidence of a prediction head exceeds a threshold $\tau$ instead of using learned $h_l$. State what condition on the confidence distribution is needed for the $\bbE[C]$ computed above to hold as is, and answer in the language of \refsubsec{17.5.3} which samples are wrong most cheaply when that condition breaks. Also state the price of the auxiliary loss that \refsubsec{17.5.7} warns about.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{The Gap between Sparse Activation and Actual Throughput}\labsec{17.6}
+Splitting into experts to separate total from active parameters, and varying the depth of computation per input, certainly reduce FLOPs. Training time, however, does not shrink as much. There are three reasons for the gap: communication, memory bandwidth, and lack of reuse. FLOPs count the amount of computation but not the cost of moving data, and on modern hardware the latter is often the bottleneck.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item Why does a reduction in operations not lead to a reduction in time?
+	\item Under what conditions is the claim ``it is fast because it is sparse'' true?
+\end{enumerate}
+
+\subsection{Computing the Communication Cost of Expert Parallelism}\labsubsec{17.6.1}
+The total parameters of a mixture of experts tend to exceed one device, so the standard placement is expert parallelism, which scatters the experts across devices. At that moment routing becomes not a softmax but a \textbf{network event}. The tokens on each device must move to the device holding the expert they are assigned to (dispatch) and return to their place after computation (combine), so for every MoE layer an all-to-all communication, in which all devices exchange data with one another, happens twice. Let us compute the amount. With $B$ tokens per device, hidden dimension $d$, 2-byte elements, and a fraction $(D-1)/D$ of the tokens actually leaving their device under uniform assignment, the communication per layer per device is
+\begin{equation*}
+	\text{bytes}\approx 2\times 2 B k d \frac{D-1}{D}\ \xrightarrow{D\ \text{large}}\ 4 B k d
+\end{equation*}
+The expert computation of the same layer is $4 d d_{\mathrm{ff}}$ FLOPs per token ($k$-fold), so \textbf{the ratio of computation to communication sits at the level of $\sim d_{\mathrm{ff}}$ FLOPs/byte, independent of the number of devices}. If this ratio is smaller than the hardware's compute/bandwidth ratio (hundreds to thousands of FLOPs/byte depending on the accelerator and interconnect), communication is the bottleneck, and in that case, however much FLOPs are reduced, the wall clock is set by communication. Moreover, all-to-all is a \emph{synchronous} collective operation, so the delays of load imbalance (\refsec{17.4}) propagate to all devices: the busiest expert sets the beat of the whole step.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.9]
+		\foreach \i/\x in {0/0, 1/2.1, 2/4.2, 3/6.3}{
+			\node[box, fill=okSky!12, minimum width=1.6cm, minimum height=0.62cm] (d\i) at ({\x},1.5) {device \the\numexpr\i+1};
+			\node[box, minimum width=1.6cm, minimum height=0.62cm] (e\i) at ({\x},-0.7) {$f_{\the\numexpr\i+1}$};
+		}
+		\foreach \i in {0,1,2,3}
+			\foreach \j in {0,1,2,3}{
+				\ifnum\i=\j
+					\draw[faint] (d\i.south) -- (e\j.north);
+				\else
+					\draw[okOrange, line width=0.5pt, -{Stealth[length=1.6mm]}, opacity=0.75] (d\i.south) -- (e\j.north);
+				\fi
+			}
+		\node[slab, text=okVerm, align=center] at (3.15,-1.6) {all-to-all: a synchronous collective operation\\in which every pair of devices exchanges tokens};
+	\end{tikzpicture}
+	\caption[{Computing the Communication Cost of Expert Parallelism}]{Dispatch in expert parallelism. The tokens on each device scatter to the devices holding their assigned experts (after computation, a reverse combine happens once more). There are two all-to-alls per layer, and since they are synchronous, the slowest participant sets the beat for everyone.}
+	\labfig{17.6.1-a2a}
+\end{figure}
+
+\subsection{The Memory-Bandwidth Cost of Reading Expert Weights}\labsubsec{17.6.2}
+The second bill comes even on a single device with no communication. The running time of a matrix multiplication is bound not only by computation but also by \textbf{the time to read the weights from memory}, and which one is the bottleneck is decided by whether the arithmetic intensity, (FLOPs performed)/(bytes moved), exceeds the hardware's balance point (here we preview the roofline analysis of \refch{CH53}). Reading the $2 d d_{\mathrm{ff}}$ weight elements of one expert to process $n_e$ tokens gives an intensity of roughly $2n_e$ FLOPs/element, \textbf{proportional to the number of tokens per expert}. In a dense FFN the whole batch $B$ makes up the intensity, but sparse routing splits the same batch among $E$ experts, making $n_e\approx Bk/E$. The larger $E$, the fewer the tokens per expert and the lower the intensity, and the moment it drops below the threshold, that layer enters the memory-bound regime, where not computation but \emph{weight loading} sets the time. Especially with the small batches of inference, $n_e$ is on the order of a few, so the statement ``computation is only $k/E$'' is overwhelmed by the fact that ``the weights are read in full (for as many experts as are activated).'' This cost, invisible in the FLOPs ledger, is often the real bottleneck of sparse-model inference.
+
+\subsection{The Problem That Weight Reuse Becomes Impossible in Inference}\labsubsec{17.6.3}
+Training and inference run the same model at different operating points. Training uses large batches, so there are enough tokens per expert and the intensity problem above is blunted, but inference, especially autoregressive generation, has one token per sequence per step. If $B$ sequences are being generated as a batch, at every step $B$ tokens scatter among $E$ experts, and if $B\ll E$, most of the active experts \textbf{read their entire weights for one or two tokens}. In a dense model the weights read once would have been shared by $B$ tokens; routing structurally breaks that reuse. The mitigations all go in the direction of restoring reuse: batching that groups requests with similar assignments, caching that keeps frequently picked experts resident in fast memory, and design-side variants that place an expert shared by all tokens or split experts finely so that assignments overlap. The point is one: \textbf{the gain of sparsity is a function of batch statistics}, so the benchmarks of training and the reality of serving give different answers for the same model.
+
+\subsection{Judging the Bottleneck by the Ratio of Communication to Computation}\labsubsec{17.6.4}
+Let us check this with an example.
+\begin{example}
+	Consider an MoE layer with $d=1024$, $d_{\mathrm{ff}}=4096$, $k=2$, $D=8$ devices, $B=4096$ tokens per device, and 2-byte elements. If a device's compute performance is $2\times10^{14}$ FLOPs/s and the effective all-to-all bandwidth is $5\times10^{10}$ bytes/s, judge which of communication and computation is the bottleneck.
+\end{example}
+
+Computation: $4 B k d d_{\mathrm{ff}}=4\cdot4096\cdot2\cdot1024\cdot4096\approx1.37\times10^{11}$ FLOPs, taking $\approx0.69$ms. Communication: the formula of \refsubsec{17.6.1} already includes the 2 bytes per element, so $4 B k d\cdot\frac{7}{8}=4\cdot4096\cdot2\cdot1024\cdot0.875\approx2.94\times10^{7}$ bytes, taking $\approx0.59$ms. \textbf{Computation is about 1.2 times communication, so computation is narrowly the bottleneck}. Reading it with the ratio of \refsubsec{17.6.1} gives the same answer: the arithmetic intensity of this layer is $d_{\mathrm{ff}}\frac{D}{D-1}\approx4{,}700$ FLOPs/byte, while the balance point of the hardware is $2\times10^{14}/(5\times10^{10})=4{,}000$ FLOPs/byte, so the intensity barely exceeds the balance point. With the scales this finely balanced, the verdict flips easily. Reducing $d_{\mathrm{ff}}$ or moving to an interconnect with lower bandwidth immediately makes communication the bottleneck, which is also why scheduling that hides communication behind computation is the standard prescription. Changing the numbers and checking how easily this verdict flips gives a feel for why the statement ``MoE is fast/slow'' does not hold without a configuration.
+
+\subsection{Three Curves That Diverge with the Number of Experts}\labsubsec{17.6.5}
+The experiment in this subsection reproduces the claims of this section on a single CPU. Fixing the token batch and increasing the number of experts $E$ from 1 to 1024, the \textbf{FLOPs of $k=1$ routing are constant} (one expert per token). But the wall clock measured when the same total computation is split into $E$ matrix multiplications swings over a range of several-fold. Fine pieces ($E=1024$, 8 tokens per expert) are crushed by the overhead of small multiplications and insufficient arithmetic intensity, so the effective speed collapses to a fraction of its peak, and on a machine whose cache is small enough, even a single large multiplication ($E=1$) is not the fastest (the intermediate tensors exceed the cache, and memory movement sets the beat). Plotting effective GFLOP/s against the size of the work per expert gives a left wall, which is the intensity logic of \refsubsec{17.6.2}, and, where the cache overflows, a right wall as well, making an inverted U; \textbf{neither wall is in the FLOPs ledger}. The aim is to overlay the three curves of FLOPs, a communication model, and measured time in one figure and see where they diverge. The results are shown in \reffig{17.6.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH17/17_6_5_flops_vs_wallclock.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_17_6_5.pdf}
+	\caption[{Three Curves That Diverge with the Number of Experts}]{(a) FLOPs of the whole layer versus the number of experts $E$: constant, since $k=1$, (b) measured wall clock for the same total computation: it swings over a range of several-fold, the gap between the theoretical and measured ledgers itself, (c) effective throughput versus tokens per expert: the left wall is insufficient arithmetic intensity (on a machine whose cache overflows, a right wall appears too, making an inverted U), and neither is in the FLOPs (a preview of the roofline), (d) normalized overlay of the three curves: FLOPs are flat, the communication model is gentle, and the measured time diverges by several-fold at the fine end.}
+	\labfig{17.6.5-fig1}
+\end{figure*}
+
+\subsection{Doubting Speed Claims That Do Not State Their Conditions}\labsubsec{17.6.6}
+The calculations of this section reduce to one sentence: \textbf{``it is fast because it is sparse'' is conditionally true.} Writing the conditions out explicitly: the batch is large enough for the tokens per expert to exceed the intensity threshold, the interconnect bandwidth is ample enough to hide the all-to-all behind computation, the load is balanced enough not to create synchronization delays, and, for inference, there is a reuse structure in the assignments. If any one of these breaks, the FLOPs savings do not appear in the wall clock, and in bad cases they reverse. So make it a habit, when reading a speed claim, to look for what the \emph{unit} of the saving is (FLOPs or seconds), at what \emph{batch size and hardware} it was obtained, and whether it is training or inference; if any one of the three is missing, the number is a nontransferable observation. Stating the same three conditions when writing your own claims is the minimum hygiene this section asks for.
+
+\subsection{The Principle That Theoretical Complexity Is Only a Proxy for Speed}\labsubsec{17.6.7}
+This is the fourth time this lesson has come up in Part~3: depthwise separable convolution not becoming faster by as much as it reduced computation (\refsubsec{11.5.5}), improvements in asymptotic complexity in the efficient variants of attention not translating directly into wall-clock improvements (\refsubsec{13.7.8}), the theoretical depth of the parallel scan in state-space models not guaranteeing measured speed (\refsubsec{14.5.7}), and the sparsity of this section. Repeated four times, it is not a coincidence but a principle. We promote it and write it down.
+
+\begin{remark}[Theoretical Complexity Is Only a Proxy for Speed]
+	Asymptotic complexity and FLOPs count \emph{the number of operations}, while the wall clock also counts \emph{how the hardware digests those operations} (memory movement, parallelism, synchronization, constant factors). The two ledgers are correlated but not the same, and the gap has a systematic direction: the more irregular, sparse, and dynamic the computation, the more optimistic the theoretical ledger is relative to measurement. Hence (i) a claim of improved complexity is not a claim about speed without measurement, (ii) measurements must be reported as functions of batch, size, and hardware, and (iii) at the design stage, data movement and synchronization points must be counted along with the number of operations. In Part~9 (Chapters~\hyperref[ch:CH53]{53} and~\hyperref[ch:CH54]{54}) this principle develops into a quantitative tool, the roofline model.
+\end{remark}
+
+\clearpage
+We close the chapter. Conditional computation implemented one promise, ``the separation of capacity and computation,'' along two axes, width (expert selection) and depth (early exiting), and in return received three kinds of bills (the learning problem of discrete selection, the collapse of sample independence, and the gap between the theoretical and measured ledgers). The next chapter is the last chapter of Part~3. If the symmetries we have so far met separately for each architecture, like translation for convolution and permutation for graph networks, are treated all at once in the language of group theory, the whole of Part~3 is put in order under one theorem (the characterization of equivariant linear maps). It is the chapter on symmetry and equivariant neural networks.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_17_kantorovich.jpg}
+	\caption{Leonid Kantorovich}
+\end{marginfigure}
+
+\begin{kaobox}[title=Mathematics that had to change its name]
+	In 1938 a plywood factory in Leningrad asked a university for advice. The problem was how to divide several kinds of work among several machines of different performance. Leonid Kantorovich (1912--1986) saw that the problem could be generalized: the whole class of problems of allocating resources under constraints could be treated in a single framework, and so linear programming was born.
+	
+	In linear programming each constraint comes with a dual variable, which in economics is called the \emph{`price.'} And in the Soviet Union of the time that word was dangerous. Kantorovich had to call it by another name, `objectively determined valuations.' In 1975 Kantorovich received the Nobel Prize in Economics.
+\end{kaobox}

@@ -1,0 +1,769 @@
+% translated-from: d44eeea chapters/CH18.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Symmetry and Equivariant Neural Networks}\labch{CH18}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}I}{f} data have regularities, those regularities can be absorbed into architecture. Convolution handled translation (\refch{CH11}), recurrence and state handled time shift (Chapters~\hyperref[ch:CH12]{12} and~\hyperref[ch:CH14]{14}), attention and graph networks handled permutation (Chapters~\hyperref[ch:CH13]{13} and~\hyperref[ch:CH15]{15}), and coordinate networks handled the geometry of continuous space (\refch{CH16}), and each time the starting point of design was what the `transformations to be treated the same' were. This last chapter brings out the common grammar of all those stories. \textbf{The set of transformations to be treated the same is a group, that an architecture respects those transformations is equivariance, and the form of equivariant layers is determined by group representation theory.} The work of this chapter is to show that the facts we proved separately chapter by chapter (the translation equivariance of convolution, the permutation invariance of aggregation, the rotation structure of RoPE) were special cases of one family of theorems.
+
+The organization climbs from tools to design. \refsec{18.1} sets up the minimal language of groups, actions, and orbits, and \refsec{18.2} distinguishes invariance from equivariance and argues for the design principle `layers equivariant, readout invariant.' \refsec{18.3} sees, in the smallest complete case (sets), the universal representation theorem and the complete classification of equivariant layers \emph{down to the proofs}, and \refsec{18.4} treats two general-purpose means that work for any group (group averaging and group convolution). Once \refsec{18.5} supplies the minimal knowledge of group representation theory (irreducible representations), a confluence occurs in which the RoPE of \refch{CH13} turns out to have been an irreducible representation of the rotation group itself; \refsec{18.6} and \refsec{18.7} treat the implementation of continuous symmetries like rotations and rigid motions and its approximation error, and the unified map of \refsec{18.8} (five geometric principles) closes the whole of Part~3.
+
+\section{Groups, Actions, Orbits, and Stabilizers}\labsec{18.1}
+This chapter first declares under which transformations the answer changes or not, and then derives layers that satisfy that requirement. As the first step, this section defines a language for writing down `collections of transformations' precisely. For example, two rotations in succession are again a rotation, a rotation has an inverse rotation, and there is also the transformation that does nothing.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item What do orbits and stabilizers tell us in a group action?
+	\item Are the symmetries of data and the symmetries of a task the same thing?
+\end{enumerate}
+
+\subsection{The Definition of a Group and the List of Groups Used in This Book}\labsubsec{18.1.1}
+\begin{definition}[Group]\labdef{18.1.1-group}
+	A set $G$ with a binary operation $\cdot:G\times G\to G$ is called a group if it satisfies the following four: (i) closure: $g\cdot h\in G$; (ii) associativity: $(g\cdot h)\cdot k=g\cdot(h\cdot k)$; (iii) identity: there exists $e$ with $e\cdot g=g\cdot e=g$; (iv) inverses: for each $g$ there exists $g^{-1}$ with $g\cdot g^{-1}=e$.
+\end{definition}\index{group}
+
+The definition is abstract, but the groups actually used in this book can be counted on one's fingers. Posting the roster in advance makes the later discussion concrete.
+
+\begin{table*}[!htbp]
+	\centering
+	\caption[{The Definition of a Group and the List of Groups Used in This Book}]{Groups used in this book. `Where we met it' is the place where the symmetry has already been used in architecture design.}
+	\labtab{18.1.1-groups}
+	\begin{tabular}{L{0.30\textwidth}L{0.30\textwidth}L{0.25\textwidth}L{0.45\textwidth}}
+		\toprule
+		\bfseries Group &\bfseries Elements &\bfseries Size &\bfseries Where we met it\\
+		\midrule
+		$C_n$ (cyclic group) & $n$ rotations & $n$ & the experiments of this chapter\\
+		$D_n$ (dihedral group) & rotations and reflections & $2n$ & \refsubsec{18.1.4}\\
+		$S_n$ (symmetric group) & $n!$ rearrangements & $n!$ & sets and graphs (Chapters~\hyperref[ch:CH13]{13} and~\hyperref[ch:CH15]{15})\\
+		$(\bbZ^2,+)$ (translations) & lattice shifts & infinite (discrete) & convolution (\refch{CH11})\\
+		$SO(2)$ & planar rotations & infinite (continuous) & RoPE (\refsubsec{13.4.3})\\
+		$SO(3)$ & spatial rotations & infinite (continuous) & molecules and point clouds (\refsec{18.7})\\
+		$SE(3)$ & rotations and translations & infinite (continuous) & rigid motion (\refsec{18.7})\\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+Take in two axes of the table in advance: \textbf{finite versus infinite} (the elements of a finite group can all be enumerated, and those of an infinite continuous group cannot; the implementation branch of \refsubsec{18.1.7} splits here), and \textbf{abelian versus nonabelian} (for $C_n$ and translations the order does not matter, but for $S_n$ and $SO(3)$, $gh\ne hg$ is the norm, a fact known in the body by anyone who has composed two spatial rotations).
+
+\subsection{Orbits and Stabilizers, and the Orbit--Stabilizer Theorem}\labsubsec{18.1.2}
+That a group acts on a data space $\mathcal{X}$ (a group action) means that each $g\in G$ is realized as a transformation $x\mapsto g\cdot x$ and that composition agrees with the group operation ($e\cdot x=x$, $g\cdot(h\cdot x)=(gh)\cdot x$). Given an action, two accessories follow. The orbit of a point $x$, $\mathrm{Orb}(x)=\{g\cdot x:g\in G\}$, is the set of `everything to be treated the same as $x$,' and the stabilizer $\mathrm{Stab}(x)=\{g:g\cdot x=x\}$ is the subgroup of `symmetries that cannot touch $x$.' The two are exactly inversely proportional.
+
+\begin{theorem}[Orbit--Stabilizer Theorem]\labthm{18.1.2-orbitstab}
+	For an action of a finite group $G$ and any $x$,
+	\begin{equation*}
+		|\mathrm{Orb}(x)|\times|\mathrm{Stab}(x)|=|G|.
+	\end{equation*}
+\end{theorem}
+\begin{proof}
+	Consider the map $\Phi:G\to \mathrm{Orb}(x)$, $\Phi(g)=g\cdot x$. $\Phi$ is surjective by definition. Consider the case $\Phi(g)=\Phi(h)$: $g\cdot x=h\cdot x\iff (h^{-1}g)\cdot x=x\iff h^{-1}g\in\mathrm{Stab}(x)\iff g\in h\,\mathrm{Stab}(x)$. That is, the fibers of $\Phi$ are exactly the left cosets of $\mathrm{Stab}(x)$, and since $s\mapsto hs$ is a bijection, every coset has the same size $|\mathrm{Stab}(x)|$. $G$ is partitioned into $|\mathrm{Orb}(x)|$ fibers of size $|\mathrm{Stab}(x)|$, so the product formula holds.
+\end{proof}
+
+The proof is short, but we include it in full because this theorem is used repeatedly in later calculations. It is the only bridge connecting the size of an orbit (how many points one augmentation turns one data point into, how many terms a group average sums) with the size of a stabilizer (the more symmetric the input, the smaller its orbit), and it reappears by hand in \refsubsec{18.1.4} and in cost calculations in \refsubsec{18.4.6}.
+
+\subsection{Distinguishing Actions from Representations}\labsubsec{18.1.3}
+Throughout this chapter we must keep in mind that the same group acts on different spaces in different ways. Consider a single group element, a 90-degree rotation. \textbf{In the input space} it acts as a rearrangement of the image pixels (a permutation matrix). \textbf{In the feature space}, depending on the design, it may do nothing (invariant features), cycle the channels (the orientation channels of \refsubsec{18.2.5}), or rotate two-dimensional vector features (\refsec{18.5}). Among these, a homomorphism $\Gamma:G\to GL(V)$ that assigns an invertible linear map on a linear space $V$ to each group element is called a representation (the literature usually writes representations as $\rho$, but in this chapter we write $\Gamma$ to avoid clashing with the postprocessing function $\rho$ of \refthm{18.3.1-deepsets}). The point is the asymmetry: \textbf{an action is given to the data, while a representation is chosen by the designer}. The world decides the action on inputs, but how the features respond to that action we decide by choosing $\Gamma$, and the definition of equivariance in the next section, $f(g\cdot x)=\Gamma(g)f(x)$, is exactly the condition that connects these two levels (the action on inputs and the representation on outputs). How diverse the different representations of the same group are, and how that diversity is exhaustively classified, becomes the subject of \refsec{18.5}.
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[scale=2]
+		\draw[black!50, dashed, thin] ({-1.15},0) -- ({1.15},0) ({0},{-1.15}) -- ({0},{1.15});
+		\draw[black!50, dashed, thin] ({-1.15},{-1.15}) -- ({1.15},{1.15}) ({-1.15},{1.15}) -- ({1.15},{-1.15});
+		\draw[thick] ({-1},{-1}) rectangle ({1},{1});
+		\foreach \x/\y in {{-1}/{-1},{-1}/{1},{1}/{-1},{1}/{1}}
+			\fill[okOrange] ({\x},{\y}) circle (0.055);
+		\foreach \x/\y in {{0.55}/{0.25},{-0.25}/{0.55},{-0.55}/{-0.25},{0.25}/{-0.55},{-0.55}/{0.25},{-0.25}/{-0.55},{0.55}/{-0.25},{0.25}/{0.55}}
+			\fill[okGreen] ({\x},{\y}) circle (0.045);
+		\fill[okVerm] ({0},{0}) circle (0.055);
+		\node[lab, anchor=west] at ({1.2},{0.75}) {};
+	\end{tikzpicture}
+	\caption[{Three Kinds of Orbits of $D_4$}]{Three kinds of orbits of $D_4$. Vertices (orange) have orbit 4 and stabilizer 2, generic points off the symmetry axes (green) orbit 8 and stabilizer 1, and the center (red) orbit 1 and stabilizer 8. The product is always $|G|=8$ (\refthm{18.1.2-orbitstab}), and points lying on symmetry axes (dashed) have larger stabilizers and smaller orbits.}
+	\labfig{18.1.4-orbits}
+\end{marginfigure}
+
+\subsection{Listing Orbits and Stabilizers in the Symmetry Group of the Square}\labsubsec{18.1.4}
+\begin{example}
+	The symmetry group of the square, $D_4$ (4 rotations, 4 reflections, $|G|=8$), acts on the points of the square. List the orbit and stabilizer of each of a vertex, an edge midpoint, a generic point on a diagonal, a generic point on no symmetry axis, and the center, and check \refthm{18.1.2-orbitstab}.
+\end{example}
+
+\textbf{Vertex:} rotations and reflections carry the four vertices into one another, so the orbit has size 4. The symmetries fixing a vertex are the identity and the diagonal reflection through that vertex, two of them, so the stabilizer has size 2. $4\times2=8$ ($\checkmark$). \textbf{Edge midpoint:} orbit 4 (the four edges), stabilizer 2, the identity and the reflection in the axis perpendicular to that edge. $4\times2=8$ ($\checkmark$). \textbf{Generic point on a diagonal} (excluding the center and the vertices): only the diagonal reflection (besides the identity) fixes the point, so the stabilizer is 2 and the orbit has size $8/2=4$ (four points placed symmetrically on the two diagonals). \textbf{Generic point on no symmetry axis}: the stabilizer is the identity alone (size 1), and the orbit is 8. \textbf{Center:} every symmetry fixes it, so the stabilizer is 8 and the orbit 1. The inverse proportionality, the more symmetric the position the larger the stabilizer and the smaller the orbit, is confirmed in five cases, and the practical sense it gives is that ``how many times augmentation multiplies the data depends on the data's own symmetry'' (a perfectly symmetric input remains itself even after augmentation).
+
+\subsection{Numerically Verifying the Group Axioms}\labsubsec{18.1.5}
+The experiment in this subsection is a warm-up that makes groups objects of code. It implements the eight transformations of $D_4$ as image operations (compositions of 90-degree rotations and flips), computes the $8\times8$ composition table (Cayley table) to verify closure, uses random triples to verify associativity, and finds the identity in each row of the table to verify the existence of inverses numerically. The second half is a contrast experiment. Implementing a 45-degree rotation (an angle not on the grid) by interpolation and composing it eight times returns to the identity in angle, but the image accumulates interpolation errors and does not return. The aim is to feel first, in the form of a failure of a group axiom (closure), the branch of \refsubsec{18.1.7}: \textbf{discrete groups are realized exactly on a grid, and continuous groups only approximately}. The results are shown in \reffig{18.1.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH18/18_1_5_group_axioms.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_18_1_5.pdf}
+	\caption[{Numerically Verifying the Group Axioms}]{(a) The orbit obtained by applying the eight elements of $D_4$ to an asymmetric test image, (b) Cayley table: the composition of the eight transformations always returns one of the eight (closure), (c) associativity error measured on random triples, and the check of inverses: they hold to machine precision, (d) repeated composition of a 45-degree rotation, an angle not on the grid: the angle returns to the identity after 8 steps, but the image accumulates interpolation errors and does not return. The implementation gap between discrete and continuous groups.}
+	\labfig{18.1.5-fig1}
+\end{figure*}
+
+\subsection{Distinguishing the Symmetries of Data from the Symmetries of Tasks}\labsubsec{18.1.6}
+We place as the first warning of this chapter a question that must be asked before putting a symmetry into an architecture: \textbf{is that symmetry a property of the data or of the task?} The two differ. A handwriting image can be physically rotated at will (the data are rotatable), but rotating 6 by 180 degrees gives 9, so the \emph{task} of digit classification is not rotation invariant. Conversely, land classification of satellite photos has no `up' in the task itself, so rotation invariance is natural. Face recognition is mostly invariant to left--right reflection but not to upside-down flips. What should be put into the architecture is \textbf{the symmetry of the task}, precisely ``how the label (or target function) responds to the transformation,'' and injecting invariance merely because the data can be transformed structurally erases information the task requires. In \refsubsec{10.4.5} we foreshadowed the regularization view of injecting the wrong invariance; restated in the language of this chapter: injecting invariance restricts the hypothesis space to functions constant on each orbit, so if the true function is not constant on orbits (6 and 9), it plants an approximation error that no learning can recover.
+
+\subsection{The Implementational Difference between Discrete and Continuous Groups}\labsubsec{18.1.7}
+Finally we make explicit the implementation branch that divides the terrain of this chapter. The elements of \textbf{discrete finite groups} like $C_4$ or $S_n$ can be enumerated. A group average is a sum of $|G|$ terms, and a 90-degree rotation of a grid image is an exact rearrangement of pixels, with zero error. \textbf{Continuous groups} like $SO(2)$ and $SO(3)$ cannot be enumerated. A group average becomes an integral that must be approximated by sampling, a rotation by an arbitrary angle on a grid is interpolation and so is itself a source of error (the measurement of \refsubsec{18.1.5}), and exact equivariance must be approached not by enumeration but by \emph{algebraic constraints} (the form of layers given by representation theory, \refsec{18.5}). This branch is why the same words ``rotation equivariant'' mean an elementary implementation for $C_4$ but require theory for $SO(2)$, and the organization of this chapter (concepts first in the discrete case, theory in the continuous case from \refsec{18.5} on) also follows this branch.
+
+\subsection{Counting Orbits and Stabilizers in the Symmetry Group of the Regular Hexagon}\labsubsec{18.1.8}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{18.1.8}
+	The symmetry group of the regular hexagon, $D_6$ ($6$ rotations, $6$ reflections, $|G|=12$), acts on the points of the hexagon. It is the square calculation of \refsubsec{18.1.4} enlarged by one step.
+	\begin{enumerate}
+		\item State the minimal checks needed to confirm that $D_6$ satisfies the four axioms of \refdef{18.1.1-group}, and decide by a counterexample or an argument whether this group is abelian. Also identify the row of \reftab{18.1.1-groups} to which this group belongs.
+		\item Count the six symmetry axes in two kinds (axes through opposite vertices and axes through the midpoints of opposite edges), and find the orbit and stabilizer sizes of each of four classes: vertices, edge midpoints, the center, and generic points on no axis. Check that the product of \refthm{18.1.2-orbitstab} is $12$ in all four classes.
+		\item Find the orbit and stabilizer of a point on an axis through vertices that is neither a vertex nor the center. Explain, by identifying one element of the stabilizer, why the orbit of this point is half that of a generic point.
+		\item If the group is reduced to the subgroup $C_6\subset D_6$ (rotations only), tabulate how the orbits and stabilizers of the five classes above change. Is there a class whose orbit grows, or do all shrink or stay the same? Answer in terms of what \refthm{18.1.2-orbitstab} forces when $|G|$ shrinks.
+		\item In a task classifying patterns on a hexagonal lattice, suppose the data can be transformed by every element of $D_6$ but the label changes under reflections and not under rotations. Answer, by the criterion of \refsubsec{18.1.6}, which group should be put into the architecture, and state on which side of the discrete--continuous branch of \refsubsec{18.1.7} that group lies and what the choice means for implementation.
+	\end{enumerate}
+\end{exercise}
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{Not Confusing Invariance with Equivariance}\labsec{18.2}
+What is the difference between invariance and equivariance? \textbf{The former is the answer not changing; the latter is the answer changing along with the input.} When an image is rotated, the judgment `cat' should be \emph{invariant}, but a segmentation mask should rotate along with it, being \emph{equivariant}.
+
+In this section we define each and build a tool for verifying equivariance numerically.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How do the definitions of invariance and equivariance differ?
+	\item Where does the principle of keeping layers equivariant and the readout invariant come from?
+	\item What is lost by enforcing invariance too early?
+\end{enumerate}
+
+\subsection{The Two Definitions and the Action on the Output Space}\labsubsec{18.2.1}
+\begin{definition}[Invariance and Equivariance]\labdef{18.2.1-equiv}
+	Suppose a group $G$ acts on the input space and a representation $\Gamma$ is given on the output space. A function $f$ is called
+	\begin{align*}
+		&\text{invariant: } f(g\cdot x)=f(x),\ \forall g, x\\
+		&\text{equivariant: } f(g\cdot x)=\Gamma(g)\,f(x),\ \forall g,x
+	\end{align*}
+	if it satisfies the respective condition. Invariance is the special case of equivariance with $\Gamma(g)\equiv I$ (the trivial representation).
+\end{definition}\index{invariance}\index{equivariance}
+
+We stress the part of the definition most often missed: \textbf{equivariance is a concept that holds only if the group also acts on the output space.} To answer the question ``how does the output change when the input is rotated?'' the ``change'' on the output side must be defined, and that definition is the representation $\Gamma$. In the equivariance of convolutional layers (shift the input and the feature map shifts along), $\Gamma$ was the translation of feature maps, and in the permutation equivariance of attention (\refsubsec{13.1.2}), $\Gamma$ was the rearrangement of output tokens. Drawing the same sentence as a commutative diagram gives the map of this whole section.
+
+\begin{marginfigure}[-6cm]
+	\centering
+	\begin{tikzpicture}[scale=1.1]
+		\node[box, fill=okSky!12, minimum width=1.05cm] (x) at (0,1.6) {$x$};
+		\node[box, fill=okSky!12, minimum width=1.05cm] (gx) at (2.6,1.6) {$g\cdot x$};
+		\node[box, fill=okGreen!12, minimum width=1.05cm] (fx) at (0,0) {$f(x)$};
+		\node[box, fill=okGreen!12, minimum width=1.35cm] (fgx) at (2.6,0) {$f(g\cdot x)$};
+		\draw[flow] (x) -- node[slab, above]{$g$} (gx);
+		\draw[flow] (x) -- node[slab, left]{$f$} (fx);
+		\draw[flow] (gx) -- node[slab, right]{$f$} (fgx);
+		\draw[flow] (fx) -- node[slab, below]{$\Gamma(g)$} (fgx);
+	\end{tikzpicture}
+	\caption[{The Commutative Square of Equivariance}]{The commutative square of equivariance. Going across the top and then down ($f\circ g$) or going down and then across ($\Gamma(g)\circ f$) arrives at the same place. Invariance is the case in which the bottom arrow is the identity.}
+	\labfig{18.2.1-square}
+\end{marginfigure}
+
+\subsection{Stacking Equivariant Layers and Reading Out Invariantly at the End}\labsubsec{18.2.2}
+Even in tasks whose final output must be invariant, like classification, the standard design is not `stacking invariant layers' but \textbf{stacking equivariant layers and reading out invariantly once at the very end}. The reason is argued by two short observations. First, \emph{composability}: in $f_2\circ f_1$, if $f_1$ is $\Gamma_1$-equivariant and $f_2$ is $\Gamma_2$-equivariant (taking $\Gamma_1$ as its input action), the composition is $\Gamma_2$-equivariant ($f_2(f_1(gx))=f_2(\Gamma_1(g)f_1(x))=\Gamma_2(g)f_2(f_1(x))$). Equivariant layers can be stacked freely, and putting one invariant map ($\Gamma=I$) on top at the end makes the whole invariant. Second, \emph{preservation of information}: an invariant map squashes a whole orbit into one point. Squashing early in intermediate layers erases the positional information within the orbit (where, in which direction), and later layers \textbf{cannot recover} that information (composition of functions cannot create information). Equivariant layers do not throw information away but only carry it `in alignment,' so they reserve until the end the decision of when and how much to squash. That convolutional networks insert pooling (partial invariance) little by little but postpone complete erasure of position until the final global pooling (\refch{CH11}), and that graph networks keep node representations equivariant and make them invariant at readout (\refsubsec{15.1.2}), were all instances of this principle.
+
+\subsection{Tasks That Need Positional and Orientational Information}\labsubsec{18.2.3}
+To the objection ``classification is invariant anyway, so why does reservation matter?'' we answer with a list of tasks. \textbf{Segmentation}: the output is a per-pixel mask, so shifting the input must shift the mask. The output itself must be equivariant, so the task cannot be done if position is squashed in the middle. \textbf{Detection:} the positional coordinates of objects are the output. \textbf{Pose estimation:} the rotation \emph{itself} is the output; a network that keeps only rotation-invariant features cannot, by definition, get the pose right. \textbf{Vector quantities among molecular properties:} a dipole moment or a force is a vector output that must rotate along when the molecule is rotated (\refsec{18.7}). What this list has in common is that the output representation $\Gamma$ is nontrivial, and so the practical sense is worth reducing to this: \textbf{check the $\Gamma$ of the task first.} If $\Gamma=I$ (pure classification), invariance is the job of the last layer; if $\Gamma\ne I$, the whole network must be equivariant, and invariance may not appear at all.
+
+\subsection{Setting Up the Same Task with an Invariant Design and an Equivariant Design}\labsubsec{18.2.4}
+\begin{example}
+	Design an image classifier that must be invariant to $C_4$ rotations in two ways and compare the flow of information. (i) Immediate invariance at the input: in the first layer form the average of the four rotations, $\bar x=\frac14\sum_{g}g\cdot x$, and feed it to an ordinary network. (ii) Keeping equivariance: stack equivariant layers while keeping four orientation channels $h_g=\phi(g^{-1}\cdot x)$, and average over the orientation axis at the end.
+\end{example}
+
+(i) is invariant too. But $\bar x$ is a blurry overlay that averages the four rotated copies pixel by pixel, so different images can merge into the same $\bar x$ (the loss of information is fixed in the first layer). In (ii), loss of information is not \emph{forced} at any layer (equivariant layers can also lose information if they are not injective, but the loss is not fixed in the first layer as in (i)). Rotating the input by 90 degrees only permutes the four channels (a cyclic shift), so all intermediate features are preserved and only their alignment changes, and the final average erases that difference in alignment. Both designs satisfy the specification `invariant,' but the sizes of their hypothesis spaces differ. The hypothesis space of (i) is only `functions of $\bar x$,' while (ii) has access to ``all invariant functions on orbits'' (\refsubsec{18.4.1} makes this difference a theorem). We have checked by hand, in the smallest example, the argument of \refsubsec{18.2.2} that when one squashes decides what can be learned.
+
+\subsection{A Unit Test That Verifies Equivariance Numerically}\labsubsec{18.2.5}
+The experiment in this subsection builds the most practical habit of this chapter: \textbf{equivariance is a property that can be checked by a unit test.} In a network stacking $C_4$-equivariant layers (lifting convolutions that keep orientation channels), measuring $\lVert f(g\cdot x)-\Gamma(g)f(x)\rVert/\lVert f(x)\rVert$ layer by layer for a test input $x$ and each group element $g$ shows machine precision (on the order of $2.2\times10^{-16}$) for a correct implementation. Putting a deliberately broken version (one that uses $s$ instead of $(s-r)\bmod4$ in the orientation-coupling index of the group convolution, a one-character mistake common in real implementations) through the same test makes the error jump to $O(1)$, and it is caught immediately. There was a by-product too: zero padding does \emph{not} break $C_4$ equivariance (the square frame is rotationally symmetric, so the padding rotates into itself). What zero padding breaks is translation equivariance, and keeping the two symmetries from being confused is also part of the test's job. The point is that the broken version \emph{runs through training and inference without any error}. Equivariance bugs throw no exceptions and show up only as degraded performance, so they are discovered very late, and that is why \refsubsec{18.6.7} promotes this test to an essential tool. The results are shown in \reffig{18.2.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH18/18_2_5_equivariance_test.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_18_2_5.pdf}
+	\caption[{A Unit Test That Verifies Equivariance Numerically}]{(a) Orientation-channel features of an input and of the input rotated by 90 degrees: space rotates and the channels cycle (equivariance in the flesh), (b) per-layer equivariance error: a correct implementation is at machine precision ($2.2\times10^{-16}$), and the version with the one-character mistake in the orientation-coupling index is exposed immediately at $O(1)$, (c) invariant readouts for the four rotated inputs: the four values agree for the correct version and spread for the broken one, (d) per-layer error profile: the error of the bug appears from the layer where the index is first used, so the profile becomes the coordinate of the culprit layer.}
+	\labfig{18.2.5-fig1}
+\end{figure*}
+
+\subsection{The Problem of the Two Terms Being Mixed Up in the Literature}\labsubsec{18.2.6}
+One warning about terminology misuse. Not a few works use the word `invariance' to mean equivariance (the idiom `translation invariance of convolution' is the representative case: a convolutional \emph{layer} is equivariant, and what is invariant is the whole pipeline including global pooling). Conversely, approximate properties obtained by augmentation are sometimes called `equivariant.' The rule for reading is simple: \textbf{find the formula of the property claimed.} Until you have checked whether it is $f(gx)=f(x)$ or $f(gx)=\Gamma(g)f(x)$, what $\Gamma$ is, and whether the equality is exact or approximate (and if approximate, how large the error is), do not treat the words `invariant/equivariant' as information. This is also why this book sets up the two terms from the definition (\refdef{18.2.1-equiv}) and requires separate notation for approximations (next subsection).
+
+\subsection{Distinguishing Approximate from Exact Equivariance in Notation}\labsubsec{18.2.7}
+The last item is a notational promise for the latter part of this chapter. Equivariance divides into three grades according to how it is obtained: \textbf{exact equivariance} (guaranteed by the structure, with only floating-point error: group convolution for discrete groups), \textbf{discretization-approximate equivariance} (a controlled error arising from implementing a continuous group on a grid or a finite basis: \refsec{18.6} and \refsec{18.7}), and \textbf{learned approximate equivariance} (a statistical property induced by data augmentation that holds only on the training distribution: \refsubsec{10.4.3} and \refsubsec{11.7.6}). The three fail in different ways. The first does not fail, the second's error shrinks predictably as the resolution or truncation degree is raised, and the third's guarantee vanishes the moment one leaves the training distribution (the measurement of \refsubsec{18.4.7}). In this book, `equivariant' used without a modifier means the first, and the second and third always get `approximate' attached, with the error stated alongside when possible (\refsubsec{18.7.7}). Discipline in notation is half of reading the literature without exaggeration.
+
+\clearpage
+\section{Neural Networks on Sets and Permutation-Invariant Universal Representation}\labsec{18.3}
+Besides checking whether a layer is equivariant, it is also important to find out \emph{how much the requirement of equivariance alone narrows the possible layers}. Symmetry greatly reduces parameters. This section counts that reduction exactly and computes \textbf{how much an inductive bias narrows the hypothesis space}.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item In what form are permutation-invariant functions represented?
+	\item How many degrees of freedom does a permutation-equivariant linear layer have?
+\end{enumerate}
+
+\subsection{The Representation Theorem for Permutation-Invariant Functions and Its Proof}\labsubsec{18.3.1}
+The smallest stage on which the theory of equivariance is complete from beginning to end is the set. That the input is a \emph{set} of elements (no order) means that the function must be invariant to the symmetric group $S_n$, and the following theorem pins down the general form of such functions\sidecite{zaheer2017deepsets}.
+
+\begin{theorem}[DeepSets: Representation of Permutation-Invariant Functions]\labthm{18.3.1-deepsets}
+	Any function $f$ on multisets $X=\{x_1,\dots,x_m\}$ of size $\leq n$ drawn from a countable universe $\mathcal{U}$ can be represented, for suitable $\phi:\mathcal{U}\to\bbR^{K}$ and $\rho$, in the form
+	\begin{equation}
+		f(X)=\rho\left(\sum_{x\in X}\phi(x)\right)
+		\labeq{18.3.1-deepsets}
+	\end{equation}
+	Conversely, a function of this form is automatically permutation invariant.
+\end{theorem}\index{DeepSets}
+
+\begin{proof}
+	The converse is immediate: a sum does not depend on the order of its terms, so $\sum\phi$ is permutation invariant, and a function $\rho(\cdot)$ of an invariant is also invariant.
+	The crux of the forward direction is that \textbf{the sum $\sum\phi(x)$ can encode a multiset injectively}. Start with a finite universe, $|\mathcal{U}|=d$. With $\phi(u)=\mathbf{e}_u$ (one-hot), $\sum_{x\in X}\phi(x)$ is the vector of counts per element, that is, the histogram of the multiset. A histogram completely determines the multiset (injective), so defining $\rho\triangleq f\circ(\text{histogram}\to\text{multiset recovery})$ makes \refeq{18.3.1-deepsets} hold. For a countably infinite universe, a positional encoding is used instead of one-hot. Enumerate the universe as $u_1,u_2,\dots$ and set $\phi(u_j)=(n+1)^{-j}$; in a multiset of size $\leq n$, each element's count is $0,1,\dots,n$, so the sum $\sum_j c_j(n+1)^{-j}$ determines the count sequence $(c_j)$ uniquely through its expansion in base $n+1$ (the role of the condition `size $\leq n$' is to keep the counts from exceeding the base, so that there are no carries). This is again injective, so $\rho$ exists by the same argument.
+\end{proof}
+
+Let us separate what the theorem says from what it does not. What it says: under the constraint of permutation invariance, the structure `elementwise encoding $\to$ sum $\to$ postprocessing' is a \emph{normal form} with no loss of expressive power. This theorem is the theoretical backing for splitting graph layers into three, message function, sum aggregation, and update function, in \refch{CH15} (\refsubsec{15.1.1}), and for sum pooling being the default in readout (\refsec{15.8}). What it does not say: the $\phi$ of the proof is a pathological construction, a histogram or positional encoding, so it is no guarantee that an actual neural network $\phi$ \emph{learns} such a thing (the warnings of \refsubsec{18.3.6} and \refsubsec{18.3.7}).
+
+\subsection{The Complete Classification of Permutation-Equivariant Linear Layers}\labsubsec{18.3.2}
+Layers too are completely classified. This is where we see with our own eyes how dramatically symmetry reduces parameters.
+
+\begin{theorem}[Classification of Permutation-Equivariant Linear Layers]\labthm{18.3.2-linear}
+	A linear map $L:\bbR^n\to\bbR^n$ commutes with every permutation matrix $P_\pi$ ($LP_\pi=P_\pi L$) if and only if
+	\begin{equation*}
+		L=\alpha I+\beta\,\mathbf{1}\mathbf{1}^{\!\top}\ (\alpha,\beta\in\bbR)
+	\end{equation*}
+	That is, the symmetry constraint reduces $n^2$ degrees of freedom to \textbf{exactly 2}.
+\end{theorem}
+
+\begin{proof}
+	Sufficiency is by substitution: $P_\pi I=IP_\pi$, and $P_\pi\mathbf{1}=\mathbf{1}$, so $P_\pi\mathbf{1}\mathbf{1}^\top=\mathbf{1}\mathbf{1}^\top P_\pi$.
+	Necessity: written in components, the commutation condition requires $L_{\pi(i)\pi(j)}=L_{ij}$ for all $\pi$. (i) Diagonal: for any $i,i'$, choosing a permutation with $\pi(i)=i'$ gives $L_{i'i'}=L_{ii}$, so all diagonal entries have the same value $\alpha'$. (ii) Off-diagonal: if $i\ne j$ and $i'\ne j'$, a permutation with $\pi(i)=i'$, $\pi(j)=j'$ exists ($n\geq2$), so all off-diagonal entries have the same value $\beta$. Hence $L=(\alpha'-\beta)I+\beta\mathbf{1}\mathbf{1}^\top$, and it suffices to set $\alpha=\alpha'-\beta$.
+\end{proof}
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize]
+		\def\cs{0.40}   % cell size
+		\def\ins{0.11}  % inner margin of the orange overlay
+		
+		% #1 = origin x, #2 = blue fill (1/0), #3 = orange overlay (1/0)
+		\newcommand{\Mat}[3]{%
+			\foreach \i in {0,...,4}{ \foreach \j in {0,...,4}{
+					\pgfmathsetmacro{\cx}{#1+\j*\cs}
+					\pgfmathsetmacro{\cy}{-\i*\cs}
+					\ifnum#2=1
+					\fill[okSky!35] (\cx,\cy) rectangle ({\cx+\cs},{\cy-\cs});
+					\fi
+					\ifnum#3=1
+					\ifnum\i=\j
+					\fill[okOrange!85] ({\cx+\ins},{\cy-\ins})
+					rectangle ({\cx+\cs-\ins},{\cy-\cs+\ins});
+					\fi
+					\fi
+			}}
+			\draw[black!45, line width=0.35pt] (#1,0) grid[step=\cs] ({#1+5*\cs},{-5*\cs});
+			\draw[black!60, line width=0.6pt] (#1,0) rectangle ({#1+5*\cs},{-5*\cs});
+		}
+		
+		\Mat{0}{1}{1}
+		\node[slab] at (1.00,-2.28) {$W$};
+		
+		\node[lab] at (2.34,-1.00) {$=$};
+		\node[lab, okOrange!80!black] at (2.70,-1.00) {$\alpha$};
+		\Mat{2.96}{0}{1}
+		\node[slab] at (3.96,-2.28) {$I$};
+		
+		\node[lab] at (5.30,-1.00) {$+$};
+		\node[lab, okSky!60!black] at (5.66,-1.00) {$\beta$};
+		\Mat{5.92}{1}{0}
+		\node[slab] at (6.92,-2.28) {$\mathbf{1}\mathbf{1}^{\top}$};
+		
+		% ---- legend ----
+		\fill[okSky!35] (0,-2.92) rectangle (0.34,-3.26);
+		\draw[black!60, line width=0.5pt] (0,-2.92) rectangle (0.34,-3.26);
+		\node[slab, anchor=west] at (0.46,-3.09) {off-diagonal $=\beta$};
+		
+		\fill[okSky!35] (3.10,-2.92) rectangle (3.44,-3.26);
+		\fill[okOrange!85] (3.19,-3.01) rectangle (3.35,-3.17);
+		\draw[black!60, line width=0.5pt] (3.10,-2.92) rectangle (3.44,-3.26);
+		\node[slab, anchor=west] at (3.56,-3.09) {diagonal $=\alpha+\beta$ \; (overlap)};
+		
+%		\node[slab, anchor=north west, text width=9.6cm] at (-0.9,-3.55)
+%		{$\beta$ is laid on every entry, and $\alpha$ is painted over the diagonal only.
+%			The $\alpha+\beta$ on the diagonal is not a third value but \textbf{the result of two terms overlapping}.
+%			This is because each element itself is also included in the context, so `the diagonal is the self term' is a wrong summary. It uses $n^2=25$ entries, but the free parameters are only the two, $\alpha,\beta$.};
+	\end{tikzpicture}
+	\caption[{The Complete Classification of Permutation-Equivariant Linear Layers}]{$\beta$ is laid on every entry, and $\alpha$ is painted over the diagonal only.
+					The $\alpha+\beta$ on the diagonal is not a third value but \textbf{the result of two terms overlapping}.
+					This is because each element itself is also included in the context, so `the diagonal is the self term' is a wrong summary. It uses $n^2=25$ entries, but the free parameters are only the two, $\alpha,\beta$.}
+	\labfig{18.3.2-alphabeta}
+\end{figure}
+
+Reflecting on the meaning of the two degrees of freedom gives a familiar feeling from architecture design. $\alpha I$ is `processing of each element itself,' and $\beta\mathbf{1}\mathbf{1}^\top$ is `injection of the total sum (context).' The self term and the neighbor-aggregation term of graph layers (\refsubsec{15.2.1}) and the combination of the elementwise $\phi$ and the sum in DeepSets are all variations of these two degrees of freedom, and the general form with channels ($L(X)=X A+\frac1n\mathbf{1}\mathbf{1}^\top X B$) is the equivariant linear layer of actual set neural networks. The lesson of this theorem is that symmetry determines not only ``what can be learned'' but also \textbf{``how many parameters there are''}, and that this dramatic reduction, $n^2\to2$, is the source of the sample efficiency of equivariant design (\refsubsec{18.6.6}).
+
+\subsection{Set Transformers and Attention-Based Aggregation}\labsubsec{18.3.3}
+Sum aggregation is a normal form, but it squashes all elements at once with equal weight. Attention enters here as `aggregation whose weights depend on content.' As proved in \refsubsec{13.1.2}, self-attention is permutation \emph{equivariant} unless positional encodings are added, so stacking attention blocks is stacking equivariant layers (with expressive interactions between elements), and cross-attention pooling with learned query vectors at the end gives a permutation-\emph{invariant} readout. This combination (the set transformer family) is a textbook realization of the design principle of \refsubsec{18.2.2} (`stack equivariantly, read out invariantly'), and its relation to DeepSets is summarized as replacing `$\phi$ without interaction' by `$\phi$ interacting through attention.' The cost is $O(m^2)$ over pairs of elements, and the gain is being able to compute relations between elements (whether near the maximum, whether duplicated) before aggregation. The gain of this subsection is the rereading that the machine of \refch{CH13} was not a `sequence model' but \textbf{an equivariant machine on sets}, and this rereading occupies a cell of the unified map of \refsec{18.8}.
+
+\subsection{Checking the Number of Free Parameters Directly on a Small Set}\labsubsec{18.3.4}
+Let us check this with an example.
+\begin{example}
+	Check \refthm{18.3.2-linear} by hand at $n=3$. Listing the component equations under the condition that a $3\times3$ matrix $L$ commutes with the two transpositions $\pi_{12}$ and $\pi_{23}$, how many degrees of freedom remain?
+\end{example}
+
+Commutation with $\pi_{12}$ gives $L_{11}=L_{22}$, $L_{13}=L_{23}$, $L_{31}=L_{32}$, $L_{12}=L_{21}$, and commutation with $\pi_{23}$ gives $L_{22}=L_{33}$, $L_{21}=L_{31}$, $L_{12}=L_{13}$, $L_{23}=L_{32}$. Solving them together, the three diagonal entries are all equal ($L_{11}=L_{22}=L_{33}$), and the six off-diagonal entries are all equal ($L_{12}=L_{13}=L_{21}=L_{23}=L_{31}=L_{32}$). Nine components have been reduced to two values. Note also that two transpositions were enough. Since $\pi_{12}$ and $\pi_{23}$ generate $S_3$, \textbf{checking commutation with the generators alone implies commutation with the whole group}. This fact is why the equivariance unit test (\refsubsec{18.2.5}) may be reduced from the whole group to a few generators, and it is thanks to this that testing a group with $n!$ elements like $S_n$ can be practical.
+
+\subsection{Experimentally Separating the Differences in Expressive Power among Aggregation Functions}\labsubsec{18.3.5}
+The experiment in this subsection measures two things. First, whether DeepSets in exactly the form of \refthm{18.3.1-deepsets} ($\phi$--sum--$\rho$) can really learn a `statistic that is not a sum' (the mode of a multiset), and how the output dimension $K$ of $\phi$ needed for that grows. The mode requires count information, so, as the histogram construction of the proof suggests, $K$ must exceed about the size of the universe, and in the measurement accuracy rises to 1.000 exactly at $K=|\mathcal{U}|=10$ (the width warning of \refsubsec{18.3.6}, quantified). Second, on the same stage, it compares the success matrix of sum, mean, and max aggregation per task with the diagonal structure of \refsubsec{15.8.5} (graph readout), and contrasts, through a permutation test (output unchanged when the input is shuffled) and sample-efficiency curves, an order-sensitive baseline (an MLP that reads the elements concatenated) and its shuffle-augmented version. The results betrayed expectations twice, and that betrayal is the gain of this subsection. The results are shown in \reffig{18.3.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH18/18_3_5_set_aggregation.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_18_3_5.pdf}
+	\caption[{Experimentally Separating the Differences in Expressive Power among Aggregation Functions}]{(a) Accuracy of DeepSets on the mode task versus the output dimension $K$ of $\phi$: falling short of the size of the universe gives only partial success (0.82 at $K{=}8$), and from $K{=}10$, where the histogram fits, it is 1.000; a measurement of the width the constructive proof of the theorem requires, (b) the aggregation $\times$ task matrix is not diagonal but hierarchical: with one-hot elements, sum is the histogram itself (lossless) and solves all three tasks, mean, being proportions with only the size erased, also solves them all, and max keeps only the support, so the mode collapses to chance level (0.12). The consistent reading of the two experiments is that the diagonal of \refsubsec{15.8.5} was the result of task designs aimed squarely at the erased information, (c) three grades of permutation invariance: the structure is an identity at $10^{-16}$, the baseline that reads order is at 0.20, and augmented training is an approximation at 0.06, (d) an honest measurement of sample efficiency: the bare baseline is starved for samples (0.37 at $n{=}100$), but the augmented version with a new permutation at every step reaches 0.96, ahead even of DeepSets (0.89). In in-distribution accuracy augmentation can catch up with structure; the value of structure lies in the guarantee of (c) and in out-of-distribution robustness (\refsubsec{18.4.5}).}
+	\labfig{18.3.5-fig1}
+\end{figure*}
+
+\subsection{The Width the Constructive Proof Requires}\labsubsec{18.3.6}
+Looking at the proof of \refthm{18.3.1-deepsets} again, the output dimension $K$ of $\phi$ was not free. The finite-universe construction used $K=|\mathcal{U}|$ (a histogram), and the positional construction has $K=1$ but requires exponential precision in one coordinate (a difference of one element appears as a difference of $(n+1)^{-j}$, so it is practically unusable in finite-precision arithmetic). In general, `dimension times precision' must accommodate the information content of the multiset, and in actual neural networks of low dimension and finite precision there is a real \textbf{gap in width requirements between the theorem that it is representable and the practice of learning it without strain} ((a) of \refsubsec{18.3.5} is its measurement). It is the same situation as the theory of injective aggregation on the graph side (\refsubsec{15.3.3}) holding only approximately at the finite width of actual GINs, and when citing the theorem to say ``sum is universal,'' one is honest only with this footnote attached.
+
+\subsection{The Familiar Trap of Universal Representation}\labsubsec{18.3.7}
+This trap appears for the third time in this book: the universal approximation theorem of \refsec{1.7} (with enough width, any continuous function is approximated), the injective aggregation of \refsubsec{15.3.3} (a suitable $\phi$ exists), and the DeepSets of this section (suitable $\phi,\rho$ exist). All three theorems are \textbf{existence statements}, not statements that gradient learning \emph{finds} what exists. Between representability and learnability stand two separate gates, optimization (whether the landscape reaches it) and generalization (whether finite samples identify it), and the spectral bias seen in \refch{CH16} was evidence that functions `representable but practically unlearnable' exist systematically. The goal of this subsection is that the reader be able to point out this pattern on their own. On meeting the sentence ``our architecture is universal'' in a paper, one should now be able to ask reflexively: \emph{Is it a proof of existence or a proof of reaching? What width and precision are required? Is there an experiment in which learning gets there?}
+
+\subsection{Hand Calculations of Multiset Encodings and the Degrees of Freedom of Equivariant Linear Layers}\labsubsec{18.3.8}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{18.3.8}
+	We run the two constructions in the proof of \refthm{18.3.1-deepsets} directly on a small universe. The universe is $\mathcal{U}=\{u_1,u_2,u_3\}$, and the upper bound on the size of multisets is $n=3$.
+	\begin{enumerate}
+		\item With the one-hot construction $\phi(u_j)=\mathbf{e}_j$, write $\sum_{x\in X}\phi(x)$ for $X=\{u_1,u_1,u_3\}$. Count the multisets of size $\leq3$, and confirm injectivity by showing that the histogram map takes that many distinct values.
+		\item With the positional construction $\phi(u_j)=(n+1)^{-j}$, compute the sums for the same $X$ and for $X'=\{u_2,u_3,u_3\}$ as fractions, and confirm that there are no carries in the base-$4$ expansion. If only the size bound is raised to $n=4$ while the base is kept at $4$, find a pair of multisets that come to have the same value.
+		\item State in the language of \refsubsec{18.3.6} why the $\phi$ of item 2 cannot be used in actual neural networks even though $K=1$. When the universe is enlarged to $|\mathcal{U}|=40$, estimate with $\log_{10}$ the number of significant digits the positional construction requires, and compare it with the significant digits of fp32.
+		\item Extend \refthm{18.3.2-linear} to the case with channels. Show by the component argument of \refsubsec{18.3.4} that when $L:\bbR^{n\times c}\to\bbR^{n\times c'}$ commutes with every permutation, it has $2cc'$ free parameters. At $n=4$, $c=8$, $c'=16$, compute the number of parameters of an unconstrained linear map and the ratio.
+		\item Write the ratio of item 4 as an expression in $n$ and describe how it grows as $n$ increases. Answer why this saving does not contradict the representation theorem of \refeq{18.3.1-deepsets} in terms of which of the gates distinguished in \refsubsec{18.3.7}, representation, optimization, and generalization, it concerns.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Group Averaging and Pooling}\labsec{18.4}
+Can we take any function at all and symmetrize it, without designing equivariant layers? The answer is ``yes.'' Moreover, treating feature maps as functions on the group gives group convolution, which reduces to ordinary convolution for the translation group: convolution was not a special invention but one instance of a general construction for a particular group. There is also a way to teach symmetry with data, based on data augmentation, without changing the architecture.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item Why does group averaging produce invariant functions?
+	\item Where does equivariance obtained by augmentation break?
+\end{enumerate}
+
+\subsection{How Group Averaging Produces Invariance, and the Condition for Preserving Expressive Power}\labsubsec{18.4.1}
+The oldest general-purpose means of making an arbitrary function invariant is averaging over the group.
+
+\begin{proposition}[Reynolds Operator]\labprop{18.4.1-reynolds}
+	For a finite group $G$, define the Reynolds operator by $(Qf)(x)\triangleq\frac{1}{|G|}\sum_{g\in G}f(g\cdot x)$. Then
+	(i) $Qf$ is always $G$-invariant.
+	(ii) If $f$ is already invariant, $Qf=f$. That is, $Q$ is a projection onto the space of invariant functions, and \textbf{nothing of the expressive power for invariant functions is lost}.
+\end{proposition}\index{Reynolds operator}
+
+\begin{proof}
+	(i) $(Qf)(h\cdot x)=\frac{1}{|G|}\sum_{g}f(gh\cdot x)$, and $g\mapsto gh$ is a bijection of the group (right multiplication), so the terms of the sum are merely rearranged and the value equals $(Qf)(x)$.
+	(ii) If $f(g\cdot x)=f(x)$, it is the average of $|G|$ identical terms, so $Qf=f$. The projection property $Q^2=Q$ follows immediately from (i) and (ii).
+\end{proof}
+
+\begin{marginfigure}
+	\begin{tikzpicture}[scale=1]
+		\node[box, fill=okSky!12, minimum width=0.9cm] (x) at (1.95,3.1) {$x$};
+		\node[box, fill=okSky!12, minimum width=0.9cm] (x1) at (0,1.7) {\footnotesize$x$};
+		\node[box, fill=okSky!12, minimum width=0.9cm] (x2) at (1.3,1.7) {\footnotesize$g_2 x$};
+		\node[box, fill=okSky!12, minimum width=0.9cm] (x3) at (2.6,1.7) {\footnotesize$g_3 x$};
+		\node[box, fill=okSky!12, minimum width=0.9cm] (x4) at (3.9,1.7) {\footnotesize$g_4 x$};
+		\node[box, fill=okGreen!12, minimum width=3.6cm] (avg) at (1.95,0.45) {$\tfrac14\sum_i f(g_i x)$};
+		\draw[flow] (x) -- (x1); \draw[flow] (x) -- (x2);
+		\draw[flow] (x) -- (x3); \draw[flow] (x) -- (x4);
+		\draw[flow] (x1) -- node[slab, left]{$f$} (avg.north -| x1);
+		\draw[flow] (x2) -- (avg.north -| x2);
+		\draw[flow] (x3) -- (avg.north -| x3);
+		\draw[flow] (x4) -- node[slab, right]{$f$} (avg.north -| x4);
+	\end{tikzpicture}
+	\caption[{The Group-Averaging Wrapper ($C_4$)}]{The group-averaging wrapper ($C_4$). Acting on the input with $h$ merely rearranges the four $\{g_i h\,x\}$, leaving the set the same, so the average is invariant. The cost is $|G|$ passes through the body (\refsubsec{18.4.6}).}
+	\labfig{18.4.1-average}
+\end{marginfigure}
+
+(ii) is the practical kernel of this proposition. In a task whose target function $f^*$ is invariant, wrapping an arbitrary network $f_\theta$ as $Qf_\theta$ still leaves $f^*$ as a reachable hypothesis (because the projection does not move $f^*$). That is, the group-averaging wrapper is a constraint without loss of expressive power that cuts the hypothesis space exactly to ``all invariant functions.'' Contrast it with the input averaging of \refsubsec{18.2.4} (early invariance that loses information). The decisive difference is that the average is placed not at the input but at \emph{the output of the function}, and the price is paid not in expressive power but in computation: $|G|$ forward passes (\refsubsec{18.4.6}). An equivariant version can be made in the same form: $(Q_\Gamma f)(x)=\frac{1}{|G|}\sum_g\Gamma(g)^{-1}f(g\cdot x)$ is a projection onto the space of equivariant functions.
+
+\subsection{Convolution on Functions on the Group, and Its Reduction to Ordinary Convolution}\labsubsec{18.4.2}
+If averaging is a means of ``squashing at the end,'' group convolution\sidecite{cohen2016group} is a means of ``keeping the intermediate layers equivariant.'' The essence is changing the domain of the feature maps. If the feature maps of ordinary convolution were functions $h(u)$ of position, the feature maps of group convolution are \textbf{functions $h(g)$ of group elements}. The first layer (lifting) transforms the input by each element of the group and correlates it with the filter to make $h(g)=\langle g^{-1}\cdot x,\psi\rangle$, and subsequent layers continue with convolution on the group,
+\begin{equation*}
+	(h\star\psi)(g)=\sum_{h'\in G}h(h')\,\psi(g^{-1}h')
+\end{equation*}
+Acting on the input with $g_0$ turns $h(g)$ into $h(g_0^{-1}g)$, that is, merely `shifts' it on the group, so every layer is equivariant. This definition is not unfamiliar because it is a generalization of what we already know. If $G$ is the translation group, group elements are positions, and the formula above is exactly the ordinary convolution of \refsec{11.1}. The discovery of this subsection is that \textbf{the invention called convolution was in truth `group convolution on the translation group,'} and that if the group is enlarged to $C_4\ltimes\bbZ^2$ (translations plus rotations), the same grammar runs with one orientation axis attached to the feature maps (the orientation channels of \refsubsec{18.2.5}).
+
+\subsection{Cost Reduction by Frame Averaging and Canonicalization}\labsubsec{18.4.3}
+The modern prescription for reducing the $|G|$-fold cost of group averaging (infinite for continuous groups) is frame averaging\sidecite{puny2022frame}. The idea is to take the average not over the whole group but only over an input-dependent subset $\mathcal{F}(x)\subset G$ (the frame), and if the frame satisfies the equivariance condition $\mathcal{F}(g\cdot x)=g\,\mathcal{F}(x)$, the frame average gives exact invariance or equivariance just like the full average (the proof is the same rearrangement argument as \refprop{18.4.1-reynolds}(i)). The extreme is canonicalization, with $|\mathcal{F}(x)|=1$: choose for each input a representative of its orbit (e.g., align the principal PCA axes with the coordinate axes) and run the network once, only at that representative, so the cost becomes $1$-fold. The trap is the \textbf{continuity and uniqueness} of the choice of representative. PCA alignment makes the representative jump discontinuously for inputs with coinciding eigenvalues, and the sign ambiguity of the axes (exactly the same disease as the LapPE sign problem of \refch{CH15}, \refsubsec{15.6.3}) remains, failing to pin down the reflection component. That the choice of representative becomes more pathological the more symmetric the input (inputs with large stabilizers, \refsubsec{18.1.2}) is also what the orbit--stabilizer theorem foretells. In general there is no canonicalization that gives both a cost of 1 and no pathology, and the frame size is the knob connecting the two.
+
+\subsection{Computing the Group Average over Four Rotations}\labsubsec{18.4.4}
+Let us check this with an example.
+\begin{example}
+	Average the function $f(x,y)=x+2y+3xy$ over $C_4$ (90-degree rotations about the origin). The rotations act as $(x,y)\mapsto(-y,x)\mapsto(-x,-y)\mapsto(y,-x)$.
+	
+	Listing the four terms: $f(x,y)=x+2y+3xy$, $f(-y,x)=-y+2x-3xy$, $f(-x,-y)=-x-2y+3xy$, $f(y,-x)=y-2x-3xy$. Summing, the linear terms cancel, $(x-y-x+y)+(2y+2x-2y-2x)=0$, and so does the $xy$ term, $(3-3+3-3)xy=0$, giving $Qf=0$. This is because linear functions and $xy$ are components lying in `directions with zero average' under $C_4$ (in the language of representation theory, nontrivial irreducible components, \refsec{18.5}). If $f$ had had an $x^2+y^2$ term instead, that term would be unchanged under all four rotations and would survive. That the group average is \textbf{a filter that passes only the invariant components} of a function, and that which components pass can be known by decomposing the function into the irreducible components of the group, is the preview of the next section that this calculation shows in advance.
+\end{example}
+
+\subsection{A Three-Way Comparison of Group Averaging, Group Convolution, and Data Augmentation}\labsubsec{18.4.5}
+The experiment in this subsection pits the three routes to invariance (post hoc averaging, building into the structure, data augmentation) against one another on the same task. In pattern classification where training samples are collected only in the standard orientation and presented in arbitrary rotations at deployment (a collection--deployment mismatch), the same body network is given (i) no treatment, (ii) rotation augmentation (a version using only some rotations and a version using the whole group), and (iii) the group-averaging wrapper (\refprop{18.4.1-reynolds}), and the number of training samples is swept. The measurement endorsed only half of the expectations. \textbf{Sample efficiency}: with no treatment, accuracy stays trapped at the floor however many samples are added (sample count does not fix transformations absent from the training distribution), but the expectation that the wrapper would beat full augmentation missed. $C_4$ is an exact finite group of four elements, so augmentation covers the whole group within a few steps, and the two curves tie at every sample count (the second measurement after (d) of \refsubsec{18.3.5}: stages exist on which structure and full augmentation are not separated by in-distribution accuracy). \textbf{Out of distribution}: here is where they split. The version that augmented only part of the group (0 and 90 degrees) in training collapses on unseen rotations (180 and 270 degrees), but the wrapper is exactly invariant by definition. The results are shown in \reffig{18.4.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH18/18_4_5_three_routes.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_18_4_5.pdf}
+	\caption[{A Three-Way Comparison of Group Averaging, Group Convolution, and Data Augmentation}]{(a) Class prototypes and their four rotations (noise with standard deviation 0.5 is added to actual samples): training sees only the standard orientation (the framed column), and deployment sees all four rotations, (b) test accuracy versus the number of training samples: no treatment stays trapped near 0.35 forever, and the group-averaging wrapper and full-group augmentation rise in a tie at every sample count (from 0.56 to 0.96). For a small exact finite group, augmentation covers it fast, so in-distribution accuracy does not separate them, (c) accuracy per rotation: the version augmented with only part of the group (0 and 90 degrees) scores 0.99 in that range and collapses to 0.05 on the unseen 180 and 270 degrees, worse than chance (0.25), confidently misclassifying rotated patterns as other classes. The wrapper and full augmentation are flat (\refsubsec{18.4.7}), (d) the bills of the three routes: the wrapper costs about $|G|$-fold in both training and inference, while augmentation costs only the transformations in training, and inference is free (\refsubsec{18.4.6}).}
+	\labfig{18.4.5-fig1}
+\end{figure*}
+
+\subsection{Computational Cost Proportional to the Size of the Group}\labsubsec{18.4.6}
+Let us state the bill of group averaging. One inference of the wrapper is $|G|$ forward passes of the body network. For $C_4$, 4-fold is tolerable; for $D_4$ it is 8-fold; and for the product group of translations $\times$ rotations $\times$ reflections it multiplies up. In training, backpropagation is also $|G|$-fold (gradients flow into each term of the average). For continuous groups $|G|=\infty$, so the average becomes an integral, and approximating it by Monte Carlo sampling makes the cost the number of samples and the error a statistical error of $O(1/\sqrt{\text{samples}})$, and exact invariance disappears (the second grade of approximate equivariance, \refsubsec{18.2.7}). This is the reason the next two sections exist. If instead of sampling we \textbf{constrain the algebraic form of the layers themselves} (bases of irreducible representations, \refsec{18.5} and \refsec{18.6}), equivariance can be obtained even for continuous groups without the $|G|$-fold cost. If group averaging is the `brute but universal' solution, representation theory is the `clever but requiring preparation for each group' solution, and frame averaging (\refsubsec{18.4.3}) lies somewhere in between.
+
+\subsection{Approximate Equivariance That Breaks Out of Distribution}\labsubsec{18.4.7}
+Here we have completed the experiment foretold in \refsubsec{11.7.6} ((c) of \reffig{18.4.5-fig1}). Invariance learned by augmentation is \textbf{a statistical property on the training distribution}, not an identity of the function. Approximate invariance holds for the transformations the augmentation covered, but for uncovered transformations (outside the subgroup, interpolated angles, larger shifts) there is no guarantee, and the measurement shows collapse. The practical translation of this fact is three lines. The list of augmentations is a \emph{declaration of the range of the guarantee}, so design it to cover the range of transformations of the test distribution. Know that if the input distribution changes after deployment (the camera is flipped), augmentation-based invariance stays broken until retraining. And in applications that need the guarantee at the level of a contract (orientation invariance in medical imaging and the like), put it in not by augmentation but by structure (whether a wrapper or group convolution). Let us honestly add a footnote in the opposite direction too: augmentation is a \emph{more general} tool that applies also to transformations that are not groups (elastic distortions, color changes), and in that territory, where structural equivariance is impossible, augmentation is the only option.
+
+\subsection{The Group Average of a Quadratic and the Cost Ledger of the Three Routes}\labsubsec{18.4.8}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{18.4.8}
+	We extend the hand calculation of \refsubsec{18.4.4} to a quadratic. Put $f(x,y)=x^2+3y^2+2xy+x$ into the $C_4$ average of \refprop{18.4.1-reynolds}.
+	\begin{enumerate}
+		\item Expand and list $f$ at each of the four rotations, and find $Qf$. Mark term by term which terms survive and which cancel, and confirm directly that the surviving part is $C_4$ invariant.
+		\item Confirm in this example that $Q$ is a projection, that is, show $Q(Qf)=Qf$ by calculation, and identify which line of that calculation corresponds to the statement of \refprop{18.4.1-reynolds}(ii) that ``nothing of the expressive power for invariant functions is lost.''
+		\item In a regression task with target $f^{\ast}(x,y)=x^2+y^2$, argue with the projection property of item 2 that wrapping a network $f_\theta$ as $Qf_\theta$ does not harm reachability. Conversely, show by calculation what happens if the target is $f^{\ast}(x,y)=x$, and state why the wrapper of \reffig{18.4.1-average} must not be used for that task.
+		\item Fill in the bill of \refsubsec{18.4.6} for three groups. For $C_4$, $D_4$, and the product group of four rotations and eight translations, state the number of forward passes for one application of the wrapper, and count the backpropagation cost in training as well. Estimate roughly how large $S$ must be to bring the statistical error below $10^{-3}$ when approximating with $S$ Monte Carlo samples for $SO(3)$.
+		\item The canonicalization of \refsubsec{18.4.3} makes the cost $1$-fold. State the two pathologies that are its price (the discontinuity of the representative and the ambiguity of axis signs), and identify, from the orbit--stabilizer viewpoint of \refsubsec{18.1.2}, for which inputs those pathologies are worst. State in one sentence what is traded for what in choosing the frame size $|\mathcal{F}(x)|$ between $1$ and $|G|$.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{The Minimal Knowledge of Group Representation Theory}\labsec{18.5}
+The groups treated so far were finite or discrete. Their elements could all be counted, so we could average. For continuous groups, however, this is impossible. The elements of a continuous group are uncountable, and even if the sum is replaced by an integral, it cannot be computed every time. Another tool is needed, and that is representation theory.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item What are irreducible representations, and why are they needed?
+	\item The irreducible representations of the rotation group are the same mathematics as which earlier section?
+\end{enumerate}
+
+\subsection{Group Representations, Irreducible Representations, and Schur's Lemma}\labsubsec{18.5.1}
+To determine the form of equivariant layers for continuous groups by algebra, three terms of representation theory are needed. A \textbf{representation} was defined in \refsubsec{18.1.3} ($\Gamma:G\to GL(V)$, $\Gamma(gh)=\Gamma(g)\Gamma(h)$). An \textbf{irreducible representation} (irrep) is a representation that cannot be split further: a representation is called irreducible when no proper nonzero subspace of $V$ is preserved by all $\Gamma(g)$, and any representation (of a compact group) is block-diagonalized into a direct sum of irreducible representations. That is, irreducible representations are \textbf{the ``atoms of transformation'' that the symmetry of the group allows}, and the strategy of representation theory is always the same: decompose the problem into irreducible components and solve it component by component. The third term justifies that strategy.
+
+\begin{proposition}[Schur's Lemma]\labprop{18.5.1-schur}
+	If $\Gamma_1,\Gamma_2$ are irreducible representations and a linear map $T$ is an equivariant map intertwining them ($T\Gamma_1(g)=\Gamma_2(g)T$, $\forall g$), then (i) $T=0$ when $\Gamma_1\not\cong\Gamma_2$, and (ii) $T=\lambda I$ when $\Gamma_1=\Gamma_2$ (complex irreducible).
+\end{proposition}
+
+We give only the skeleton of the proof (the full proof is left to standard algebra texts). Checking that the kernel and the image of $T$ are invariant subspaces of $\Gamma_1,\Gamma_2$, respectively, irreducibility forces ``the kernel is either 0 or everything, and so is the image,'' which gives (i); for (ii), take an eigenvalue $\lambda$ of $T$ and apply the argument of (i) to $T-\lambda I$. The meaning of the lemma is powerful: \textbf{the equivariant linear maps between irreducible components are only `scalar multiples between components of the same kind.'} Designing an equivariant layer means splitting features into irreducible components and learning only a scalar per component (a matrix per component if there are channels), and the $n^2\to2$ of \refthm{18.3.2-linear} was in fact an instance of this lemma (the standard action of $S_n$ splits into two irreducible components, the trivial component in the direction of $\mathbf{1}$ and its orthogonal complement, and the two per-component scalars are exactly the degrees of freedom $\alpha,\beta$).
+
+\subsection{The Irreducible Representations of the Planar Rotation Group and the True Identity of Rotary Position Embedding}\labsubsec{18.5.2}
+Let us derive the irreducible representations of $SO(2)$. The rotation group is abelian, so its representations are simultaneously block-diagonalized, and over real vector spaces the blocks are two-dimensional. For each integer frequency $k$,
+\begin{equation}
+	\Gamma_k(\theta)=\begin{pmatrix}\cos k\theta&-\sin k\theta\\ \sin k\theta&\cos k\theta\end{pmatrix}
+	\labeq{18.5.2-irrep}
+\end{equation}
+is an irreducible representation ($k=0$ is the one-dimensional trivial representation), and these are all. The derivation is a repackaging of Fourier. Functions on $SO(2)$ are functions on the circle, the basis that block-diagonalizes the rotation action is exactly the Fourier basis $\{\cos k\varphi,\sin k\varphi\}$, and in the two-dimensional subspace of frequency $k$ a rotation by angle $\theta$ appears as the `$k$-times-speed rotation' of \refeq{18.5.2-irrep}. Here a reader who opens \refch{CH13} will see beyond a sense of familiarity to identity. \textbf{The block-diagonal matrix of RoPE (\refsubsec{13.4.3}), $R(t)=\operatorname{diag}\bigl(\Gamma_{k_0}(t),\dots,\Gamma_{k_{d/2-1}}(t)\bigr)$, writes a representation that reads the position $t$ as a group element as a direct sum of rotation blocks.} The shape of the blocks is the same as the irreducible representations of $SO(2)$, but the frequencies $10000^{-2l/d}$ are not integers, so strictly it is a representation not of $SO(2)$ but of the additive group of positions (translations). The property `the inner product is a function of relative position alone,' proved in \refthm{13.4.3-rope}, is a direct consequence of the homomorphism property of the representation, $\Gamma_k(t)^\top\Gamma_k(s)=\Gamma_k(s-t)$, and the `sine and cosine pairs' that appeared three times in Part~3, including the Fourier features of \refch{CH16} (\refsubsec{16.3.3}), were all, in truth, this one thing: the irreducible representations of the planar rotation group. Revealing that two distant chapters were the same mathematics: this is the first reward of learning representation theory.
+
+\begin{marginfigure}[-0.5cm]
+	\centering
+	\begin{tikzpicture}[scale=0.8]
+		\draw[thick] ({0},{0}) rectangle ({6},{-6});
+		\fill[okOrange!70] ({0},{0}) rectangle ({2},{-2});
+		\fill[okSky!55] ({2},{-2}) rectangle ({4},{-4});
+		\fill[okGreen!55] ({4},{-4}) rectangle ({6},{-6});
+		\node[lab] at ({1},{-1}) {$\Gamma_{k_0}(t)$};
+		\node[lab] at ({3},{-3}) {$\Gamma_{k_1}(t)$};
+		\node[lab] at ({5},{-5}) {$\Gamma_{k_2}(t)$};
+		\node[lab, black!50] at ({4},{-1.2}) {$0$};
+		\node[lab, black!50] at ({1.4},{-4.4}) {$0$};
+		\node[lab, anchor=north west, align=left] at ({0},{-6.35}) {$\Gamma_k(t)=\left(\begin{smallmatrix}\cos k t&-\sin k t\\ \sin k t&\cos k t\end{smallmatrix}\right)$};
+	\end{tikzpicture}
+	\caption[{The True Identity of the RoPE Matrix $R(t)$: A Direct Sum of Irreducible Representations of $SO(2)$ (Block Diagonal)}]{The true identity of the RoPE matrix $R(t)$: a direct sum of irreducible representations of $SO(2)$ (block diagonal). The frequency-$k$ block is a ``$k$-times-speed rotation'' at position $t$, and $\Gamma_k(t)^{\!\top}\Gamma_k(s)=\Gamma_k(s{-}t)$ is the whole of the relative-position property (\refthm{13.4.3-rope}).}
+	\labfig{18.5.2-rope}
+\end{marginfigure}
+
+\subsection{The Irreducible Representations of the Spatial Rotation Group and Spherical Harmonics}\labsubsec{18.5.3}
+Going up to $SO(3)$, noncommutativity keeps the blocks from staying two-dimensional. To summarize only the results: the real irreducible representations of $SO(3)$ come one for each degree $\ell=0,1,2,\dots$, with dimension $2\ell+1$. $\ell=0$ is a scalar (an invariant), $\ell=1$ an ordinary three-dimensional vector (rotated by the rotation as it is), $\ell=2$ five-dimensional (the space of symmetric traceless matrices, a quadrupole), and so on. Their realization on the function side is the spherical harmonics $Y_{\ell m}$ ($m=-\ell,\dots,\ell$). Splitting the space of functions on the sphere into the minimal blocks preserved by the rotation action, the block of degree $\ell$ is the space of dimension $2\ell+1$ spanned by $\{Y_{\ell m}\}_m$, and a rotation $R$ acts within that block by the Wigner D-matrix $D^{(\ell)}(R)$. What was `frequency' for $SO(2)$ has become `degree' for $SO(3)$, and reading it as the spherical version of Fourier series is accurate. The vocabulary of designing features as `so many $\ell=0$ channels, so many $\ell=1$ channels, ...' in molecular and point-cloud applications comes from here, and it coincides exactly with the grammar of physics in which scalar features (distances, energies) and vector features (forces, dipoles) live at different $\ell$.
+
+\subsection{Tensor-Product Decomposition and the Constraints on Equivariant Linear Maps}\labsubsec{18.5.4}
+The remaining question is ``how to put nonlinear interactions between irreducible components.'' The product of two features (a tensor product) transforms by the tensor product of the representations, which is generally not irreducible and decomposes again into irreducibles. For $SO(3)$ it decomposes as
+\begin{equation*}
+	\ell_1\otimes\ell_2\ \cong\ |\ell_1-\ell_2|\ \oplus\ \cdots\ \oplus\ (\ell_1+\ell_2)
+\end{equation*}
+(the rule for combining angular momenta), and the change-of-basis coefficients of the decomposition are the Clebsch--Gordan coefficients. Two things are worth remembering at the conceptual level. First, the nonlinearities of an equivariant network cannot be arbitrary functions; they are designed through the algebraically allowed channel of ``tensor product followed by irreducible decomposition'' (or gates applied only to invariants), the skeleton of the tensor field network\sidecite{thomas2018tensor} family. Second, combined with Schur's lemma, this yields \textbf{a procedure for counting the learnable parameters of an equivariant layer}: decompose the input and output into irreducible components, and for each pair of components of the same kind count the dimension of the space of equivariant maps between them. For complex irreducible components it is one scalar, but between rotation components $\Gamma_k$ ($k\neq0$) in a real basis it is two-dimensional, rotation and scaling ((ii) of \refprop{18.5.1-schur} is a statement about complex irreducible representations). \refsubsec{18.6.4} actually runs this procedure and counts the degrees of freedom.
+
+\subsection{How Representations of Each Frequency Respond to Rotation}\labsubsec{18.5.5}
+Let us check this with an example.
+\begin{example}
+	There are $SO(2)$ features $v_1,v_2\in\bbR^2$ of frequencies 1 and 2. How does each change when the input is rotated by $90^\circ$? Are the inner product $v_1^\top v_2$ of the two features and the norms $\lVert v_k\rVert$ invariants?
+	
+	By \refeq{18.5.2-irrep}, $v_1\mapsto\Gamma_1(90^\circ)v_1$ (a 90-degree rotation) and $v_2\mapsto\Gamma_2(90^\circ)v_2=\Gamma_1(180^\circ)v_2$ (a 180-degree rotation, that is, a sign flip). When the input goes around once, a frequency-$k$ feature goes around $k$ times. The norm $\lVert v_k\rVert$ is an invariant, since rotations are isometries (it extracts the $\ell=0$ component). But \textbf{the inner product $v_1^\top v_2$ of different frequencies is not invariant}, because under a $90^\circ$ rotation $v_1$ turns by $90^\circ$ and $v_2$ by $180^\circ$, changing their relative angle (only inner products within the same frequency are invariant; this is the other side of Schur's lemma saying that `equivariant maps between different irreducibles are 0'). The rule of using only `inner products and norms between channels of the same degree' when making invariants in equivariant networks is contained in this one calculation.
+\end{example}
+
+\subsection{Visualizing Spherical Harmonics and Verifying Their Transformations}\labsubsec{18.5.6}
+The experiment in this subsection touches the abstractions of \refsubsec{18.5.3} numerically. It implements the real spherical harmonics of degree $\ell\leq3$ directly, draws them on the sphere, and draws a random rotation $R$ to verify two things. Expanding the rotated function $f(R^{-1}\hat n)$ again in the $Y_{\ell m}$ basis, the coefficients \textbf{mix only within the same $\ell$ block} (a block-diagonal transformation), the leakage between blocks is at the level of numerical error, and the norm of the coefficients of each block is preserved (because the Wigner matrices are orthogonal). The aim is to measure the sentence `irreducible representations are the minimal blocks preserved by rotation' as $4$ blocks ($1+3+5+7$ dimensions). The results are shown in \reffig{18.5.6-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH18/18_5_6_spherical_harmonics.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_18_5_6.pdf}
+	\caption[{Visualizing Spherical Harmonics and Verifying Their Transformations}]{(a) Unrolled maps (latitude--longitude maps) of the real spherical harmonics of degree $\ell\leq3$, (b) expansion coefficients before and after a random rotation: the arrows move only within the same $\ell$ block, (c) preservation of the coefficient norm of each block: before and after rotation agree, (d) the leakage matrix between blocks (log): the off-diagonal blocks are 0 at the level of numerical error. A measurement of the irreducible decomposition.}
+	\labfig{18.5.6-fig1}
+\end{figure*}
+
+\subsection{Declaring the Scope of This Section}\labsubsec{18.5.7}
+Declaring scope is also part of teaching, so we state it explicitly. This section covered only the minimum needed to read \refsec{18.6} and \refsec{18.7}, that is, up to ``irreducible representations are the atoms of transformation, equivariant maps are scalars per component, and the atoms are indexed by frequency for $SO(2)$ and by degree for $SO(3)$.'' Full-scale tools such as character theory, the complete classification of representations of finite groups, the Peter--Weyl theorem, and induced representations were not treated, and of the Clebsch--Gordan coefficients we only stated existence. Readers who want more are referred to physicists' textbooks on angular momentum or introductory texts on representation theory, and for theorems specialized to equivariant networks, to the general theory of steerable CNNs\sidecite{weiler2019general}; at the level of this book it is enough to take away the sense that ``the form of a layer is determined by algebra'' and the procedure for counting parameters (\refsubsec{18.6.4}).
+
+\subsection{The Expressive Power and Cost Determined by Degree Truncation}\labsubsec{18.5.8}
+The last knob of practice is truncation. There are infinitely many irreducible representations (no upper limit on $k$ or $\ell$), so actual networks truncate at $\ell\leq\ell_{\max}$. Truncation is a double knob. \textbf{Cost:} the feature dimension up to $\ell_{\max}$ grows as $\sum_{\ell\leq\ell_{\max}}(2\ell+1)=(\ell_{\max}+1)^2$, and the cost of tensor-product interactions grows faster than that. \textbf{Expressive power:} the angular resolution is tied to $\ell_{\max}$. Low degrees alone cannot represent sharp angular dependence (directional signals that change abruptly), and this is a knob of `the upper limit of allowed frequencies,' exactly of the same kind as the bandwidth $\sigma$ of \refch{CH16} (\refsubsec{16.3.2}). That is why, in molecular modeling, whether $\ell_{\max}=1$ (up to vectors) or 2 or 3 is a first-order hyperparameter that sets accuracy and speed together, and just as the data did not set the kernel bandwidth, $\ell_{\max}$ too is set by validation.
+
+\subsection{Computing Per-Frequency Invariants and the Cost of Degree Truncation}\labsubsec{18.5.9}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{18.5.9}
+	We take a few computational steps with the $SO(2)$ irreducible representations of \refeq{18.5.2-irrep}. The feature consists of one block for each frequency $k\in\{0,1,2,3\}$.
+	\begin{enumerate}
+		\item At $\theta=30^{\circ}$, write the $\Gamma_k(\theta)$ of each of the four blocks, and answer which ordinary rotation angle $\Gamma_3(30^{\circ})$ equals. Also state how many times each block turns while the input goes around once.
+		\item Write, as an integer relation between $k$ and $n$, the condition under which the frequency-$k$ block becomes invariant under the subgroup $C_n$ (rotations by angles $2\pi/n$). At $n=4$, identify which of the four blocks are invariant, and explain that this fact is the same story as the vanishing of the linear terms and the $xy$ term in the hand calculation of \refsubsec{18.4.4}.
+		\item Count the degrees of freedom of equivariant linear maps with \refprop{18.5.1-schur}. First identify the block pairs for which the map must be $0$, and when the frequency-$k$ block has $c_k$ channels, write the degrees of freedom of the surviving block-diagonal part as an expression in $\{c_k\}$ (note that, in a real basis, the commutant algebra of a $k\geq1$ block is isomorphic to $\bbC$). At $c=(4,4,2,2)$, compare that value with the number of parameters of an unconstrained linear map.
+		\item Test the conclusion of \refsubsec{18.5.5} from the opposite direction. With $v_1=v_2=(1,0)$ and $\theta=60^{\circ}$, show by calculation that $v_1^{\top}v_2$ changes between before and after rotation, and show that inner products within the same frequency do not change. State in one sentence the rule for making invariants in equivariant networks.
+		\item Moving to the $SO(3)$ of \refsubsec{18.5.3}, count the truncation cost of \refsubsec{18.5.8}. Write the feature dimension $(\ell_{\max}+1)^2$ for each $\ell_{\max}\in\{1,2,3\}$, and compute by what factor it grows when $\ell_{\max}$ is raised from $1$ to $3$. Support the statement that this knob is of the same kind as the bandwidth of \refsubsec{16.3.2} by stating what each of the two knobs is an upper limit of.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Steerable CNNs and Spherical CNNs}\labsec{18.6}
+Now we build actual architectures. Expanding filters in the basis of irreducible representations makes the rotation of the input appear as a linear transformation of the coefficients, so rotated inputs can be handled without rotating the filters: this is designing \emph{steerable} CNNs. Computing convolution on spherical coordinates by the spherical harmonic transform is also a practical fruit of representation theory.
+
+Equivariant architectures have few parameters and so are advantageous when data are scarce. With enough data, however, general models catch up with their performance. We confirm once again that \textbf{the value of an inductive bias is a function of the amount of data}.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item What does rotation become for steerable filters?
+	\item When does the advantage of equivariant architectures disappear?
+\end{enumerate}
+
+\subsection{Filters Expanded in a Basis of Irreducible Representations, and Linear Transformations of Their Coefficients}\labsubsec{18.6.1}
+The key to obtaining equivariant convolution for continuous rotation groups without the $|G|$-fold cost is the steerable filter. Let us expand a planar filter in polar coordinates in the angular Fourier basis, that is, the basis of irreducible representations.
+\begin{equation*}
+	\psi(r,\varphi)=\sum_{k}a_k(r)\cos k\varphi+b_k(r)\sin k\varphi.
+\end{equation*}
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize]
+		
+		% #1 = rotation angle (degrees), #2 = color, #3 = arc label
+		\newcommand{\RotPanel}[3]{%
+			\draw[black!25, dashed, line width=0.5pt] (0,0) circle (1.0);
+			\draw[black!45, line width=0.5pt, -{Stealth[length=1.8mm]}] (-1.2,0) -- (1.2,0);
+			\draw[black!45, line width=0.5pt, -{Stealth[length=1.8mm]}] (0,-1.2) -- (0,1.2);
+			% before rotation (dashed + hollow point)
+			\draw[dashed, #2!50, line width=1.0pt] (0,0) -- (1.0,0);
+			\draw[#2!60, fill=white, line width=0.8pt] (1.0,0) circle (0.058);
+			% after rotation
+			\draw[-{Stealth[length=2.4mm]}, #2, line width=1.15pt]
+			(0,0) -- ({cos(#1)},{sin(#1)});
+			\fill[#2] ({cos(#1)},{sin(#1)}) circle (0.058);
+			% angle arc
+			\draw[-{Stealth[length=1.8mm]}, black!60, line width=0.5pt]
+			(0.52,0) arc[start angle=0, end angle=#1, radius=0.52];
+			\node[slab, black!70] at ({0.80*cos(#1/2)},{0.80*sin(#1/2)}) {#3};
+		}
+		
+		\begin{scope}[shift={(0,0)}]
+			\RotPanel{22}{okSky}{$\theta$}
+			\node[lab, anchor=north, align=center, text width=4.4cm] at (0,-1.50)
+			{$k{=}1$: $(a_1,b_1)$ rotates by $\theta$};
+		\end{scope}
+		
+		\begin{scope}[shift={(4.6,0)}]
+			\RotPanel{44}{okVerm}{$2\theta$}
+			\node[lab, anchor=north, align=center, text width=4.4cm] at (0,-1.50)
+			{$k{=}2$: $(a_2,b_2)$ rotates by $2\theta$};
+		\end{scope}
+		
+	\end{tikzpicture}
+	\caption[{Filters Expanded in a Basis of Irreducible Representations, and Linear Transformations of Their Coefficients}]{A picture of steerability. Rotating a filter by $\theta$ is, in coefficient space, only a two-dimensional rotation $\Gamma_k(\theta)$ per frequency. The response at an arbitrary angle is synthesized after the fact from finitely many basis responses.}
+	\labfig{18.6.1-steer}
+\end{figure}
+
+The gain of this expansion is that \textbf{rotation of the filter becomes a linear transformation of the coefficients}. The frequency-$k$ coefficients of the filter obtained by rotating $\psi$ by an angle $\theta$ are merely $(a_k,b_k)$ multiplied by $\Gamma_k(\theta)$ (\refeq{18.5.2-irrep}), so \emph{given the responses of finitely many basis filters, the response of the filter rotated by any angle can be synthesized after the fact} (the original meaning of steerability). Steerable CNNs\sidecite{weiler2019general} promote this property to a constraint on layers: they organize features into irreducible components (frequency channels), expand filters in the irreducible basis, and learn only the couplings that Schur's lemma allows. Then continuous rotation is realized in feature space as an exact linear transformation (the $\Gamma_k$ of each channel), and equivariance holds without enumerating or sampling the group. This is the substance of the ``algebraic constraint'' route foretold in \refsubsec{18.4.6}.
+
+\subsection{Convolution on the Sphere and Its Computational Complexity}\labsubsec{18.6.2}
+For data whose domain is a sphere (omnidirectional cameras, earth sciences, molecular surfaces), there are no translations at all, and the natural symmetry is $SO(3)$. The essence of spherical CNNs\sidecite{cohen2018spherical} is the spherical version of the Fourier theorem. Just as convolution on the plane becomes a product in the Fourier domain, convolution on the sphere and the rotation group becomes \textbf{a block product per degree in the spherical harmonic domain}. The computational procedure has three stages: the spherical harmonic transform (signal to $Y_{\ell m}$ coefficients), multiplication with the filter coefficients degree by degree (Wigner matrix algebra), and the inverse transform; with band limit $\ell\leq L$, the transform costs on the order of $O(L^2\log^2 L)$ with fast algorithms and $O(L^3)$--$O(L^4)$ with naive implementations. What deserves attention is the parallelism of structure. The trinity of \refch{CH11}, ``convolution = diagonalization of circulant matrices = FFT,'' repeats as is, with the stage changed from the circle to the sphere, as ``group convolution = irreducible block diagonalization = spherical harmonic transform.'' The price is only that, because of noncommutativity, the diagonal entries are not scalars but $(2\ell+1)$-dimensional blocks, and we already measured that block structure in \refsubsec{18.5.6}.
+
+\subsection{Why Rotation Equivariance on a Grid Can Only Be Approximate}\labsubsec{18.6.3}
+Steerable theory is exact on the continuous plane. But implementations run on pixel grids, and a grid cannot represent rotations other than multiples of $90^\circ$ exactly (the very fact measured in \refsubsec{18.1.5}). Hence a steerable CNN on a grid has three layers of discretization error: the error of sampling the radial profiles $a_k(r)$ of the filters on finitely many pixels, the error from the sampling of the feature maps themselves not commuting with rotation (sampling after rotation $\ne$ rotation after sampling), and, when downsampling is involved, even the aliasing of \refsec{11.3}. As a result, ``continuous rotation equivariance'' becomes \textbf{discretization-approximate equivariance} on a grid (the second grade of \refsubsec{18.2.7}), and the error is a function of the band of the signal and the resolution of the grid. It is the rotational version of the same disease by which even translation equivariance was approximate in \refch{CH11} once strides were involved (\refsubsec{11.3.4}), and the prescription follows the same grammar (raise the resolution, limit the band, or measure and report the error). Measuring the error is the next experiment.
+
+\subsection{Counting Filter Degrees of Freedom under Degree Truncation}\labsubsec{18.6.4}
+Let us check this with an example.
+\begin{example}
+	Count the degrees of freedom with the procedure of \refsubsec{18.5.4}. For an $SO(2)$ steerable layer whose input features are one frequency $k=0$ channel and one $k=1$ channel, whose output has the same composition, and whose filters have angular frequencies truncated at $|k|\leq2$, how many learnable degrees of freedom are there (per radial basis function)?
+\end{example}
+
+Under the equivariance constraint, a filter component sending input component $k_{\mathrm{in}}$ to output component $k_{\mathrm{out}}$ must have angular frequency $k_{\mathrm{out}}-k_{\mathrm{in}}$ or $k_{\mathrm{out}}+k_{\mathrm{in}}$ (between real two-dimensional irreducible representations, a rotation can also cancel on the conjugate side). Listing the combinations: $0\to0$: a frequency-0 filter, 1 degree of freedom (cosine only, $\sin0=0$). $0\to1$ and $1\to0$: frequency $\pm1$ filters, 2 each (cosine and sine). $1\to1$: 2 frequency-$0$ filters (the angle-independent equivariant maps between copies of $\Gamma_1$ are two-dimensional, rotation plus scaling, or $\lambda\in\mathbb{C}$ when read as complex numbers), plus 2 more filters of frequency $2=k_{\mathrm{out}}+k_{\mathrm{in}}$, 4 in all. The total is $1+2+2+4=9$. For an unconstrained filter of the same size, input and output are each three-dimensional (one frequency-$0$ component and two components of frequency $1$), so there are $9$ pairs of scalar components, each with one radial basis function and $5$ real coefficients for the angular components $|k|\leq2$, $45$ in all, and the equivariance constraint reduced the degrees of freedom $45\to9$. We have counted for a continuous group a reduction of the same kind as the $n^2\to2$ of \refsubsec{18.3.2}, and this counting is itself a method of verifying implementations (if the parameter count of an implemented layer differs from this count, equivariance is broken somewhere).
+
+\subsection{Comparing Equivariance Errors on Rotated Inputs}\labsubsec{18.6.5}
+The experiment in this subsection measures the error of \refsubsec{18.6.3} head-on. To keep training from interfering, it takes a feature extractor with random weights (the architecture is the only variable) and measures the relative change of the invariant readout when the input is rotated by an angle $\theta$. In the comparison of an ordinary CNN type, a $C_4$ averaging wrapper, and a $C_8$ averaging wrapper, the measurement draws the following picture. The ordinary network cannot keep even $90^\circ$ (its kernels are not rotationally symmetric), a $C_N$ wrapper becomes a comb that plunges to machine precision at its own group's angles (the multiples of $360^\circ/N$ that lie on the grid), and the error at angles in between is only somewhat lower than the ordinary network's, not much lower. Increasing $N$ lowers the in-between average gradually until it saturates near the grid floor, while the cost is exactly $N$-fold: what $N$ buys is the number of guaranteed angles, not the average in between. Measured alongside is the interpolation error floor itself (rotate and rotate back, $\lVert R_{-\theta}R_\theta x-x\rVert$). The aim is to decompose why rotation equivariance on a grid is approximate, and which parts of the curve the two sources of the approximation (the discreteness of the group and the discreteness of the grid) create. The results are shown in \reffig{18.6.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH18/18_6_5_equivariance_error.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_18_6_5.pdf}
+	\caption[{Comparing Equivariance Errors on Rotated Inputs}]{(a) The error floor of grid interpolation: the difference between the original and the image rotated and rotated back is 0 only at multiples of $90^\circ$, (b) relative change of the readout versus rotation angle: the ordinary network wobbles at 0.04 even at $90^\circ$, and the $C_4$ and $C_8$ wrappers are combs plunging to $10^{-17}$ at their own group angles. The error in between is only somewhat lower than the ordinary network's, (c) the in-between average error versus group size $N$ (a band over 5 random draws) and the cost: the error decreases gradually and saturates near the grid floor, while the cost rises $N$-fold, (d) the identity of the residual error at group angles: elements on the grid ($90^\circ$ of $C_4$) are at $10^{-17}$, and elements off the grid ($45^\circ$ of $C_8$) are at the same scale as the interpolation floor. The remaining error belongs not to the group but to the grid.}
+	\labfig{18.6.5-fig1}
+\end{figure*}
+
+\subsection{The Value of an Inductive Bias Is a Function of the Amount of Data}\labsubsec{18.6.6}
+It is time to sum up the gains and losses of equivariant architectures honestly. The equivariance constraint reduces parameters (\refsubsec{18.3.2} and \refsubsec{18.6.4}) and narrows the hypothesis space to fit the task, so \textbf{when data are scarce} the gain in sample efficiency is large. \textbf{But when data are sufficient, unconstrained models also learn the symmetry from the data, and the gap shrinks.} And in tasks where the symmetry holds only approximately (photos with a direction of gravity, the directionality of lighting), exact equivariance instead becomes a constraint that rules out the true function. The footnote attached to the measurement in \reffig{18.4.5-fig1}(b) points the same way. When the symmetry is a small finite group, full augmentation buys the same knowledge cheaply and the gap to structure disappears; what truly remains at the bottom is the version with no treatment at all.
+
+This balance of gains and losses is the curve we saw in \refsubsec{11.8.6} with convolution versus ViT (the gain of an inductive bias is a decreasing function of the amount of data) repeated for equivariance in general, and it is no exaggeration to call it \textbf{the conclusion of all of Part~3}. Structure is knowledge prepaid before data can buy it. Whether prepaying is worth it is decided by how much data is in the account and how accurate the knowledge is, and what Part~3 learned was the list of `what can be prepaid' and `the price tag of prepayment.'
+
+\subsection{Silently Wrong Equivariant Implementations and the Need for Unit Tests}\labsubsec{18.6.7}
+When a performance drop has dozens of candidate causes, what moves ``equivariance is broken'' up the list of suspects is the unit test of \refsubsec{18.2.5}, and so we promote it to a rule. Implementations of steerable and spherical CNNs are code in which irreducible-component indices, Clebsch--Gordan couplings, Wigner matrices, and padding and sampling conventions are entangled, so they are easy to get wrong, and \textbf{when they are wrong, they are silent}. A network with broken equivariance runs without exceptions and even trains; only its performance is \emph{vaguely} worse (by as much as the symmetry knowledge it lost). \emph{When you implement an equivariant layer, always commit with it a test that measures the equivariance error (i) for the generators (the saving of \refsubsec{18.3.4}), (ii) layer by layer, and (iii) on random inputs with random weights.} For a continuous group it becomes a test of whether the error is not 0 but at the discretization level (\refsubsec{18.6.3}), and keeping that level itself as a metric, as in \refsubsec{18.7.2}, leads to the practice proposed in the next section.
+
+
+\clearpage
+\section{Approximation for Continuous Groups}\labsec{18.7}
+We already confirmed in \refsec{18.6} that exact equivariance for continuous groups is impossible on a grid. There are three causes. The grid is discrete, the ladder of irreducible representations must be cut at a finite degree, and numerical integration has errors. All three are inevitable consequences of handling continuous values on finite machines.
+
+Then what to do is clear: define the error, measure it, and track it along with the training metrics.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item Why is exact equivariance for continuous groups impossible on a grid?
+	\item What is one choosing when one chooses invariants?
+\end{enumerate}
+
+\subsection{Three Causes That Prevent Exact Equivariance}\labsubsec{18.7.1}
+The causes that make equivariance for continuous groups approximate in implementation come down to three. \textbf{The discrete grid:} the sampling of the domain does not commute with the group action (\refsubsec{18.6.3}). \textbf{Finite truncation:} the infinite ladder of irreducible representations is cut at $\ell_{\max}$, so the high-degree components produced by tensor products are discarded (\refsubsec{18.5.8}). \textbf{Numerical integration:} the integrals of group averages and spherical transforms are approximated by finite samples and quadrature (\refsubsec{18.4.6}). The three differ in character, so their prescriptions differ too. Grid error is a matter of resolution and signal band (a signal-processing prescription), truncation error is a trade between expressive power and cost (a modeling prescription), and integration error is a matter of the number of samples (a Monte Carlo prescription, \refsubsec{2.5.4}). Let us also state that there is one exception. In data such as point clouds, where the domain itself is not a discrete sampling but \emph{a list of coordinates}, there is no grid, so the first cause disappears, and if the layers are built only from continuous functions such as relative coordinates and distances (\refsubsec{18.7.3}), continuous-group equivariance holds \emph{exactly} to floating-point precision. Separating the stages where approximation is inevitable from those where it is not is the first job of this section.
+
+\subsection{Defining the Equivariance Error and Tracking It as a Training Metric}\labsubsec{18.7.2}
+To handle approximation, we first fix a ruler. We define the equivariance error as a relative quantity of the kind
+\begin{equation*}
+	\varepsilon(f)\triangleq\bbE_{x,\,g}\left[\frac{\lVert f(g\cdot x)-\Gamma(g)f(x)\rVert}{\lVert f(x)\rVert+\lVert f(g\cdot x)\rVert}\right]
+\end{equation*}
+(the denominator is a symmetrization for scale invariance), with $g$ sampled from the group. With this one ruler, the three grades of this chapter (\refsubsec{18.2.7}) lie on a single axis. Exact equivariance is at the level of $2.2\times10^{-16}$; discretization-approximate equivariance is $10^{-3}$--$10^{-1}$ as a function of resolution and truncation; and learned approximate equivariance (by augmentation) is distribution-dependent and $O(1)$ outside the distribution. Here we propose one practice. \textbf{Track the equivariance error like a validation metric during training.} Placing an $\varepsilon$ curve next to the loss and accuracy makes events such as implementation bugs (large from the start), the progress of learning by augmentation (a gradual decrease), and the collapse of equivariance during fine-tuning (an increase midway) visible before they appear in the performance curves. The cost is only a few extra forward passes of group samples per batch, so it is the cheapest of the tools in this chapter and the one you will use most often.
+
+\subsection{Building Equivariant Networks for Point Clouds}\labsubsec{18.7.3}
+We organize the two lineages for building $SE(3)$ (rotation + translation) equivariant networks on point-cloud data such as molecules and shapes. The common starting point is to eliminate translation with relative coordinates $\mathbf{x}_i-\mathbf{x}_j$ (differences are translation invariant). The first lineage is \textbf{invariants first}. If messages are built only from $E(3)$ invariants such as distances $d_{ij}$, angles, and dihedral angles, the whole network automatically becomes invariant. The representative compromise is EGNN\sidecite{satorras2021egnn}, which keeps messages as functions of invariants ($d_{ij}^2$) but updates the coordinates as
+\begin{equation*}
+	\mathbf{x}_i\leftarrow\mathbf{x}_i+\sum_{j}(\mathbf{x}_i-\mathbf{x}_j)\,\psi(m_{ij})
+\end{equation*}
+that is, as an \emph{invariant-scalar-weighted sum of equivariant vectors (relative coordinates)}, obtaining equivariance of vector outputs without the machinery of representation theory (apply a rotation $R$ to both sides: the arguments of $\psi$ are invariant, so $R$ comes out; it is a one-line check). The second lineage is \textbf{irreducible features first}. It is the tensor field network\sidecite{thomas2018tensor} family, which places $\ell=0,1,2,\dots$ channels at each node and lets them interact through Clebsch--Gordan couplings; it can carry high-order directional information but pays the cost of \refsubsec{18.5.8}. Let us also state here that the geometric symmetries of this section sit \emph{as a product} on top of the message-passing grammar of \refch{CH15} (aggregation is permutation symmetric), that is, practical networks are equivariant to several groups at once.
+
+\subsection{Finding Cases Where the Distance Matrix Alone Is Not Enough}\labsubsec{18.7.4}
+\begin{example}
+	Confirm that the pairwise distance matrix $D_{ij}=\lVert\mathbf{x}_i-\mathbf{x}_j\rVert$ of a point cloud is invariant under $E(3)$ (rotation, translation, and reflection), and find two point clouds that have \emph{the same} distance matrix but cannot be superimposed.
+\end{example}
+
+Invariance is immediate: isometries preserve pairwise distances by definition. The counterexample is a mirror image. The four points $\mathbf{x}_1=(0,0,0)$, $\mathbf{x}_2=(1,0,0)$, $\mathbf{x}_3=(0,1,0)$, $\mathbf{x}_4=(0,0,1)$ and the mirror-image point cloud in which only $\mathbf{x}_4$ is changed to $(0,0,-1)$ have all pairwise distances equal (check: the sign of $z$ enters the distances involving $\mathbf{x}_4$ only squared), but they cannot be superimposed by rotation and translation. The signed volume $\det[\mathbf{x}_2-\mathbf{x}_1,\mathbf{x}_3-\mathbf{x}_1,\mathbf{x}_4-\mathbf{x}_1]$ splits into $+1$ and $-1$, and this determinant is invariant under rotations ($\det R=+1$). That is, \textbf{the distance matrix is complete as an invariant of $E(3)$, but as an invariant of $SE(3)$, which excludes reflections, it misses chirality}. If chirality is information that matters for the task, as with the enantiomers of a molecule that have different drug effects, distance-based networks structurally cannot see that information, and pseudo-invariants such as the signed volume (invariant under rotations, sign-flipped under reflections) must be added to the features.
+
+\subsection{Equivariance Error Curves versus Rotation Angle}\labsubsec{18.7.5}
+The experiment in this subsection actually applies the ruler of \refsubsec{18.7.2} on the stage of point clouds. Taking a random point cloud and a random rotation axis and sweeping the angle, it draws the equivariance and invariance error curves of three constructions (an ordinary MLP taking bare coordinates, an EGNN-type equivariant layer, and an invariant embedding using only distances). The expectation is a confirmation of the three stages. The ordinary network's error grows with the angle to $O(1)$; the EGNN type, being on a stage without a grid, shows \textbf{a flat floor at machine precision} (a measurement of the exception stated in \refsubsec{18.7.1}); and the distance embedding is completely invariant to rotation but sends a mirror-image pair to the same point (a measurement of \refsubsec{18.7.4}). Finally, mixing a symmetry-breaking term of strength $\epsilon$ into the EGNN layer and showing that the equivariance error grows in proportion to $\epsilon$ grounds the metric proposal that the equivariance error works as `a meter that reads the size of the breaking.' The results are shown in \reffig{18.7.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH18/18_7_5_pointcloud_error.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_18_7_5.pdf}
+	\caption[{Equivariance Error Curves versus Rotation Angle}]{(a) Equivariance error versus rotation angle: the ordinary MLP grows to $O(1)$, and the EGNN-type equivariant layer is flat on the machine-precision floor (a point cloud has no grid, so continuous-group equivariance holds exactly), (b) rotation invariance of the distance-based invariant embedding: machine precision at all angles, (c) but the mirror-image test: the distance embedding cannot distinguish the mirror-image pair (difference 0), while the signed-volume feature can, (d) equivariance error versus the strength $\epsilon$ of the symmetry-breaking term: it grows linearly, showing that the error can serve as a meter of breaking.}
+	\labfig{18.7.5-fig1}
+\end{figure*}
+
+\subsection{Choosing Invariants Is Choosing to Discard Information}\labsubsec{18.7.6}
+We raise the finding of \refsubsec{18.7.4} to a principle. Choosing some set of invariants as features is \textbf{declaring equal everything those invariants cannot distinguish}. Choose only distances and you discard chirality; choose only norms and you discard direction; put in scale invariance and you discard size. Discarding itself is not a sin; it is the reason invariant design exists. The sin is \emph{not knowing what you discarded}. The same balance is at work here as in the principle we wrote down in \refsubsec{8.3.5}, ``normalization discards information,'' and in the different information that each readout function preserved in \refch{CH15} (\refsec{15.8}), and the inspection procedure is the same. Construct one pair of inputs that the invariants you chose do not distinguish (the mirror-image pair was the specimen), and ask whether the task requires distinguishing that pair. If it does, you must extend the list of invariants or add pseudo-invariants; if it does not, the discarding is a good discarding that comes back as sample efficiency.
+
+\subsection{Reporting the Error of Approximately Equivariant Models}\labsubsec{18.7.7}
+This is the last requirement of literature hygiene. If the implementation contains even one of the grid, truncation, and integration approximations (most do), the sentence ``our model is $SO(3)$ equivariant'' is by itself an unverifiable advertisement. What to demand is a number measured with the ruler of \refsubsec{18.7.2}: \emph{on which group samples, on which input distribution, and how large the equivariance error is.} With this number the adjective `equivariant' becomes interpretable as a continuous quantity from $2.2\times10^{-16}$ (exact) to $10^{-1}$ (a loose approximation); without it, it is safe to read it, following the notation discipline of this chapter (\refsubsec{18.2.7}), as of unknown approximation grade. Applying the same standard to your own papers and code, that is, placing an error-measurement script next to an equivariance claim, is the habit this section builds.
+
+\clearpage
+\section{The Unified View of Geometric Deep Learning}\labsec{18.8}
+In geometric deep learning one declares a symmetry, stacks equivariant layers, and reads out invariantly at the end. Convolution follows the same recipe for the translation group (\refch{CH11}), attention for the permutation group (\refsubsec{13.1.2}), graph neural networks for node permutations (\refch{CH15}), and equivariant networks for rotation groups (this chapter). We will see that structures that looked different came from one principle.
+
+However, the unified view is a retrospective organization, not a predictive theory. Cases in which new structures were predicted this way are rare; mostly, structures already proposed were redescribed this way afterward. Also, many of the models that actually succeeded reflect symmetry only weakly. For example, the transformer has permutation equivariance but deliberately removes it with positional encoding.
+
+Why do models with weak structure win? It may be a problem not of structure but of optimization and generalization.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item Which chapters of Part~3 do the five geometric principles correspond to?
+	\item Is this unified view a predictive theory?
+\end{enumerate}
+
+\subsection{Matching the Five Geometric Principles to the Chapters of Part~3}\labsubsec{18.8.1}
+The blueprint of geometric deep learning\sidecite{bronstein2021geometric} classifies architectures by pairs of a domain and a symmetry group. Overlaying that map, summarized by five G's, on the table of contents of Part~3 turns this whole part into a single table.
+
+\begin{table*}[!htbp]
+	\centering
+	\caption[{Matching the Five Geometric Principles to the Chapters of Part~3}]{The five geometric principles and their correspondence with Part~3. Each row is a different substitution into the same sentence, `a signal on a domain + a symmetry to respect $\to$ an equivariant layer.'}
+	\labtab{18.8.1-blueprint}
+	\begin{tabular}{L{0.15\textwidth}L{0.30\textwidth}L{0.30\textwidth}L{0.55\textwidth}}
+		\toprule
+		\bfseries Principle &\bfseries Domain &\bfseries Symmetry group &\bfseries Place in this book\\
+		\midrule
+		Grid & signals on grids & translation & \refch{CH11} (convolution), Chapters~\hyperref[ch:CH12]{12}--\hyperref[ch:CH14]{14} (time axis)\\
+		Group & homogeneous spaces & rotation, reflection, etc. & this chapter (\refsec{18.4}--\refsec{18.6})\\
+		Graph & signals on graphs & permutation & \refch{CH15}, sets (\refsec{18.3}), attention (\refch{CH13})\\
+		Geodesic & manifolds and spheres & isometries & spherical CNNs (\refsubsec{18.6.2})\\
+		Gauge & features on bundles & choice of local frames & mentioned only (\refsubsec{18.8.3})\\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+The value of the table lies in retrospection. We learned convolution, attention, graph networks, and steerable CNNs each as an invention, but set out in a table they are all instances of one sentence: ``choose a domain and a symmetry, classify the equivariant linear layers of that symmetry (and the nonlinearities that do not break equivariance), and stack them.'' The fact that there were also chapters that are not axes of this table, such as \refch{CH16} (signals on continuous coordinates) and \refch{CH17} (the choice of computation paths), will be used again when we discuss the limits of this framework in \refsubsec{18.8.3}.
+
+\subsection{A Recipe from Symmetry through Equivariant Layers to Invariant Readout}\labsubsec{18.8.2}
+We compress the design knowledge of Part~3 into a single procedure: the order of steps to take when meeting a new data type.
+
+\begin{lstlisting}[caption={The equivariant design recipe: a procedural summary of all of Part~3.}, label={lst:18.8.2-recipe}]
+INPUT: data domain, task spec
+# candidate symmetries
+list transforms that RELABEL nothing        
+# 18.1.6: data vs task
+for each candidate: check TASK symmetry     
+	if labels change (6 vs 9): drop it
+    if approximate only: mark for augmentation, not structure
+# 18.2.3: Gamma of the task
+fix group G and output representation Gamma   
+build layers:
+	# 18.4
+    if G finite and small:  group conv or averaging wrapper   
+    # 18.5-18.6
+    if G continuous:        irrep features + steerable maps   
+    # 18.7.3
+    if domain is coordinates (no grid): invariant messages + equivariant updates 
+# 18.2.2
+stack equivariant layers; invariant readout LAST            
+# 18.2.5, 18.7.2
+write the equivariance unit test; track the error metric    
+# 18.4.5, 18.6.6
+compare against augmentation baseline at your data scale    
+\end{lstlisting}
+
+Note line 22. That equivariant structure is not the conclusion of this recipe but \textbf{one candidate that must compete with augmentation and with no treatment, depending on the data scale and the exactness of the symmetry}: that much is all that Part~3 learned by measurement.
+
+\subsection{What This Framework Does Not Explain}\labsubsec{18.8.3}
+We write down the honest limits of the unified map. First, \textbf{the share of symmetry in the success of modern architectures is partial.} The permutation equivariance of the transformer fits this framework well, but the other half of its success (parallelism favorable to scaling, the tameness of its optimization, a flexibility that does not discriminate among data) is not explained in the language of symmetry. Positional encoding was even a device that \emph{deliberately breaks} permutation symmetry (\refsec{13.4}). Second, this framework deals only with \textbf{the chapters on structure}. Even within Part~3, the spectral bias of \refch{CH16} (learning dynamics) and the conditional computation of \refch{CH17} (the allocation of computational resources) are not on the axes of the five G's, and the inductive biases created by losses, optimization, and data (the other two of the three sources in \refsubsec{1.4.2}) are out of scope from the start. Third, there are also cells, like the gauge principle, that exist as cells of the map but have not yet entered mainstream practice. A map organizes the terrain; it does not rank the value of the terrain.
+
+\subsection{Applying the Recipe to New Data Types}\labsubsec{18.8.4}
+\begin{example}
+	Apply the recipe of Listing~\ref*{lst:18.8.2-recipe} to three data types and produce design drafts: (i) multivariate time series (several sensors), (ii) three-dimensional meshes (surfaces), (iii) tabular data (columns with different meanings).
+\end{example}
+
+(i) Time series: the time axis is translation (Grid; the structure of Chapters~\hyperref[ch:CH12]{12} and~\hyperref[ch:CH14]{14}), and the \emph{sensor axis} is permutation (Graph/sets) if the sensors have no natural order. It is a product of two symmetries, so the design that results stacks convolution or state spaces over time and equivariant aggregation over sensors, as a product. But if each sensor has a fixed meaning (step 2), permutation is not a task symmetry and is dropped. (ii) Meshes: they are signals on a surface, so they belong to the Geodesic cell, and if rigid motion $SE(3)$ is also a task symmetry, it is added on top. Since there is no grid, the point-cloud and graph grammar (\refsubsec{18.7.3}, \refch{CH15}) is the practical answer. (iii) Tabular: if the columns have different meanings, there are \emph{no} candidate symmetries. The recipe must be able to reach the conclusion ``do not use equivariant structure'' as well, and this is consistent with the strength of tree-based methods on tabular data (\refsubsec{1.9.1}). The lesson of the exercise is that the recipe is not an advertisement for a particular structure but \textbf{a procedure for judging the presence or absence of symmetry}.
+
+\subsection{A Retrospective Organization, Not a Predictive Theory}\labsubsec{18.8.5}
+Let us make the epistemological status of this map precise. The five G's are a taxonomy that organized already successful architectures \emph{after the fact}, and cases in which this framework \emph{predicted} a new successful architecture are rare. Convolution, graph networks, and transformers were invented before the map was drawn, and the practical success of the cell the map foretold (gauge equivariance) is still limited. Expecting the status that symmetry principles in physics have had in predicting new particles leads to disappointment; the fair status is `a grammar and a checklist of the design space.' That alone is value enough. It is the only tool that tells you systematically what to ask in front of a new problem (steps 1 and 2 of the recipe), which designs are cells already tried, and where parameter savings come from. Just do not mistake the kind of tool. It is not a telescope that sees new structures ahead but a chest of drawers for filing structures that already exist.
+
+\subsection{The Gap between Theoretical Elegance and Practical Performance}\labsubsec{18.8.6}
+To be honest, the last paragraph of Part~3 must be an open question. As this chapter showed, equivariance theory is beautiful (the form of a layer is determined by algebra), its gain in sample efficiency is measured (\refsubsec{18.4.5}), and in fields such as physics and chemistry, where symmetries are exact, it has become the practical standard. Yet the general-purpose models that achieved the greatest success reflect symmetry only \emph{weakly}. ViT abandoned the translation equivariance of convolution and replaced it with patches and positional encoding, and large language models start by breaking permutation equivariance with positional encoding. The recent rule of thumb is that in regimes with enough data and computation, ``loosening the constraints and letting the model learn from data'' has beaten `engraving knowledge into structure,' and why this gap (theoretical elegance versus the practicality of scale) arises, and when it reverses, cannot be answered in the language of Part~3 alone. The candidates for the answer (implicit regularization, scaling laws, feature learning) are the subject of Part~6. The part on structure (Part~3) stops here, and the part on representation (Part~4) and the part on generalization (Part~6) take over.
+
+\begin{center}
+	\decorule
+\end{center}
+
+We close the chapter and the part together. The first sentence of \refch{CH11} was a particular invention called convolution, but in the last table of this chapter it has become one cell of a general grammar: `group convolution on the translation group.' What Part~3 built is not a list of architectures but that grammar. Judge the symmetries of the data, classify equivariant layers by algebra, postpone invariance to the very end, and check whether prepaying knowledge is worth it against how much data is in the account. In the Part~3 closing that follows, we fold this grammar once more into the form of misconceptions, principles, and self-checks.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_18_noether.jpg}
+	\caption{Emmy Noether}
+\end{marginfigure}
+
+\begin{kaobox}[title=The most creative mathematical genius]
+	In the 1910s, in a lecture room of the University of G\"{o}ttingen in Germany, a woman mathematician was lecturing with passion, but her name was not in the course catalog. Because of the discrimination of the time, under which women could not become professors, she had to lecture without pay under the name of her colleague Hilbert. She was Emmy Noether (1882--1935), the mother of modern algebra.
+	
+	It was Noether who systematized the concepts of homomorphism and isomorphism and formulated the `first, second, and third isomorphism theorems.' She had a natural gift for seeing through to the structure beyond complicated calculations with formulas.
+	
+	In particular, `Noether's theorem,' which she proved, is a beautiful link between physics and mathematics: \emph{every continuous symmetry has a corresponding conservation law}.
+	
+	Researchers treat rotation invariance and equivariance as important when they design deep learning models. What those designs stand on, however, is not so much Noether's theorem itself, which links symmetries with conservation laws, as the abstract algebra she led in building and the theory of groups and representations that stands on it. After her death, Einstein sent a letter to the New York Times, writing that in the eyes of the ablest mathematicians then active, she had been the most important creative mathematical genius to appear since higher education for women began.
+\end{kaobox}

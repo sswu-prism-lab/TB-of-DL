@@ -13,7 +13,10 @@ Each notebook in <repo>/CHxx/ is run headless, unchanged except for four switche
     minus sign is the ASCII hyphen, as in the Korean figures; a NanumGothic without U+2212
     gets that glyph from DejaVu Sans, see font_with_minus),
   * figsize=(10.8, 6.9) of the notebooks becomes the book figure size (--figsize), the size of
-    the figures in ../images (580.9 x 364.9 pt after the tight bounding box).
+    the figures in ../images (580.9 x 364.9 pt after the tight bounding box); with --scale-other
+    every other literal figsize of the notebook is scaled by the same factor, which is how the
+    Korean figures of notebooks with other figure sizes were made (fig_11_4_4, fig_11_6_5, ...).
+    The size of each new figure is compared with its Korean counterpart.
 
 Run it with the versions pinned in <repo>/requirements.txt (numpy, scipy, matplotlib), so the
 numbers in the figures are the numbers in the text. After a run, compare every figure with its
@@ -46,8 +49,14 @@ if font:
                "_fm.fontManager.addfont(" + repr(font) + ")\n"
                "plt.rcParams['font.family'] = _fm.FontProperties(fname=" + repr(font) + ").get_name()\n"
                "plt.rcParams['axes.unicode_minus'] = False\n")       # as in the Korean figures
-src, c = re.subn(r'^if KO_FONT:', 'KO_FONT = None\n' + setfont + 'if KO_FONT:', src, count=1, flags=re.M)
+# two preamble variants: 'if KO_FONT:' (font set inside) or a search loop followed by 'if KO_FONT is None:'
+src, c = re.subn(r'^(if KO_FONT(?: is None)?:)', lambda m: 'KO_FONT = None\n' + setfont + m.group(1), src,
+                 count=1, flags=re.M)
 src, d = re.subn(r'figsize=\(10\.8, 6\.9\)', 'figsize=(' + figsize + ')', src)
+if len(sys.argv) > 5 and sys.argv[5] == 'scale':    # --scale-other: every other literal figsize too
+    k = float(figsize.split(',')[0]) / 10.8
+    src = re.sub(r'figsize=\(\s*([\d.]+)\s*,\s*([\d.]+)\s*\)',
+                 lambda m: 'figsize=(%.4g, %.4g)' % (float(m.group(1)) * k, float(m.group(2)) * k), src)
 assert a == 1 and b == 1 and c == 1, (a, b, c)
 src = src.replace('plt.show()', 'plt.close("all")')
 os.chdir(os.path.dirname(os.path.abspath(nb_path)))
@@ -71,13 +80,16 @@ def find_font():
 
 
 def font_with_minus(font, tmp):
-    """A copy of `font` that also has U+2212 MINUS SIGN, or `font` itself if it has one.
+    """A copy of `font` that also has U+2212 MINUS SIGN and U+00B5 MICRO SIGN, or `font` itself
+    if it has both.
 
     Log-axis tick labels are mathtext ($\\mathdefault{10^{-5}}$), and mathtext draws the minus
-    as U+2212 in the default text font. Some NanumGothic builds (e.g. the one bundled with
-    koreanize-matplotlib) lack that glyph, and the tick reads "10\u00a45" with a dummy box. The
-    Korean figures were made with a NanumGothic that has it, so the English figures get the
-    DejaVu Sans minus (scaled to the font's units) under a separate family name."""
+    as U+2212 in the default text font; units such as "\u00b5s" use U+00B5. Some NanumGothic
+    builds (e.g. the one bundled with koreanize-matplotlib) lack these glyphs: the tick reads
+    "10\u00a45" with a dummy box, and the micro sign is left blank (pdftotext still extracts it,
+    so check_en_figs cannot see this). The Korean figures were made with a NanumGothic that has
+    them, so the English figures get the DejaVu Sans glyphs (scaled to the font's units) under a
+    separate family name."""
     try:
         from fontTools.ttLib import TTFont
         from fontTools.pens.ttGlyphPen import TTGlyphPen
@@ -86,22 +98,26 @@ def font_with_minus(font, tmp):
     except ImportError:
         return font
     f = TTFont(font)
-    if 0x2212 in f.getBestCmap():
+    need = [u for u in (0x2212, 0x00B5) if u not in f.getBestCmap()]
+    if not need:
         return font
     dv = TTFont(str(Path(matplotlib.get_data_path()) / 'fonts' / 'ttf' / 'DejaVuSans.ttf'))
     s = f['head'].unitsPerEm / dv['head'].unitsPerEm
-    src = dv.getBestCmap()[0x2212]
-    pen = TTGlyphPen(None)
-    dv.getGlyphSet()[src].draw(TransformPen(pen, (s, 0, 0, s, 0, 0)))
-    order = f.getGlyphOrder() + ['uni2212']
-    f.setGlyphOrder(order)
-    f['glyf']['uni2212'] = pen.glyph()
-    f['glyf']['uni2212'].recalcBounds(f['glyf'])
-    adv = round(dv['hmtx'][src][0] * s)
-    f['hmtx']['uni2212'] = (adv, f['glyf']['uni2212'].xMin)
-    for tab in f['cmap'].tables:
-        if tab.isUnicode():
-            tab.cmap[0x2212] = 'uni2212'
+    order = f.getGlyphOrder()
+    for u in need:
+        src = dv.getBestCmap()[u]
+        name = 'uni%04X' % u
+        pen = TTGlyphPen(None)
+        dv.getGlyphSet()[src].draw(TransformPen(pen, (s, 0, 0, s, 0, 0)))
+        order = order + [name]
+        f.setGlyphOrder(order)
+        f['glyf'][name] = pen.glyph()
+        f['glyf'][name].recalcBounds(f['glyf'])
+        adv = round(dv['hmtx'][src][0] * s)
+        f['hmtx'][name] = (adv, f['glyf'][name].xMin)
+        for tab in f['cmap'].tables:
+            if tab.isUnicode():
+                tab.cmap[u] = name
     f['maxp'].numGlyphs = len(order)
     for rec in f['name'].names:                       # a family name of its own, so that
         if rec.nameID in (1, 4, 16):                  # findfont cannot pick the original
@@ -133,6 +149,9 @@ def main():
     ap.add_argument('--skip', nargs='*', default=[])
     ap.add_argument('--out', type=Path, default=EN / 'images')
     ap.add_argument('--figsize', default='8.3, 5.3', help='inches, replaces the notebooks\' (10.8, 6.9)')
+    ap.add_argument('--scale-other', action='store_true',
+                    help='scale every other literal figsize=(w, h) of the notebook by the same factor '
+                         '(8.3/10.8 by default), as the book\'s Korean figures of such notebooks were made')
     ap.add_argument('--font', default=None, help='path to NanumGothic.ttf (default: search)')
     ap.add_argument('--log', type=Path, default=None,
                     help='folder for each notebook\'s printed output (to check the numbers quoted in the text)')
@@ -151,7 +170,8 @@ def main():
             name = figure_name(nb)
             if not name or (a.only and name not in a.only) or name in a.skip:
                 continue
-            r = subprocess.run([sys.executable, str(runner), str(nb), tmp, a.figsize, font],
+            r = subprocess.run([sys.executable, str(runner), str(nb), tmp, a.figsize, font,
+                                'scale' if a.scale_other else ''],
                                capture_output=True, text=True)
             pdf = Path(tmp) / f'{name}.pdf'
             if a.log:
@@ -162,7 +182,10 @@ def main():
                 continue
             pdf.replace(a.out / pdf.name)
             w, h = page_size(a.out / pdf.name) or (0, 0)
-            note = '' if abs(w - BOOK_PT[0]) < 15 and abs(h - BOOK_PT[1]) < 15 else '  (size differs from the book figures)'
+            ko = EN.parent / 'images' / pdf.name                 # the Korean figure, when there is one
+            kw, kh = (page_size(ko) if ko.exists() else None) or BOOK_PT
+            note = '' if abs(w - kw) < 15 and abs(h - kh) < 15 else \
+                f'  (size differs from the Korean figure, {kw:.1f} x {kh:.1f} pt)'
             print(f'{name}: {w:.1f} x {h:.1f} pt -> {a.out / pdf.name}{note}')
 
 
