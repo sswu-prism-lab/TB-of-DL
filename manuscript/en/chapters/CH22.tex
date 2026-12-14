@@ -1,0 +1,634 @@
+% translated-from: d44eeea chapters/CH22.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Multimodality}\labch{CH22}
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}S}{o far}, our representations have stayed within a single modality. This chapter deals with placing two signals of different nature, such as images and text, in a single space. The promise is attractive: once the two signals sit in the same coordinate system, images can be searched with text, and a classifier is made simply by writing the class names as sentences.
+
+But what this chapter will confirm again and again is the exact size of that promise. \textbf{The `shared space' is a metaphor; what the outputs of the two encoders actually share is only as much as the objective enforces.} With the alignment term alone, the space itself collapses to a point (\refsec{22.1}); the standard recipe of enlarging the batch works in exactly the opposite way in domains with few concepts (\refsec{22.2}); and the two modalities are already apart before training even begins (\refsec{22.3}). And in the last section, we show by measurement that \emph{the assumption that a multimodal model uses both modalities} does not hold without verification.
+
+The chapter is organized as follows. \refsec{22.1} formalizes the alignment objective and confirms collapse, and \refsec{22.2} covers the contrastive objective and batch composition of CLIP. \refsec{22.3} defines the phenomenon of the modality gap and asks what must be checked before declaring it a defect. \refsec{22.4} covers the discretization strategies that differ by modality and how that choice is itself an inductive bias, \refsec{22.5} the protocol problems of zero-shot evaluation, and \refsec{22.6} the trade-offs of when to fuse. \refsec{22.7} sets up the fourth control requirement of this part.
+
+\section{The Objective of Shared-Space Alignment}\labsec{22.1}
+What does the demand to place two modalities in the same space become when written as a formula? This section organizes three approaches in a unified notation and confirms, by derivation and measurement, why the most natural-looking objective collapses at once.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How is the alignment problem formalized?
+	\item Why is the alignment term alone not enough?
+	\item How far is the phrase ``shared space'' true?
+\end{enumerate}
+
+\subsection{Formalizing the Alignment Problem, and Three Approaches}\labsubsec{22.1.1}
+\begin{definition}[Modality Alignment]\labdef{22.1.1-align}
+	Let the two modalities be $m_1,m_2$, their input spaces $\mathcal{X}_{m_1},\mathcal{X}_{m_2}$, and the paired data distribution $p(x_{m_1},x_{m_2})$. For two encoders $f_{m_1}:\mathcal{X}_{m_1}\to \bbR^d$ and $f_{m_2}:\mathcal{X}_{m_2}\to \bbR^d$, the \textbf{alignment problem} is to determine $(f_{m_1},f_{m_2})$ so that the images of matched inputs are close and the images of unmatched inputs are far apart.
+\end{definition}\index{multimodality}\index{modality alignment}
+
+Three approaches formalize this demand differently. \textbf{Regression} minimizes $\bbE[\lVert f_{m_1}(x_{m_1})-f_{m_2}(x_{m_2})\rVert^2]$. \textbf{Canonical correlation} maximizes the canonical correlation of the two images. \textbf{Contrastive} methods raise the similarity of matched pairs relative to unmatched pairs. The difference among the three comes down to one thing: \emph{how unmatched pairs are treated}.
+
+\subsection{The Alignment Term Alone Collapses}\labsubsec{22.1.2}
+\begin{proposition}[The Trivial Solution of the Regression Objective]\labprop{22.1.2-collapse}
+	The global minimum of $\mathcal{L}_{\text{reg}}=\bbE_{(x_{m_1},x_{m_2})}[\lVert f_{m_1}(x_{m_1})-f_{m_2}(x_{m_2})\rVert^2]$ is 0, and the solutions that attain it include the constant maps $f_{m_1}\equiv c$, $f_{m_2}\equiv c$. The same conclusion holds when the representations are put on the unit sphere.
+\end{proposition}
+
+The proof is mere substitution. And the conclusion matters: \textbf{if unmatched pairs do not appear in the loss, the objective does not penalize collapse.} In the language of \refsec{21.3}, there is no uniformity term, and this is the same phenomenon as in the measurement of \refsubsec{21.3.4}.
+
+The contrastive objective fills that place by putting unmatched pairs in the denominator.
+\begin{equation}
+	\mathcal{L}_{\text{con}}=-\bbE\left[\log\frac{e^{s(x_{m_1},x_{m_2})/\tau}}{\sum_{j}e^{s(x_{m_1},x_{m_2}^{(j)})/\tau}}\right]
+	\labeq{22.1.2-con}
+\end{equation}
+
+\subsection{Confirming the Trivial Solution on Two-Modality Toy Data}\labsubsec{22.1.3}
+\begin{exercise}
+	For the linear model with $\mathcal{X}_{m_1}=\mathcal{X}_{m_2}=\bbR$, $f_{m_1}(x)=ax$, and $f_{m_2}(y)=by$, write $\mathcal{L}_{\text{reg}}$ as a function of $(a,b)$ and find its set of minimizers. Compare how the answer differs (i) when $x$ and $y$ are perfectly correlated and (ii) when they are independent, and confirm that in (ii) the unique minimizer is $a=b=0$.
+\end{exercise}
+
+\subsection{Reproducing the Collapse That Occurs with the Alignment Term Alone}\labsubsec{22.1.4}
+We compared the two objectives on paired data made from $8\times8$ digit images and bags of attribute tokens. All other conditions are the same.
+
+\textbf{With the alignment term alone, it collapses.} The effective dimension of the image representation is 1.09, and the alignment loss goes down to $2\times10^{-4}$. Zero-shot accuracy is 0.127, near chance level (0.10). Symmetric InfoNCE gives an effective dimension of 14.99 and a zero-shot accuracy of 0.705.
+
+\textbf{The loss curve reports collapse as success.} While the alignment loss approaches 0 geometrically, the effective dimension falls along with it to near its minimum of 1 (1.09). This is the same trap seen in \refsubsec{21.4.5}; the diagnosis must be made with the spectrum, not the loss.
+
+\textbf{The quality of pairs has a threshold.} As the noise ratio of the text is raised from 0 to 0.9, performance stays almost flat up to 0.7 and collapses at 0.9. On average $2(1-p)$ class tokens remain in a text; at $p=0.7$ that is 0.6, which is still enough signal over the whole dataset, while at $p=0.9$ it is 0.2, which is not enough. The results are shown in \reffig{22.1.4-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH22/22_1_4_alignment_collapse.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_22_1_4.pdf}
+	\caption[{Reproducing the Collapse That Occurs with the Alignment Term Alone}]{(a) With the alignment term alone, the effective dimension collapses to 1.09, (b) the same comparison seen through performance: zero-shot accuracy falls to chance level, (c) while the alignment loss goes down to $10^{-4}$, the effective dimension also falls to near 1: the loss curve reports collapse as success, (d) the noise ratio of the paired data: a threshold structure, flat up to 0.7 and collapsing at 0.9.}
+	\labfig{22.1.4-fig1}
+\end{figure*}
+
+\subsection{The Limits of the Shared-Space Metaphor}\labsubsec{22.1.5}
+The sentence ``the two modalities lie in the same space'' is convenient but inaccurate. What the objective enforces is only the ranking condition that \emph{matched pairs have a higher similarity than unmatched pairs}, and that condition can be satisfied even when the images of the two encoders lie in different regions.
+
+\refsec{22.3} is the evidence. Even after training, the representations of the two modalities are linearly distinguishable with an accuracy above chance (0.618, chance 0.5), and yet retrieval works well. \textbf{Using the same coordinate system and filling the same region are different statements.}
+
+\subsection{Why the Noise Ratio of Paired Data Is Decisive}\labsubsec{22.1.6}
+The training data of large multimodal models are image--alt-text pairs collected from the web\sidecite{jia2021scaling}. Many of those pairs are unrelated or only very weakly related.
+
+The threshold structure of \refsubsec{22.1.4} explains this situation. Since noise does not do linear damage but is absorbed up to a point, there is a range in which large uncurated data are better than small curated data. That range has an end, though, and beyond it no amount of additional data brings recovery. This is why practitioners spend a large budget on data filtering: to stay on the near side of this threshold.
+
+\clearpage
+\section{CLIP's Contrastive Objective and Batch Composition}\labsec{22.2}
+Symmetrizing the contrastive objective in both directions and using the other pairs in the batch as negatives is the standard recipe of this family\sidecite{radford2021learning}. This section writes down the construction precisely and sorts out by measurement what batch size buys and what it sells.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How are the in-batch negatives of symmetric InfoNCE composed?
+	\item Is a larger batch always better?
+	\item Where does a learnable temperature converge?
+\end{enumerate}
+
+\subsection{Symmetric InfoNCE and the Composition of In-Batch Negatives}\labsubsec{22.2.1}
+With batch size $B$, for a paired batch $\{(x_{m_1}^{(i)},x_{m_2}^{(i)})\}_{i=1}^{B}$ we form the similarity matrix of the normalized representations $S_{ij}=z_{m_1}^{(i)\top}z_{m_2}^{(j)}/\tau$ and minimize
+\begin{equation}
+	\mathcal{L}=\tfrac12\Bigl[\mathrm{CE}\bigl(S,\,\mathrm{diag}\bigr)+\mathrm{CE}\bigl(S^{\top},\,\mathrm{diag}\bigr)\Bigr]
+	\labeq{22.2.1-clip}
+\end{equation}
+The first term is the direction of finding text from images, and the second the reverse.
+
+\begin{algorithm}[!htbp]
+	\caption{One step of the symmetric contrastive objective --- where are the knobs and the costs?}\labalg{22.2-clip}
+	\KwIn{paired batch $\{(x_{m_1}^{(i)},x_{m_2}^{(i)})\}_{i=1}^{B}$, encoders $f_{m_1},f_{m_2}$, logit scale $s=1/\tau$}
+	\KwOut{loss of one step}
+	$z_{m_1}^{(i)}\leftarrow f_{m_1}(x_{m_1}^{(i)})/\lVert f_{m_1}(x_{m_1}^{(i)})\rVert$;\ \ likewise $z_{m_2}^{(i)}$\;
+	$S\leftarrow Z_{m_1} Z_{m_2}^{\top}\cdot s$ \tcp*[r]{$B\times B$; the diagonal is positive, everything else negative}
+	$\ell\leftarrow\frac12\bigl[\mathrm{CE}(S,(1,\dots,B))+\mathrm{CE}(S^{\top},(1,\dots,B))\bigr]$\;
+	\Return $\ell$\;
+	\tcp{$B$: the ceiling of \refsubsec{21.1.2} and the false negatives of \refsubsec{22.2.6}}
+	\tcp{$s$: if learnable, it converges to different values depending on the batch (\refsubsec{22.2.3})}
+	\tcp{in distributed training, all of $Z_{m_1},Z_{m_2}$ must be all-gathered (\refsubsec{22.2.7})}
+\end{algorithm}
+
+\begin{lstlisting}[caption={Symmetric contrastive loss; that the batch is itself the negative set is in the third line}, language=Python, style=kaolstplain, captionpos=t]
+def clip_loss(zi, zt, logit_scale):
+    zi = F.normalize(zi, dim=1)
+    zt = F.normalize(zt, dim=1)
+    S = zi @ zt.T * logit_scale.exp()   # B x B
+    lab = torch.arange(len(zi))   # diagonal = positive
+    return 0.5 * (F.cross_entropy(S, lab)
+                  + F.cross_entropy(S.T, lab))
+
+# Everything off-diagonal is a negative, including
+# pairs describing the same concept (22.2.6).
+# E[false negs per anchor] = (B - 1) / n_concepts.
+\end{lstlisting}
+
+\subsection{The Effect of Batch Size on Performance, and Why}\labsubsec{22.2.2}
+The batch is the number of negatives, so the ceiling $\log N$ of \refthm{21.1.1-bound} applies as is. Enlarging the batch raises the upper limit of the mutual information the objective can measure, and the contrastive problem itself becomes harder, demanding finer distinctions.
+
+But there is a term in the opposite direction. \textbf{The expected number of false negatives an anchor meets grows linearly with the batch.} With $C$ concepts, the expected number of false negatives per anchor in batch $B$ is roughly $(B-1)/C$, and the whole batch contains $B(B-1)/C$ false-negative pairs. When $C$ is large, this term is small and the gain of enlarging the batch remains intact; when $C$ is small, the loss overwhelms the gain. The measurement in the next subsection shows the latter.
+
+\subsection{Where a Learnable Temperature Converges}\labsubsec{22.2.3}
+The standard is not to fix $\tau$ but to make $\log(1/\tau)$ a parameter and learn it along with the rest (with an upper limit, for numerical stability). This choice is convenient because the optimal temperature varies with the batch size, the data, and the stage of training.
+
+In the measurement, the converged values diverged by batch: $\tau=0.141$ at batch 16, 0.098 at batch 64, and 0.080 at batch 256. \textbf{The more negatives, the lower the temperature it goes to.} Read through \refprop{21.2.1-grad}, this is natural: with many negatives, it pays to concentrate on the hard ones among them.
+
+\subsection{Computing the Minimum of the Loss under Perfect Alignment}\labsubsec{22.2.4}
+Work through the exercises to confirm this.
+\begin{exercise}
+	In batch $B$, suppose every positive pair has similarity 1 and every negative pair has similarity $\rho<1$. (i) Write the value of \refeq{22.2.1-clip} in terms of $B$, $\tau$, and $\rho$. (ii) Show that placing $B$ vectors on the sphere as far from one another as possible can bring the pairwise cosine down only to $\rho=-1/(B-1)$ ($\rho\to-1$ is impossible for $B\ge3$), find the value of the loss at that $\rho$, and explain how this arrangement connects with the simplex equiangular tight frame of \refsec{23.2}. (iii) Point out that the arrangement of (ii) is impossible if $B>d+1$, and discuss what lower bound this creates on the attainable minimum of the loss.
+\end{exercise}
+
+(iii) is the heart of this exercise. If the representation dimension is smaller than the batch, the negatives cannot all be placed equally far apart, so the loss cannot reach its minimum under the simplex arrangement, and that lower bound depends on the representation dimension.
+
+\subsection{Sweeping the Batch Size to Draw the Zero-Shot Performance Curve}\labsubsec{22.2.5}
+On a stage with 10 classes, we swept the batch from 8 to 256.
+
+\textbf{Enlarging the batch lowered performance.} Zero-shot accuracy falls from 0.961 (batch 8) to 0.559 (batch 256), the exact opposite of the usual narrative.
+
+\textbf{The cause is false negatives.} At batch 256, each anchor meets 25.5 false negatives ($B(B-1)/C=6{,}528$ pairs over the whole batch). Removing same-class pairs from the denominator of the loss restores the zero-shot accuracy completely, to 0.988, and the amount of recovery grows with the batch: $+1.0$ percentage points at batch 16, $+16.8$ at 64, and $+42.9$ at 256.
+
+\textbf{The temperature follows the batch.} The learnable logit scale converges to 7.11 at batch 16, 10.21 at 64, and 12.48 at 256. The results are shown in \reffig{22.2.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH22/22_2_5_batch_size.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_22_2_5.pdf}
+	\caption[{Sweeping the Batch Size to Draw the Zero-Shot Performance Curve}]{(a) On a stage with only 10 classes, the larger the batch, the lower the zero-shot accuracy, (b) trajectories of the learnable logit scale: the larger the batch, the larger the value it converges to, (c) the converged temperature: 0.141 at batch 16 and 0.080 at 256, (d) removing false negatives recovers 42.9 percentage points at batch 256: what is gained and what is lost by enlarging the batch are attached to the same knob.}
+	\labfig{22.2.5-fig1}
+\end{figure*}
+
+\subsection{False Negatives That Become Serious in Large Batches}\labsubsec{22.2.6}
+Care is needed in generalizing the result of \refsubsec{22.2.5}. The accurate statement is not ``enlarging the batch makes things worse'' but \textbf{``the gain from enlarging the batch appears only when the number of concepts is much larger than the batch.''}
+
+Batch 32768 pays off in real large-scale training because the number of concepts in web data is far larger than that. Carry the recipe as is to a domain with few concepts (a handful of diseases in medical imaging, a few defect types in industrial inspection), and the same thing happens as on the stage of this section. The diagnosis is simple: \emph{compute the expected number of false negatives per anchor, $(B-1)/C$.} If that value is well above 1, mitigation is needed.
+
+\subsection{The Communication Cost That Large Batches Demand}\labsubsec{22.2.7}
+The last comment of \refalg{22.2-clip} is a constraint on the system side. Using in-batch negatives requires the whole similarity matrix, and in distributed training, when the batch is split over several devices, the representations of all devices must be gathered.
+
+The cost is a transfer of $O(Bd)$ per device for representation dimension $d$ and global batch $B$, and the collective communication cost models of \refsec{53.4} and \refsec{53.6} apply as is. Propagating the gradient exactly requires corresponding communication in the backward pass as well. So in practice, either only the representations are gathered and the gradient is approximated locally, or a queue that holds negatives is used to cut communication. Neither compromise computes the exact gradient of \refeq{22.2.1-clip}, and the effect of that approximation on performance often goes unreported.
+
+\clearpage
+\section{The Modality Gap}\labsec{22.3}
+Plot the representations of a trained multimodal model\sidecite{liang2022mind}, and you see the two modalities clustered in different regions. The phenomenon has a name, and judgments diverge on whether to regard it as a defect. This section defines the phenomenon, identifies its cause, and practices \emph{distinguishing a description of a phenomenon from a value judgment}.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What measures the gap?
+	\item Does training create the gap?
+	\item Why does retrieval work despite the gap?
+\end{enumerate}
+
+\subsection{The Definition of the Gap and Two Ways to Measure It}\labsubsec{22.3.1}
+\begin{definition}[Modality Gap]\labdef{22.3.1-gap}
+	For sets of normalized representations $\{z_{m_1}^{(i)}\}$ and $\{z_{m_2}^{(i)}\}$, the \textbf{centroid distance} is $\lVert\bar z_{m_1}-\bar z_{m_2}\rVert$, and the \textbf{linear separability} is the accuracy of the optimal linear classifier that distinguishes the two sets.
+\end{definition}\index{modality gap}\index{linear separability}
+
+\begin{marginfigure}[-4cm]
+	\centering
+	\begin{tikzpicture}[scale=1.36, font=\scriptsize]
+		\draw[okSky!45, thick] (0,0) circle (1.35);
+		\foreach \i in {1,...,26}{
+			\pgfmathsetmacro{\a}{55+rnd*45}
+			\fill[okOrange] ({1.35*cos(\a)},{1.35*sin(\a)}) circle (0.055);}
+		\foreach \i in {1,...,26}{
+			\pgfmathsetmacro{\a}{215+rnd*45}
+			\fill[okGreen] ({1.35*cos(\a)},{1.35*sin(\a)}) circle (0.055);}
+		\draw[<->, okVerm, thick] (100:1.05) -- (260:1.05);
+		\node[lab, text=okVerm] at (0.55,0.05) {gap};
+		\node[lab, text=okOrange, anchor=south west] at (0.75,1.15) {image};
+		\node[lab, text=okGreen, anchor=north east] at (-0.75,-1.15) {text};
+	\end{tikzpicture}
+	\caption[{The Two Modalities Occupy Different Regions of the Sphere}]{The two modalities occupy different regions of the sphere. Retrieval works well even with this arrangement (\refsubsec{22.3.3}).}
+	\labfig{22.3.1-gap}
+\end{marginfigure}
+
+The two metrics measure different things. The centroid distance measures how far apart the two clouds are, while linear separability measures distinguishability, including how much the clouds overlap. Even if the two clouds have the same center, they can be linearly distinguishable when their spreads differ.
+
+\subsection{A Gap That Already Exists at Random Initialization}\labsubsec{22.3.2}
+\begin{proposition}[The Gap Created by Initialization]\labprop{22.3.2-init}
+	If two encoders are randomly initialized independently, each output distribution concentrates in a different narrow cone, and the probability that the two cones overlap shrinks as the representation dimension grows.
+\end{proposition}
+
+The ground is \refprop{20.2.1-orth}. On a high-dimensional sphere any two directions are nearly orthogonal, so there is no reason for the images of two random maps to point in the same direction by chance. And the contrastive objective of \refeq{22.2.1-clip} does not demand \emph{pointing in the same direction}. It demands only a ranking, so there is no incentive to make the two clouds overlap.
+
+The measurement confirms this proposition. The outputs of two encoders that have never been trained have a centroid distance of 1.28 and a linear separability of \textbf{1.000}: they are perfectly separated.
+
+\subsection{Why Retrieval Works Well Despite the Gap}\labsubsec{22.3.3}
+Retrieval is a problem of \emph{ranking} the candidates for a query. Adding the same constant vector to all candidate representations changes the centroid distance a lot but the ranking relatively little. Class-level rankings in particular are insensitive to a common translation.
+
+In the measurement, translating the whole text representation in an arbitrary direction greatly changes \emph{which item} ranks first (top-1 agreement drops from 1.000 to 0.635), but \emph{which class} ranks first stays almost the same (retrieval accuracy stays around 0.66). The contrast shows that what is used is relative ranking, not absolute position.
+
+\subsection{Estimating the Centroid Distance of the Outputs of Two Randomly Initialized Encoders}\labsubsec{22.3.4}
+Work through the exercises to confirm this.
+\begin{exercise}
+	Suppose the outputs of the two encoders come from distributions with means $\mu_{m_1},\mu_{m_2}$ and covariance $\sigma^2 I_d$. Approximate the expected distance between the two centroids after normalization in terms of the ratio of $\lVert\mu_{m_1}-\mu_{m_2}\rVert$ to $\sigma\sqrt d$. Using \refprop{20.2.1-orth}, confirm that $\lVert\mu_{m_1}-\mu_{m_2}\rVert\approx\sqrt2\lVert\mu\rVert$ when $\mu_{m_1},\mu_{m_2}$ are random directions, and write the condition needed for the gap to disappear.
+\end{exercise}
+
+\subsection{How Performance Changes When the Gap Is Artificially Reduced}\labsubsec{22.3.5}
+In the trained representations, we removed a fraction $\lambda$ of the difference between the centroids of the two modalities and measured the performance.
+
+\textbf{On this stage, training reduced the gap.} The centroid distance drops from 1.28 at initialization to 0.136 after training, and the linear separability from 1.000 to 0.618. But 0.618 is still above the chance level of 0.5, so the gap has not disappeared. The degree of reduction differs from reports that the gap persists in large-scale CLIP, and where that difference comes from (the number of concepts, the representation dimension, the amount of training) is itself an open question.
+
+\textbf{Reducing the gap further leaves performance almost unchanged.} Aligning the centroids exactly ($\lambda=1$) moves the zero-shot accuracy from 0.628 to 0.645, within 3 percentage points. Retrieval goes from 0.662 to 0.682. \textbf{The gap itself is not a cause of performance.} The results are shown in \reffig{22.3.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH22/22_3_5_modality_gap.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_22_3_5.pdf}
+	\caption[{How Performance Changes When the Gap Is Artificially Reduced}]{(a) Before training, the outputs of the two encoders have a centroid distance of 1.28 and a linear separability of 1.000: the gap is not a product of training, (b) reducing the gap by aligning the centroids moves zero-shot accuracy and retrieval by less than 3 percentage points, (c) translating the whole text representation changes the top-1 \emph{item} but keeps the \emph{class}-level retrieval accuracy, (d) even after training, the two modalities are linearly distinguished with an accuracy of 0.62.}
+	\labfig{22.3.5-fig1}
+\end{figure*}
+
+\subsection{Not Declaring the Gap a Defect}\labsubsec{22.3.6}
+The teaching goal of this section is not a particular conclusion but a distinction. \textbf{``The representations of the two modalities are apart'' is a description of a phenomenon; ``that is bad'' is a value judgment.} The two require different evidence.
+
+The former is confirmed by the two metrics of \refdef{22.3.1-gap}. To claim the latter, one must show that reducing the gap improves the metric of interest, and the measurement of \refsubsec{22.3.5} says that the improvement is small. As a practical rule: \emph{measuring the gap is good; before making the gap a target, first measure what it correlates with.} We already set the same discipline for anisotropy in \refsubsec{20.4.6}.
+
+\subsection{Why the Gains of Gap-Mitigation Techniques Are Inconsistent}\labsubsec{22.3.7}
+The literature has several techniques for reducing the gap: centroid alignment, whitening, additional losses that mix the two modalities, shared parameters, and so on. The reported gains vary erratically with the dataset and the task.
+
+The reason lies in \refsubsec{22.3.3}. If a downstream task does not use absolute positions (as with retrieval and zero-shot classification), reducing the gap cannot help in principle. Conversely, in tasks that feed the representations of both modalities into the same readout (fusion, generative conditioning), it can help. \textbf{It is not that the gains of the techniques are inconsistent; it is that tasks depend on the gap to different degrees.}
+
+\clearpage
+\section{Audio, Video, and Tabular Modalities, and Tokenization}\labsec{22.4}
+Dealing only with images and text misses something: modalities differ in \emph{what to regard as a single unit}, and that choice determines everything after it. This section organizes the discretization strategies of three modalities and shows by measurement that tokenization is not a choice of compression but a choice of inductive bias.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Why do discretization strategies differ by modality?
+	\item What are temporal and spatial resolution traded against?
+	\item What happens if normalization is not matched across modalities?
+\end{enumerate}
+
+\subsection{Discretization Strategies by Modality}\labsubsec{22.4.1}
+\textbf{Audio}\sidecite{defossez2023high}: using the waveform as is means tens of thousands of samples per second. A spectrogram creates a time--frequency grid, or residual vector quantization creates a sequence of discrete tokens. The latter stacks codebooks in several stages, with each later stage quantizing again the residual left by the stage before it.
+
+\textbf{Video}\sidecite{arnab2021vivit}: treating frames independently loses the temporal structure, while using all of them makes the cost explode. Video is cut into spatiotemporal patches (tubelets), or its frames are sampled sparsely.
+
+\textbf{Tabular}: categorical columns become embeddings, and numerical columns are either binned into tokens or fed in as normalized scalars. A characteristic of this modality is that there is no unified preprocessing, since every column has a different character.
+
+\subsection{Tokenization Is an Inductive Bias}\labsubsec{22.4.2}
+The three strategies share a structure. \textbf{The moment something is bundled into a single unit, the structure inside that unit becomes invisible to the model, and only the relations between units remain.} This is exactly the definition of an inductive bias.
+
+We meet the same story with different faces in \refsubsec{11.1.3} (the locality of convolution) and \refsec{32.2} (digit tokenization and arithmetic ability). Making a whole number a single token makes the relations between its digits unrepresentable; cutting it into digits makes them representable. Changing the tokenizer is as large an intervention as changing the architecture.
+
+\subsection{The Trade-Off between Temporal Resolution and Computation}\labsubsec{22.4.3}
+Since the attention cost is $O(T^2)$ in the number of tokens $T$, doubling the number of tokens quadruples the cost. Doubling the frame rate of a video does the same. Doubling the spatial resolution along both axes quadruples the tokens, so the cost grows sixteenfold.
+
+So the practical question is always the same: \emph{what is the minimum resolution this task needs?} The answer is task dependent, and if it is unknown, the only way is to lower the resolution step by step and draw the performance curve.
+
+\subsection{Comparing Dimension and Information Content for Three Representations of the Same Data}\labsubsec{22.4.4}
+Work through the exercises to confirm this.
+\begin{exercise}
+	Represent one second of audio (16 kHz) in three ways: (i) the raw waveform, (ii) an 80-channel mel spectrogram with a 25 ms window and a 10 ms hop, and (iii) discrete tokens at 50 tokens per second with a codebook of 1024. Compute the number of dimensions and of bits of each, and find the compression ratios. Then estimate with the computation of \refsubsec{20.5.4} how many bits are added and roughly how much the quantization distortion shrinks if the codebook of (iii) is enlarged fourfold.
+\end{exercise}
+
+\subsection{Comparing the Performance and Cost of Processing with Two Tokenizations}\labsubsec{22.4.5}
+We converted $8\times8$ images into patch tokens and into quantized tokens and compared the two.
+
+\textbf{The price of compression is small.} Patch tokens take 256 bytes per sample with an accuracy of 0.972, while quantized tokens with a codebook of 32 take 10 bytes with 0.940. \textbf{That is 3.2 percentage points for a 25-fold compression.}
+
+\textbf{A larger codebook is not better.} The accuracy is 0.921 at $K=8$, 0.940 at $K=32$, and 0.893 at $K=128$. The quantization error decreases monotonically, but the accuracy does not, because a larger vocabulary means fewer training samples per token.
+
+\textbf{Resolution changes time, not accuracy.} From patch $1\times1$ to $4\times4$, the accuracy stays almost the same at 0.973\,--\,0.975, while the training time drops from 3.0 seconds to 0.9 seconds. This result comes from the stage being easy, and the honest thing is to record it as it is.
+
+\textbf{Without matching scales, one side dominates.} Merely multiplying the text features by a constant changes which modality the shared trunk uses. At scale $0.01$, erasing the text loses only 3.7 percentage points, and at scale $100$, erasing the image loses only 9.4 percentage points. The results are shown in \reffig{22.4.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH22/22_4_5_tokenisation.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_22_4_5.pdf}
+	\caption[{Comparing the Performance and Cost of Processing with Two Tokenizations}]{(a) Five tokenizations on the performance--cost plane: 3.2 percentage points for a 25-fold compression, (b) codebook size and accuracy are not monotonically related --- a larger vocabulary means fewer samples per token, (c) lowering the resolution reduces time, while on this stage the accuracy stays almost the same, (d) merely changing the scale of the text features changes which modality the trunk uses, which is invisible without ablation.}
+	\labfig{22.4.5-fig1}
+\end{figure*}
+
+\subsection{Realistic Expectations for Tabular Data}\labsubsec{22.4.6}
+In \refsubsec{1.9.1} we said that deep learning is weak on tabular data. That situation does not change in the multimodal setting. When tabular columns are fed in together with other modalities, two things should be expected.
+
+First, \textbf{the performance of the tabular part usually falls short of boosted trees\sidecite{grinsztajn2022why}.} Each column has a different scale and distribution, and the interactions are low-dimensional, so the inductive bias of neural networks does not fit well. Second, there are cases where the multimodal configuration nonetheless pays off, not because it uses the tabular information itself well, but because it \emph{conditions the predictions from other modalities on the tabular information}.
+
+The practical prescription is a hybrid. A configuration that handles the tabular part with a separate model (boosting) and feeds its output in as features is often better than a purely neural configuration.
+
+\subsection{The Need for Normalization That Differs by Modality}\labsubsec{22.4.7}
+The last result of \refsubsec{22.4.5} grounds this subsection. If the features of the two modalities are not matched in scale before entering the shared trunk, the trunk uses the larger one first. And that fact \emph{does not show up in performance metrics}, because when the two modalities are correlated, using only one of them still gives good performance.
+
+There are three prescriptions: put a normalization layer on each modality encoder's output to match the scales, log each modality's feature norm early in training, and \textbf{run ablation experiments regularly.} The last item is the subject of \refsec{22.7}.
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{Zero-Shot Classification, Retrieval, and Captioning}\labsec{22.5}
+The most conspicuous ability an aligned space provides is zero-shot classification: a classifier is made without a single label, merely by writing the class names as sentences. This section clarifies exactly what that construction is and measures which protocol choices the reported numbers depend on.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What does zero-shot classification actually do?
+	\item How much do the numbers shake when the prompt changes?
+	\item How far is the word `zero-shot' honest?
+\end{enumerate}
+
+\subsection{Constructing Classifier Weights from Text Prompts}\labsubsec{22.5.1}
+Let $t_c$ be the prompt for class $c$ and set $w_c=f_{m_2}(t_c)/\lVert f_{m_2}(t_c)\rVert$; the zero-shot prediction is then
+\begin{equation}
+	\hat y(x)=\arg\max_c\ z_{m_1}(x)^{\top}w_c
+	\labeq{22.5.1-zs}
+\end{equation}
+This is exactly a linear classifier with the weight matrix $W=[w_1,\dots,w_C]^{\top}$. \textbf{Zero-shot classification is not a new mode of inference; it \emph{constructs} the classifier weights with a text encoder instead of learning them.}
+
+This view immediately explains two things. Changing the prompt changes the classifier weights, so the results can differ greatly, and averaging several prompts averages the weights, so the variance of the estimate shrinks.
+
+\subsection{The Effect of Prompt Template Ensembles and Their Statistical Nature}\labsubsec{22.5.2}
+From the viewpoint of \refsubsec{22.5.1}, an ensemble uses $w_c=\frac{1}{K}\sum_k f_{m_2}(t_c^{(k)})$ and normalizes it again. Viewing each $f_{m_2}(t_c^{(k)})$ as an estimate of the true class direction plus noise, the variance of the mean shrinks as $1/K$.
+
+The measurement falls short of this prediction. The standard deviation of the accuracy with a single prompt is 0.0176, and enlarging the ensemble to 32 makes it 0.0057. That is a 3.09-fold reduction, far short of the 0.0031 that $1/\sqrt{32}=1/5.66$ predicts under independence (it implies an effective ensemble size of about 9.5). Since the prompt embeddings are correlated with one another, it is to be expected that the deviation shrinks more slowly than $1/\sqrt K$. The mean also rises, from 0.652 to 0.734.
+
+\subsection{The Asymmetry between Retrieval and Classification}\labsubsec{22.5.3}
+Even with the same similarity matrix, the metric differs depending on what is taken as the query. Zero-shot classification ranks one image against $C$ class prompts, while image retrieval ranks one text against $N$ images. $C$ is usually tens to thousands and $N$ tens of thousands to millions, so the difficulty differs.
+
+And the performance in the two directions can differ. Even though \refeq{22.2.1-clip} is symmetric, one direction is harder if the representation distributions of the two modalities differ. \textbf{Reporting both directions is the minimum requirement.}
+
+\subsection{An Example Where the Choice of Class Names Changes the Result}\labsubsec{22.5.4}
+Work through the exercises to confirm this.
+\begin{exercise}
+	Use \refeq{22.5.1-zs} to explain why changing the class names in zero-shot classification changes performance. Then predict which names would be favorable in the following three situations: (i) the names of two classes frequently appeared together in the training data, (ii) a class name is polysemous, and (iii) a class name is a technical term that hardly appears in the training data. For each, what alternative names would you try?
+\end{exercise}
+
+\subsection{The Variance of Zero-Shot Accuracy across Prompt Templates}\labsubsec{22.5.5}
+With the same model, the same data, and the same evaluation protocol, we made 40 prompt templates and measured the accuracy.
+
+\textbf{The spread is 10.9 percentage points.} Minimum 0.600, maximum 0.709, mean 0.657, standard deviation 0.024. \textbf{If the performance difference between two models is smaller than this spread, the comparison is measuring the noise of prompt choice.}
+
+\textbf{Ensembling works more slowly than $1/\sqrt K$}, as cited above.
+
+\textbf{If you choose the prompt, it is not zero-shot.} Choosing the best of the 40 on the validation split gives a test accuracy of 0.702, 5.0 percentage points above the test mean of a single random prompt (0.653). Those 5.0 percentage points were made not by the ability of the model but by the selection. The results are shown in \reffig{22.5.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH22/22_5_5_prompt_variance.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_22_5_5.pdf}
+	\caption[{The Variance of Zero-Shot Accuracy across Prompt Templates}]{(a) Distribution of the zero-shot accuracy measured on the same model with only the prompt changed: the spread is 10.9 percentage points, (b) mean and variance by ensemble size, (c) the standard deviation shrinks with $K$, but more slowly than $1/\sqrt K$: the gain of an ensemble is a reduction in the variance of the estimator, (d) choosing the best prompt on validation puts test performance 5.0 percentage points above the mean, a difference made by the selection.}
+	\labfig{22.5.5-fig1}
+\end{figure*}
+
+\subsection{The Word Zero-Shot and Data Contamination}\labsubsec{22.5.6}
+`Zero-shot' means that \emph{the labels of the evaluation data were not used in training}, not that \emph{the concept was never seen}. A model trained on web-scale data has very likely already seen, many times over, the names of the concepts used in evaluation and their visual appearance.
+
+There is also a stronger form of the problem\sidecite{mayilvahanan2024does}: the images of the evaluation dataset themselves may be included in the training data. This \textbf{data contamination} is hard in principle to rule out for web-collected data, and even with deduplication it is hard to filter out visually near-identical copies. \refsec{56.1} returns to it as a problem of evaluation methodology.
+
+The minimum for honest reporting is \emph{to define what is being called zero-shot}. If one discloses whether it means that no labels were used or that the dataset was not used, and how deduplication was done, the reader can judge.
+
+\subsection{If the Prompt Was Tuned, It Is Not Zero-Shot}\labsubsec{22.5.7}
+We promote the third result of \refsubsec{22.5.5} to a rule: \textbf{if the prompt was chosen by validation performance, the result is not zero-shot but few-shot learning.} Labels were used, only few of them.
+
+This is not a matter of degree but of kind. If a whole validation set was used to pick one prompt, as many labels were used as that validation set has. Three things are needed in reporting: how the prompt was determined, whether labels were used in that process, and what the \emph{mean and variance over a fixed set of prompts} are. With the last item, the reader can subtract the effect of the selection.
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{When to Fuse: Early, Intermediate, and Late}\labsec{22.6}
+Alignment is not all there is to multimodality. When the two modalities must be used together to make one prediction, where to merge them becomes a design decision. This section defines three points of fusion and sorts out by measurement what that choice trades against what.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What can each of the three fusion points represent?
+	\item How are the depth of interaction and the robustness to a missing modality traded off?
+	\item What must be matched in a comparison of fusion methods?
+\end{enumerate}
+
+\subsection{The Definitions and Costs of the Three Points, and Their Correspondence with Condition Injection}\labsubsec{22.6.1}
+\textbf{Early fusion} concatenates the two modalities at the level of the raw inputs and feeds them into one trunk. \textbf{Intermediate fusion} encodes each separately and then concatenates the features. \textbf{Late fusion} makes a prediction from each separately and then combines the outputs.
+
+\begin{figure*}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize,
+		bx/.style  = {box, minimum height=0.52cm},
+		row/.style = {font=\footnotesize, anchor=east},
+		cmt/.style = {font=\scriptsize, anchor=west, align=left, text width=2.9cm}]
+		
+		\def\dA{0.32}   % vertical spacing of the two branches (half)
+		\def\xI{0.55}   % input column
+		\def\xF{2.10}   % branch column
+		\def\xM{4.05}   % fusion column
+		\def\xY{5.85}   % output column
+		\def\rA{0}      \def\rB{-2.05}  \def\rC{-4.10}
+		
+		% ================= early fusion =================
+		\node[row] at (-0.30,\rA) {early fusion};
+		\node[bx, fill=okOrange!25, minimum width=0.78cm] (ea) at (\xI,{\rA+\dA}) {$x_{m_1}$};
+		\node[bx, fill=okGreen!22,  minimum width=0.78cm] (eb) at (\xI,{\rA-\dA}) {$x_{m_2}$};
+		\node[bx, fill=okSky!22, minimum width=2.60cm] (em) at (3.20,\rA) {shared trunk};
+		\node[bx, fill=okYellow!35, minimum width=0.70cm] (ey) at (\xY,\rA) {$y$};
+		\draw[flow] (ea.east) -- (1.62,{\rA+\dA}) -- (1.62,\rA) -- (em.west);
+		\draw[flow] (eb.east) -- (1.62,{\rA-\dA}) -- (1.62,\rA) -- (em.west);
+		\draw[flow] (em) -- (ey);
+		\node[cmt] at (6.35,\rA) {the most layers process both};
+		
+		% ================= intermediate fusion =================
+		\node[row] at (-0.30,\rB) {intermediate fusion};
+		\node[bx, fill=okOrange!25, minimum width=0.78cm] (ma) at (\xI,{\rB+\dA}) {$x_{m_1}$};
+		\node[bx, fill=okGreen!22,  minimum width=0.78cm] (mb) at (\xI,{\rB-\dA}) {$x_{m_2}$};
+		\node[bx, fill=okOrange!15, minimum width=0.78cm] (fa) at (\xF,{\rB+\dA}) {$f_{m_1}$};
+		\node[bx, fill=okGreen!14,  minimum width=0.78cm] (fb) at (\xF,{\rB-\dA}) {$f_{m_2}$};
+		\node[bx, fill=okSky!22, minimum width=1.70cm] (mm) at (\xM,\rB) {shared trunk};
+		\node[bx, fill=okYellow!35, minimum width=0.70cm] (my) at (\xY,\rB) {$y$};
+		\draw[flow] (ma) -- (fa);  \draw[flow] (mb) -- (fb);
+		\draw[flow] (fa.east) -- (2.95,{\rB+\dA}) -- (2.95,\rB) -- (mm.west);
+		\draw[flow] (fb.east) -- (2.95,{\rB-\dA}) -- (2.95,\rB) -- (mm.west);
+		\draw[flow] (mm) -- (my);
+		\node[cmt] at (6.35,\rB) {merged after the branches};
+		
+		% ================= late fusion =================
+		\node[row] at (-0.30,\rC) {late fusion};
+		\node[bx, fill=okOrange!25, minimum width=0.78cm] (la) at (\xI,{\rC+\dA}) {$x_{m_1}$};
+		\node[bx, fill=okGreen!22,  minimum width=0.78cm] (lb) at (\xI,{\rC-\dA}) {$x_{m_2}$};
+		\node[bx, fill=okOrange!15, minimum width=1.90cm] (ha) at (2.85,{\rC+\dA}) {$h_{m_1}$};
+		\node[bx, fill=okGreen!14,  minimum width=1.90cm] (hb) at (2.85,{\rC-\dA}) {$h_{m_2}$};
+		\node[circle, draw, fill=okYellow!35, line width=0.7pt, inner sep=1.8pt]
+		(lp) at (4.65,\rC) {$+$};
+		\node[bx, fill=okYellow!35, minimum width=0.70cm] (ly) at (\xY,\rC) {$y$};
+		\draw[flow] (la) -- (ha);  \draw[flow] (lb) -- (hb);
+		\draw[flow] (ha.east) -- (4.28,{\rC+\dA}) -- (4.28,\rC) -- (lp.west);
+		\draw[flow] (hb.east) -- (4.28,{\rC-\dA}) -- (4.28,\rC) -- (lp.west);
+		\draw[flow] (lp) -- (ly);
+		\node[cmt, text=okVerm] at (6.35,\rC)
+		{additive combination $\Rightarrow$ no interaction (\refprop{22.6.2-late})};
+		
+		% ================= two axes =================
+		\draw[-{Stealth[length=2.2mm]}, black!45, line width=0.8pt]
+		(-2.72,-4.45) -- (-2.72,0.35);
+		\node[slab, black!55, rotate=90, anchor=south] at (-2.85,-2.05)
+		{deeper interaction};
+		\draw[-{Stealth[length=2.2mm]}, black!45, line width=0.8pt]
+		(-2.30,0.35) -- (-2.30,-4.45);
+		\node[slab, black!55, rotate=90, anchor=north] at (-2.17,-2.05)
+		{robust to missing input};
+		
+	\end{tikzpicture}
+	\caption[{The Definitions and Costs of the Three Points, and Their Correspondence with Condition Injection}]{The three fusion points. Going up, interactions are represented more deeply; going down, the model is more robust to a missing modality.}
+	\labfig{22.6.1-fusion}
+\end{figure*}
+
+There is a correspondence with the condition-injection methods of \refsec{13.6}. Late fusion is combination at the output level, intermediate fusion is feature concatenation, and configurations that mix the two streams with cross-attention lie on a continuous spectrum between intermediate and early. Parameter and computational costs generally run in the order late $>$ intermediate $>$ early, because late fusion keeps a separate trunk for each modality (the measurement of \refsubsec{22.6.4} gives early $21{,}530$, intermediate $53{,}994$, and late $55{,}060$, in the same order).
+
+\begin{table}[!htbp]
+	\caption[{The Definitions and Costs of the Three Points, and Their Correspondence with Condition Injection}]{Properties of the three fusion points. What can be represented and the robustness to a missing modality move in opposite directions.}
+	\labtab{22.6.1-fusion}
+	\centering
+	\begin{tabular}{lll}
+		\toprule
+		\bfseries Point & \bfseries Interaction & \bfseries Missing-input robustness\\
+		\midrule
+		Early & deepest & weak\\
+		Intermediate & feature level & moderate\\
+		Late & additive only & strong\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\subsection{What the Timing of Mixing Determines}\labsubsec{22.6.2}
+\begin{proposition}[The Representational Limit of Late Fusion]\labprop{22.6.2-late}
+	If late fusion is an additive combination of the form $g(h_{m_1}(x_{m_1}),h_{m_2}(x_{m_2}))=h_{m_1}(x_{m_1})+h_{m_2}(x_{m_2})$, the output decomposes additively over the two modalities. Hence a task whose target logit (for regression, $\bbE[y\mid x_{m_1},x_{m_2}]$) does not decompose additively cannot be represented by late fusion. In classification what is added is the logits, so if the logits are additive, the posterior takes the form of a product of two terms.
+\end{proposition}
+
+The proof follows directly from the definition. And this proposition is measured in \refsubsec{22.6.4}: a task that asks whether the values of the two modalities \emph{match} cannot be decomposed additively, and late fusion stays at chance level.
+
+The property in the opposite direction comes from the same structure. Because the combination is additive, if one side is missing, only the other term remains, and that is still a valid prediction. \textbf{Being unable to represent interactions and being robust to a missing modality are two faces of the same property.}
+
+\subsection{Counting the Parameters of the Three Schemes}\labsubsec{22.6.3}
+Work through the exercises to confirm this.
+\begin{exercise}
+	Let the input dimension of modality $m_1$ be $d_{m_1}$ and that of $m_2$ be $d_{m_2}$, with hidden width $h$ and an output of $C$ classes. Count the parameters of each of the three fusion schemes, and find how $h$ must be set in each to make the three equal. Then check how the fact that late fusion has two separate trunks is reflected in the parameter count.
+\end{exercise}
+
+\subsection{The Performance and Missing-Modality Robustness of the Three Fusions}\labsubsec{22.6.4}
+On the same paired data we trained the three fusions and measured the accuracy both when both modalities are present and when one is missing. We also set aside a task that can be solved only when both modalities are present together (do the two digits match?).
+
+\textbf{Late fusion cannot learn interactions.} On the match task, early fusion reaches 0.844 and intermediate fusion 0.899, whereas late fusion gets 0.476, below chance level (0.519; 0.528 in the run plotted in \reffig{22.6.4-fig1}, still at chance level). This is the measurement of \refprop{22.6.2-late}.
+
+\textbf{Robustness to a missing modality differs by configuration.} On the standard classification task, early fusion keeps 0.928 even without the text but drops to 0.538 without the image, while intermediate fusion is the most balanced, at 0.861/0.819. This balance is not stable from run to run: in the run plotted in \reffig{22.6.4-fig1}, late fusion came out the more balanced of the two.
+
+\textbf{Modality dropout shifts the balance.} Training while erasing one side with probability 0.4 raises the missing-modality performance of all three configurations substantially (for intermediate fusion, from 0.861/0.819 to 0.985/0.906). In exchange, a little of the performance with both present can be given up, although in the run plotted in \reffig{22.6.4-fig1} it was not.
+
+\textbf{The parameter counts differ.} Early 21{,}530, intermediate 53{,}994, late 55{,}060. The results are shown in \reffig{22.6.4-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH22/22_6_4_fusion_timing.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_22_6_4.pdf}
+	\caption[{The Performance and Missing-Modality Robustness of the Three Fusions}]{(a) Robustness of the three fusion points to a missing modality, (b) adding modality dropout of 0.4 raises the missing-modality performance substantially, and any cost to the joint performance is small, (c) a task asking whether the digits of the two modalities match: only late fusion stays at chance level, the measurement of \refprop{22.6.2-late}, (d) parameter counts of the three configurations: unless they are matched, they are mistaken for performance differences.}
+	\labfig{22.6.4-fig1}
+\end{figure*}
+
+\subsection{The Explicit Trade-Off of Late Fusion}\labsubsec{22.6.5}
+Putting the two results of \refsubsec{22.6.4} side by side makes the trade-off clear: \textbf{late fusion is robust to a missing modality at the price of being unable to learn interactions.} And this is not an experimental observation but a structural fact that follows from \refprop{22.6.2-late}.
+
+So the task sets the selection criterion. There is one question to ask: \emph{does the answer depend on a multiplicative relation between the two modalities?} If it does, late fusion is not an option; if it does not, the simplicity and robustness of late fusion are a gain. In practice, the compromise of intermediate fusion with modality dropout on top is common.
+
+\subsection{Fusion Comparisons Must Match Parameters}\labsubsec{22.6.6}
+The last result of \refsubsec{22.6.4} grounds this subsection. The parameter counts of the three configurations differ by up to 2.5 times, and that much difference can be reported as a performance difference.
+
+We have already met the same trap in \refsubsec{6.5.5}: when gating units are compared with a plain MLP without matching the parameters, gating always wins. \textbf{The minimum requirement of an architecture comparison is the alignment of parameter count, computation, and training budget.} Matching only one of the three is not enough, because the computation can differ even with the same parameters.
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{When One Modality Dominates}\labsec{22.7}
+Build a multimodal model and see its performance go up, and it is easy to think that both modalities are being used. This section shows that this assumption does not hold without verification and sets up the fourth control requirement of this part.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How is modality collapse diagnosed?
+	\item What decides which modality dominates?
+	\item What do mitigation techniques buy, and what do they sell?
+\end{enumerate}
+
+\subsection{The Definition of Collapse and the Diagnostic Procedure}\labsubsec{22.7.1}
+\begin{definition}[Modality Collapse]\labdef{22.7.1-collapse}
+	For a multimodal model $g(x_{m_1},x_{m_2})$, if the performance with modality $m_2$ removed, $\mathrm{acc}(g\mid x_{m_2}{=}\varnothing)$, is almost the same as the full performance $\mathrm{acc}(g)$, the model is said not to use $m_2$, and this is called \textbf{modality collapse}.
+\end{definition}\index{modality collapse}
+
+The diagnostic procedure takes three lines. First, erase each modality (fill it with zeros or replace it with the mean) and measure the performance. Second, measure the performance of \emph{single-modality models trained on each modality alone}. Third, check whether the fusion performance exceeds the maximum of the two single-modality performances.
+
+\begin{lstlisting}[caption={Ablation diagnosis; without these ten lines, a multimodal claim cannot be verified}, language=Python, style=kaolstplain, captionpos=t]
+def diagnose(model, single_m1, single_m2, X, Y):
+    acc = lambda f: (f().argmax(1) == Y).float().mean()
+    rows = {
+        'both'    : acc(lambda: model(X.m1, X.m2)),
+        'drop m2' : acc(lambda: model(X.m1, zeros(X.m2))),
+        'drop m1' : acc(lambda: model(zeros(X.m1), X.m2)),
+        'm1 only' : acc(lambda: single_m1(X.m1)),   # control
+        'm2 only' : acc(lambda: single_m2(X.m2)),   # control
+    }
+    best = max(rows['m1 only'], rows['m2 only'])
+    gain = rows['both'] - best
+    return rows, gain    # gain <= 0: modality m2 is cost
+
+# The two control rows make it evidence (22.7.6).
+\end{lstlisting}
+
+The second item is often omitted. Then one cannot distinguish whether the observation ``performance dropped when the image was erased'' means ``the image contributes'' or ``the model is fragile to missing inputs.''
+
+\subsection{Three Causes}\labsubsec{22.7.2}
+\textbf{Different learning speeds}\sidecite{wang2020makes}: if one modality becomes useful sooner, the loss goes down in that direction first, and the other modality is left receiving almost no gradient. These are winner-take-all dynamics.
+
+\textbf{Imbalanced information}: if one modality holds the answer more easily, using only that side lowers the loss enough. The measurement of \refsubsec{22.7.5} manipulates this path directly.
+
+\textbf{Shortcut learning}: if one modality has a superficial cue that happens to correlate with the answer, the model grabs it first. This is the multimodal version of the problem treated in \refch{CH49}.
+
+\subsection{Mitigation Techniques and the Assumptions of Each}\labsubsec{22.7.3}
+\textbf{Per-modality learning rates\sidecite{peng2022balanced}:} raise the learning rate of the slower side. The assumption is ``the cause is a difference in learning speed,'' and it does not work if the cause is imbalanced information.
+
+\textbf{Modality-level dropout:} erase one side stochastically during training. The assumption is ``each modality alone allows some degree of prediction.''
+
+\textbf{Balancing losses:} put auxiliary losses on the single-modality predictions. The assumption is ``single-modality prediction is a meaningful task,'' which does not hold for tasks like the match task of \refsubsec{22.6.4}. \marginnote{Since the three prescriptions make different assumptions, before attempting a mitigation one must first sort out which of the three causes of \refsubsec{22.7.2} is at work.}
+
+\subsection{Designing a Protocol with Single-Modality Upper Bounds as Baselines}\labsubsec{22.7.4}
+Work through the exercises to confirm this.
+\begin{exercise}
+	Design the table that must appear in the report of a multimodal model. The rows are model configurations, and the columns are (i) both modalities, (ii) $m_1$ only, (iii) $m_2$ only, (iv) a single-modality $m_1$ model, and (v) a single-modality $m_2$ model. Write the decision rules: which patterns in this table lead you to judge that (a) the multimodal configuration pays off, (b) one modality dominates, or (c) the second modality only adds cost?
+\end{exercise}
+
+\subsection{Measuring the Actual Contribution by Ablations That Remove One Modality at a Time}\labsubsec{22.7.5}
+Using the noise ratio of the text as a knob to manipulate the information imbalance directly, we ran the full three-line procedure of \refsubsec{22.7.1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_22_7_5.pdf}
+	\caption[{Measuring the Actual Contribution by Ablations That Remove One Modality at a Time}]{(a) Performance with each modality removed, with the text noise as the knob: the dominant side flips, (b) single-modality baselines on the same axis, the fourth control of this part, (c) net gain of fusion over the best single modality: it is negative in all four settings, (d) three mitigation techniques: modality dropout restores the balance.}
+	\labfig{22.7.5-fig1}
+\end{figure*}
+
+\textbf{The dominant side flips.} At noise 0.05, erasing the text collapses the performance from 0.997 to 0.298, while erasing the image still leaves 0.950. At noise 0.95 it is exactly the reverse (0.973 with the text removed, 0.126 with the image removed). \textbf{Which modality dominates is a property not of the model but of the dataset.}
+
+\textbf{And fusion never once exceeded the best single modality.} In all four settings the gain is between $-0.2$ and $-1.0$ percentage points. Looking only at the absolute performance of the fusion model (0.968\,--\,0.997), it looks excellent, but placing the single-modality baselines alongside reveals that the second modality added only computation and complexity.
+
+\textbf{Mitigation worked at no cost.} In the text-dominated setting, adding modality dropout of 0.4 restores the performance with the text missing from 0.499 to 0.918 (in this comparison the seed of the text data differs from that of the first result, so the text-missing performance without treatment is 0.499 rather than 0.298). On this stage the joint performance (1.000) was kept as well. The mitigation that raises the learning rate of the image side fivefold raises the text-missing performance to 0.804, but the image-missing performance drops from 0.938 to 0.891. The results are shown in \reffig{22.7.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH22/22_7_5_modality_ablation.ipynb}.}.
+
+\subsection{Verifying the Assumption That Both Modalities Are Used}\labsubsec{22.7.6}
+\begin{remark}[The Fourth Control Requirement of Part 4]\labremark{22.7.6-ctrl}
+	The claim ``the multimodal configuration helps'' is verifiable only when it reports, together with it, the performance of each single-modality model \emph{trained on the same budget}. If the fusion performance does not exceed the maximum of the two single-modality performances, the second modality is not a gain.
+\end{remark}
+
+The second result of \refsubsec{22.7.5} grounds this requirement. A table that reports only the fusion performance refutes nothing by itself. And this baseline is not expensive: running two single-modality models costs at most twice the main experiment. \marginnote{This requirement has the same structure as the random-representation baseline of \refsubsec{19.3.6}, and the closing of Part 4 gathers the six requirements into one table.}
+
+\subsection{The Dataset Decides Which Modality Dominates}\labsubsec{22.7.7}
+Care is needed in generalizing the first result of \refsubsec{22.7.5}. ``Text is stronger than images,'' or the reverse, is a statement about a dataset, not about modalities.
+
+So generalized claims should be avoided. If a paper reports that ``audio dominates in video,'' it means that on that dataset the audio held the answer more easily. Carrying the same architecture to another dataset can flip the result.
+
+There is one practical rule: \textbf{rerun the ablation for every new dataset.} It costs little, and since its result changes the choice of mitigation technique (\refsubsec{22.7.3}), it pays off.
+
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_22_mcgurk.jpeg}
+	\caption{Harry McGurk}
+\end{marginfigure}
+
+\begin{kaobox}[title=What a mismatched voice revealed]
+	In 1976, Harry McGurk (1936--1998) was studying infants' perception of speech with John MacDonald. While preparing an experiment, they had a technician dub a video with a syllable different from the one being spoken, and played it back.
+	
+	On the screen the mouth was pronouncing ``ga,'' and the speaker was playing the sound ``ba.'' Yet what they heard was ``da.''
+	
+	Even knowing the answer, watching the mismatched video, they heard ``ba'' with their eyes closed and ``da'' once they opened them again. This is the phenomenon called the McGurk effect today. The brain does not process what it sees and what it hears separately and then combine them; it interprets them as one from the start. And when the two signals disagree, it does not pick one of them; it produces an entirely different answer.
+	
+	This is also what multimodal learning presupposes: if the signals of two modalities came from the same event, the two should be read as one from the start. That a third answer, belonging to neither, comes out means that the combination of the two modalities is not additive, which meshes exactly with the limit of late fusion stated in \refprop{22.6.2-late}. Methods that read \emph{aligned} multimodal data as one representation from the start are the central task of the field today.
+\end{kaobox}

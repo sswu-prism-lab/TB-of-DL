@@ -1,0 +1,803 @@
+% translated-from: d44eeea chapters/CH19.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{What Is Representation Learning?}\labch{CH19}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}E}{very} neural architecture assumes something about the data. Convolution assumed translation, attention permutation, and equivariant networks a group; when the assumption was right, sample efficiency rose, and when it was wrong, it collapsed. Part~4 moves the question one step. \textbf{After training is over, what is in the intermediate layers of that network?} This question differs in character from the earlier one. Architecture is something we wrote in, so it can be read, but a representation is something learning made, so it can be known only by \emph{measuring} it. And measuring needs tools.
+
+This chapter builds those tools and, as soon as it builds each one, doubts it, because tools creating the conclusion happens unusually often in this field. Enlarge the capacity of a probe and the answer to `which layer holds the information' changes (\refsec{19.3}); change the similarity measure and the answer to `did the two models learn the same thing' changes (\refsec{19.4}); change the disentanglement metric and the ranking of models flips wholesale (\refsec{19.5}). \textbf{The danger running through Part~4 is measuring without knowing what we are measuring.} So every section of this chapter treats as one bundle the definition of a tool, what that tool actually measures, and the ways that tool is fooled\sidecite{bengio2013representation}.
+
+The setup is as follows. \refsec{19.1} formalizes what a representation is and why its goodness can only be relative to a task family, and then measures what hand-crafted and learned features actually trade off. \refsec{19.2} defines the most widely used tool, the linear probe, protocol included, and \refsec{19.3} gives the ways that tool breaks down and three corrections that prevent the breakdown (control tasks, selectivity, minimum description length). \refsec{19.4} moves to the problem of comparing two representations and shows, with proofs and counterexamples, that the invariance requirement itself determines the measure, and \refsec{19.5} sorts out, together with an impossibility theorem, why the word `disentanglement' was several different concepts. Finally, \refsec{19.6} formalizes transferability and builds a bridge to \refch{CH24}, which develops the answer in full.
+
+\section{From Feature Engineering to Representation Learning}\labsec{19.1}
+To measure a representation, one must first write down what a representation is, together with a criterion for judging its goodness. This section defines both and sees that the conclusion \textbf{goodness does not hold without a task family} follows from the definition itself. It then checks with numbers what the way people choose features and the way data choose features actually trade off.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item With respect to what alone is a `good representation' defined?
+	\item What do choosing features by hand and obtaining them by learning trade off?
+	\item Has representation learning replaced feature engineering?
+\end{enumerate}
+
+\subsection{The Definition of a Representation and Goodness Relative to a Task Family}\labsubsec{19.1.1}
+A representation is a map. Nothing more, nothing less.
+
+\begin{definition}[Representation and Task Family]\labdef{19.1.1-rep}
+	A \textbf{representation} on an input space $\mathcal{X}$ is a map $\varphi:\mathcal{X}\to \bbR^d$. A \textbf{task family} is a set $\mathcal{T}=\{\tau\}$ of pairs of a label space $\mathcal{Y}_\tau$ and a distribution $P_\tau$, each $\tau$ being a joint distribution on $\mathcal{X}\times\mathcal{Y}_\tau$. Given a readout class $\mathcal{H}$, the \textbf{achievement} of a representation $\varphi$ on a task $\tau$ is
+	\begin{equation}
+		A_\tau(\varphi;\mathcal{H})=\sup_{h\in\mathcal{H}}\ \bbE_{(x,y)\sim P_\tau}[\bbone\{h(\varphi(x))=y\}]
+		\labeq{19.1.1-ach}
+	\end{equation}
+	and the goodness for a task family $\mathcal{T}$ is $\sum_\tau w_\tau A_\tau(\varphi;\mathcal{H})$ for weights $w_\tau$.
+\end{definition}\index{representation}\index{task family}
+
+Once the definition is written this way, something follows at once. \textbf{Unless $\mathcal{T}$ and $\mathcal{H}$ are fixed, $A$ has no value.} A sentence asking which of two representations is better has no answer unless the task family and the readout class are specified. This is the first discipline that will recur throughout this part.
+
+Why keep the readout class separate? If $\mathcal{H}$ is all measurable functions, $A_\tau$ always reaches the Bayes optimum as long as $\varphi$ discards no information (it suffices that $\varphi$ be injective), so it cannot tell representations apart\sidecite{alain2016understanding}. To measure not whether the information \emph{is there} but whether it \emph{can be extracted easily}, $\mathcal{H}$ must be small. This is why $\mathcal{H}$ is conventionally taken to be the family of linear functions, and the result of that choice is the linear probe of \refsec{19.2}.
+
+\begin{marginfigure}[-9cm]
+	\centering
+	\begin{tikzpicture}[scale=0.72, font=\scriptsize]
+		\node[box, fill=okSky!16, minimum width=1.5cm] (x) at (0,0) {$\mathcal{X}$};
+		\node[box, fill=okOrange!20, minimum width=1.5cm] (z) at (2.6,0) {$\bbR^d$};
+		\draw[flow] (x) -- node[above, font=\tiny] {$\varphi$} (z);
+		\node[box, fill=okGreen!16, minimum width=1.1cm] (t1) at (5.0,1.3) {$\tau_1$};
+		\node[box, fill=okGreen!16, minimum width=1.1cm] (t2) at (5.0,0) {$\tau_2$};
+		\node[box, fill=okGreen!16, minimum width=1.1cm] (t3) at (5.0,-1.3) {$\tau_3$};
+		\draw[flow] (z) -- node[above, font=\tiny] {$h_1$} (t1);
+		\draw[flow] (z) -- node[above, font=\tiny] {$h_2$} (t2);
+		\draw[flow] (z) -- node[below, font=\tiny] {$h_3$} (t3);
+		\node[lab, anchor=north, text width=4.6cm, align=center] at (2.6,-2.1)
+			{the same $\varphi$ ranks differently when $\mathcal{T}$ changes};
+	\end{tikzpicture}
+	\caption{The goodness of a representation has a value only after the task family $\mathcal{T}$ and the readout class $\mathcal{H}$ are fixed.}
+	\labfig{19.1.1-tf}
+\end{marginfigure}
+
+\begin{example}
+	Let $\mathcal{X}=\bbR^2$, $\varphi_1(x)=x$, and $\varphi_2(x)=(\lVert x\rVert,\ \operatorname{atan2}(x_2,x_1))$ ($\operatorname{atan2}$ is the two-argument arctangent that distinguishes even the quadrant, giving the angle in $(-\pi,\pi]$). If task $\tau_a$ is ``is the distance from the origin greater than 1?'', a linear readout on $\varphi_2$ solves it perfectly, but a linear readout on $\varphi_1$ is at chance level. If task $\tau_b$ is ``is $x_1>0$?'', it is exactly the reverse. Which of the two representations is better depends entirely on whether $\mathcal{T}$ contains $\tau_a$ or $\tau_b$.
+\end{example}
+
+\subsection{Feature Engineering and the Trade between Degrees of Freedom and Sample Complexity}\labsubsec{19.1.2}
+Reading the difference between choosing $\varphi$ by hand and learning $\varphi$ from data through the three-way decomposition of \refsec{1.6} makes the accounting clear. A hand-chosen $\varphi_{\text{h}}$ is a fixed map, so what is learned on top of it is only the readout $h\in\mathcal{H}$. A learned $\varphi_{\hat\theta}$, by contrast, enlarges the hypothesis space to $\Phi\times\mathcal{H}$.
+
+\begin{proposition}[Two Terms of Sample Complexity]\labprop{19.1.2-sc}
+	Writing the complexity of a hypothesis space $\mathcal{G}$ as $\mathfrak{C}(\mathcal{G})$ and assuming a generalization upper bound of the uniform-convergence type, learning on hand-crafted features satisfies
+	\begin{equation*}
+		R(\hat h\circ\varphi_{\text{h}})\leq\underbrace{\inf_{h}R(h\circ\varphi_{\text{h}})}_{\text{approximation error (fixed by design)}}+O  \left(\sqrt{\mathfrak{C}(\mathcal{H})/n}\right)
+	\end{equation*}
+	and the case that also learns the representation satisfies
+	\begin{equation*}
+		R(\hat h\circ\varphi_{\hat\theta})\leq\underbrace{\inf_{\varphi\in\Phi,h}R(h\circ\varphi)}_{\text{approximation error (smaller)}}+O  \left(\sqrt{\mathfrak{C}(\Phi\times\mathcal{H})/n}\right)
+	\end{equation*}
+	Of the two upper bounds, the first term is smaller for the latter, and the second term is larger for the latter.
+\end{proposition}
+
+These two lines are the whole of the trade. Design pays the approximation error with human knowledge and saves on estimation error; learning does the opposite. Hence the prediction that design is advantageous when samples are few and learning when they are many. \refsubsec{19.1.5} will set this prediction against measurement, and the measurement endorses it only partially.
+
+There is one more thing to count. The samples used to learn $\varphi_{\hat\theta}$ are a \emph{separate budget} from the downstream samples. A sentence often seen in the transfer-learning literature, `90\% with $n=50$', is an accounting that leaves the millions of samples used in pretraining off the books. That does not make it dishonest, since the cost of pretraining is shared by many downstream tasks. The point is only that \textbf{unless one states which ledger one is using, the comparison does not hold}.
+
+\subsection{Three Factors That Made the Historical Shift}\labsubsec{19.1.3}
+Representation learning pushed out feature engineering around 2012, and the cause was not a new idea. Backpropagation existed in the 1980s, convolution in 1989, and the prototype of contrastive objectives already in the 1990s. Three things changed\sidecite{bengio2013representation}: \textbf{data} (the arrival of large labeled datasets), \textbf{computation} (dense matrix multiplication on GPUs), and \textbf{the engineering of trainability} (initialization, activations, normalization, and regularization, that is, the whole of Part~2 of this book). Had any of the three been missing, the shift would not have happened.
+
+What to learn here is not a chronology but a structure. If the answer to \emph{why then, of all times} is `because data and computation crossed a critical point,' the same logic applies to the things we now say ``do not work yet.'' Tabular data, on which \refsubsec{1.9.1} said deep learning is weak, is a candidate, and we meet it again in \refsubsec{22.4.6}.
+
+\subsection{Designing an Experiment Comparing Hand-Crafted and Learned Features}\labsubsec{19.1.4}
+\begin{exercise}
+	Design an experiment that compares two representations fairly on the same data. At least the following five must be specified: (i) what the readout class $\mathcal{H}$ is fixed to, (ii) whether the dimensions of the two representations are matched, and what bias that choice gives the conclusion, (iii) whether the samples used for representation learning are counted on the downstream sample axis, (iv) what range of sample counts is swept, and (v) whether a control group of randomly initialized representations is included.
+\end{exercise}
+
+The crux of the design is (iii). Depending on how this item is decided, the same experiment supports opposite sentences, so it is right to report the results on both axes. The reason for including (v) is revealed in \refsec{19.3}: even random representations perform considerably well, so without that baseline one overestimates `the gain made by learning.'
+
+\subsection{Running a Small Comparison Experiment}\labsubsec{19.1.5}
+Run the experiment as designed, and the expectations are betrayed two times out of three. The stage used here is $8\times8$ digit images; the hand-crafted features are 20 chosen by a person thinking about digit recognition (row and column ink distributions, left--right and up--down symmetry, quadrant densities, center of mass, central second moments, and so on); and the learned features are the 20-dimensional last hidden layer of a small CNN trained on a separate pretraining split. The readout on both sides is the same logistic regression.
+
+First, \textbf{there was no crossover on the downstream sample axis.} Even with 10 samples, the learned features at 0.851 far outrun the hand-crafted features (0.534) and raw pixels (0.564). The crossover that \refprop{19.1.2-sc} predicted does not occur on this axis. The reason lies in the accounting: the $n$ on this axis is only the number of downstream labels, and the representation had already been learned with 700 labels.
+
+Second, \textbf{the trade was on another axis.} Reducing the pretraining budget to 30 drops the performance of the learned features from 0.957 to 0.814, crossing the raw-pixel baseline (0.854) somewhere between 60 and 120. Where the $\mathfrak{C}(\Phi\times\mathcal{H})$ term of \refprop{19.1.2-sc} is actually paid was the axis of \emph{samples for learning the representation}.
+
+Third, and most unexpectedly, \textbf{designed invariance lost to learned invariance.} When the test images are shifted by one cell, the features \emph{designed} to be insensitive to translation through central moments about the center of mass collapse from 0.866 to 0.373, while the CNN features, which declared no invariance at all, hold at 0.730, down from 0.970. The approximate tolerance that pooling gives was stronger than hand-picked invariants. The results are shown in \reffig{19.1.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH19/19_1_5_hand_vs_learned.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_19_1_5.pdf}
+	\caption[{Running a Small Comparison Experiment}]{(a) Sweeping the number of downstream samples, the learned features lead in every range; the 20 hand-crafted features do not beat even raw pixels, (b) the axis with the real trade is \emph{the samples for learning the representation}: reducing the pretraining budget to 30 brings the learned features below the raw-pixel baseline, (c) the honest ledger, with the 700 labels used in pretraining added to the x-axis: at the same total budget the gap between the two methods shrinks greatly, (d) betrayed expectations: the features \emph{designed} to be translation invariant collapse most under translation, and the CNN features, which declared nothing, are the most robust.}
+	\labfig{19.1.5-fig1}
+\end{figure*}
+
+\subsection{Where Feature Engineering Still Remains}\labsubsec{19.1.6}
+One should not read the third result of \refsubsec{19.1.5} as ``feature engineering is useless.'' What collapsed was \emph{choosing low-level invariants by hand}, and that was never the stronghold of feature engineering in the first place. Today feature engineering lives on under other names.
+
+\textbf{Tokenization} is the first. What to cut out as a single unit determines everything after it (\refsubsec{22.4.2}), and whether numbers are cut into digits or kept whole governs arithmetic ability. \textbf{Normalization} is the second. What to divide by which statistic is a pure design decision (\refch{CH08}), and the fact that the natural normalization differs from modality to modality becomes a cause of failure in multimodal learning (\refsubsec{22.4.7}). \textbf{Augmentation design} is the third and the largest. In self-supervised learning, the augmentation list that decides what to regard as ``the same'' decides the representation itself, and if that list was tuned to a particular dataset, it is already supervisory information (\refsubsec{21.8.7}). That is, ``we used no labels'' and ``we used no prior knowledge'' are different sentences.
+
+So the accurate statement is this: \textbf{representation learning did not replace feature engineering; it moved the point where it intervenes.} The intervention only moved from feature design at the pixel level to the design of data pipelines and objective functions, and the total amount of design decisions did not shrink.
+
+\subsection{The Goodness of a Representation Is Undefined without a Downstream}\labsubsec{19.1.7}
+This already came out in \refdef{19.1.1-rep}, but since it is the fundamental difficulty of this whole part, we nail it down separately. \textbf{The goodness of a representation is not an intrinsic property.} Small reconstruction error, independent components, low anisotropy, a high compression rate: none of these is goodness in itself, and each is a proxy that may or may not \emph{correlate} with goodness for a particular task family.
+
+We see in two places how this difficulty actually bites. In \refsubsec{19.5.5}, representations with high disentanglement scores and representations with good downstream performance part ways, and in \refsubsec{21.10.5}, the ranking of the same set of representations flips depending on the evaluation protocol. Each time, the place to return to is \refdef{19.1.1-rep}. A flipped ranking is not a contradiction; it is \emph{answers to two different questions that used different $\mathcal{T}$ and $\mathcal{H}$}.
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{What Changes along the Layers}\labsec{19.2}
+The cheapest tool for opening up the intermediate layers of a network is the linear probe. Freeze the representation, put one linear classifier on top, and measure its performance; that is all. Yet what this simple tool measures is not simple. This section treats the protocol of the probe as part of its definition, states precisely what probe accuracy is a lower bound of, and then sees how the per-layer curves split according to the level of the task.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Why is the protocol of a probe part of its definition?
+	\item What is probe accuracy a lower bound of?
+	\item Is the last layer always the best representation?
+\end{enumerate}
+
+\subsection{The Definition of the Linear Probe and the Specification of Its Protocol}\labsubsec{19.2.1}
+\begin{definition}[Linear Probe]\labdef{19.2.1-probe}
+	Let the representation of layer $\ell$ be $\varphi_\ell:\mathcal{X}\to \bbR^{d_\ell}$. Given a task $\tau$, a regularization coefficient $\lambda$, and a probe training set $S$, the \textbf{linear probe} is the solution of
+	\begin{equation}
+		\hat W_\ell=\arg\min_{W}\frac{1}{|S|}\sum_{(x,y)\in S}\ell_{\mathrm{CE}}(W\varphi_\ell(x),  y)+\lambda\lVert W\rVert_F^2
+		\labeq{19.2.1-probe}
+	\end{equation}
+	and the \textbf{probe accuracy} is the accuracy of $\hat W_\ell$ on a separate test split. Here the parameters of $\varphi_\ell$ are not updated.
+\end{definition}\index{linear probe}
+
+The point is that $\lambda$ and $S$ are in the definition. A probe accuracy that does not state these two is a quantity whose value is not determined\sidecite{belinkov2022probing}. \refalg{19.2-probe} writes down, in the form of a protocol, the items that must at least be specified in practice.
+
+\begin{algorithm}[!htbp]
+	\caption{Linear probe --- the protocol that is part of the definition}\labalg{19.2-probe}
+	\KwIn{frozen network $f$, list of layers $\mathcal{L}$, task $\tau$, regularization grid $\Lambda$, splits $(S_{\text{tr}},S_{\text{val}},S_{\text{te}})$}
+	\KwOut{per-layer probe accuracies and a record of the protocol}
+	\ForEach{$\ell\in\mathcal{L}$}{
+		$Z_{\text{tr}},Z_{\text{val}},Z_{\text{te}}\leftarrow$ compute $\varphi_\ell$ for each split under \texttt{no\_grad}
+		$\mu,\sigma\leftarrow Z_{\text{tr}}$ (its mean and standard deviation) \tcp*[r]{using test-split statistics is leakage}
+		$Z_\bullet\leftarrow(Z_\bullet-\mu)/\sigma$  
+		\ForEach{$\lambda\in\Lambda$}{
+			$W_\lambda\leftarrow$ solve \refeq{19.2.1-probe} on $Z_{\text{tr}}$
+			$a_\lambda\leftarrow$ accuracy of $W_\lambda$ on $Z_{\text{val}}$
+		}
+		$\lambda^\star\leftarrow\arg\max_\lambda a_\lambda$;\ \ $\mathrm{acc}_\ell\leftarrow W_{\lambda^\star}$ evaluated on $Z_{\text{te}}$
+	}
+	\Return $\{\mathrm{acc}_\ell\}$, recording with them $\Lambda$, the split sizes, the standardization scheme, and the optimizer settings
+\end{algorithm}
+
+\begin{figure}[!tbp]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize,
+		bk/.style   = {box, minimum width=0.80cm, minimum height=0.58cm},
+		grad/.style = {-{Stealth[length=2.4mm]}, okVerm, dashed, line width=0.9pt},
+		stopb/.style= {okVerm, line width=1.4pt}]
+		
+		% ---- background of the frozen section ----
+		\fill[black!6, rounded corners=4pt] (1.20,-0.42) rectangle (5.20,0.42);
+		
+		% ---- body ----
+		\node[bk, fill=okSky!14, minimum width=1.0cm] (x)  at (0,0)    {$x$};
+		\node[bk, fill=okSky!22] (l1) at (1.70,0) {$\ell_1$};
+		\node[bk, fill=okSky!30] (l2) at (3.20,0) {$\ell_2$};
+		\node[bk, fill=okSky!38] (l3) at (4.70,0) {$\ell_3$};
+		\draw[flow] (x) -- (l1);  \draw[flow] (l1) -- (l2);  \draw[flow] (l2) -- (l3);
+		
+		% ---- frozen marker ----
+		\draw[black!55, line width=0.7pt]
+		(1.30,0.52) -- (1.30,0.66) -- (5.10,0.66) -- (5.10,0.52);
+		\node[slab, black!60, anchor=south] at (3.20,0.70) {frozen --- not updated};
+		
+		% ---- probe ----
+		\node[bk, fill=okOrange!30] (w)  at (3.20,-1.55) {$W$};
+		\node[bk, fill=okGreen!14]  (yh) at (5.30,-1.55) {$\hat y$};
+		\node[bk, fill=black!6]     (L)  at (7.20,-1.55) {$L$};
+		\draw[flow] (l2.south) -- (w.north);
+		\draw[flow] (w) -- (yh);
+		\draw[flow] (yh) -- (L);
+		\node[slab, okOrange!80!black, anchor=east] at (2.68,-1.55) {trained};
+		
+		% ---- gradient: only from L to W ----
+		\draw[grad] (L.south) -- (7.20,-2.55) -- (3.20,-2.55) -- (w.south);
+		\node[slab, okVerm, anchor=south] at (5.20,-2.50) {gradient};
+		
+		% ---- it stops here ----
+		\draw[grad] (3.20,-1.27) -- (3.20,-0.88);
+		\draw[stopb] (2.96,-0.80) -- (3.44,-0.80);
+		\node[slab, okVerm, anchor=west] at (3.58,-0.80) {it stops here};
+		
+%		\node[slab, anchor=north west, text width=9.5cm] at (-0.55,-3.05)
+%		{the probe only \emph{reads} the representation --- the moment the gradient climbs above $\ell$
+%			it is no longer a probe but fine-tuning, and it measures not the ``linear separability of the representation''
+%			it set out to measure but ``performance after adaptation.''};
+		
+	\end{tikzpicture}
+	\caption[{The Definition of the Linear Probe and the Specification of Its Protocol}]{The probe only \emph{reads} the representation. The moment the gradient climbs above $\ell$, it is no longer a probe but fine-tuning, and what it measures is not the `linear separability of the representation' it set out to measure but `performance after adaptation.'}
+	\labfig{19.2.1-frozen}
+\end{figure}
+
+\subsection{The Probe as a Lower Bound on Linearly Accessible Information}\labsubsec{19.2.2}
+We must say precisely what probe accuracy measures. It does not measure \textbf{whether \boldmath$\varphi_\ell$ contains the information}; it measures \textbf{whether the information can be extracted linearly from \boldmath$\varphi_\ell$}. Moreover, since the probe is trained on finite samples, its value is a lower bound on the attainable maximum.
+
+\begin{proposition}[Where Probe Accuracy Stands]\labprop{19.2.2-bound}
+	Let $A^{\text{lin}}_\tau(\varphi_\ell)$ be the accuracy that the optimal linear readout attains with infinitely many samples, and $A^{\ast}_\tau(\varphi_\ell)$ the accuracy that an arbitrary measurable readout attains. Then
+	\begin{equation*}
+		\bbE[\mathrm{acc}_\ell]\ \leq\ A^{\text{lin}}_\tau(\varphi_\ell)\ \leq\ A^{\ast}_\tau(\varphi_\ell)\ \leq\ A^{\ast}_\tau(x)
+	\end{equation*}
+	holds. The last inequality is the data processing inequality and follows from the fact that $\varphi_\ell$ is a function of $x$.
+\end{proposition}
+
+Each of the three inequalities blocks a different interpretive error. The first blocks ``probe accuracy is low, so the information is not there'' (the samples may have been insufficient); the second blocks ``probe accuracy is low, so no method can extract it''; and the third blocks ``deeper layers have more information than shallow ones.'' Depth cannot increase information. What it can increase is only \emph{accessibility}.
+
+\subsection{The Shape of Per-Layer Probe Curves by Task Level}\labsubsec{19.2.3}
+There are two typical shapes. Low-level tasks that ask about pixel statistics or superficial properties peak at the input and the early layers and fall with depth, because the deeper layers \emph{discard} that information. Conversely, high-level tasks close to the training objective rise with depth.
+
+The point where the two curves meet is the most interesting for interpretation. The temptation to read that point as `the layer where this network starts discarding surface statistics and building task-relevant abstractions' is strong, but one must be careful. The shape of the curves also depends on the probe protocol (the measurements of \refsubsec{19.2.5}), so the crossing point is a property of the measurement as much as of the network.
+
+\subsection{Distinguishing the Presence of Information from the Model's Use of It}\labsubsec{19.2.4}
+Work through the exercises to confirm this.
+\begin{exercise}
+	Formalize the logical relation between the following two statements. (A) ``Attribute $y$ can be read linearly from the representation of layer $\ell$.'' (B) ``This network uses attribute $y$ when making its final prediction.'' Construct a counterexample in which (B) does not follow from (A), and write what kind of experiment is needed to verify (B).
+\end{exercise}
+
+A counterexample is easy to build. Let the input $x$ be $(u,v)$ and let the network predict using $u$ alone. If layer $\ell$ is the identity map that passes $x$ through unchanged, then $v$ can also be read linearly. (A) is true and (B) is false. That is, (A) is a statement about the representation and (B) a statement about the \emph{computational path}, and the two refer to different objects.
+
+Verifying (B) requires intervention: removing that direction from the representation or changing its value, and seeing whether the output changes. That methodology is treated in full in \refsec{47.6}.
+
+\subsection{The Crossing of Probe Curves for Low-Level and High-Level Task Groups}\labsubsec{19.2.5}
+The stage of the measurement is digit images rotated by arbitrary angles, and the network was trained only on 5-way classification of classes 0--4. There are three probe tasks: low-level (quartiles of total ink), the training task itself (classes 0--4), and a high-level task the network has never seen (classes 5--9).
+
+Three results came out. First, \textbf{the crossing is distinct.} The low-level task starts at 0.792 at the input and decreases monotonically to 0.498 at the logits, while the training task starts at 0.481 at the input and rises to 0.826 at \texttt{fc2}. The two curves meet near \texttt{conv2}.
+
+Second, \textbf{the protocol changes the ranking.} Just strengthening the regularization (lowering the library's inverse regularization coefficient $C$ to $0.01$, that is, raising $\lambda$) moves the best layer from \texttt{conv2} to \texttt{conv1}. All other conditions are identical.
+
+Third, \textbf{unfreezing erases the layer signal.} Starting from the same layers but updating the weights as well, the task on the unseen classes 5--9 converges to 0.657--0.681 whichever layer one starts from, in contrast to the frozen probe, which varied markedly from 0.611 to 0.405. What was being measured changed from the representation to the capacity of the whole network. The results are shown in \reffig{19.2.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH19/19_2_5_layerwise_probe.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_19_2_5.pdf}
+	\caption[{The Crossing of Probe Curves for Low-Level and High-Level Task Groups}]{(a) The low-level task (total ink) peaks at the input and decreases monotonically, while the training task rises the other way; the crossing of the two curves is the point of passage from surface statistics to task abstraction, (b) changing just the regularization coefficient moves the `best layer': the reason $\lambda$ must be stated whenever probe results are cited, (c) unfreezing makes all layers similar --- what is then measured is not the representation but capacity, (d) on the unseen high-level task the best layer is \texttt{conv2}, and the logits are 20.6 percentage points lower; the last layer is not the best.}
+	\labfig{19.2.5-fig1}
+\end{figure*}
+
+\subsection{What Is Not Frozen Is Not a Probe}\labsubsec{19.2.6}
+We promote the third result of \refsubsec{19.2.5} to a rule. \textbf{The moment the representation is updated, it is not a probe but fine-tuning, and the measured value is not a property of the representation.} When you meet the word `probe' in a paper, there are three things to check: was it frozen, how was the regularization chosen, and how many probe training samples were there? If even one of the three is missing, that number cannot be compared with the numbers of other papers.
+
+This is not a trivial bibliographic matter. As we will see in \refsubsec{21.10.7}, the ranking of self-supervised methods evaluated by full fine-tuning and the ranking evaluated by linear probes differ, and when the two protocols are cited mixed together, the literature as a whole loses consistency.
+
+\subsection{When the Last Layer Is Not the Best}\labsubsec{19.2.7}
+(d) of \refsubsec{19.2.5} is the case. For the training task the logits are best, but in classifying the unseen classes 5--9, \texttt{conv2} is best at 0.611 and the logits only reach 0.405, a difference of 20.6 percentage points.
+
+Why? The last layer is trained to actively discard the information not needed to build the decision boundaries of the training task. The form in which that discarding has gone to the extreme is \textbf{neural collapse}, a structure in which within-class variation vanishes and only the class means remain. It is optimal for the training task, but if the information needed for another task lay in that within-class variation, it is already gone. The complete form of this explanation is given in \refsec{23.3}. For now, let us keep just one practical rule: \textbf{when transferring, do not default to the last layer; sweep the layers.}
+
+\clearpage
+\section{The Pitfalls of Probes: When the Probe Does the Computation Instead}\labsec{19.3}
+When a probe becomes powerful, the probe, not the representation, solves the problem. Then what we measured becomes not ``this layer has the information'' but ``this probe is smart.'' This section shows that breakdown by measurement and sets up, one by one, three corrections that prevent it. It then promotes one of them to the first control-group requirement of this part.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Why does probe accuracy become high even on random representations?
+	\item What does the selectivity metric correct, and how?
+	\item Does high probe accuracy mean causal use?
+\end{enumerate}
+
+\subsection{The Accuracy That Comes Out of Random Representations as Probe Capacity Grows}\labsubsec{19.3.1}
+Why are the intermediate layers of a randomly initialized network usable\sidecite{saxe2011random}? There are two reasons.
+
+First, a random nonlinear map is in itself a useful feature expansion. This is exactly what the theory of random features says (the same lineage as the neural tangent kernel of \refch{CH35}): a linear readout on a sufficiently wide random map approaches a certain kernel machine. Second, the architecture is already prior knowledge. Random features that have passed through convolution and pooling already have locality and translation tolerance (\refsec{11.1} and \refsec{11.3}). These two remain even if no learning takes place at all.
+
+Add probe capacity to this and the accuracy rises further, because if the probe is nonlinear, the probe does the computation the representation did not. In the extreme, if the probe is an arbitrary function family, the probe accuracy is always Bayes optimal as long as $\varphi$ is injective, and the differences between representations vanish completely.
+
+\begin{proposition}[Capacity Erases Differences]\labprop{19.3.1-cap}
+	If $\mathcal{H}_1\subseteq\mathcal{H}_2$, then $A_\tau(\varphi;\mathcal{H}_1)\leq A_\tau(\varphi;\mathcal{H}_2)$ for every $\varphi$. In particular, if $\mathcal{H}$ contains all measurable functions and $\varphi_1,\varphi_2$ are both injective, then $A_\tau(\varphi_1;\mathcal{H})=A_\tau(\varphi_2;\mathcal{H})=A^\ast_\tau(x)$.
+\end{proposition}
+
+The proof follows directly from the definition (the monotonicity of $\sup$, and the fact that an injective map is invertible, so that $h\circ\varphi$ can represent an arbitrary function). This seemingly trivial proposition is a warning for practice: \textbf{enlarging the probe does not raise the resolution of the measurement; it lowers it.}
+
+\subsection{Control Tasks and the Definition of the Selectivity Metric}\labsubsec{19.3.2}
+The first correction is to build a control group\sidecite{hewitt2019designing}.
+
+\begin{definition}[Control Task and Selectivity]\labdef{19.3.2-sel}
+	A task $\tau^{\text{ctrl}}$ with the same input set and the same label space as task $\tau$, but whose labels are assigned as a \textbf{structureless deterministic function} of the input, is called a \textbf{control task}. The \textbf{selectivity} for a probe family $\mathcal{H}$ is
+	\begin{equation}
+		\mathrm{Sel}(\varphi;\mathcal{H})=A_\tau(\varphi;\mathcal{H})-A_{\tau^{\text{ctrl}}}(\varphi;\mathcal{H})
+		\labeq{19.3.2-sel}
+	\end{equation}
+	that is, the gap between the two accuracies.
+\end{definition}\index{control task}\index{selectivity}
+
+Both requirements on the control task must be kept. It must be \emph{deterministic} because it must be learnable in principle (random noise labels can be fitted by no one, so they cannot measure probe capacity). It must be \emph{structureless} because it must be unrelated to any meaning the representation might hold. In language data the standard is to assign a random label to each word type; for images, types can be made with a fixed random hash of the raw pixels.
+
+\begin{algorithm}[!htbp]
+	\caption{Constructing a control task and computing selectivity}\labalg{19.3-ctrl}
+	\KwIn{input set $X$, true labels $y$, number of types $T$, probe family $\mathcal{H}$, representation $\varphi$}
+	\KwOut{selectivity $\mathrm{Sel}$}
+	$P\leftarrow$ random projection $\bbR^{\dim x}\to\bbR^{\log_2 T}$ with a fixed seed
+	
+	$b_i\leftarrow\bbone\{(x^\top P)_i>\mathrm{median}_i\}$ \tcp*[r]{median split --- balances the type sizes}
+	$t(x)\leftarrow\sum_i b_i 2^{i}$ \tcp*[r]{a type is a function of the input alone (unrelated to the representation)}
+	$c\leftarrow$ random labels assigned to each type (assigned by permutation so that the classes come out evenly)
+	
+	$y^{\text{ctrl}}(x)\leftarrow c[t(x)]$  
+	
+	$a\leftarrow$ test accuracy of $\mathcal{H}$ trained on $y$ over $\varphi$
+	
+	$a^{\text{ctrl}}\leftarrow$ test accuracy of training on $y^{\text{ctrl}}$ with \textbf{the same probe family, the same splits, and the same optimizer settings}
+	
+	\Return $a-a^{\text{ctrl}}$  
+\end{algorithm}
+
+\begin{marginfigure}[-4cm]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize]
+		
+		\draw[axis] (0,0) -- (4.05,0);
+		\draw[axis] (0,0) -- (0,2.90);
+		\node[slab, anchor=south east] at (3.98,0.06) {capacity};
+		\node[slab, anchor=south west] at (0.08,2.60) {accuracy};
+		
+		\draw[okOrange, line width=1.1pt]
+		(0.25,1.75) .. controls (1.80,2.15) .. (3.50,2.30);
+		\draw[okSky, line width=1.1pt, dashed]
+		(0.25,0.40) .. controls (1.80,1.05) .. (3.50,1.65);
+		
+		\node[slab, okOrange!80!black, anchor=west] at (1.25,2.36) {real task};
+		\node[slab, okSky!55!black,  anchor=west] at (1.25,0.62) {control task};
+		
+		\draw[{Stealth[length=2mm]}-{Stealth[length=2mm]}, okVerm, line width=1.0pt]
+		(3.20,1.543) -- (3.20,2.271);
+		\node[slab, okVerm, anchor=east] at (3.06,1.72) {selectivity};
+		
+	\end{tikzpicture}
+		\caption{As capacity grows, the two curves rise together. Selectivity strips off that common rise.}
+	\labfig{19.3.2-sel}
+\end{marginfigure}
+
+\subsection{Minimum Description Length Probing and the Calculation of Learning Cost}\labsubsec{19.3.3}
+The second correction is to change the accounting\sidecite{voita2020information}. Accuracy counts only ``how much it got right in the end,'' but minimum description length (MDL) probing also counts ``how much it paid to get there.''
+
+We derive it from online (predictive) coding. Put the data in the order $x_1,\dots,x_n$ and suppose the labels are transmitted one by one. The receiver trains a probe on the labels already received and predicts the distribution of the next label, and the sender arithmetic-codes with that predicted distribution. The total number of bits for transmission is
+\begin{equation}
+	L_{\text{online}}(\varphi)=-\sum_{i=1}^{n}\log_2 p_{\hat W(x_{1:i-1})}(y_i|\varphi(x_i))
+	\labeq{19.3.3-mdl}
+\end{equation}
+and in practice it is approximated block by block. Set block boundaries $n_1<n_2<\cdots<n_K=n$, and encode the labels of each block with a probe trained on the preceding blocks. The first block is sent with a uniform code.
+
+\begin{proposition}[How MDL Penalizes Capacity]\labprop{19.3.3-mdl}
+	The total code length of \refeq{19.3.3-mdl} depends not on the final accuracy but on \emph{the whole learning curve}. Even if two probes reach the same final accuracy, the one that got there first, with fewer samples, has the shorter code length.
+\end{proposition}
+
+This is the point. A large probe eventually reaches the same accuracy, but it errs a lot in the early blocks and so pays more bits. A representation being good means precisely that \textbf{it lets the labels be encoded briefly}, and that brevity cannot be bought by enlarging the probe.
+
+\begin{lstlisting}[caption={Online code length. Each block is encoded by a probe trained only on what came before it}, language=Python, style=kaolstplain, captionpos=t]
+def mdl_bits(Z, y, probe_factory, marks, C=10):
+    total = marks[0] * math.log2(C)  # block 1: uniform
+    for a, b in zip(marks[:-1], marks[1:]):
+        p = probe_factory()      # a fresh probe per block
+        fit(p, Z[:a], y[:a])     # trained on the PAST
+        with torch.no_grad():
+            nll = F.cross_entropy(
+                p(Z[a:b]), y[a:b], reduction='sum')
+        total += float(nll) / math.log(2)
+    return total
+
+# Accuracy asks: how well does it end up?
+# This asks: how much did it cost to get there?
+# A big probe pays for its capacity in early blocks.
+\end{lstlisting}
+
+\subsection{Designing a Random-Label Control Task}\labsubsec{19.3.4}
+Work through the exercises to confirm this.
+\begin{exercise}
+	A control task with $C$ classes and $T$ types has been built. With $n$ probe training samples, (i) if the probe can identify the types perfectly, what is the expected test accuracy, (ii) what is it if the probe cannot identify the types at all, and (iii) how does the gap between the two values change as $T$ grows, and how should $T$ be chosen in relation to $n$?
+\end{exercise}
+
+(i) is 1, and (ii) is the proportion of the most frequent class ($1/C$ if balanced). In (iii), as $T$ grows, the samples per type shrink to $n/T$, so the probe cannot memorize all the types and the upper limit falls below 1. That is, $T$ must be placed in the range where `the probe can memorize the types in principle but not easily,' and $T\ll n$ is the minimum requirement. That the difficulty of the control task is itself a design variable is the weakness of this metric and something that must be stated honestly.
+
+\subsection{Two Accuracy Curves and Selectivity versus Probe Capacity}\labsubsec{19.3.5}
+The measurement was performed on the stage of arbitrarily rotated digits, setting the 128-dimensional features of a trained CNN side by side with the 128-dimensional features of \emph{a randomly initialized network of the same architecture}. The control task assigns random classes to 16 types made from a 4-bit hash of the raw pixels.
+
+\textbf{Random representations also rise from capacity alone.} The real-task accuracy of the random representation, 0.710 with a linear probe, becomes 0.787 with a probe of width 512. Over the same range, the control-task accuracy rises with it, from 0.463 to 0.541. What rose was not the representation but the probe.
+
+\textbf{Selectivity separates the two representations.} The selectivity of the learned representation stays at 0.36--0.41 regardless of width, and that of the random representation is 0.12--0.26. The gap in selectivity is much larger than the gap in accuracy (0.90 versus 0.79).
+
+\textbf{MDL separates them the most.} With a linear probe, the learned representation compresses 4.59 times relative to the uniform code and the random representation 1.54 times. That is a threefold difference, on a different scale from the 0.11 gap shown by accuracy. And when the probe width is raised to 512, the compression of the learned representation \emph{falls} from 4.59 to 3.28. That the value falls while the accuracy stays the same is the measurement of \refprop{19.3.3-mdl}. The results are shown in \reffig{19.3.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH19/19_3_5_probe_capacity.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_19_3_5.pdf}
+	\caption[{Two Accuracy Curves and Selectivity versus Probe Capacity}]{(a) As the probe width grows, the real-task accuracy (from 0.710 to 0.787) and the control-task accuracy (from 0.463 to 0.541) of the random representation rise together; what rose was not the representation but the probe, (b) selectivity strips off that common rise: 0.36--0.41 for the learned representation and 0.12--0.26 for the random one, a gap more distinct than in accuracy, (c) MDL compression: 4.59 times versus 1.54 times with a linear probe, a threefold separation, and enlarging the probe actually lowers the compression of the learned representation, (d) the verdicts of the three metrics at width 512 compared --- looking only at accuracy, the two representations seem similar.}
+	\labfig{19.3.5-fig1}
+\end{figure*}
+
+\subsection{The Meaninglessness of Results without a Random-Representation Baseline}\labsubsec{19.3.6}
+Now we promote it to a rule.
+
+\begin{remark}[The First Control Requirement of Part 4]\labremark{19.3.6-ctrl}
+	The claim ``layer $\ell$ contains information $X$'' is verifiable only when it is reported together with (i) the accuracy of a randomly initialized representation and (ii) the accuracy on a control task, both measured with \emph{the same probe family, the same splits, and the same optimizer settings}.
+\end{remark}
+
+This is a rule for reading papers and also for writing them. When reading: without the two baselines one cannot know which part of the reported accuracy belongs to the representation, so read the result only as the weak statement ``this representation permits this much accuracy.'' When writing: the cost of running the two baselines is at most twice that of the main experiment, and experiments that did not pay that cost are the first to collapse in replication studies.
+
+A requirement of the same structure appears five more times in this part: the random model pairs of \refsubsec{19.4.5}, the multiple protocols of \refsubsec{21.10.6}, the single-modality baselines of \refsubsec{22.7.6}, training from scratch with the same budget in \refsubsec{24.1.5}, and simple replay with the same memory in \refsubsec{24.4.5}. The Part~4 closing gathers the six in one table.
+
+\subsection{The Need for Intervention to Separate Correlation from Causation}\labsubsec{19.3.7}
+Even after passing both selectivity and MDL, a gap remains: \textbf{does the model actually use that information?} It is the difference between (A) and (B) formalized in \refsubsec{19.2.4}, and it cannot be filled by observation alone.
+
+Filling it requires intervention\sidecite{ravfogel2020null,elazar2021amnesic}. Remove that direction from the representation (projection removal, concept erasure) and see how much the output changes, or swap its value for the value from another example (activation patching) and see whether the prediction changes accordingly. Both methods produce the causal statement ``touching this direction changes the output,'' and their methodology and pitfalls are treated in \refsec{47.6}. What to keep from this section is a single boundary: \textbf{a probe is not a tool for measuring causation, and the moment it is used that way, it is wrong.}
+
+\clearpage
+\section{Measuring Representation Similarity --- CKA, SVCCA, and Their Pitfalls}\labsec{19.4}
+So far the tools measured a single representation. Now we compare two representations. ``Did two models differing only in seed learn the same thing?'' ``If the architectures differ, do the representations differ too?'' ``Do models of different modalities converge to the same representation?'' All these questions require a similarity measure. But to define similarity, one must first decide \emph{what to regard as the same}, and that decision determines the conclusion.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item To which transformations must a measure be invariant for two representations to count as `the same'?
+	\item What goes wrong when the invariance is excessive?
+	\item What should one trust when the measures disagree?
+\end{enumerate}
+
+\subsection{The List of Invariance Requirements Determines the Measure}\labsubsec{19.4.1}
+Take a representation $Z\in\bbR^{n\times d}$ ($n$ inputs, $d$ dimensions) and ask: are $Z$ and $ZQ$ ($Q$ an orthogonal matrix) the same representation? Most would answer yes, since the order of neurons and the directions of the coordinate axes are arbitrary. What about $Z$ and $cZ$ ($c>0$)? Again, it is easy to call them the same. Then what about $Z$ and $ZA$ ($A$ an arbitrary invertible matrix)?
+
+Here opinions split. An invertible linear map discards no information at all, so they are the same `from the point of view of information.' But if the readout is linear, $ZA$ permits exactly the same things as $Z$, and if the readout is \emph{regularized} linear, they differ (since the scale of the axes changes the strength of the regularization). That is, the answer depends on ``what one measures for.''
+
+\begin{table}[!htbp]
+	\caption{Invariance requirements and the measures that correspond to them. The higher in the table, the narrower the invariance and the stricter the verdict.}
+	\labtab{19.4.1-inv}
+	\centering
+	\small
+	\begin{tabular}{L{0.30\textwidth}L{0.30\textwidth}L{0.26\textwidth}}
+		\toprule
+		\bfseries Invariance requirement & \bfseries Representative measure & \bfseries Character\\
+		\midrule
+		permutation & neuron-matching correlation & requires a neuron correspondence\\
+		orthogonal $+$ isotropic scaling & linear CKA & preserves angular structure\\
+		invertible linear map & CCA, SVCCA & sees only the subspace\\
+		diffeomorphism & topological measures (\refsec{23.5}) & sees only shape\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Going down the table\sidecite{kornblith2019similarity}, the wider the invariance, the more pairs are judged ``the same.'' And if it is too wide, different representations are said to be the same. This is the point of \refsubsec{19.4.3}.
+
+\subsection{The Definition of CKA, Its Invariances, and How It Differs from Correlation-Based Measures}\labsubsec{19.4.2}
+\begin{definition}[Centered Kernel Alignment]\labdef{19.4.2-cka}
+	Let the centering matrix be $H=I-\frac{1}{n}\mathbf{1}\mathbf{1}^{  \top}$ and the Gram matrices of the two representations be $K=ZZ^{  \top}$ and $L=YY^{  \top}$. \textbf{Centered kernel alignment} (CKA) is
+	\begin{equation}
+		\begin{gathered}
+			\mathrm{HSIC}(K,L)=\frac{1}{(n-1)^2}\operatorname{tr}(KHLH)\\[2pt]
+			\mathrm{CKA}(K,L)=\frac{\mathrm{HSIC}(K,L)}{\sqrt{\mathrm{HSIC}(K,K)\mathrm{HSIC}(L,L)}}
+		\end{gathered}
+		\labeq{19.4.2-cka}
+	\end{equation}
+	For a linear kernel, rewriting it in terms of the feature matrices gives
+	\begin{equation}
+		\mathrm{CKA}_{\text{lin}}(Z,Y)=\frac{\lVert \tilde Y^{\top}\tilde Z\rVert_F^2}{\lVert \tilde Z^{\top}\tilde Z\rVert_F \lVert \tilde Y^{\top}\tilde Y\rVert_F},\ \ \tilde Z=HZ
+		\labeq{19.4.2-ckalin}
+	\end{equation}
+	(the form used in practice).
+\end{definition}\index{CKA}\index{centered kernel alignment}
+
+\begin{proposition}[Invariances of CKA]\labprop{19.4.2-inv}
+	For an orthogonal matrix $Q$ and a constant $c\neq0$, $\mathrm{CKA}_{\text{lin}}(ZQ,  cY)=\mathrm{CKA}_{\text{lin}}(Z,Y)$. For a general invertible matrix $A$, however, $\mathrm{CKA}_{\text{lin}}(ZA,Y)\neq\mathrm{CKA}_{\text{lin}}(Z,Y)$ is possible.
+\end{proposition}
+
+\begin{proof}
+	Since $\tilde{(ZQ)}=HZQ=\tilde ZQ$, we have $\lVert \tilde Y^{  \top}\tilde ZQ\rVert_F^2=\operatorname{tr}(Q^{  \top}\tilde Z^{  \top}\tilde Y\tilde Y^{  \top}\tilde ZQ)=\lVert \tilde Y^{  \top}\tilde Z\rVert_F^2$. In the denominator, by the orthogonal invariance of the Frobenius norm, $\lVert (\tilde ZQ)^{  \top}(\tilde ZQ)\rVert_F=\lVert Q^{  \top}\tilde Z^{  \top}\tilde ZQ\rVert_F=\lVert \tilde Z^{  \top}\tilde Z\rVert_F$. For $c$, the numerator is multiplied by $c^2$ and the denominator by $c^2$, so they cancel. A counterexample is constructed in (d) of \refsubsec{19.4.5}.
+\end{proof}
+
+The CCA family is different\sidecite{raghu2017svcca,morcos2018insights}. It whitens each of the two representations and then computes canonical correlations, so \emph{whitening erases invertible linear maps}. Hence CCA is invariant to all invertible linear maps, which is the third row of \reftab{19.4.1-inv}. SVCCA is the version that cuts off the directions with small singular values before whitening to reduce noise, and PWCCA is the version that averages the canonical correlations weighted by the contributions of their directions.
+
+\begin{lstlisting}[caption={Linear CKA and mean CCA. The difference between the two measures lies within three lines}, language=Python, style=kaolstplain, captionpos=t]
+fro = lambda A: np.linalg.norm(A, 'fro')
+
+def center(X):
+    return X - X.mean(0, keepdims=True)
+
+def cka(X, Y):       # invariant: rotation + iso scale
+    X, Y = center(X), center(Y)
+    num = fro(Y.T @ X) ** 2
+    den = fro(X.T @ X) * fro(Y.T @ Y)
+    return num / (den + 1e-12)
+
+def mean_cca(X, Y, eps=1e-6):  # inv: ANY invertible
+    def basis(A):            # whitening widens it
+        U, S, _ = np.linalg.svd(center(A),
+                                full_matrices=False)
+        return U[:, S > eps * S[0]]
+    s = np.linalg.svd(basis(X).T @ basis(Y),
+                      compute_uv=False)
+    return np.clip(s, 0, 1).mean()
+\end{lstlisting}
+
+\subsection{Misjudgments Made by Excessive Invariance}\labsubsec{19.4.3}
+A measure invariant to invertible linear maps cannot distinguish the following two cases: the class information of representation $Z$ lies in directions of large variance, or the same information hides in directions of variance $10^{-6}$. The two representations are connected by an invertible linear map, so CCA reports 1. But if a regularized linear readout is trained on finite samples, in the latter case those directions are buried in noise and practically cannot be extracted.
+
+Judging as the same two representations that are the same information-theoretically but different in practice --- this is the price of excessive invariance. The price in the opposite direction we see in \refsubsec{19.4.7}: if the invariance is narrow (CKA), the measure responds only to the dominant directions and misses substantive differences.
+
+\subsection{Constructing Opposite Verdicts from the Two Measures}\labsubsec{19.4.4}
+Work through the exercises to confirm this.
+\begin{exercise}
+	Let the principal directions of a representation $Z\in\bbR^{n\times d}$ be $v_1,\dots,v_d$ (in decreasing order of variance). For the diagonal matrix $D_g=\mathrm{diag}(1,\dots,1,g,\dots,g)$ (the first $k$ entries 1 and the remaining $d-k$ entries $g$), define $Z_g=ZV D_g V^{  \top}$. (i) Confirm that $Z_g$ is an invertible linear transformation of $Z$, (ii) argue the limit of $\mathrm{CKA}(Z,Z_g)$ as $g\to\infty$, and (iii) find the value of the mean CCA in the same limit.
+\end{exercise}
+
+(i) is obvious, since $D_g$ is invertible if $g\neq0$. In (ii), as $g$ grows, the Gram matrix of $Z_g$ is dominated by the lower $d-k$ principal components. Writing the principal variances as $\lambda_i$ and the diagonal entries of $D_g$ as $d_i$, linear CKA is $\sum_i d_i^2\lambda_i^2\big/\sqrt{\sum_i\lambda_i^2\sum_i d_i^4\lambda_i^2}$, so the limit is $\sqrt{\sum_{i>k}\lambda_i^2/\sum_i\lambda_i^2}$, a small positive number set by the share of squared variance held by the lower principal components (not 0). In (iii), CCA looks at the whole subspace and whitens it, so it is 1 regardless of $g$. The measurement confirms this prediction exactly.
+
+\subsection{Layer-by-Layer Similarity Matrices across Seeds, Architectures, and Random Models}\labsubsec{19.4.5}
+On the same digit data, we took two CNNs of the same architecture (differing only in seed), one MLP, and one CNN \emph{that was not trained}, and computed layer-by-layer CKA matrices.
+
+\textbf{Without a control group the diagonal is meaningless.} The mean diagonal CKA of the two CNNs differing only in seed is 0.867; the layer correspondence looks distinct. But the mean diagonal between a trained CNN and a \emph{random} CNN is also 0.686. A considerable part of the observation ``a correspondence is visible'' was made not by learning but by architecture and input statistics.
+
+\textbf{A CKA of 0.94 does not mean information is preserved.} Keeping only the top 2 principal components of the representation, CKA still reports `very similar' at 0.939, but the linear probe accuracy on the same representation falls from 0.987 to 0.746. CKA is dominated by the directions of large variance, and part of the class information was in the small directions.
+
+\textbf{One invertible transformation splits the two measures.} For the $Z_g$ constructed in \refsubsec{19.4.4}, at $g=100$ CKA says `a completely different representation' at 0.025, while the mean CCA says `the same representation' at 1.000. No information at all was discarded. The results are shown in \reffig{19.4.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH19/19_4_5_cka_matrix.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_19_4_5.pdf}
+	\caption[{Layer-by-Layer Similarity Matrices across Seeds, Architectures, and Random Models}]{(a) The layer-by-layer CKA matrix of two CNNs differing only in seed: mean diagonal 0.87, (b) the CKA matrix of a trained CNN and a randomly initialized CNN: the mean diagonal is still high at 0.69 --- much of the diagonal structure is made not by learning but by architecture, (c) tracking CKA and probe accuracy together while keeping only the top principal components: with 2 components CKA is 0.94, while probe accuracy loses 24 percentage points, (d) under an invertible transformation that amplifies only the lower principal components, CKA goes to 0.025 and mean CCA to 1.000: opposite verdicts on the same information.}
+	\labfig{19.4.5-fig1}
+\end{figure*}
+
+\subsection{The Representation Convergence Hypothesis and the Limits of Its Evidence}\labsubsec{19.4.6}
+There is a claim that the representations of large models trained with different architectures, different data, and even different modalities\sidecite{huh2024platonic} grow more and more alike: as scale increases, the representations of many models converge to a single common structure. The evidence offered for it is mainly an increase in representation similarity metrics.
+
+In evaluating this claim, all three results of \refsubsec{19.4.5} must be kept in mind. First, the similarity of random model pairs is already considerably high, so the sentence ``the similarity is 0.8'' alone carries no information. Second, CKA is dominated by the dominant principal components, so an increase in similarity may mean no more than ``the large directions have become alike.'' Third, changing the measure can change the conclusion.
+
+This is not to say the hypothesis is wrong. \textbf{The limits of the measuring tools are the limits of the claim}, and the accurate statement of the situation is that with current tools the claim can be neither strongly confirmed nor refuted. For researchers this is also an opportunity: similarity normalized against a fixed random baseline, measures sensitive to low-variance directions, and similarity connected to downstream transferability are all open problems.
+
+\subsection{The Weakness of Measures Governed by Dominant Principal Components}\labsubsec{19.4.7}
+We organize (c) of \refsubsec{19.4.5} into a rule. \textbf{CKA is a metric that measures the similarity of directions of large variance, and it does not see differences in low-variance directions.} The numerator of \refeq{19.4.2-ckalin}, $\lVert\tilde Y^{  \top}\tilde Z\rVert_F^2$, is a sum of terms proportional to the squares of singular values, so if the largest singular value dominates, the contributions of the remaining terms relatively vanish.
+
+For the same reason, CKA is sensitive to outliers\sidecite{ding2021grounding}. If a few extreme activations make large entries of the Gram matrix, those samples govern the similarity. There are three practical prescriptions: report versions with and without standardized activations together, split the samples and report the variance of the similarity, and always include the value for random model pairs.
+
+\subsection{The Problem That the Choice of Measure Determines the Conclusion}\labsubsec{19.4.8}
+To sum up: CKA and CCA are different questions derived from different invariance requirements, and their disagreement is not an error but \emph{different answers to different questions}. The problem is that papers usually report only one, and that the reader cannot check whether that one was chosen because it supports the conclusion.
+
+\begin{example}
+	Suppose a paper supports the claim ``our method preserves the representation of the original model well'' with CKA alone. By (c) of \refsubsec{19.4.5}, this claim may mean no more than that the top principal components of the original model were preserved, while the low-variance directions needed downstream may in fact have been destroyed. Conversely, if it is supported with CCA alone, one cannot rule out that the information remained but can no longer be extracted linearly. \textbf{Reporting the two measures together, and reporting a disagreement as a disagreement,} is the honest description.
+\end{example}
+
+So the practical conclusion of this section is short: \emph{do not draw conclusions from a single similarity.} Use similarity to form hypotheses, and do the verification with downstream performance or intervention experiments.
+
+\clearpage
+\section{Entanglement, Disentanglement, and the Ambiguity of the Definition}\labsec{19.5}
+`Disentangled representation' is the most frequently used and least defined term in representation learning. It roughly means `a representation in which each component corresponds to one generative factor,' but there are several ways to translate that sentence into formulas, and they give different answers. This section lists them, proves a theorem that disentanglement is impossible in the first place without inductive bias, and confirms by measurement that the rankings flip.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Do the disentanglement metrics agree with one another?
+	\item Can generative factors be identified without inductive bias?
+	\item What is the basis for the claim that disentangled representations are better downstream?
+\end{enumerate}
+
+\subsection{The Several Definitions of Disentanglement and the Disagreement of Its Metrics}\labsubsec{19.5.1}
+Suppose there are true generative factors $z\in\bbR^m$ and a learned representation $r\in\bbR^K$\sidecite{higgins2017beta,chen2018isolating,eastwood2018framework,kumar2018variational}. The four widely used metrics measure different things.
+
+The \textbf{mutual information gap} (MIG) takes, for each factor $z_j$, the gap between the component with the largest mutual information and the component with the second largest, normalizes it by the factor entropy, and averages.
+\begin{equation}
+	\mathrm{MIG}=\frac{1}{m}\sum_{j=1}^{m}\frac{I(r_{(1)};z_j)-I(r_{(2)};z_j)}{H(z_j)}
+	\labeq{19.5.1-mig}
+\end{equation}
+Here $r_{(1)},r_{(2)}$ are the first- and second-ranked components by $I(\cdot;z_j)$. \textbf{SAP} has the same form with per-component regression $R^2$ in place of mutual information. \textbf{DCI disentanglement} measures, by entropy, how concentrated on one factor the importance distribution of each \emph{component} is in regression models that predict the factors, and takes the importance-weighted average. \textbf{Modularity} is the degree to which each component gives its mutual information to only one factor.
+
+\begin{algorithm}[!htbp]
+	\caption{Computing MIG --- possible only on data whose true factors are known}\labalg{19.5-mig}
+	\KwIn{representation $R\in\bbR^{n\times K}$, true factors $Z\in\bbR^{n\times m}$, number of discretization bins $B$}
+	\KwOut{MIG}
+	\ForEach{$j\in\{1,\dots,m\}$}{
+		$\tilde z_j\leftarrow$ discretize $Z_{:,j}$ into $B$ bins by quantiles
+		
+		$H_j\leftarrow$ entropy of $\tilde z_j$
+	}
+	\ForEach{$i\in\{1,\dots,K\}$}{
+		$\tilde r_i\leftarrow$ discretize $R_{:,i}$ into $B$ bins by quantiles
+		
+		\ForEach{$j$}{$M_{ij}\leftarrow \hat I(\tilde r_i;\tilde z_j)$ \tcp*[r]{estimated from the joint histogram}}
+	}
+	\ForEach{$j$}{
+		$s\leftarrow M_{:,j}$ sorted in decreasing order
+		
+		$g_j\leftarrow(s_1-s_2)/H_j$  
+	}
+	\Return $\frac{1}{m}\sum_j g_j$ \tcp*[r]{without $Z$ this algorithm cannot run}
+\end{algorithm}
+
+Since the four metrics measure different things, disagreement is no surprise. What is surprising is the size of the disagreement, and \refsubsec{19.5.5} measures it.
+
+\subsection{The Impossibility of Unsupervised Disentanglement without Inductive Bias}\labsubsec{19.5.2}
+\begin{theorem}[Impossibility of Unsupervised Disentanglement]\labthm{19.5.2-imposs}
+	Let $z\in\bbR^m$ be a continuous random variable whose components are independent, the distribution of each component being nonsingular. Then $z$ cannot be identified from the observed distribution $p(x)$ alone. Specifically, there always exists another latent variable $\hat z=f(z)$ whose components are independent and \emph{which yields the same observed distribution as $z$}.
+\end{theorem}
+
+\begin{proof}
+	First, send each component of $z$ through its own cumulative distribution function to obtain $u_j=F_j(z_j)\sim\mathrm{Unif}(0,1)$, and then through the quantile function of the standard normal to obtain $w_j=\Phi^{-1}(u_j)$. Since these are componentwise transformations, independence is preserved, so $w\sim\mathcal{N}(0,I_m)$. Now for an arbitrary orthogonal matrix $Q$, let $w'=Qw$; then $w'\sim\mathcal{N}(0,QQ^{  \top})=\mathcal{N}(0,I_m)$, so the components of $w'$ are also mutually independent standard normals. Finally, applying the inverse transformation $\hat z_j=F_j^{-1}(\Phi(w'_j))$, each component of $\hat z$ has the same marginal distribution as $z_j$, and the components are mutually independent.
+
+	But $\hat z=f(z)$ with $f$ invertible, so if a generator $g$ produced $x=g(z)$, then $\tilde g=g\circ f^{-1}$ produces $x=\tilde g(\hat z)$. The two generative models $(z,g)$ and $(\hat z,\tilde g)$ yield exactly the same $p(x)$. If $Q$ is not the identity, the coordinates of $\hat z$ differ from those of $z$, so there is no way to tell the two apart from observations alone.
+\end{proof}
+
+The crux of the proof is \textbf{the rotation invariance of the Gaussian}\sidecite{hyvarinen1999nonlinear,locatello2019challenging}. The condition of independence does not fix the coordinate system, and a rotational freedom of $\binom{m}{2}$ dimensions remains. Hence the criterion `if the components are independent, it is disentangled' is empty in the unsupervised setting. Something more must be assumed, and that something is inductive bias.
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[scale=0.62, font=\footnotesize]
+		\begin{scope}
+			\draw[axis] (-1.7,0) -- (1.7,0); \draw[axis] (0,-1.7) -- (0,1.7);
+			\foreach \i in {1,...,60} {
+				\pgfmathsetmacro{\a}{rnd*360}
+				\pgfmathsetmacro{\rr}{sqrt(-2*ln(rnd))*0.42}
+				\fill[okSky!70] ({\rr*cos(\a)},{\rr*sin(\a)}) circle (0.035);}
+			\node[lab] at (0,-2.15) {$z\sim\mathcal{N}(0,I)$};
+		\end{scope}
+		\begin{scope}[xshift=4.1cm]
+			\draw[axis, rotate=32] (-1.7,0) -- (1.7,0);
+			\draw[axis, rotate=32] (0,-1.7) -- (0,1.7);
+			\foreach \i in {1,...,60} {
+				\pgfmathsetmacro{\a}{rnd*360}
+				\pgfmathsetmacro{\rr}{sqrt(-2*ln(rnd))*0.42}
+				\fill[okOrange!80] ({\rr*cos(\a)},{\rr*sin(\a)}) circle (0.035);}
+			\node[lab, align=center, anchor=north] at (0,-1.85) {$Qz$ is also\\independent $\mathcal{N}(0,I)$};
+		\end{scope}
+		\draw[flow] (1.9,0) -- node[above] {$Q$} (2.4,0);
+	\end{tikzpicture}
+		\caption[{The Point Cloud Is the Same; Only the Axes Have Rotated}]{The point cloud is the same; only the coordinate axes have rotated. The independence condition does not say which axes are the true ones.}
+	\labfig{19.5.2-rot}
+\end{marginfigure}
+
+\subsection{Conditions That Restore Identifiability}\labsubsec{19.5.3}
+\refthm{19.5.2-imposs} says not ``it is impossible'' but ``it is impossible with this alone.'' If there is additional structure that breaks the rotational freedom, identifiability returns. The conditions confirmed by the line of work on nonlinear independent component analysis fall into three groups\sidecite{hyvarinen2019nonlinear,khemakhem2020variational}.
+
+\textbf{Auxiliary variables.} If there is an observed auxiliary variable $u$ (a time index, an environment marker, a class, and so on), the components of $z$ are conditionally independent given $u$, and that conditional distribution varies sufficiently diversely with $u$, then $z$ is identifiable up to componentwise transformations. The key is \emph{diversity}: $u$ must shake the distribution of $z$ in sufficiently many directions for the rotational freedom to be fixed.
+
+\textbf{Temporal structure.} If $z_t$ is a time series with independent components and the autocorrelation structure differs from component to component, rotation is broken, because rotation mixes the components and destroys their autocorrelation structure.
+
+\textbf{Sparsity.} The constraint that the Jacobian of the generator $g$ is sparse, that is, the assumption that each observed coordinate depends on only a few latent components, also breaks rotation.
+
+All three conditions are \emph{additional assumptions about the data}. In the language of \refsubsec{1.4.1} they are inductive biases, and the no-free-lunch theorem of \refsec{1.5} is at work again here. \textbf{There is no way to find the right coordinate system without any assumption.}
+
+\subsection{Completing the Impossibility Argument with a Rotation-Invariant Counterexample}\labsubsec{19.5.4}
+Work through the exercises to confirm this.
+\begin{exercise}
+	Let $z_1,z_2\stackrel{iid}{\sim}\mathcal{N}(0,1)$ and let $Q$ be the rotation by angle $\theta$. (i) Confirm, by computing the joint density directly, that the two components of $Qz$ are mutually independent. (ii) Do the same calculation for $z_1,z_2\stackrel{iid}{\sim}\mathrm{Unif}(-1,1)$ and explain how it differs. (iii) Explain why the result of (ii) does not contradict \refthm{19.5.2-imposs}.
+\end{exercise}
+
+(i) follows from the fact that the density of $\mathcal{N}(0,I)$ is a function of $\lVert z\rVert$ alone, hence rotation invariant, so that after rotation the density still factorizes in the form $\frac{1}{2\pi}e^{-\lVert w\rVert^2/2}$. In (ii), the support of the uniform distribution is a square, which becomes a diamond under rotation, and the uniform distribution on a diamond does not factorize; that is, rotation creates dependence. The answer to (iii) is the important one. The proof of \refthm{19.5.2-imposs} rotates \emph{after first transforming to a Gaussian}. Following that path from the uniform distribution still produces a counterexample; the transformation of the counterexample just includes componentwise nonlinear transformations. That the mutual information of the uniform distribution changes greatly with the rotation angle in the measurement is a story about \emph{rotating directly}.
+
+\subsection{Model Rankings That Flip with the Metric}\labsubsec{19.5.5}
+We built a synthetic stage with known true factors: a single Gaussian blob on a $12\times12$ grid, with three factors (horizontal position, vertical position, width) that are independent and uniform. There are eight objects of comparison: four $\beta$-VAEs ($\beta\in\{0.5,1,4,16\}$), the true factors, the \emph{rotated} true factors, PCA, and a random projection.
+
+\textbf{The impossibility shows up in numbers.} Rotating independent standard normals by any angle, the estimated mutual information stays at 0.0044--0.0061 (the level of estimation bias). Rotating independent uniforms raises it from 0.0054 up to 0.2370. (ii) and (iii) of \refsubsec{19.5.4} appear together in one figure.
+
+\textbf{The rankings flip.} The rotated true factors are 4th in MIG but 8th (last) in DCI. The VAE collapsed with $\beta=16$ is 2nd in modularity but 7th in MIG. The rank correlation between MIG and modularity is $-0.10$, that is, no relation at all.
+
+\textbf{A decisive pair came out.} The downstream accuracy of the true factors and of the rotated true factors is 0.984 for both, equal to the third decimal place, as expected for invertible transformations of the same information. Yet MIG reports 0.993 versus 0.172, a sixfold difference. \textbf{What disentanglement scores measure is the choice of coordinate system, not the usefulness of the representation.}
+
+\textbf{The correlation with downstream performance is weak and sometimes negative.} The rank correlation between modularity and downstream accuracy is $-0.54$, because collapsed representations receive the highest modularity scores. The results are shown in \reffig{19.5.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH19/19_5_5_metric_disagreement.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_19_5_5.pdf}
+	\caption[{Model Rankings That Flip with the Metric}]{(a) A numerical check of the impossibility argument: rotating independent Gaussians by any angle leaves the mutual information at the level of estimation bias, while for independent uniforms rotation creates dependence, (b) the four metrics on eight representations: each metric picks a different model as the best, (c) rank correlations between metrics: MIG and modularity are unrelated at $-0.10$, (d) disentanglement scores and downstream accuracy: modularity is negatively correlated at $\rho=-0.54$, and the true factors and the rotated true factors are identical downstream while MIG reports a sixfold difference.}
+	\labfig{19.5.5-fig1}
+\end{figure*}
+
+\subsection{The Fragility of the Evidence Linking Disentanglement and Downstream Performance}\labsubsec{19.5.6}
+A large-scale replication study confirmed two things\sidecite{locatello2019challenging}. First, among unsupervised methods, the correlation between disentanglement scores and downstream performance is erratic across datasets and metrics and shows no consistent positive correlation. Second, with the same method and the same hyperparameters, it is common for the variance of disentanglement scores from \emph{changing the seed alone} to exceed the differences between methods.
+
+The decisive pair of \refsubsec{19.5.5} explains why. Disentanglement scores measure a coordinate system; downstream performance measures the accessibility of information. There is no reason for the two to be connected automatically. Connecting them requires the conditions ``the downstream tasks each require a single factor, the readout is very restricted, and samples are extremely few.'' Such conditions exist, but they are narrow.
+
+So the accurate statement is this: \textbf{disentanglement is not a goal in itself but a hypothesis about a particular task family.} On stages where the hypothesis is right it pays off, and on stages where it is not, it does not. The anisotropy of \refsubsec{20.4.6} and the mitigation of neural collapse in \refsubsec{23.3.7} are stories of exactly the same structure, and the moment a metric becomes a goal, Goodhart's law of \refsec{55.8} kicks in.
+
+\subsection{The Constraint of Metrics Computable Only with Known True Generative Factors}\labsubsec{19.5.7}
+The last line of \refalg{19.5-mig} is the whole of this subsection. MIG, SAP, DCI, and modularity all require the true factors $Z$ as input, and the only data for which we know $Z$ are synthetic data we made ourselves. On real images, text, and speech these metrics cannot be computed.
+
+The result is a twofold constraint. First, \textbf{the empirical evidence of disentanglement research is structurally confined to synthetic data.} There is no guarantee that rankings confirmed on synthetic data carry over to real data, and no way to check whether they did. Second, real data therefore rely on proxies (few-shot downstream performance, intervention consistency, compositional generalization), and these measure yet another thing than the metrics of \refsubsec{19.5.1}.
+
+Once this constraint is known, sentences in the literature read differently. ``Our method disentangles better'' means that it does so on synthetic data by a particular metric, and when citations that drop those two qualifiers are reproduced in the literature, exaggeration is manufactured.
+
+\clearpage
+\section{Conditions for Transferable Representations}\labsec{19.6}
+The most common way a representation pays off is by carrying over to other tasks. This section formalizes transfer, organizes how generality and specificity split along the layers, and measures when the gain is large and when it vanishes. Developing the answer in full is the job of \refch{CH24}; here we pose the problem precisely.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How is transferability formalized?
+	\item How do generality and specificity split along the layers?
+	\item When does the transfer gain become large?
+\end{enumerate}
+
+\subsection{Transfer Settings Divided into Covariate, Label, and Task Shift}\labsubsec{19.6.1}
+Let the source distribution be $P_S(x,y)$ and the target distribution $P_T(x,y)$. We classify their relation by what has changed.
+
+\begin{definition}[Three Kinds of Shift]\labdef{19.6.1-shift}
+	\textbf{Covariate shift} is the case $P_S(x)\neq P_T(x)$ with $P_S(y| x)=P_T(y| x)$, \textbf{label shift} the case $P_S(y)\neq P_T(y)$ with $P_S(x| y)=P_T(x| y)$, and \textbf{task shift} the case in which the label space itself differs ($\mathcal{Y}_S\neq\mathcal{Y}_T$).
+\end{definition}\index{covariate shift}\index{label shift}\index{task shift}
+
+The three shifts need different prescriptions. Under covariate shift only the input distribution differs, so it suffices for the representation to cover both distributions, and importance weighting or domain adaptation works (\refch{CH49}). Under label shift only the prior differs, so it is largely solved by correcting the bias of the output layer. Task shift requires learning a new readout, and the crux then is whether the representation holds the information the target task needs. The measurement of this chapter (\refsubsec{19.6.5}) creates covariate shift with the rotation angle and has the readout learned anew, so it is a setting that mixes covariate shift and task shift.
+
+\begin{marginfigure}[-2.5cm]
+	\centering
+	\begin{tikzpicture}[scale=0.85, font=\scriptsize]
+		\node[box, fill=okSky!16, minimum width=1.5cm] (s) at (0,1.4) {$P_S(x,y)$};
+		\node[box, fill=okGreen!16, minimum width=1.5cm] (t) at (0,-1.4) {$P_T(x,y)$};
+		\draw[flow] (s) -- (t);
+		\node[lab, anchor=west, text width=3.2cm] at (0.9,0.75)
+			{covariate: only $P(x)$ differs};
+		\node[lab, anchor=west, text width=3.2cm] at (0.9,0.0)
+			{label: only $P(y)$ differs};
+		\node[lab, anchor=west, text width=3.2cm] at (0.9,-0.75)
+			{task: $\mathcal{Y}$ differs};
+	\end{tikzpicture}
+		\caption{The prescription depends on what has changed. The notation is unified with \refch{CH49}.}
+	\labfig{19.6.1-shift}
+\end{marginfigure}
+
+\subsection{The Generality--Specificity Trade-Off and Its Measurement}\labsubsec{19.6.2}
+The observation that representations become more specific to the source task as layers deepen is old and highly reproducible\sidecite{yosinski2014transferable}. There are three ways to measure it.
+
+First, \textbf{per-layer transfer performance}: freeze up to layer $\ell$, train what is above it on the target task anew, and measure performance; if the curve peaks in the middle, that layer is the balance point between generality and specificity. Second, \textbf{per-task curves of per-layer probe accuracy} (\refsubsec{19.2.5}). Third, \textbf{per-layer similarity before and after fine-tuning}, which uses the tools of \refsec{19.4} as they are. This method, which measures which layers actually change, is used in earnest in \refsubsec{24.2.5}.
+
+There is no guarantee that the three methods give the same answer. And that is the theme of this part.
+
+\subsection{Conditions under Which Negative Transfer Occurs}\labsubsec{19.6.3}
+There really are cases in which transfer is a loss. The conditions are roughly three.
+
+\textbf{When the source task planted an invariance harmful to the target task:} if the source task demanded rotation invariance and the target task must distinguish orientations, the target training must revive the information that pretraining erased. Starting from scratch is faster.
+
+\textbf{When optimization is trapped in a bad basin:} the pretrained weights sit inside a particular basin of the target loss landscape, and if that basin does not contain a good solution for the target task, fine-tuning cannot escape. Raising the learning rate lets it escape, but then the gain of ``transfer'' disappears too.
+
+\textbf{When the target data are sufficient\sidecite{he2019rethinking}:} in this case the gain can go beyond converging to 0 and become negative, because the biases made by pretraining remain and erasing them costs budget.
+
+\subsection{Estimating the Trade between Pretraining Scale and Fine-Tuning Scale}\labsubsec{19.6.4}
+Work through the exercises to confirm this.
+\begin{exercise}
+	Suppose the target task's error is approximated in the form $\varepsilon(n_T,n_S)=a  n_T^{-\alpha}+b  n_S^{-\beta}+c$ ($n_T$ the number of target samples, $n_S$ the number of pretraining samples, $c$ an unattainable floor). (i) Express, in terms of $\alpha,\beta$, how much $n_T$ can be reduced when $n_S$ is doubled while keeping the target error constant. (ii) Confirm that the contribution of $n_S$ vanishes as $n_T\to\infty$, and write how that connects to the claim of \refsubsec{19.6.6}. (iii) Design the grid experiment needed to actually estimate $\alpha$ and $\beta$.
+\end{exercise}
+
+In (i), for $a  n_T^{-\alpha}+b  n_S^{-\beta}$ to stay constant we need $\Delta(a n_T^{-\alpha})=-\Delta(b n_S^{-\beta})=b n_S^{-\beta}(1-2^{-\beta})$, so the rate at which $n_T$ can be reduced depends jointly on $\alpha,\beta$ and on the relative sizes of the two terms. The point is (ii). When $n_T$ is large, the first term is already small, and reducing the second term barely changes the total. That is, \textbf{pretraining is worth much only when target data are scarce} follows automatically in this model. The design of (iii) is the grid of \refsubsec{19.6.5}.
+
+\subsection{Transfer Gain Curves versus Task Similarity}\labsubsec{19.6.5}
+To make similarity a knob, the source task was set as digit classification without rotation and the target task as classification of the same digits rotated by an angle $\theta$. The gain is the difference between starting from pretrained weights and starting from random initialization, with \emph{the same number of steps, the same learning rate, and the same samples}. Only the initial values differ.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_19_6_5.pdf}
+	\caption[{Transfer Gain Curves versus Task Similarity}]{(a) Zero-shot accuracy used as a scale of similarity: it bottoms out at 0.101 at $90^\circ$ and rises again to 0.394 at $180^\circ$ --- because of the half-turn symmetry of digits, showing that the angle is only a proxy for similarity, (b) as the angle grows, the gain shrinks and becomes negative from $45^\circ$, (c) the gain map (percentage points): the gain is concentrated in the upper-left cells (close, with little data), (d) at $\theta=0$, the transfer and from-scratch curves meet as data increase.}
+	\labfig{19.6.5-fig1}
+\end{figure*}
+
+\textbf{Similarity must be measured first.} The zero-shot accuracy, applying the model to the target data as is without fine-tuning, is the operational definition of similarity. It falls from 0.987 at $0^\circ$ to 0.579 at $15^\circ$, 0.178 at $45^\circ$, and 0.101 at $90^\circ$. But at $180^\circ$ it \emph{rises again} to 0.394, because 0, 1, and 8 are symmetric under a half turn and 6 and 9 swap. The angle is only a proxy for similarity, and the moment one calls a proxy variable similarity, one misses such nonmonotonicity.
+
+\textbf{The gain is decided by both knobs together.} At $\theta=0^\circ$, $n=20$ the gain is at its maximum, $+23.2$ percentage points, and at the same $\theta$ with $n=900$ it shrinks to $+1.7$ percentage points. At $\theta=15^\circ$ it shrinks from $+18.2$ to $+3.0$ percentage points.
+
+\textbf{Negative transfer is observed.} In almost every cell with $\theta\geq45^\circ$ the gain is negative. The worst is $-8.4$ percentage points at $\theta=45^\circ$, $n=20$, where starting from pretrained weights is worse than random initialization. The first condition of \refsubsec{19.6.3} is at work. The results are shown in \reffig{19.6.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH19/19_6_5_transfer_gain.ipynb}.}.
+
+\subsection{Transfer Gain That Vanishes When Target Data Are Sufficient}\labsubsec{19.6.6}
+Even under the best condition $\theta=0^\circ$, where the source and target tasks are \emph{exactly the same}, the gain shrinks to $+1.7$ percentage points at $n=900$. When target data are sufficient, training from scratch catches up\sidecite{he2019rethinking,kornblith2019better}.
+
+We already met the structure of this conclusion in \refsubsec{18.6.6}: the gain from equivariant structure was also caught up by augmented training as data grew. Both cases express the same principle: \textbf{prior knowledge is worth as much as data are lacking}. And in both cases, what still remains in the data-rich regime is a gain on another axis, \emph{out-of-distribution robustness}.
+
+Translated into a practical rule: to claim the value of transfer, \textbf{one must draw the gain curve along the axis of target data}, and a comparison that reports the gain at only one point can support any conclusion, depending on where that point is.
+
+\subsection{Questions to Be Developed in Full Later}\labsubsec{19.6.7}
+This section was the place to pose the problem; the answers come in \refch{CH24}. We state the three questions left open.
+
+\textbf{Is the transfer gain due to the representation or to optimization?} Pretrained weights are both a good representation and a good initial value. The experimental design that separates the two is the subject of \refsubsec{24.1.2}, and once they are separated, a considerable part turns out to be due to optimization.
+
+\textbf{What does fine-tuning change the representation into?} The phenomenon in which out-of-distribution performance quietly falls while in-distribution performance rises, and its mechanism, are the subject of \refsec{24.2}. The diagnostic tool is the CKA of \refsec{19.4}; the tools of this chapter become the instruments of that one.
+
+\textbf{What is erased when several tasks are learned in sequence?} The probes of \refsec{19.2} are used to diagnose catastrophic forgetting by splitting it into the representation level and the readout level (\refsubsec{24.3.5}). That the two tools made in the first chapter of Part~4 return as instruments in its last chapter is the design of this part.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_19_helmholtz.jpg}
+		\caption{Hermann von Helmholtz}
+\end{marginfigure}
+
+\begin{kaobox}[title=We do not see sensations; we infer causes]
+	What forms on the retina is a two-dimensional array of brightness, but what we see are objects placed in three-dimensional space. Who fills the gap between them? The answer of Hermann von Helmholtz (1821--1894) was inference. The visual system does not take in sensations as they are; it estimates backward the causes that would have produced them.
+	
+	This is the way to understand representations: behind the observations lie generative factors, and a representation is an estimate of them.
+
+	Helmholtz was poor, so he studied medicine on a scholarship conditional on serving as an army surgeon, and while stationed in the barracks at Potsdam he used his own room as a laboratory. His paper on the conservation of energy, written at twenty-five, came out of that room.
+	
+	He began in medicine, passed through physiology, and ended his career as a full professor of physics at the University of Berlin. He invented the ophthalmoscope, built theories of color vision and hearing, and explained musical consonance by the structure of overtones. He was also an excellent pianist.
+\end{kaobox}

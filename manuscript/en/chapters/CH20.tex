@@ -1,0 +1,906 @@
+% translated-from: d44eeea chapters/CH20.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Embeddings and Distances}\labch{CH20}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}O}{nce} a representation has been made into a vector, one thing always follows: \textbf{we measure how close two vectors are.} Retrieval does so, the loss of contrastive learning does so, and the nearest-neighbor rules of clustering and classification do so. If \refch{CH19} built tools for measuring representations, this chapter treats the floor those tools stand on, namely \emph{distance itself}.
+
+This chapter confirms one thing again and again: \textbf{distance is not a neutral observation tool but a design decision.} Whether one uses the inner product or the cosine changes the nearest-neighbor lists wholesale (\refsec{20.1}); whether one normalizes decides what is preserved and what is discarded (\refsec{20.2}); and there is a theorem that distance itself loses information as the dimension grows, but its premise does not hold well for real representations (\refsec{20.3}). \refsec{20.4} treats the phenomenon of real representations crowding into a narrow cone and the problem of mitigation techniques that fix only the metric, \refsec{20.5} the constraints of systems that must actually compute distances (approximate nearest neighbor search), and \refsec{20.6} how much a famous claim about the linear structure of embedding spaces depended on a single evaluation rule.
+
+The last section is the \textbf{fourth reproducibility case} of this book. Following the internal covariate shift of \refsec{8.2}, the confusion of architecture with recipe in \refsubsec{11.9.5}, and the inverse-relation leakage of \refsubsec{15.7.7}, we meet once more a case in which a seemingly trivial protocol rule produced a famous conclusion. Set the four cases side by side, and a common structure appears. The full list is in \refapx{app-repro}.
+
+\section{The Relationship among the Inner Product, Cosine, and Euclidean Distance}\labsec{20.1}
+The three measures are close relatives, but they are not the same. This section states exactly when the three coincide and when they part ways, and sees what becomes a problem at the point where they part.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Under what condition do the three measures give the same ranking?
+	\item What happens when the norm governs the ranking?
+	\item May the measure used in training differ from the measure used in retrieval?
+\end{enumerate}
+
+\subsection{The Definitions of the Three Measures and Their Monotone Equivalence under Unit Norm}\labsubsec{20.1.1}
+\begin{proposition}[Monotone Equivalence under Unit Norm]\labprop{20.1.1-equiv}
+	If $\lVert a\rVert=\lVert b\rVert=1$, then
+	\begin{equation}
+		\lVert a-b\rVert^2=2-2 a^{\top}b=2-2\cos(a,b)
+		\labeq{20.1.1-equiv}
+	\end{equation}
+	Hence on the unit sphere, maximizing the inner product, maximizing the cosine, and minimizing the Euclidean distance all give the same ranking.
+\end{proposition}
+
+\begin{proof}
+	$\lVert a-b\rVert^2=\lVert a\rVert^2-2a^{\top}b+\lVert b\rVert^2=1-2a^{\top}b+1$, and under unit norm $\cos(a,b)=a^{\top}b/(\lVert a\rVert\lVert b\rVert)=a^{\top}b$. Since $t\mapsto 2-2t$ is strictly decreasing, the three rankings coincide.
+\end{proof}
+
+In general, $\lVert a-b\rVert^2=\lVert a\rVert^2+\lVert b\rVert^2-2a^{\top}b$. Fixing a query $q$ and sorting candidates $x$, the inner-product ranking is set by $q^{\top}x$ and the Euclidean ranking by $q^{\top}x-\frac12\lVert x\rVert^2$. The difference between the two rankings is exactly $\frac12\lVert x\rVert^2$, and \textbf{it vanishes only when all candidates have the same norm.}
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[font=\footnotesize]
+		
+		\draw[axis] (-0.25,0) -- (3.55,0);
+		\draw[axis] (0,-0.25) -- (0,3.05);
+		
+		% ---- cosine: the ray from the origin through q ----
+		\draw[okGreen, line width=1.2pt] (0,0) -- (2.16,2.75);
+		
+		% ---- inner product: the line through q perpendicular to q ----
+		\draw[okSky, line width=1.2pt] (2.201,0.535) -- (0.039,2.234);
+		
+		% ---- L2: the circle centered at q ----
+		\draw[okOrange, line width=1.2pt] (1.10,1.40) circle (0.75);
+		
+		% ---- query vector and right-angle mark ----
+		\draw[black!55, line width=0.5pt]
+		(1.0135,1.2899) -- (0.9034,1.3764) -- (0.9899,1.4865);
+		\fill (1.10,1.40) circle (1.7pt);
+		\node[slab, anchor=north west, inner sep=1.5pt] at (1.17,1.56) {$q$};
+		
+		% ---- labels ----
+		\node[slab, okSky!55!black,   anchor=west, align=left] at (2.28,0.60) {inner product:\\line};
+		\node[slab, okOrange!80!black, anchor=north] at (1.10,0.50) {L2: circle};
+		\node[slab, okGreen!55!black,  anchor=west] at (2.24,2.58) {cosine: ray};
+		
+%		\node[slab, anchor=north west, text width=4.8cm] at (-0.25,-0.42)
+%		{the set of points that receive the same score as the query $q$.   Only the cosine ignores the norm, so
+%			\textbf{every point on the ray ties}.};
+		
+	\end{tikzpicture}
+	\caption[{Contours of the Three Measures for a Query $q$}]{Contours of the three measures for a query $q$. The three have different shapes, so if the candidates' norms differ, so do the rankings.}
+	\labfig{20.1.1-contour}
+\end{marginfigure}
+
+\subsection{Popularity Bias When the Norm Governs the Ranking}\labsubsec{20.1.2}
+In inner-product retrieval, the score of a candidate $x$ is $q^{\top}x=\lVert q\rVert\lVert x\rVert\cos\theta$. The query norm is common to all candidates, so what decides the ranking is $\lVert x\rVert\cos\theta$. Candidates with large norms make the ranking even if their angles are somewhat worse.
+
+In recommender systems this shows up as \textbf{popularity bias}. Items that received a lot of training signal get embeddings with large norms, and those items crowd into the top of every query. In that a few vectors appear repeatedly in the nearest-neighbor lists of many queries, this has the same symptom as the phenomenon called \emph{hubs} in information retrieval. The mechanisms must be distinguished, though. The hubs analyzed by Radovanovi\'{c} et al.\sidecite{radovanovic2010hubs} arise from the concentration of distances in high dimensions (\refsec{20.3}) and so can occur even under measures that erase the norm, whereas the popularity bias here is caused by the norm and weakens greatly when one switches to a measure in which the norm enters the score less (in \refsubsec{20.1.4}, the correlation between norm and hubness was $+0.473$ for the inner product, $+0.249$ for the cosine, and $-0.024$ for L2).
+
+\begin{figure*}[!htbp]
+	\centering
+	\def\CurveA{(0,0) -- (0.096,0.725) -- (0.193,1.128) -- (0.289,1.413) -- (0.385,1.636) -- (0.481,1.821) -- (0.578,1.979) -- (0.674,2.118) -- (0.770,2.241) -- (0.866,2.354) -- (0.963,2.456) -- (1.059,2.550) -- (1.155,2.638) -- (1.251,2.720) -- (1.347,2.797) -- (1.444,2.870) -- (1.540,2.938) -- (1.636,3.004) -- (1.733,3.066) -- (1.829,3.125) -- (1.925,3.182) -- (2.021,3.237) -- (2.118,3.289) -- (2.214,3.340) -- (2.310,3.388) -- (2.406,3.435) -- (2.502,3.481) -- (2.599,3.525) -- (2.695,3.567) -- (2.791,3.609) -- (2.888,3.649) -- (2.984,3.688) -- (3.080,3.726) -- (3.176,3.764) -- (3.272,3.800) -- (3.369,3.835) -- (3.465,3.870) -- (3.561,3.903) -- (3.657,3.936) -- (3.754,3.968) -- (3.850,4.000)}
+	\def\CurveB{(0,0) -- (0.096,1.167) -- (0.193,1.693) -- (0.289,2.022) -- (0.385,2.259) -- (0.481,2.443) -- (0.578,2.591) -- (0.674,2.716) -- (0.770,2.822) -- (0.866,2.916) -- (0.963,2.998) -- (1.059,3.072) -- (1.155,3.139) -- (1.251,3.200) -- (1.347,3.256) -- (1.444,3.308) -- (1.540,3.356) -- (1.636,3.401) -- (1.733,3.443) -- (1.829,3.483) -- (1.925,3.520) -- (2.021,3.555) -- (2.118,3.589) -- (2.214,3.620) -- (2.310,3.650) -- (2.406,3.679) -- (2.502,3.707) -- (2.599,3.733) -- (2.695,3.758) -- (2.791,3.783) -- (2.888,3.806) -- (2.984,3.829) -- (3.080,3.850) -- (3.176,3.871) -- (3.272,3.891) -- (3.369,3.911) -- (3.465,3.930) -- (3.561,3.948) -- (3.657,3.966) -- (3.754,3.983) -- (3.850,4.000)}
+	\begin{tikzpicture}[font=\footnotesize,
+		cyc/.style  = {-{Stealth[length=2.4mm]}, okVerm, line width=1.1pt},
+		cbox/.style = {draw, rounded corners=4pt, line width=0.7pt,
+			font=\footnotesize, align=center, inner sep=3pt,
+			minimum width=3.10cm, minimum height=0.60cm}]
+		
+		% ================= (1) long tail =================
+		\begin{scope}
+			\draw[axis] (-0.15,0) -- (4.20,0);
+			\draw[axis] (0,-0.15) -- (0,4.55);
+				\node[slab, anchor=north east] at (4.15,-0.12) {item rank};
+				\node[slab, anchor=south west] at (0.06,4.30) {number of interactions};
+			
+			\fill[okOrange!14] (0.05,0) rectangle (0.82,4.25);
+			\fill[okSky!16]    (2.10,0) rectangle (4.05,0.55);
+			
+			\fill[black!14, opacity=0.7]
+			(0.10,0) -- plot[domain=1:40, samples=140, variable=\x]
+			({0.10*\x},{22.3348*0.18133*pow(\x,-0.85)}) -- (4.00,0) -- cycle;
+			\draw[black!65, line width=1.0pt]
+			plot[domain=1:40, samples=140, variable=\x]
+			({0.10*\x},{22.3348*0.18133*pow(\x,-0.85)});
+			
+				\node[slab, okOrange!80!black, anchor=west] at (0.95,3.55) {head};
+				\node[slab, okSky!55!black,   anchor=west] at (2.35,0.85) {tail};
+			
+			\node[slab, anchor=north west, text width=4.25cm] at (-0.15,-0.55)
+				{interactions crowd into a few items. \; This by itself is not a bias but \emph{the shape of the data}.};
+		\end{scope}
+		
+			% ================= (2) concentration made by feedback =================
+		\begin{scope}[shift={(5.35,0)}]
+			\draw[axis] (-0.15,0) -- (4.20,0);
+			\draw[axis] (0,-0.15) -- (0,4.55);
+				\node[slab, anchor=north east] at (4.15,-0.12) {share of items};
+				\node[slab, anchor=south west] at (0.06,4.30) {cumulative share};
+			
+			\draw[black!30, dashed, line width=0.5pt] (0,0) -- (3.85,4.00);
+				\node[slab, black!45, anchor=north west, rotate=46] at (2.98,2.52) {perfect equality};
+			
+			\draw[okSky!70!black, line width=1.1pt] \CurveA;
+			\draw[okVerm, line width=1.2pt] \CurveB;
+			
+			\draw[black!35, dotted, line width=0.5pt] (0.770,0) -- (0.770,2.90);
+			\fill[okSky!70!black] (0.770,2.241) circle (1.7pt);
+			\fill[okVerm]        (0.770,2.822) circle (1.7pt);
+			\node[slab, okVerm,         anchor=west] at (0.50,3.14) {71\,\%};
+			\node[slab, okSky!55!black, anchor=west] at (0.90,2.12) {56\,\%};
+			\draw[okVerm, line width=1.2pt] (1.95,1.24) -- (2.35,1.24);
+				\node[slab, okVerm, anchor=west] at (2.45,1.24) {after feedback};
+			\draw[okSky!70!black, line width=1.1pt] (1.95,0.76) -- (2.35,0.76);
+				\node[slab, okSky!55!black, anchor=west] at (2.45,0.76) {initial};
+				\node[slab, black!55, anchor=north] at (0.77,-0.10) {top 20\%};
+			
+			\node[slab, anchor=north west, text width=4.25cm] at (-0.15,-0.55)
+				{the total stays the same; \emph{only the distribution} changes. \; The share of the bottom 50\% goes from 20\,\% to 12\,\%.};
+		\end{scope}
+		
+			% ================= (3) the feedback loop =================
+		\begin{scope}[shift={(10.75,0)}]
+				\node[cbox, fill=okOrange!20] (a) at (1.55,4.00) {popular items get\\more exposure};
+				\node[cbox, fill=okSky!16]    (b) at (1.55,2.85) {interaction records\\pile up};
+				\node[cbox, fill=okGreen!16]  (c) at (1.55,1.70) {weight in the\\training signal $\uparrow$};
+				\node[cbox, fill=okPurple!16] (d) at (1.55,0.55) {recommendation\\score $\uparrow$};
+			\draw[cyc] (a.south) -- (b.north);
+			\draw[cyc] (b.south) -- (c.north);
+			\draw[cyc] (c.south) -- (d.north);
+			\draw[cyc] (d.east) .. controls (4.15,0.55) and (4.15,4.00) .. (a.east);
+			\node[slab, okVerm, rotate=-90, anchor=south] at (3.98,2.28)
+				{popularity breeds popularity};
+			
+			\node[slab, anchor=north west, text width=4.25cm] at (-0.15,-0.55)
+				{what comes back is not preference but \emph{exposure}. Unless the loop is broken, the left panel turns into the middle one.};
+		\end{scope}
+		
+%		% ================= pitfalls =================
+%		\draw[black!25, dashed, line width=0.5pt] (-0.15,-1.95) -- (14.60,-1.95);
+%		\node[slab, okVerm, anchor=north west, text width=14.7cm] at (-0.15,-2.12)
+%		{\textbf{Pitfall 1.} \; What has no record was not \emph{disliked} but
+%			\emph{never shown}. Since the missingness is not random,
+%			using unobserved items as negative examples speeds up the loop.};
+%		\node[slab, okVerm, anchor=north west, text width=14.7cm] at (-0.15,-2.92)
+%		{\textbf{Pitfall 2.} \; The evaluation logs came through the same loop too. Measured with those logs,
+%			\emph{a recommender that only predicts popularity looks best} --- a rise in an offline metric does not
+%			mean that preferences were predicted better.};
+		
+	\end{tikzpicture}
+	\caption[{Popularity Bias When the Norm Governs the Ranking}]{A schematic of popularity bias. What has no record was not \emph{disliked} but \emph{never shown}. Since the missingness is not random, using unobserved items as negative examples speeds up the loop. The evaluation logs, too, came through the same loop; measured with those logs, \emph{a recommender that only predicts popularity looks best}. A rise in an offline metric does not mean that preferences were predicted better.}
+\end{figure*}
+
+\begin{example}
+	Suppose there are two candidates whose angles with the query are $0^\circ$ and $60^\circ$ and whose norms are 1 and 3. The inner-product scores are $1\cdot1=1$ and $3\cdot0.5=1.5$, so the one with the worse angle wins. The cosine scores are 1 and 0.5, the opposite. Two retrieval systems giving opposite answers is not a special case but close to the default.
+\end{example}
+
+\subsection{Comparing the Contours of the Three Measures in Two Dimensions}\labsubsec{20.1.3}
+\begin{exercise}
+	Let $q=(1,1)/\sqrt2$ and draw, in the two-dimensional plane, the loci (i) $q^{\top}x=c$, (ii) $\cos(q,x)=c$, and (iii) $\lVert q-x\rVert=c$. Confirm the shapes of the three loci (line, ray, circle), and construct a set of candidates for which the top-1 results of the three measures differ. Explain with \refprop{20.1.1-equiv} why such a construction is impossible for a candidate set whose norms are all equal.
+\end{exercise}
+
+\subsection{Measuring the Overlap of Nearest-Neighbor Lists across Measures}\labsubsec{20.1.4}
+We measured, with the Jaccard index, how much the top-$k$ lists of the three measures overlap in a 32-dimensional embedding (not normalized, norm coefficient of variation 0.16) trained on $8\times8$ digit images.
+
+\textbf{Cosine and L2 overlap a lot; only the inner product differs greatly.} At $k=1$ the overlap of cosine and L2 is 0.664, whereas that of the inner product and cosine is 0.053, and that of the inner product and L2 is 0.032. Even though the coefficient of variation of the norm is only 0.16, inner-product retrieval produces practically different lists.
+
+\textbf{What makes the difference is the norm.} Counting how many times each vector appears in others' top-10 lists and looking at its correlation with the norm, we get $+0.473$ for the inner product, $+0.249$ for the cosine, and $-0.024$ for L2. More directly, the vectors in the top 10\% by norm occupy 47.2\% of all top-list slots (with L2 it is 9.3\%, the uniform level). This is the geometric identity of the popularity bias made by the norm (distinct from the hub phenomenon that arises from distance concentration, \refsubsec{20.1.2}).
+
+\textbf{Mixing measures costs you.} Indexing with the inner product an embedding trained with a Euclidean-based loss makes the same-class precision collapse from 1.000 to 0.401. An embedding trained with a cosine-based loss kept 1.000 under every index, because cosine training made the norms homogeneous and so made the three measures approximately equivalent. The results are shown in \reffig{20.1.4-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH20/20_1_4_metric_overlap.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_20_1_4.pdf}
+	\caption[{Measuring the Overlap of Nearest-Neighbor Lists across Measures}]{(a) Jaccard overlap of the top-$k$ lists: at $k=1$, cosine--L2 is 0.664 and inner product--cosine 0.053, (b) number of appearances in top-10 lists versus norm: a strong positive relation appears only for the inner product --- the popularity bias made by the norm, (c) the distribution of embedding norms: a coefficient of variation of 0.16 is enough to flip rankings, (d) the mismatch between training measure and index measure: indexing with the inner product an embedding trained with L2 drops the precision from 1.000 to 0.401.}
+	\labfig{20.1.4-fig1}
+\end{figure*}
+
+\subsection{The Mistake of a Loss Measure That Disagrees with the Index Measure}\labsubsec{20.1.5}
+We turn the last result of \refsubsec{20.1.4} into a rule. \textbf{The measure used in training and the measure used in retrieval must be the same.} This rule is broken often because the two pieces of code live in different places: the loss function is in the model code, and the index is in the vector database configuration. Leave `\texttt{normalize=True}' on in training and the inner-product measure as the default in the index, and no exception is raised; performance just quietly drops.
+
+There are three items to check: did the loss normalize, was the same normalization applied before insertion into the index, and does the index's distance function match that normalization? If the three agree, then by \refprop{20.1.1-equiv} any measure gives the same result.
+
+\begin{lstlisting}[caption={The three lines disagree because they live in different files. Gathered on one screen, the mismatch is visible}, language=Python, style=kaolstplain, captionpos=t]
+# model.py
+z = F.normalize(encoder(x), dim=1)   # on the sphere
+loss = info_nce(z, z_pos, tau=0.07)
+
+# index_build.py
+index = VectorIndex(D, metric="inner_product")  # MISMATCH
+index.add(encoder(x_db).numpy())   # not normalised
+
+# Nothing raises. Recall just drops, and it looks
+# like "a bad embedding" (20.5.7).
+# Fix: normalise here, or set metric="cosine".
+\end{lstlisting}
+
+\subsection{Choosing a Distance When Coordinates Are Not Independent and Homoscedastic}\labsubsec{20.1.6}
+The Euclidean distance implicitly assumes that the coordinate axes are mutually independent and have equal variance. When that assumption breaks, the Mahalanobis distance
+\begin{equation}
+	d_\Sigma(a,b)=\sqrt{(a-b)^{\top}\Sigma^{-1}(a-b)}
+	\labeq{20.1.6-maha}
+\end{equation}
+becomes the right ruler. It is exactly the same as whitening the data by $\Sigma^{-1/2}$ and then measuring the Euclidean distance.
+
+In practice $\Sigma$ must be estimated, and in high dimensions the inverse of the sample covariance is unstable. That is why shrinkage estimation or a diagonal approximation is often used. And let us remember that this whitening is the same operation as the anisotropy-mitigation techniques of \refsec{20.4}. The same manipulation is called `correcting the distance' in one section and `making the metric look good' in another.
+
+\section{The Geometry That Normalization Changes}\labsec{20.2}
+$L2$ normalization has become almost a default in representation learning. The losses of contrastive learning are mostly defined on the sphere, and retrieval systems mostly index normalized vectors. This section sees what that operation does to geometry and optimization, and what it discards.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How are high-dimensional vectors arranged on the sphere?
+	\item What does normalization do to optimization?
+	\item What information does normalization discard?
+\end{enumerate}
+
+\subsection{The Geometry of L2 Normalization and Properties of the Uniform Distribution on the Sphere}\labsubsec{20.2.1}
+Normalization $x\mapsto x/\lVert x\rVert$ projects $\bbR^d\setminus\{0\}$ onto the unit sphere $S^{d-1}$. On the sphere, the relation between two points is summarized by a single angle, and by \refprop{20.1.1-equiv} the three measures coincide.
+
+\begin{proposition}[Near-Orthogonality on the High-Dimensional Sphere]\labprop{20.2.1-orth}
+	If $u,v$ are points drawn independently and uniformly from $S^{d-1}$, then $\bbE[u^{\top}v]=0$ and $\operatorname{Var}(u^{\top}v)=1/d$. Hence for any $\epsilon>0$, $\Pr(|u^{\top}v|>\epsilon)\leq 1/(d\epsilon^2)$, and as $d\to\infty$ the two points are orthogonal in probability.
+\end{proposition}
+
+\begin{proof}
+	Fix $u$ and, by rotation invariance, write $v$ as $v=g/\lVert g\rVert$ with $g\sim\mathcal{N}(0,I_d)$; then $u^{\top}v=g_1/\lVert g\rVert$ in distribution (choosing coordinates so that $u=e_1$). By symmetry the expectation is 0, and taking expectations on both sides of $\sum_{j=1}^{d}g_j^2/\lVert g\rVert^2=1$ and using the symmetry of the coordinates ($\bbE[g_j^2/\lVert g\rVert^2]$ is the same for every $j$) gives $\bbE[g_1^2/\lVert g\rVert^2]=1/d$. Note that this does not replace the expectation of a ratio with a ratio of expectations. Chebyshev's inequality gives the rest.
+\end{proof}
+
+This proposition is used twice later. In \refsec{20.4} it grounds the criterion `isotropic if the mean cosine is 0,' and in \refsubsec{22.3.4} it explains why the outputs of two randomly initialized encoders are apart to begin with.
+
+\subsection{The Correspondence between a Softmax with Temperature and Distributions on the Sphere}\labsubsec{20.2.2}
+The contrastive loss on the sphere
+\begin{equation}
+	\mathcal{L}=-\log\frac{\exp(u^{\top}v^{+}/\tau)}{\sum_{j}\exp(u^{\top}v_j/\tau)}
+	\labeq{20.2.2-nce}
+\end{equation}
+is the negative log-likelihood of the conditional distribution $p(v\mid u)\propto\exp(u^{\top}v/\tau)$. This distribution is precisely the \textbf{von Mises--Fisher distribution}\sidecite{wang2020understanding} on the sphere, with mean direction $u$ and concentration parameter $\kappa=1/\tau$.
+
+What the correspondence gives is an interpretation of the temperature. $\tau$ is not an arbitrary tuning knob but \emph{the width of the conditional distribution on the sphere}. As $\tau\to0$ the distribution concentrates at a point, and as $\tau\to\infty$ it becomes uniform. \refsec{21.2} looks again at what this knob does to the gradient.
+
+\subsection{The Effect of Normalization on Optimization}\labsubsec{20.2.3}
+A function of the form $f(w)=g(w/\lVert w\rVert)$ is invariant to the scale of $w$. It is the same structure we saw in \refsec{8.5}, with the same consequences: the gradient becomes perpendicular to $w$ ($w^{\top}\nabla f=0$), the effective learning rate is proportional to $\eta/\lVert w\rVert^2$, and as the weight norm grows, the effective learning rate shrinks by itself.
+
+The implications for representation learning are two. First, normalization makes the loss landscape \textbf{flat in the scale direction}, lowering the sensitivity to the choice of learning rate. Second, in exchange, the learning signal in the norm direction disappears, so if one wants the norm to carry information, one must not normalize.
+
+\subsection{The Relation between Geodesic and Chordal Distance}\labsubsec{20.2.4}
+\begin{exercise}
+	Let $\theta$ be the angle between two points $u,v$ on the unit sphere. (i) Derive the relation $d_c=2\sin(\theta/2)$ between the geodesic distance $d_g=\theta$ and the chordal distance $d_c=\lVert u-v\rVert$. (ii) Show that $d_c\approx\theta-\theta^3/24$ when $\theta$ is small, and discuss when the two distances are practically the same. (iii) Using \refprop{20.2.1-orth}, which says that the $\theta$ of two random points in high dimensions concentrates near $\pi/2$, how often would the rankings by $d_g$ and $d_c$ disagree in real retrieval?
+\end{exercise}
+
+(i) follows directly from an isosceles triangle. The answer to (iii) is ``hardly ever.'' Since $d_c=2\sin(\theta/2)$ is strictly increasing on $\theta\in[0,\pi]$, the two distances give \emph{exactly} the same ranking. This is why there is no need to compute geodesic distances.
+
+\subsection{Representation Distributions and Retrieval Performance with and without Normalization}\labsubsec{20.2.5}
+On digit data with imbalanced classes and arbitrary rotations, we trained the same architecture with cross-entropy and compared a version that puts the last feature on the sphere (a cosine classifier) with one that does not.
+
+\textbf{Normalized training makes the representation isotropic.} On the evaluation split, the mean cosine of random pairs is $+0.020$ with normalized training and $+0.322$ without normalization. The former is the one close to the isotropic arrangement that \refprop{20.2.1-orth} describes. That the latter's representation crowds into a narrow cone is the anisotropy treated in \refsec{20.4}.
+
+\textbf{Cosine retrieval performance is similar; inner-product retrieval diverges.} Precision@10 is practically the same with a cosine index, 0.786 versus 0.792, but with an inner-product index it is 0.718 versus 0.604. The real gain of normalization lies not so much in performance itself as in making easy the \emph{agreement of measures} that \refsubsec{20.1.5} demands.
+
+\textbf{The norm carried information.} In the unnormalized representation, the correlation between norm and classification confidence is $+0.247$, and the mean norm of correctly classified samples (19.03) is larger than that of misclassified ones (18.02). Normalization discards this signal wholesale. The results are shown in \reffig{20.2.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH20/20_2_5_normalization.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_20_2_5.pdf}
+	\caption[{Representation Distributions and Retrieval Performance with and without Normalization}]{(a) Norm distributions and the mean cosine of random pairs: normalized training is close to isotropic at $+0.02$, while unnormalized training crowds into a narrow cone at $+0.32$, (b) norm versus classification confidence ($r=+0.25$): misclassified samples crowd toward small norms, (c) retrieval performance is almost the same with a cosine index, (d) the AUROC of out-of-distribution detection with the norm as the score is \emph{less} than 0.5 --- on this stage, out-of-distribution inputs actually have larger norms.}
+	\labfig{20.2.5-fig1}
+\end{figure*}
+
+\subsection{The Price of Discarding the Information in the Norm}\labsubsec{20.2.6}
+Normalization erases one degree of freedom from a $d$-dimensional vector. What that degree of freedom held depends on how the network was trained. In networks trained for classification it correlates with confidence (the measurement of \refsubsec{20.2.5}), and in the token embeddings of language models it correlates with frequency.
+
+The principle seen in \refsubsec{8.3.5} repeats as is: \textbf{normalization is an operation that discards information.} Whether it may be discarded depends on what is being discarded, and that differs from task to task. So normalization must be a decision, not a default.
+
+\subsection{Norm-Based Detection That Becomes Impossible after Normalization}\labsubsec{20.2.7}
+Detecting out-of-distribution inputs by the norm is widely used. After normalization this method cannot be used by definition, since every vector has norm 1.
+
+But the measurement of \refsubsec{20.2.5} adds one more warning. Even in the unnormalized representation, the AUROC of norm-based detection was 0.185--0.268, \emph{less than 0.5}. This means that on this stage out-of-distribution inputs actually had larger norms. Using it with an assumed sign gives exactly the opposite verdict. There are two lessons: normalizing makes the signal disappear, and \textbf{even without normalizing, the direction of the signal differs from stage to stage.} When using norm-based detection, verify the direction first. The methods and evaluation of out-of-distribution detection continue in \refsec{49.4}.
+
+\clearpage
+\section{The Curse of Dimensionality and Effective Dimension}\labsec{20.3}
+The saying that distances lose meaning as dimension grows is widely cited\sidecite{beyer1999nearest}, but rarely together with a precise statement. This section proves the theorem, checks its premises, and measures how badly those premises break for real representations.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What does the distance concentration theorem assume?
+	\item How does effective dimension differ from nominal dimension?
+	\item Are high-dimensional embeddings bad in themselves?
+\end{enumerate}
+
+\subsection{A Proof of Distance Concentration under Independent Coordinates}\labsubsec{20.3.1}
+\begin{theorem}[Distance Concentration]\labthm{20.3.1-conc}
+	Let $x^{(1)},\dots,x^{(n)}$ and a query $q$ be coordinatewise independent and identically distributed in $\bbR^d$, each coordinate having a finite fourth moment. Writing $D_i=\lVert x^{(i)}-q\rVert$, we have
+	\begin{equation*}
+		\frac{\operatorname{Var}[D_i^2]}{(\bbE[D_i^2])^2}=O\left(\frac{1}{d}\right)
+	\end{equation*}
+	and hence, if $d\to\infty$ with $n$ fixed, $D_{\max}/D_{\min}\to1$ in probability.
+\end{theorem}
+
+\begin{proof}
+	$D_i^2=\sum_{j=1}^{d}(x^{(i)}_j-q_j)^2$ is a sum of $d$ independent terms. If each term has mean $\mu$ and variance $\sigma^2$, then $\bbE[D_i^2]=d\mu$ and $\operatorname{Var}(D_i^2)=d\sigma^2$, so the relative variance is $\sigma^2/(d\mu^2)$. Chebyshev's inequality gives $D_i^2/(d\mu)\to1$ in probability, and a union bound over the finitely many $n$ points concentrates both the maximum and the minimum at $d\mu$. Since the square root is continuous, $D_{\max}/D_{\min}\to1$.
+\end{proof}
+
+What the proof used is only \emph{independence} (along with identical distribution and finite fourth moments). If the coordinates are dependent, $D_i^2$ is no longer a sum of $d$ independent terms; the effective number of terms is much smaller than $d$, and the relative variance does not shrink as $1/d$. Exactly that happens in \refsubsec{20.3.5}.
+
+\subsection{The Shell Concentration of High-Dimensional Volume and the Typical Set}\labsubsec{20.3.2}
+Another face of the same phenomenon is volume concentration. The volume of a $d$-dimensional ball of radius $r$ is proportional to $r^d$, so the fraction occupied by the shell $[(1-\epsilon)r, r]$ is $1-(1-\epsilon)^d\to1$. With $d=100$ and $\epsilon=0.05$, already 99.4\% is in the shell.
+
+The same holds for the standard normal. The mean of $\lVert g\rVert^2\sim\chi^2_d$ is $d$ and its standard deviation $\sqrt{2d}$, so the norm crowds into a thin shell around $\sqrt d$. This shell is the \textbf{typical set}, and the point of highest density (the origin) is not typical. It is exactly the fact discussed in \refsubsec{2.11.3}, where we saw why the maximum a posteriori estimate is not representative.
+
+\subsection{The Several Definitions of Effective Dimension}\labsubsec{20.3.3}
+There are quantities that count not the nominal dimension $d$ but the number of directions in which the data actually spread. With the eigenvalues of the covariance $\lambda_1\geq\cdots\geq\lambda_d$,
+
+The \textbf{participation ratio} is $\mathrm{PR}=(\sum_i\lambda_i)^2/\sum_i\lambda_i^2$. If only $k$ eigenvalues are equal and the rest are 0, it is exactly $k$.
+
+The \textbf{spectral entropy} sets $p_i=\lambda_i/\sum_j\lambda_j$ and is defined as $\exp(H(p))$. It is $d$ if uniform and 1 if concentrated on one.
+
+The \textbf{intrinsic dimension} is a nonlinear concept, estimated from the distance ratios of local nearest neighbors (treated in full in \refsec{23.4}).
+
+The three measure different things: the first two look at linear structure, the last at manifold dimension. \refsubsec{23.4.2} confirms again why this distinction matters.
+
+\subsection{The Expected Ratio of Nearest to Farthest Distance as a Function of Dimension}\labsubsec{20.3.4}
+Work through the exercises to confirm this.
+\begin{exercise}
+	Suppose there are $n$ points and a query whose coordinates are $\mathrm{Unif}(0,1)$. (i) Find $\bbE[D^2]$ and $\operatorname{Var}(D^2)$ as functions of $d$. (ii) Argue with a normal approximation why the expectation of the relative contrast $(D_{\max}-D_{\min})/D_{\min}$ shrinks roughly as $C\sqrt{\log n}/\sqrt d$. (iii) Setting $n$ to $10^6$, estimate how small $d$ must be to keep the relative contrast at 0.1 or more.
+\end{exercise}
+
+In (i), per coordinate $\bbE[(x_j-q_j)^2]=1/6$, and computing the variance gives $7/180$. (ii) follows from $D^2$ being approximately normal and the maximum and minimum of $n$ samples lying within a range of $\sqrt{2\log n}$ standard deviations. In the estimate of (iii), $\sqrt{2\log 10^6}\approx5.26$, so the scale is $d\lesssim(5.26/0.1)^2\cdot(\sigma^2/\mu^2)$; putting in the coefficient $\sigma^2/\mu^2=(7/180)/(1/36)=1.4$ gives $(5.26/0.1)^2\times1.4\approx3900$, and even counting only one tail and dividing by 4 gives about 970. The scale is from around a thousand to a few thousand dimensions. The measurement (\refsubsec{20.3.5}) confirms that with independent coordinates the relative contrast does follow $d^{-1/2}$.
+
+\subsection{Comparing Distance Concentration in Random Data and Real Embeddings}\labsubsec{20.3.5}
+We measured the relative contrast $(D_{\max}-D_{\min})/D_{\min}$ on three kinds of data.
+
+\textbf{The theorem holds exactly under its premises.} The relative contrast of independent Gaussian data starts at $d=2$ and falls following $d^{-1/2}$, down to 0.297 at $d=256$. Independent uniform data do the same (0.259).
+
+\textbf{When the premises break, so does the conclusion.} Fixing the intrinsic dimension at 2 and increasing only the nominal dimension from 2 to 256, the relative contrast merely fluctuates between 124 and 168 and does not shrink. Even at intrinsic dimension 16 it only shrinks gently, from 3.82 to 2.13. \textbf{The nominal dimension is harmless.}
+
+\textbf{Real embeddings are nothing like random data.} The relative contrast of the learned embeddings is 12.07 at 16 dimensions, 11.42 at 64, and 9.96 at 256, one to two orders of magnitude larger than Gaussians of the same dimensions (1.94, 0.70, 0.30). Increasing the nominal dimension sixteenfold reduced the contrast by only 20\%.
+
+\textbf{The explanatory variable is the effective dimension.} Measuring the participation ratio, the learned embeddings have 4.35--4.72 regardless of nominal dimension, while Gaussians of the same dimensions have 15.8--218.6. Plotting the relative contrast against the participation ratio, the two kinds of data lie on a single curve. The results are shown in \reffig{20.3.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH20/20_3_5_distance_concentration.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_20_3_5.pdf}
+	\caption[{Comparing Distance Concentration in Random Data and Real Embeddings}]{(a) With independent coordinates the relative contrast vanishes following $d^{-1/2}$ --- the measurement of \refthm{20.3.1-conc}, (b) fixing the intrinsic dimension and increasing only the nominal dimension preserves the contrast, (c) real embeddings (bars) compared with Gaussians of the same dimension (horizontal lines): the learned embeddings have contrasts one to two orders of magnitude larger, (d) plotted against the participation ratio, the two kinds of data line up on a single relation; what sets the contrast is not the nominal dimension but the effective dimension.}
+	\labfig{20.3.5-fig1}
+\end{figure*}
+
+\subsection{The Premise That Fails for Real Representations}\labsubsec{20.3.6}
+\refthm{20.3.1-conc} is true, and its premise is false for real representations. Both sentences matter.
+
+There are three reasons the premise breaks. First, the coordinates of learned representations are strongly correlated (the spectral concentration of \refsec{20.4} is a metric of how strongly). Second, the data themselves have low-dimensional structure (the manifold hypothesis, \refsec{23.6}). Third, representations are trained to be useful for tasks, so class structure is reflected in the distances, and this creates contrast.
+
+So the following citation is wrong: \emph{``By the curse of dimensionality, nearest neighbors are meaningless in a $d$-dimensional embedding.''} The accurate sentence is this: \emph{``That holds for data with independent coordinates. Measure the effective dimension of the real representation first, and then judge.''}
+
+\subsection{The Counterexample Offered by the Manifold Hypothesis}\labsubsec{20.3.7}
+(b) of \refsubsec{20.3.5} shows the form of the counterexample. If the data lie on a $k$-dimensional subspace (more generally, a $k$-dimensional manifold), no distance concentration occurs however large the nominal dimension $d$ is made, because only $k$ degrees of freedom determine the distances.
+
+This is also an argument in favor of high-dimensional embeddings. Increasing the dimension increases the directions the representation can use; it does not spread the data isotropically. There is a price in the opposite direction, though: with a large dimension the cost of storage and retrieval grows linearly (\refsec{20.5}), and if the effective dimension is low, much of that cost is wasted. This waste is exactly why compression techniques such as product quantization work so well.
+
+\clearpage
+\section{Anisotropy and Embedding Collapse}\labsec{20.4}
+Put learned representations on the sphere and measure the angle between two random points, and one often finds not the right angle predicted by \refprop{20.2.1-orth} but a much smaller angle. This means that the representations crowd into a narrow cone, and it is called \textbf{anisotropy}. This section measures the phenomenon, separates its causes, reviews mitigation techniques, and then asks what the mitigation actually improves.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What measures anisotropy, and what creates it?
+	\item What do mitigation techniques assume?
+	\item Does performance improve when anisotropy is reduced?
+\end{enumerate}
+
+\subsection{The Definition of Anisotropy and Two Ways to Measure It}\labsubsec{20.4.1}
+\begin{definition}[Anisotropy]\labdef{20.4.1-aniso}
+	For a set of representations $Z=\{z_i\}$, the \textbf{mean-cosine anisotropy} is
+	\begin{equation}
+		\mathcal{A}_{\cos}(Z)=\frac{1}{n(n-1)}\sum_{i\neq j}\frac{z_i^{\top}z_j}{\lVert z_i\rVert\lVert z_j\rVert}
+		\labeq{20.4.1-aniso}
+	\end{equation}
+	and the \textbf{spectral concentration} is the ratio of the largest eigenvalue of the centered covariance, $\lambda_1/\sum_i\lambda_i$.
+\end{definition}\index{anisotropy}
+
+The two metrics measure different things. The mean cosine is very sensitive to \emph{how far the center has moved from the origin}. Adding the same constant vector to every vector brings the mean cosine close to 1, but the spectral concentration does not change. This difference acts decisively in the measurement of \refsubsec{20.4.5}.
+
+\subsection{Three Causes: Frequency Bias, the Softmax Bottleneck, and the Training Objective}\labsubsec{20.4.2}
+\textbf{Frequency bias\sidecite{gao2019representation}:} in the token embeddings of language models, rare tokens receive little training signal and stay near their initialization, while common tokens move a lot. As a result, the center of the embedding cloud is pushed away from the origin, and rare tokens clump on one side.
+
+\textbf{Softmax bottleneck\sidecite{yang2018breaking}:} when the output layer makes logits by inner products of a $d$-dimensional hidden state with $V$ token embeddings, the rank of the log-probability matrix cannot exceed $d+1$. When $V\gg d$, this constraint really bites, and the representations are pushed into a particular low-dimensional structure. In \refsubsec{23.2.6} we meet the same constraint again as the relation between the number of classes and the feature dimension.
+
+\textbf{The training objective itself:} cross-entropy demands only the \emph{difference} between the correct logit and the wrong logits, so the loss does not change if a common component rides on all representations. A degree of freedom the loss does not penalize is not controlled.
+
+\subsection{Mitigation Techniques and the Assumptions Each One Makes}\labsubsec{20.4.3}
+\textbf{Centering:} subtracts only the mean. It brings the first metric of \refdef{20.4.1-aniso} almost to 0, and its assumption is ``the common component carries no information.''
+
+\textbf{Whitening\sidecite{su2021whitening}:} multiplies by $\Sigma^{-1/2}$ to make the variance equal in every direction. Its assumption is ``the size of the variance is unrelated to the amount of information,'' and this assumption is strong: a small-variance direction may be noise, or it may be a sparse signal.
+
+\textbf{Removing the top principal components\sidecite{li2020sentence}:} subtracts the few directions of largest variance. Its assumption is ``the dominant directions are a common bias,'' and if class information lies in those directions, it destroys the information directly.
+
+\textbf{Adding a contrastive objective:} puts a uniformity term in the loss so as to train isotropically in the first place (\refsec{21.3}). It differs in character from the other three in being an intervention in training rather than a post hoc treatment.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize,
+		ax/.style     = {-{Stealth[length=1.8mm]}, black!55, line width=0.5pt},
+		pOrange/.style= {okOrange!85},
+		pSky/.style   = {okSky!90},
+		pGreen/.style = {okGreen!85},
+		ellz/.style   = {black!60, dashed, line width=0.75pt},
+		op/.style     = {-{Stealth[length=2.4mm]}, okVerm, line width=1.0pt}]
+		
+		% --- the coordinates were generated with seed 17 and pasted in ---
+		% generated automatically (seed 17) --- the same 48 points. (1) and (2) share a common scale; only (3) changes scale by whitening.
+		\def\PtsA{%
+			\fill[pOrange] (1.099,0.503) circle (0.048);
+			\fill[pOrange] (0.480,0.317) circle (0.048);
+			\fill[pOrange] (0.861,0.384) circle (0.048);
+			\fill[pOrange] (0.704,0.307) circle (0.048);
+			\fill[pOrange] (0.498,0.387) circle (0.048);
+			\fill[pOrange] (0.719,0.313) circle (0.048);
+			\fill[pOrange] (0.758,0.323) circle (0.048);
+			\fill[pOrange] (0.873,0.467) circle (0.048);
+			\fill[pOrange] (0.962,0.545) circle (0.048);
+			\fill[pOrange] (0.341,0.291) circle (0.048);
+			\fill[pOrange] (0.616,0.247) circle (0.048);
+			\fill[pOrange] (0.930,0.349) circle (0.048);
+			\fill[pOrange] (0.445,0.231) circle (0.048);
+			\fill[pOrange] (1.155,0.695) circle (0.048);
+			\fill[pOrange] (1.111,0.456) circle (0.048);
+			\fill[pOrange] (0.423,0.181) circle (0.048);
+			\fill[pOrange] (0.820,0.478) circle (0.048);
+			\fill[pOrange] (0.857,0.491) circle (0.048);
+			\fill[pOrange] (0.374,0.213) circle (0.048);
+			\fill[pOrange] (0.529,0.262) circle (0.048);
+			\fill[pOrange] (0.540,0.214) circle (0.048);
+			\fill[pOrange] (0.787,0.335) circle (0.048);
+			\fill[pOrange] (0.784,0.544) circle (0.048);
+			\fill[pOrange] (0.787,0.316) circle (0.048);
+			\fill[pOrange] (1.067,0.706) circle (0.048);
+			\fill[pOrange] (1.090,0.462) circle (0.048);
+			\fill[pOrange] (0.575,0.607) circle (0.048);
+			\fill[pOrange] (0.611,0.158) circle (0.048);
+			\fill[pOrange] (0.595,0.487) circle (0.048);
+			\fill[pOrange] (1.111,0.515) circle (0.048);
+			\fill[pOrange] (0.660,0.349) circle (0.048);
+			\fill[pOrange] (1.180,0.637) circle (0.048);
+			\fill[pOrange] (0.859,0.403) circle (0.048);
+			\fill[pOrange] (0.470,0.481) circle (0.048);
+			\fill[pOrange] (0.903,0.502) circle (0.048);
+			\fill[pOrange] (0.965,0.393) circle (0.048);
+			\fill[pOrange] (0.763,0.481) circle (0.048);
+			\fill[pOrange] (0.569,0.382) circle (0.048);
+			\fill[pOrange] (0.933,0.393) circle (0.048);
+			\fill[pOrange] (0.739,0.457) circle (0.048);
+			\fill[pOrange] (0.900,0.498) circle (0.048);
+			\fill[pOrange] (0.778,0.507) circle (0.048);
+			\fill[pOrange] (0.440,0.312) circle (0.048);
+			\fill[pOrange] (1.111,0.605) circle (0.048);
+			\fill[pOrange] (0.404,0.179) circle (0.048);
+			\fill[pOrange] (0.586,0.412) circle (0.048);
+			\fill[pOrange] (0.498,0.303) circle (0.048);
+			\fill[pOrange] (0.714,0.239) circle (0.048);
+		}
+		\def\PtsB{%
+			\fill[pSky] (0.350,0.101) circle (0.048);
+			\fill[pSky] (-0.270,-0.085) circle (0.048);
+			\fill[pSky] (0.112,-0.019) circle (0.048);
+			\fill[pSky] (-0.046,-0.096) circle (0.048);
+			\fill[pSky] (-0.251,-0.015) circle (0.048);
+			\fill[pSky] (-0.030,-0.090) circle (0.048);
+			\fill[pSky] (0.009,-0.080) circle (0.048);
+			\fill[pSky] (0.123,0.064) circle (0.048);
+			\fill[pSky] (0.212,0.142) circle (0.048);
+			\fill[pSky] (-0.409,-0.112) circle (0.048);
+			\fill[pSky] (-0.134,-0.155) circle (0.048);
+			\fill[pSky] (0.180,-0.054) circle (0.048);
+			\fill[pSky] (-0.304,-0.172) circle (0.048);
+			\fill[pSky] (0.406,0.293) circle (0.048);
+			\fill[pSky] (0.362,0.054) circle (0.048);
+			\fill[pSky] (-0.327,-0.221) circle (0.048);
+			\fill[pSky] (0.071,0.076) circle (0.048);
+			\fill[pSky] (0.108,0.089) circle (0.048);
+			\fill[pSky] (-0.375,-0.190) circle (0.048);
+			\fill[pSky] (-0.221,-0.140) circle (0.048);
+			\fill[pSky] (-0.209,-0.189) circle (0.048);
+			\fill[pSky] (0.037,-0.067) circle (0.048);
+			\fill[pSky] (0.034,0.142) circle (0.048);
+			\fill[pSky] (0.037,-0.086) circle (0.048);
+			\fill[pSky] (0.318,0.304) circle (0.048);
+			\fill[pSky] (0.341,0.059) circle (0.048);
+			\fill[pSky] (-0.175,0.204) circle (0.048);
+			\fill[pSky] (-0.138,-0.245) circle (0.048);
+			\fill[pSky] (-0.154,0.084) circle (0.048);
+			\fill[pSky] (0.361,0.113) circle (0.048);
+			\fill[pSky] (-0.089,-0.054) circle (0.048);
+			\fill[pSky] (0.431,0.235) circle (0.048);
+			\fill[pSky] (0.110,0.000) circle (0.048);
+			\fill[pSky] (-0.279,0.079) circle (0.048);
+			\fill[pSky] (0.154,0.100) circle (0.048);
+			\fill[pSky] (0.215,-0.010) circle (0.048);
+			\fill[pSky] (0.013,0.079) circle (0.048);
+			\fill[pSky] (-0.181,-0.020) circle (0.048);
+			\fill[pSky] (0.183,-0.010) circle (0.048);
+			\fill[pSky] (-0.011,0.055) circle (0.048);
+			\fill[pSky] (0.151,0.095) circle (0.048);
+			\fill[pSky] (0.028,0.105) circle (0.048);
+			\fill[pSky] (-0.309,-0.090) circle (0.048);
+			\fill[pSky] (0.361,0.203) circle (0.048);
+			\fill[pSky] (-0.346,-0.224) circle (0.048);
+			\fill[pSky] (-0.163,0.009) circle (0.048);
+			\fill[pSky] (-0.251,-0.099) circle (0.048);
+			\fill[pSky] (-0.035,-0.163) circle (0.048);
+		}
+		\def\PtsC{%
+			\fill[pGreen] (0.395,0.004) circle (0.048);
+			\fill[pGreen] (-0.300,-0.022) circle (0.048);
+			\fill[pGreen] (0.163,-0.128) circle (0.048);
+			\fill[pGreen] (0.008,-0.210) circle (0.048);
+			\fill[pGreen] (-0.325,0.143) circle (0.048);
+			\fill[pGreen] (0.024,-0.205) circle (0.048);
+			\fill[pGreen] (0.069,-0.208) circle (0.048);
+			\fill[pGreen] (0.119,0.074) circle (0.048);
+			\fill[pGreen] (0.182,0.207) circle (0.048);
+			\fill[pGreen] (-0.467,0.012) circle (0.048);
+			\fill[pGreen] (-0.067,-0.297) circle (0.048);
+			\fill[pGreen] (0.280,-0.266) circle (0.048);
+			\fill[pGreen] (-0.283,-0.216) circle (0.048);
+			\fill[pGreen] (0.332,0.449) circle (0.048);
+			\fill[pGreen] (0.446,-0.124) circle (0.048);
+			\fill[pGreen] (-0.278,-0.325) circle (0.048);
+			\fill[pGreen] (0.040,0.141) circle (0.048);
+			\fill[pGreen] (0.081,0.147) circle (0.048);
+			\fill[pGreen] (-0.365,-0.211) circle (0.048);
+			\fill[pGreen] (-0.195,-0.196) circle (0.048);
+			\fill[pGreen] (-0.144,-0.327) circle (0.048);
+			\fill[pGreen] (0.098,-0.197) circle (0.048);
+			\fill[pGreen] (-0.056,0.335) circle (0.048);
+			\fill[pGreen] (0.112,-0.245) circle (0.048);
+			\fill[pGreen] (0.206,0.541) circle (0.048);
+			\fill[pGreen] (0.413,-0.096) circle (0.048);
+			\fill[pGreen] (-0.381,0.644) circle (0.048);
+			\fill[pGreen] (-0.009,-0.521) circle (0.048);
+			\fill[pGreen] (-0.267,0.325) circle (0.048);
+			\fill[pGreen] (0.402,0.025) circle (0.048);
+			\fill[pGreen] (-0.080,-0.072) circle (0.048);
+			\fill[pGreen] (0.407,0.284) circle (0.048);
+			\fill[pGreen] (0.147,-0.078) circle (0.048);
+			\fill[pGreen] (-0.431,0.402) circle (0.048);
+			\fill[pGreen] (0.134,0.142) circle (0.048);
+			\fill[pGreen] (0.295,-0.180) circle (0.048);
+			\fill[pGreen] (-0.039,0.190) circle (0.048);
+			\fill[pGreen] (-0.227,0.079) circle (0.048);
+			\fill[pGreen] (0.252,-0.157) circle (0.048);
+			\fill[pGreen] (-0.054,0.146) circle (0.048);
+			\fill[pGreen] (0.133,0.133) circle (0.048);
+			\fill[pGreen] (-0.038,0.245) circle (0.048);
+			\fill[pGreen] (-0.349,-0.006) circle (0.048);
+			\fill[pGreen] (0.338,0.253) circle (0.048);
+			\fill[pGreen] (-0.302,-0.317) circle (0.048);
+			\fill[pGreen] (-0.225,0.141) circle (0.048);
+			\fill[pGreen] (-0.265,-0.070) circle (0.048);
+			\fill[pGreen] (0.071,-0.389) circle (0.048);
+		}
+		\def\EllA{\draw[ellz] (0.749,0.402) ellipse[x radius=0.487, y radius=0.170, rotate=-154.8];}
+		\def\EllB{\draw[ellz] (0,0) ellipse[x radius=0.487, y radius=0.170, rotate=-154.8];}
+		\def\EllC{\draw[ellz] (0,0) circle (0.487);}
+		\def\MeanArrow{\draw[-{Stealth[length=2mm]}, black!65, line width=0.8pt] (0,0) -- (0.749,0.402);}
+		
+		% ---------- (1) original: anisotropic ----------
+		\begin{scope}
+			\draw[ax] (-1.40,0) -- (1.45,0);  \draw[ax] (0,-1.40) -- (0,1.45);
+			\MeanArrow \PtsA \EllA
+			\node[slab, black!60, anchor=north, inner sep=1.5pt] at (0.40,0.14) {$\bar z$};
+			\node[slab, anchor=north] at (0,-1.52) {anisotropic --- a cone};
+		\end{scope}
+		
+		% ---------- (2) centering ----------
+		\begin{scope}[shift={(3.55,0)}]
+			\draw[ax] (-1.40,0) -- (1.45,0);  \draw[ax] (0,-1.40) -- (0,1.45);
+			\PtsB \EllB
+			\node[slab, anchor=north] at (0,-1.52) {after centering};
+		\end{scope}
+		
+		% ---------- (3) whitening ----------
+		\begin{scope}[shift={(7.10,0)}]
+			\draw[ax] (-1.40,0) -- (1.45,0);  \draw[ax] (0,-1.40) -- (0,1.45);
+			\PtsC \EllC
+			\node[slab, anchor=north] at (0,-1.52) {after whitening};
+		\end{scope}
+		
+		% ---------- transformation arrows ----------
+		\draw[op] (1.62,0.18) -- (1.95,0.18);
+		\node[slab, okVerm, anchor=south] at (1.785,0.26) {$-\,\bar z$};
+		\draw[op] (5.17,0.18) -- (5.50,0.18);
+		\node[slab, okVerm, anchor=south] at (5.335,0.26) {$\Sigma^{-1/2}$};
+		
+%		\node[slab, anchor=north west, text width=9.7cm] at (-1.45,-2.05)
+%		{All three are the \emph{same} 48 points. \; (1) and (2) share even the scale, so one can see that centering
+%			only moves the cloud to the origin and \textbf{changes neither its size nor its shape}
+%			--- the axis ratio $2.9$ of the dashed ellipse stays as it is.
+%			\; That the cloud in (2) looks small is the point: \textbf{the size of the mean is much larger than the spread.}
+%			\; Isotropy is obtained only in (3), which also touches the covariance.};
+		
+	\end{tikzpicture}
+	\caption[{Mitigation Techniques and the Assumptions Each One Makes}]{All three panels show the \emph{same} 48 points. The left and middle panels share even the scale, so one can see that centering
+		only moves the cloud to the origin and \textbf{changes neither its size nor its shape}: the axis ratio $2.9$ of the dashed ellipse is unchanged. That the cloud in the middle panel looks small is the point: \textbf{the size of the mean is much larger than the spread.} Isotropy is obtained only in the right panel, which also touches the covariance.}
+	\labfig{20.4.3-center}
+\end{figure}
+
+\subsection{Per-Axis Variance Imbalance and the Mean Cosine}\labsubsec{20.4.4}
+Work through the exercises to confirm this.
+\begin{exercise}
+	Let $z=\mu+\varepsilon$ with $\varepsilon\sim\mathcal{N}(0,\Sigma)$ and $\Sigma=\mathrm{diag}(\sigma_1^2,\dots,\sigma_d^2)$. (i) Show that as $\lVert\mu\rVert$ grows, the mean cosine of two independent samples converges to 1. (ii) Approximate the expected mean cosine when $\mu=0$ and $\sigma_1^2$ is much larger than the sum of the rest. (iii) Comparing the two results, discuss why the observation of a high mean cosine alone cannot distinguish the causes.
+\end{exercise}
+
+In (ii), if $\mu=0$ then $z$ and $-z$ are equally probable, so the expected mean cosine is exactly 0, even when the variance is concentrated on one axis. This is the point of (iii). \textbf{A high mean cosine effectively means that the center has moved away from the origin, which is a different story from spectral concentration.}
+
+\subsection{Anisotropy by Layer and by Model, and Performance before and after Whitening}\labsubsec{20.4.5}
+We measured the per-layer anisotropy of a CNN trained on digit data with arbitrary rotations, and compared retrieval performance after applying four treatments to the fc2 layer.
+
+\textbf{The control group changes the picture.} The mean cosine of a randomly initialized network rises monotonically from $+0.648$ at the input to $+0.999$ at the logits. Before it is a product of training, anisotropy is \emph{the default of deep nonlinear maps}. The trained network actually reverses it, bringing it down to $+0.286$ at the logits.
+
+\textbf{Most of the anisotropy was a single mean.} Centering alone drops the mean cosine from $+0.708$ to $+0.001$. Whitening or removing the top principal components lowers the anisotropy practically no further. This is (iii) of \refsubsec{20.4.4}, measured.
+
+\textbf{And yet performance goes down.} Precision@10 falls from 0.835 for the original to 0.815 with centering, 0.735 with whitening, and 0.616 with the top three components removed. Pooling four layers and five treatments and measuring the correlation over the (anisotropy, precision) pairs gives $+0.39$, \textbf{in the direction of higher anisotropy, better performance}. The results are shown in \reffig{20.4.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH20/20_4_5_anisotropy.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_20_4_5.pdf}
+	\caption[{Anisotropy by Layer and by Model, and Performance before and after Whitening}]{(a) Mean cosine by layer: the random network rises monotonically to $+0.999$, while the trained network comes back to $+0.286$ at the logits --- before it is a product of training, anisotropy is the default of depth, (b) the spectral concentration draws a different curve, (c) anisotropy (left axis) and precision (right axis) of the four treatments: centering alone brings anisotropy to 0, and the more elaborate treatments only cut performance, (d) scatter plot of four layers and five treatments: the correlation is $+0.39$, opposite in sign to the common belief.}
+	\labfig{20.4.5-fig1}
+\end{figure*}
+
+\subsection{The Weak Correlation between Anisotropy and Downstream Performance}\labsubsec{20.4.6}
+The last result of \refsubsec{20.4.5} points in the same direction as a reassessment in the literature. In sentence-embedding research, anisotropy was measured\sidecite{ethayarajh2019contextual} and its mitigation was reported to improve performance, but follow-up studies pointed out that much of that gain came not from the anisotropy itself but from other treatments applied along with it (appropriate pooling, normalization, a change of training objective).
+
+The principle to take away here is one that recurs in this part: \textbf{a metric is a diagnostic tool, not an optimization target.} The observation that anisotropy is high is a signal that ``there is something to look into,'' not a prescription that ``lowering this value will make things better.'' The moment the metric becomes the goal, the Goodhart's law of \refsec{55.8} kicks in. We meet warnings of the same structure in \refsubsec{19.5.6} (disentanglement metrics) and \refsubsec{23.3.7} (mitigating neural collapse).
+
+\subsection{Not Confusing Anisotropy with Neural Collapse}\labsubsec{20.4.7}
+Both are summarized as ``the representations crowd together,'' but they are different phenomena.
+
+\textbf{Anisotropy} is a \emph{concentration} observed mainly in unsupervised or self-supervised representations and in the token embeddings of language models, the result of leaving unattended a degree of freedom the loss does not penalize. It is not intended.
+
+\textbf{Neural collapse} is a \emph{structure} that appears in the last layer of supervised classification when training runs long enough: the class means form a simplex equiangular tight frame, and the within-class variation vanishes. Since it is the result of the loss pushing in that direction, it is closer to intended (\refsec{23.1}).
+
+The diagnoses differ, too. Anisotropy is seen through the mean cosine of random pairs; neural collapse through the ratio of within-class to between-class variance and the angles between the class means. Mixing the two leads to the wrong conclusion that ``the last layer is anisotropic, so it is bad.''
+
+\clearpage
+\section{Approximate Nearest Neighbor Search and Vector Search}\labsec{20.5}
+So far the question has been what distance means. This section deals with the problem of systems that must actually compute that distance over hundreds of millions of vectors. It is a trade that buys speed by giving up exact answers, and the key question is what that trade leaves downstream.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How is the trade-off between recall and latency formalized?
+	\item Why do tree-based methods collapse in high dimensions?
+	\item What does 90\% recall mean for final performance?
+\end{enumerate}
+
+\subsection{The Cost of Exact Search and a Formalization of the Recall--Latency Trade-Off}\labsubsec{20.5.1}
+Exact search over $n$ vectors of dimension $d$ requires $O(nd)$ operations and $O(nd)$ memory reads per query. In our measurement, sending 300 queries to a database of 10,000 vectors $\times$ 64 dimensions took 69 milliseconds, that is, 4335 QPS. With $n$ at $10^8$, the same throughput needs ten thousand times the computation.
+
+\begin{definition}[Recall and Throughput]\labdef{20.5.1-recall}
+	Let the exact top-$k$ set for a query $q$ be $G_k(q)$, and the set returned by the index be $\hat G_k(q)$. Then the \textbf{recall} is
+	\begin{equation}
+		\mathrm{Recall}@k=\bbE_q\left[\frac{|G_k(q)\cap\hat G_k(q)|}{k}\right]
+		\labeq{20.5.1-recall}
+	\end{equation}
+	and the performance of an index is reported as a curve on the (recall, queries per second) plane. That it is a curve and not a point is part of the definition.
+\end{definition}\index{recall}
+
+\subsection{The Principles of Four Families and Their Limits in High Dimensions}\labsubsec{20.5.2}
+\textbf{Tree-based methods} (KD trees, ball trees) partition the space recursively and reduce candidates by pruning. They collapse in high dimensions for the same root reason as \refthm{20.3.1-conc}: the distance from the query to the current best candidate is almost always larger than the distance to the partition boundary, so no pruning happens, and the search ends up exhaustive.
+
+\textbf{Hashing-based methods} (LSH)\sidecite{indyk1998approximate,charikar2002similarity} use several hashes under which nearby points are likely to fall into the same bucket. This is the family with the best-developed probabilistic approximation guarantees, and in exchange its practical performance is usually low.
+
+\textbf{Quantization-based methods} (product quantization)\sidecite{jegou2010product} split a vector into pieces and replace each piece with a codebook index. The main purpose is to cut memory by tens of times, and approximate distances are computed quickly as sums over lookup tables.
+
+\textbf{Proximity-graph methods} (HNSW)\sidecite{malkov2018efficient,johnson2019billion} build a graph with the vectors as nodes and greedily follow neighbors. This is the family with the best practical performance, but its theoretical guarantees are weak and it uses a lot of memory. The inverted file index (IVF) narrows the candidates by cluster centroids, yet another family based on cluster partitioning. In practice it is often used in combination with quantization (IVF-PQ).
+
+\begin{algorithm}[!htbp]
+	\caption{Inverted file index --- build and search}\labalg{20.5-ivf}
+	\KwIn{database $X\in\bbR^{n\times d}$ with rows normalized to unit norm, number of cells $n_{\text{list}}$, number of cells to probe $n_{\text{probe}}$}
+	\KwOut{approximate top $k$ for a query $q$}
+	\tcp{build --- once only}
+	$\{c_1,\dots,c_{n_{\text{list}}}\}\leftarrow k$-means$(X,n_{\text{list}})$
+	\ForEach{$x_i\in X$}{
+		$\mathcal{I}[\arg\min_j\lVert x_i-c_j\rVert]\ \mathrel{{+}{=}}\ \{i\}$ \tcp*[r]{one list per cell}
+	}
+	\tcp{search --- per query}
+	$P\leftarrow$ the $n_{\text{probe}}$ cells with the smallest $\lVert q-c_j\rVert$
+	$\mathcal{C}\leftarrow\bigcup_{j\in P}\mathcal{I}[j]$ \tcp*[r]{candidates are about $n_{\text{probe}}/n_{\text{list}}$ of the whole}
+	\tcp{$q$ is also set to unit norm; then the order of $q^{\top}x$ is the same as the order of $\lVert q-x\rVert$ (\refprop{20.1.1-equiv}). If not normalizing, match the line below to the same measure as the cell assignment}
+	\Return the top $k$ by $q^{\top}x$ within $\mathcal{C}$
+	\tcp{$n_{\text{probe}}$ is the recall--throughput knob; report a curve, not a point}
+\end{algorithm}
+
+\subsection{Collision Probabilities and Recall Guarantees of Hashing Methods}\labsubsec{20.5.3}
+In sign random projection, the hash is $h_r(x)=\mathrm{sign}(r^{\top}x)$ with $r\sim\mathcal{N}(0,I)$.
+
+\begin{proposition}[Bit Collision Probability]\labprop{20.5.3-lsh}
+	If $\theta$ is the angle between two vectors, then
+	\begin{equation}
+		\Pr\bigl[h_r(a)=h_r(b)\bigr]=1-\frac{\theta}{\pi}
+		\labeq{20.5.3-lsh}
+	\end{equation}
+	Hence the probability that an independent $b$-bit signature matches in full is $(1-\theta/\pi)^b$, and the probability of colliding in at least one of $L$ different tables is $1-\bigl(1-(1-\theta/\pi)^b\bigr)^L$.
+\end{proposition}
+
+\begin{proof}
+	Since the distribution of $r$ is rotation invariant, we may project onto the two-dimensional plane in which $a,b$ lie. In that plane the direction of the projection of $r$ is uniform. $h_r(a)\neq h_r(b)$ happens when the hyperplane passes between the two vectors, and since the direction is uniform, its probability is $\theta/\pi$.
+\end{proof}
+
+In our measurement, the maximum deviation between this formula and the measured values was 0.0375. And \refeq{20.5.3-lsh} reveals what the recall--precision knob really is. Increasing $b$ makes the signature more precise and reduces the candidates, but $(1-\theta/\pi)^b$ shrinks sharply, so true neighbors are missed as well. Compensating by increasing $L$ enlarges the candidate set and lowers throughput.
+
+\subsection{Computing the Compression Ratio and Quantization Distortion of Product Quantization}\labsubsec{20.5.4}
+Work through the exercises to confirm this.
+\begin{exercise}
+	Suppose a $d$-dimensional real vector is split into $M$ pieces and each piece is quantized to $2^{b}$ centroids. (i) Find the compression ratio relative to the original (the original being 4-byte floats). (ii) If the variance of the quantization error of each piece is $\varepsilon_m^2$, find the expected error of the total squared distance. (iii) Increasing $M$ reduces distortion and increases the cost of computing the lookup tables. Write the condition on $M$ that minimizes the total cost, the sum of the two terms. (iv) Summarize in one paragraph how this computation is the same as, and how it differs from, the quantization of \refsec{54.1}.
+\end{exercise}
+
+\begin{lstlisting}[caption={Product quantization; once the distance table is built, the whole database is scanned with additions}, language=Python, style=kaolstplain, captionpos=t]
+# build: split into M chunks, k-means each chunk
+codebooks, codes = [], np.zeros((n, M), np.int32)
+for m in range(M):
+    sl = slice(m * ds, (m + 1) * ds)
+    km = KMeans(256).fit(X[:, sl])
+    codebooks.append(km.cluster_centers_)
+    codes[:, m] = km.labels_          # 1 byte per chunk
+
+# search: one table per chunk, then a gather-and-sum
+def search(q, k):
+    tab = np.stack([q[m*ds:(m+1)*ds] @ codebooks[m].T
+                    for m in range(M)])          # M x 256
+    score = tab[np.arange(M)[None, :], codes].sum(1)
+    top = np.argpartition(-score, k * 20)[:k * 20]
+    return top[np.argsort(-(X[top] @ q))][:k]  # rerank
+\end{lstlisting}
+
+The answer to (i) is $32d/(Mb)$ times; with $d=64$, $M=8$, $b=8$ it is 32 times. (iv) is what matters. The mathematics is the same (codebook learning and rounding); what differs is the purpose. \refsec{54.1} quantizes weights to reduce \emph{computation}, whereas here the database is quantized to reduce \emph{memory}. So the criteria for acceptable error differ as well.
+
+\subsection{Comparing the Recall--Throughput Curves of Three Methods}\labsubsec{20.5.5}
+On a database of 10,000 vectors $\times$ 64 dimensions, we drew the curves of LSH, IVF, and PQ. Exact search ran at 4335 QPS.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_20_5_5.pdf}
+	\caption[{Comparing the Recall--Throughput Curves of Three Methods}]{(a) Recall--throughput curves: IVF gives a smooth trade-off, LSH becomes slower than exact search the moment its recall is raised, and PQ needs reranking for its recall to recover, (b) bit collision probability of sign random projection: maximum deviation 0.0375 between the theory $1-\theta/\pi$ and the measurement, (c) how the signature length $b$ becomes the recall--precision knob, (d) recall converted into same-class precision: an index with recall 0.626 yields higher precision than exact search.}
+	\labfig{20.5.5-fig1}
+\end{figure*}
+
+\textbf{The curves of the three families have different shapes.} IVF creates a smooth trade-off with a single knob, the number of cells probed (39430 QPS at recall 0.626, 3127 QPS at 1.000). LSH must reduce bits to raise recall, and at that moment the candidate set explodes (with 6 bits $\times$ 4 tables, recall 0.657 at 2897 QPS, slower than exact search). PQ reaches a recall of only 0.229 with approximate distances alone, but reranking the top 200 with the original vectors raises it to 0.908 while keeping 32-fold compression.
+
+\textbf{The theory holds.} The maximum deviation between the bit collision probability of \refeq{20.5.3-lsh} and the measurement was 0.0375.
+
+\textbf{Recall and the downstream metric do not even move in the same direction.} The same-class precision of an IVF index with recall 0.626 is 0.933, \emph{higher} than the 0.910 of exact search, because many of the neighbors the index missed were noisy vectors of other classes. The results are shown in \reffig{20.5.5-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH20/20_5_5_ann_tradeoff.ipynb}.}.
+
+\subsection{What Approximation Error Leaves on Downstream Metrics}\labsubsec{20.5.6}
+We turn the last result of \refsubsec{20.5.5} into a rule. \textbf{Recall is a metric of the index, not of the system.} What 99\% recall means for final performance cannot be known without a separate measurement, and as the measurement showed, not even its direction is guaranteed.
+
+Three things should be reported: the recall--throughput curve, the curve of the downstream metric on the same axis, and the exact-search baseline. Putting the three together answers the practical question of ``how much recall can be given up.''
+
+This practice is rare because the two metrics are managed by different teams. The index team optimizes recall, while the application team watches the final metric. Merely overlaying the two curves in one figure often reveals considerable waste.
+
+\subsection{Separating Index Problems from Representation Problems}\labsubsec{20.5.7}
+When retrieval quality is poor, the cause is one of two: either the representation is bad, or the index is. The two causes call for completely different prescriptions, so they must be separated first.
+
+The separation procedure is simple. \textbf{Run exact search on the same representation.} If exact search falls short of the target, it is a representation problem, and the index alone cannot improve it. \marginnote{In practice it is common to skip this procedure and spend weeks tuning index hyperparameters. \textbf{Vector search does not improve embedding quality.}} If exact search is good but the index is bad, it is an index problem, and raising recall will do. If the database is too large for exact search, draw a sample and run it on the subset.
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{Embedding Arithmetic and Its Reproducibility Problem}\labsec{20.6}
+$\mathrm{king}-\mathrm{man}+\mathrm{woman}\approx\mathrm{queen}$ is the most famous picture in representation learning\sidecite{mikolov2013distributed}. This section clarifies what must be true for that result to hold, checks which rules intervened in the actual evaluations, and measures what happens when those rules are turned off.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What structure must the embedding space have for analogies to hold?
+	\item Which rule of the evaluation protocol produced the result?
+	\item What distinguishes the relations that work from those that do not?
+\end{enumerate}
+
+\subsection{Formalizing Analogy Relations and the Assumption of Linear Structure}\labsubsec{20.6.1}
+\begin{definition}[Linear Structure of a Relation]\labdef{20.6.1-lin}
+	For an embedding $e:\mathcal{V}\to\bbR^d$ and a relation $R\subseteq\mathcal{V}\times\mathcal{V}$, if there exists a vector $\delta_R$ such that for all $(a,b)\in R$
+	\begin{equation}
+			e(b)=e(a)+\delta_R+\eta_{ab},\qquad \lVert\eta_{ab}\rVert\ \text{is small}
+		\labeq{20.6.1-lin}
+	\end{equation}
+	holds, then $R$ is said to have a \textbf{linear structure}.
+\end{definition}\index{embedding arithmetic}
+
+Under this assumption $e(b)-e(a)+e(c)=e(d)+(\eta_{ab}-\eta_{cd})$, so if the residual is small, $d$ becomes the nearest candidate. But a second condition hides here: \textbf{$\lVert\delta_R\rVert$ must be larger than the residual, that is, the entity-specific variation.} The distance between the query vector $e(b)-e(a)+e(c)=e(c)+\delta_R+\eta_{ab}$ and $c$ is $\lVert\delta_R+\eta_{ab}\rVert$, and the distance to $d$ is $\lVert\eta_{ab}-\eta_{cd}\rVert$; if the former is smaller, the nearest neighbor is not $d$ but $c$ itself. What is compared is not the distance between entities but the residual.
+
+In real embeddings the relation vector is usually shorter than the entity-specific variation, because each entity has a large idiosyncratic variation unrelated to the relation. So the analogy problem effectively becomes a problem solved \emph{after excluding $c$}, and that exclusion enters the protocol.
+
+\clearpage
+\subsection{The Exclusion Practice, Candidate Selection Bias, and Frequency Effects}\labsubsec{20.6.2}
+Standard analogy evaluation code excludes the three query words ($a$, $b$, $c$) from the candidates\sidecite{levy2014linguistic,linzen2016issues}. This rule lived not in the text of the papers but in the implementation, and for a long time it was not cited together with the results.
+
+The second factor is candidate selection. Candidates are often restricted to the top few tens of thousands of frequent words; if the answer lies outside, it cannot be hit at all, and the size of the candidate set directly governs accuracy.
+
+The third is frequency. Common words have well-estimated embeddings, while rare words are noisy. Analogy accuracy measures not only the linearity of the relation but also the frequency distribution of the candidates.
+
+\begin{algorithm}[!htbp]
+	\caption{Analogy evaluation --- where is the one line that makes the conclusion?}\labalg{20.6-analogy}
+	\KwIn{embedding $e$, set $\mathcal{Q}$ of analogy cases $(a,b,c,d)$, candidate vocabulary $\mathcal{C}$, exclusion flag $\mathrm{ex}$}
+	\KwOut{accuracy}
+	$\mathrm{hit}\leftarrow0$ 
+	\ForEach{$(a,b,c,d)\in\mathcal{Q}$}{
+		$v\leftarrow e(b)-e(a)+e(c)$;\ \ $v\leftarrow v/\lVert v\rVert$ 
+		$s_w\leftarrow v^{\top}e(w)/\lVert e(w)\rVert$ for $w\in\mathcal{C}$ 
+		\If{$\mathrm{ex}$}{
+			$s_a,s_b,s_c\leftarrow-\infty$ \tcp*[r]{this one line separates accuracy 0.601 from 0.114}
+		}
+		$\hat d\leftarrow\arg\max_w s_w$;\ \ $\mathrm{hit}\ \mathrel{{+}{=}}\ \bbone\{\hat d=d\}$ 
+	}
+	\Return $\mathrm{hit}/|\mathcal{Q}|$, reported together with $\mathrm{ex}$ and $|\mathcal{C}|$
+\end{algorithm}
+
+\subsection{Predicting the Result with the Exclusion Rule Turned Off}\labsubsec{20.6.3}
+Work through the exercises to confirm this.
+\begin{exercise}
+	In the model of \refdef{20.6.1-lin}, let $\sigma$ be the size of the entity-specific variation and $\lVert\delta_R\rVert$ the size of the relation vector. (i) Write, as a ratio of the two quantities, the condition under which the nearest neighbor of $b-a+c$ becomes $c$ when the exclusion rule is off. (ii) Predict what value the accuracy without exclusion approaches when $\lVert\delta_R\rVert/\sigma$ is small. (iii) If this ratio differs from relation to relation, what separates ``relations that work'' from ``relations that do not''?
+\end{exercise}
+
+(i) Give each entity an idiosyncratic variation $\varepsilon_x$ ($\bbE\lVert\varepsilon_x\rVert^2=\sigma^2$, mutually independent and isotropic), and let $\eta_{ab}=\varepsilon_b-\varepsilon_a$. In high dimensions the cross terms are close to 0, so $\lVert\delta_R+\eta_{ab}\rVert^2\approx\lVert\delta_R\rVert^2+2\sigma^2$ and $\lVert\eta_{ab}-\eta_{cd}\rVert^2\approx4\sigma^2$, and the condition for the nearest neighbor to be $c$ is roughly $\lVert\delta_R\rVert/\sigma<\sqrt2$. In (ii), when that condition holds, the accuracy approaches 0 (since $c$ is always returned as the answer). The measurement below confirms this prediction.
+
+\subsection{The Difference in Analogy Accuracy between Two Protocols}\labsubsec{20.6.4}
+Without downloading external data, we generated a corpus with a known relational structure and built PPMI--SVD embeddings. The 48 entities are category (8 kinds) $\times$ gender (2 kinds) $\times$ grade (3 kinds), and the contexts mix category markers, entity-specific markers, gender markers, and grade markers. The entity-specific markers are what make the relation vectors shorter than the entity-specific variation, as in real embeddings.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_20_6_4.pdf}
+	\caption[{The Difference in Analogy Accuracy between Two Protocols}]{(a) Analogy accuracy with and without query-word exclusion: the gender relation drops from 0.601 to 0.114, (b) with exclusion off, 75--92\% of the answers are the query words themselves --- because the relation vectors are shorter than the entity-specific variation, (c) accuracy by frequency quartile of the answer word: a sevenfold difference, from 0.098 to 0.674, (d) that the arrows of the gender relation are roughly parallel is a visual confirmation of \refdef{20.6.1-lin}.}
+	\labfig{20.6.4-fig1}
+\end{figure*}
+
+\textbf{The exclusion rule makes the conclusion.} The analogy accuracy of the gender relation drops from 0.601 with exclusion to 0.114 without it. The grade relation drops from 0.463 to 0.167. And with exclusion off, 88.4\% (gender) and 75.0\% (grade) of the answers are one of the three query words, exactly as \refsubsec{20.6.3} predicted.
+
+\textbf{Some relations work and some do not.} A relation that crosses categories (king : lion :: actor : tiger) reaches only 0.109 even with the exclusion rule. This pairing is not expressed by a consistent context difference in the corpus, so the $\delta_R$ of \refdef{20.6.1-lin} does not exist.
+
+\textbf{Frequency intervenes.} With exclusion, the accuracy by frequency quartile of the answer word rises through 0.098, 0.237, 0.464, and 0.674. Same embedding, same relation, yet whether the answer is common or rare makes a sevenfold difference. The results are shown in \reffig{20.6.4-fig1}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH20/20_6_4_analogy_protocol.ipynb}.}.
+
+\subsection{A Case Where One Evaluation Rule Made a Famous Conclusion}\labsubsec{20.6.5}
+This is the \textbf{fourth reproducibility case} in this book. Placing the four cases side by side reveals a common structure.
+
+\begin{table}[!htbp]
+	\caption[{A Case Where One Evaluation Rule Made a Famous Conclusion}]{The four reproducibility cases so far. In all four, ``what produced the result'' came to light only later.}
+	\labtab{20.6.5-repro}
+	\centering
+	\small
+	\begin{tabular}{L{0.30\textwidth}L{0.36\textwidth}L{0.18\textwidth}}
+		\toprule
+		\bfseries Case & \bfseries Actual cause & \bfseries Location\\
+		\midrule
+		Explaining batch normalization & not internal covariate shift & \refsec{8.2}\\
+		Architecture comparisons & a generation gap in training recipes & \refsubsec{11.9.5}\\
+		Graph link prediction & inverse-relation leakage & \refsubsec{15.7.7}\\
+		Embedding analogies & the query-word exclusion rule & this section\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The common structure of the four is this: \emph{an impressive result became known first, the real factor that produced it lay inside the implementation or the evaluation procedure, and that factor did not appear in the narrative of the original paper.} And in all four, an accurate understanding was reached only after follow-up studies isolated that factor.
+
+Translated into practice, there are two rules. When reading a paper, \textbf{read the evaluation code.} When writing a paper, \textbf{state every rule of the protocol in the text}: the size of the candidate set, the exclusion rule, whether normalization is applied, and the splitting scheme. Without these four lines, reproduction is left to luck.
+
+\subsection{Relations That Work, Relations That Do Not, and Selection Bias}\labsubsec{20.6.6}
+As the category relation of \refsubsec{20.6.4} shows, there are relations for which analogies work and relations for which they do not. The cause is whether \refdef{20.6.1-lin} holds, and that depends on how consistently the relation appears as a context difference in the corpus.
+
+The problem is the way results are reported\sidecite{rogers2017too}. If only the successes are shown in figures and the failures are not, the reader mistakenly concludes that the embedding space has a linear structure for relations in general. This is \textbf{selection bias}, and it appears especially often when the representation learning literature deals with visually impressive results.
+
+Honest reporting means including the accuracy for every relation type. And that table usually reveals that only some of the morphological and semantic relations work well, while the rest are close to chance level. The conclusion is this: \textbf{the observation that the embedding space has a linear structure is true, but for which relations that structure holds is an empirical question that must be checked every time.}
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_20_minkowski.jpg}
+	\caption{Hermann Minkowski}
+\end{marginfigure}
+
+\begin{kaobox}[title=Flip a single sign]
+	How to measure the distance between two points is not fixed in advance. One may add up the squares of the coordinate differences and take the square root, or simply add up the absolute values. The single form that bundles these distances together is the $L_p$ distance, today called the Minkowski distance, and the name comes from Hermann Minkowski (1864--1909).
+	
+	While he was teaching in Zurich, one of his students was Einstein, and a few years later he gave that student's theory (special relativity) a geometry of \emph{distance} that binds time and space into one. The distance he defined added a term involving time to the spatial distance, with the opposite sign. That was all, and that one change made a completely different geometry. On that geometry, time and space became a single spacetime, mixed differently for different observers.
+	
+	Choosing a distance is not choosing a method of computation; it is choosing which geometry to live in. Choosing among the inner product, the cosine, and L2 when working with representations today is exactly that choice.
+\end{kaobox}

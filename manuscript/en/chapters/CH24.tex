@@ -1,0 +1,1296 @@
+% translated-from: d44eeea chapters/CH24.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Transfer, Continual, and Meta-Learning}\labch{CH24}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}T}{his} chapter is about reusing what has already been learned. Having made representations (Chapters~\hyperref[ch:CH21]{21} and~\hyperref[ch:CH22]{22}), we now carry them over to new uses, and having built the tools to measure them (Chapters~\hyperref[ch:CH19]{19}, \hyperref[ch:CH20]{20}, and~\hyperref[ch:CH23]{23}), we must measure what remains and what is erased in the carrying. \textbf{The tools made in the first chapter of Part 4 become measuring instruments in the last chapter of Part 4}: that is the design of this part, and this chapter is where it pays off.
+
+This chapter carries one methodological demand stronger than those of the other chapters. The four topics treated here, transfer, fine-tuning, continual learning, and meta-learning, all take \textbf{the form of a claim that ``it helped''}: pretraining helped, this continual learning technique is better, this meta-learner is strong with few samples. But such claims are overturned wholesale depending on how the baseline is set. Three of the six experiments in this chapter produced results at odds with the common belief in the literature, and in all three the cause was the \emph{baseline}.
+
+So this chapter sets up the last two control requirements of Part 4. \refsubsec{24.1.5} requires that a claim of transfer report \textbf{training from scratch with the same budget} alongside, and \refsubsec{24.4.5} requires that a claim for a continual learning technique report \textbf{simple replay with the same memory budget} alongside. The closing of Part 4 gathers the six requirements into one table.
+
+The chapter is organized as follows. \refsec{24.1} decomposes the transfer gain into the share of the representation and the share of optimization, and \refsec{24.2} traces with CKA the marks that fine-tuning leaves on the representation. \refsec{24.3} quantifies catastrophic forgetting while distinguishing the representation level from the readout level, and \refsec{24.4} puts the three families of methods that mitigate it on the same scale. \refsec{24.5} covers meta-learning, and \refsec{24.6} phenomena that look like learning but occur without changing any parameters.
+
+\section{What Is Transferred}\labsec{24.1}
+Starting from pretrained weights does better on the target task. This observation is robust, but \emph{why} it is so is not. Pretrained weights are at once a good representation and a good initialization, and the two help for completely different reasons. This section separates the two shares experimentally and confirms that, once they are separated, much of the gain is the share of optimization rather than of the representation.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item How are transfer settings classified by what shifts?
+	\item How is an experiment designed that splits the transfer gain into the share of the representation and the share of optimization?
+	\item How do task similarity and the amount of target data jointly determine the gain?
+	\item When is it better to train from scratch?
+\end{enumerate}
+
+\subsection{A Classification by What Shifts}\labsubsec{24.1.1}
+Let the joint distribution of the source task be $p_S(x,y)$ and that of the target task $p_T(x,y)$. The ways in which the two can differ split into three.
+
+\begin{definition}[Three Forms of Distribution Shift]\labdef{24.1.1-shift}
+	\textbf{Covariate shift} $p_S(x)\neq p_T(x)$ but $p_S(y\mid x)=p_T(y\mid x)$: only the distribution of the input has changed.
+
+	\textbf{Label shift} $p_S(y)\neq p_T(y)$ but $p_S(x\mid y)=p_T(x\mid y)$: only the class proportions have changed.
+
+	\textbf{Task shift} $p_S(y\mid x)\neq p_T(y\mid x)$: the answer itself has changed for the same input, including the case where the label space is entirely different.
+\end{definition}\index{covariate shift}\index{task shift}\index{label shift}
+
+There is a second, orthogonal axis: whether the inputs of the target data can be seen at training time. If they cannot, it is \textbf{inductive} transfer; if unlabeled target inputs can be seen, it is \textbf{transductive} transfer. This chapter treats only the inductive setting; methods that actively use the distribution of the target inputs in the transductive setting (domain adaptation) are treated in \refch{CH49}.
+
+\begin{figure*}[!tbp]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize,
+		frame/.style = {rounded corners=3pt, black!35, line width=0.6pt},
+		ax/.style    = {-{Stealth[length=1.7mm]}, black!50, line width=0.5pt},
+		ttl/.style   = {font=\footnotesize\bfseries, anchor=south},
+		inv/.style   = {font=\scriptsize, anchor=north, align=center},
+		leg/.style   = {font=\scriptsize, anchor=west}]
+		
+		\def\W{4.30}   % panel width
+		\def\G{4.70}   % panel spacing
+		\def\B{0}      % floor
+		\def\T{2.30}   % ceiling
+		
+		\foreach \i/\ttl/\c in {0/{covariate shift}/okSky, 1/{label shift}/okGreen!65!black,
+			2/{task shift}/okVerm}{
+			\draw[frame] ({\i*\G},{\B-0.48}) rectangle ({\i*\G+\W},\T);
+			\node[ttl, \c] at ({\i*\G+\W/2},{\T+0.10}) {\ttl};}
+		
+		% ================= (1) covariate shift =================
+		\begin{scope}[xshift=0.42cm]
+			\draw[ax] (-0.10,0) -- (3.55,0);
+			\draw[ax] (0,-0.10) -- (0,1.90);
+			\draw[okSky, line width=1.2pt]
+			plot[domain=0.10:2.10, samples=90, variable=\x]
+			(\x, {1.35*exp(-6.5*(\x-1.10)^2)});
+			\draw[okSky, line width=1.2pt, densely dashed]
+			plot[domain=1.10:3.30, samples=90, variable=\x]
+			(\x, {1.35*exp(-6.5*(\x-2.30)^2)});
+			\node[slab, anchor=north] at (1.70,-0.08) {$x$};
+			\node[inv, okSky!55!black] at (1.70,2.14) {$p(y \mid x)$ unchanged};
+		\end{scope}
+		
+		% ================= (2) label shift =================
+		\begin{scope}[xshift=5.12cm]
+			\draw[ax] (-0.10,0) -- (3.55,0);
+			\draw[ax] (0,-0.10) -- (0,1.90);
+			\foreach \i/\hsrc/\htgt in {0/1.45/0.36, 1/0.58/0.72, 2/0.31/1.55}{
+				\pgfmathsetmacro{\xa}{0.35+\i*1.02}
+				\fill[okGreen!65!black] (\xa,0) rectangle ({\xa+0.28},\hsrc);
+				\draw[okGreen!65!black, line width=0.9pt, densely dashed]
+				({\xa+0.34},0) rectangle ({\xa+0.62},\htgt);
+				\pgfmathtruncatemacro{\lbl}{\i+1}
+				\node[slab, anchor=north] at ({\xa+0.31},-0.08) {$y_{\lbl}$};}
+			\node[inv, okGreen!55!black] at (1.70,2.14) {$p(x \mid y)$ unchanged};
+		\end{scope}
+		
+		% ================= (3) task shift =================
+		\begin{scope}[xshift=9.82cm]
+			\node[draw=black!55, rounded corners=3pt, line width=0.7pt, fill=black!5,
+			minimum width=0.90cm, minimum height=0.60cm] (xn) at (0.65,0.85) {$x$};
+			\draw[-{Stealth[length=2.2mm]}, okVerm, line width=1.1pt]
+			(xn.east) -- (2.35,1.45);
+			\draw[-{Stealth[length=2.2mm]}, okVerm, line width=1.1pt, densely dashed]
+			(xn.east) -- (2.35,0.25);
+			\node[slab, okVerm, anchor=west] at (2.45,1.45) {$y_S$};
+			\node[slab, okVerm, anchor=west] at (2.45,0.25) {$y_T$};
+			\node[inv, okVerm] at (1.70,2.14) {same $x$, different answer};
+		\end{scope}
+		
+		% ================= shared legend =================
+		\draw[black!55, line width=1.2pt] (4.30,-1.02) -- (4.80,-1.02);
+		\node[leg, black!60] at (4.88,-1.02) {source distribution};
+		\draw[black!55, line width=1.2pt, densely dashed] (7.30,-1.02) -- (7.80,-1.02);
+		\node[leg, black!60] at (7.88,-1.02) {target distribution};
+		
+	\end{tikzpicture}
+	\caption[{A Classification by What Shifts}]{The three forms of \refdef{24.1.1-shift}. Each is characterized by what does \emph{not} change: under covariate shift the conditional is preserved, under label shift the class-conditional, and under task shift nothing is preserved.}
+	\labfig{24.1.1-shift}
+\end{figure*}
+
+\subsection{Decomposing the Transfer Gain into Two Components}\labsubsec{24.1.2}
+Let $A_{\text{tr}}$ be the performance of training on the target task from an initialization with the pretrained weights $\theta_S$, and $A_{\text{sc}}$ the performance of training from random initialization with the same budget. The \textbf{transfer gain} is $G=A_{\text{tr}}-A_{\text{sc}}$. The problem is that this single number lumps together two different causes\sidecite{neyshabur2020being}.
+
+\begin{definition}[The Two Shares of the Transfer Gain]\labdef{24.1.2-decomp}
+	Let $\theta_S^{\pi}$ be the initialization obtained by randomly permuting $\theta_S$ within each layer while \textbf{preserving the weight statistics of each layer (mean, variance, norm)}, and let its performance be $A_{\pi}$. Then the gain splits into
+	\begin{equation}
+		G = \underbrace{(A_{\text{tr}}-A_{\pi})}_{\text{share of the representation}} + \underbrace{(A_{\pi}-A_{\text{sc}})}_{\text{share of optimization}}
+		\labeq{24.1.2-decomp}
+	\end{equation}
+	Since $\theta_S^{\pi}$ destroys the \emph{structure} that the source task learned but keeps its \emph{scale}, $A_{\pi}-A_{\text{sc}}$ is the gain obtained from a good initialization scale alone.
+\end{definition}\index{transfer gain}
+
+For this decomposition to hold, $\theta_S^{\pi}$ must really destroy the representation. Within-layer permutation cuts the input--output correspondence of each layer at random, so it satisfies the condition. Alternatively, one can redraw an \emph{entire} layer at random, matching only its statistics (\refsubsec{24.1.3}); reporting both makes the conclusion firmer.
+
+\begin{remark}[What the Optimization Share Measures]\labremark{24.1.2-sign}
+	The optimization share $A_{\pi}-A_{\text{sc}}$ of \refeq{24.1.2-decomp} measures only the difference in the \emph{statistics} of the two initializations. If the standard initialization is already designed to match the per-layer variances (\refsec{7.2}), this difference should be small; if it is large, it means that \textbf{the statistics of the learned weights differ from those of the standard initialization}.
+	The ground is this. $\theta_S^{\pi}$ and a random initialization are samples of different scales from the same family of distributions. As training proceeds, the weight norms grow and the per-layer variance ratios depart from their initial values (the period of validity of initialization theory, \refsubsec{7.4.6}), so $\theta_S^{\pi}$, which replicates the post-training statistics, starts from a different point than the standard initialization does. Hence $A_{\pi}-A_{\text{sc}}$ is usually not 0, and its size measures how much training changed the initialization statistics. This is not a proved proposition but an interpretation to be read together with the measurement of \refsubsec{24.1.4}.
+\end{remark}
+
+\noindent\begin{algorithm}[H]
+	\caption{Decomposing the transfer gain --- run the four conditions on the same budget}\labalg{24.1-decomp}
+	\KwIn{source weights $\theta_S$, target data $D_T$, budget $(\text{steps } T,\ \text{learning rate } \eta,\ \text{batch } B)$}
+	\KwOut{$G$, the share of the representation, the share of optimization}
+	\ForEach{$\text{condition} \in \{\text{pretrained},\ \text{shuffle},\ \text{matched},\ \text{default}\}$}{
+		$\theta^{(0)}\leftarrow$ the initialization given by the condition
+		\tcp*[r]{the four conditions differ only in the initialization}
+		\For{$t=1$ \KwTo $T$}{
+			$\theta^{(t)}\leftarrow\theta^{(t-1)}-\eta\,\nabla\mathcal{L}_{D_T}(\theta^{(t-1)})$
+			\tcp*[r]{$T,\eta,B$, data order, and seed all fixed}
+		}
+		$A_{\text{condition}}\leftarrow$ target test performance\;
+	}
+	$G\leftarrow A_{\text{pretrained}}-A_{\text{default}}$;\ \
+	$\text{representation}\leftarrow A_{\text{pretrained}}-A_{\text{shuffle}}$;\ \
+	$\text{optimization}\leftarrow A_{\text{shuffle}}-A_{\text{default}}$\;
+	\Return the three values, \textbf{always together}
+	\tcp*[r]{\refsubsec{24.1.5}: reporting $G$ alone is the root of the problem}
+\end{algorithm}
+
+\subsection{Building the Controls in Code}\labsubsec{24.1.3}
+The two intermediate conditions of \refalg{24.1-decomp} take only a few lines to implement. This brevity matters: \textbf{the low cost of building a control removes any excuse for omitting it.}
+
+\clearpage
+
+\begin{lstlisting}[caption={Two destructive controls; they erase the structure and keep the statistics}, language=Python, style=kaolstplain, captionpos=t]
+def shuffle_within(sd, gen):
+    # destroy structure, keep every layer's exact
+    # multiset of weights (mean, var, norm all fixed)
+    out = {}
+    for k, v in sd.items():
+        f = v.flatten()
+        p = torch.randperm(f.numel(), generator=gen)
+        out[k] = f[p].view_as(v).clone()
+    return out
+
+def stat_matched(sd, gen):
+    # resample from a Gaussian with the same first
+    # two moments per tensor
+    out = {}
+    for k, v in sd.items():
+        z = torch.randn(v.shape, generator=gen)
+        out[k] = (z * v.std() + v.mean()).clone()
+    return out
+\end{lstlisting}
+
+\subsection{The Gain Map and the Measured Decomposition}\labsubsec{24.1.4}
+If the source task is digit classification without rotation and the target task is digit classification rotated by $\theta$, \textbf{task similarity becomes a knob}. The number of target samples $n$ is the second knob. The results of running \refalg{24.1-decomp} on the grid of the two knobs are shown in \reffig{24.1.4-map}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH24/24_1_4_transfer_decomposition.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_24_1_4.pdf}
+	\caption[{The Gain Map and the Measured Decomposition}]{(a) Map of the transfer gain on the grid of similarity and amount of data, (b) two learning curves on the same budget, (c) the four initialization conditions and the decomposition of \refeq{24.1.2-decomp}, (d) performance by how many layers, counted from the front, are inherited.}
+	\labfig{24.1.4-map}
+\end{figure*}
+
+Four things can be read.
+
+\textbf{The two knobs set the gain together.} At $\theta=0$, the gain of $+22.4$ percentage points at $n=30$ shrinks to $+3.6$ at $n=300$, and at $\theta=20^\circ$ it shrinks from $+19.1$ to $+2.4$. The gain is concentrated only in the upper left corner, where the tasks are close and the data scarce.
+
+\textbf{Negative transfer actually appears.} At $\theta=90^\circ$ the gain was negative for all three amounts of data ($-1.3$, $-1.5$, and $-0.7$ percentage points). It is not large, but the sign flipped consistently.
+
+\textbf{The most important result of this section.} At $\theta=20^\circ$, $n=30$, the performance of the four conditions was $0.898$ pretrained, $0.821$ within-layer shuffle, $0.802$ statistics-matched random, and $0.707$ default initialization. Plugging these into \refeq{24.1.2-decomp} gives
+\begin{equation*}
+	G=+19.1\text{ pp}=\underbrace{+7.7\text{ pp}}_{\text{representation}}+\underbrace{+11.4\text{ pp}}_{\text{optimization}}
+\end{equation*}
+\textbf{Of the whole gain, 60\% was the share not of the representation but of the initialization statistics.} That the two destructive controls gave values close to each other ($0.821$ and $0.802$) also supports that this decomposition is not a coincidence.
+
+\textbf{The effect of inheriting layers increased monotonically.} Inheriting $0,1,2,3,4$ layers from the front gave $0.704 \to 0.751 \to 0.773 \to 0.778 \to 0.895$. The picture ``the intermediate layer is the best,'' foreshadowed in \refsubsec{19.6.2}, \textbf{was not reproduced.} The reason is clear: in this experiment the label space of the target task is the same as that of the source task. The last layer becomes a burden of specialization only when the label spaces differ, and the experiment of \refsubsec{19.2.5} had exactly that condition. \textbf{It is not that two experiments on the same phenomenon gave different answers; their conditions were different.}
+
+\subsection{What Must Be Reported Together to Claim Transfer}\labsubsec{24.1.5}
+The third result of \refsubsec{24.1.4} grounds this subsection. Had only the gain of $+19.1$ percentage points been reported, the reader would have read it as the power of a representation made by pretraining. In fact, $+11.4$ of those percentage points mean nothing more than ``it started from a suitable scale.''
+
+\begin{remark}[The Fifth Control Requirement of Part 4]\labremark{24.1.5-ctrl}
+	\textbf{When claiming that transfer helped, report training from scratch with the same budget alongside.} ``The same budget'' includes the number of steps, the learning rate, the batch size, the data order, and the early stopping criterion. A comparison that searched learning rates only for the pretrained model and used default values for training from scratch does not meet this requirement.
+
+	If resources allow, it is better to run all four conditions of \refalg{24.1-decomp} and report the decomposition of \refeq{24.1.2-decomp}. At a minimum, the single value $A_{\text{sc}}$ must be there.
+\end{remark}
+
+We have already met warnings of the same kind in \refsubsec{11.9.5} (a case where an architecture comparison was in fact a comparison of recipes) and \refsubsec{21.10.6} (multiple protocols for self-supervised evaluation). The structure common to the three is this: \textbf{something other than the factor being compared had changed along with it.}
+
+\subsection{When Is It Better to Train from Scratch?}\labsubsec{24.1.6}
+Let us state the conditions for negative transfer. Looking at the map of \refsubsec{24.1.4} together with the wider grid of \refsubsec{19.6.5}, there are four.
+
+\textbf{When the tasks are far enough apart}: in this experiment the gain vanished from $\theta\geq 45^\circ$ on and became negative at $90^\circ$. A way to measure the similarity in advance, the zero-shot performance without fine-tuning, is in \refsubsec{19.6.5}.
+
+\textbf{When there are enough target data}: the two curves meet as the data grow. Beyond the meeting point, pretraining only acts as a constraint.
+
+\textbf{When the source task has invariances that conflict with the target task}: for example, a representation that learned rotation invariance hurts a task that must discriminate the rotation angle itself (Part 4 did not measure this case directly). If the target task needs information that the source task discarded, pretraining has already erased that information.
+
+\textbf{When the compute budget includes pretraining}\sidecite{raghu2019transfusion}: counting the cost of pretraining changes the profit-and-loss calculation. The experiment of \refsubsec{19.1.5} along the pretraining-budget axis shows that point.
+
+\clearpage
+\section{What Fine-Tuning Turns the Representation Into}\labsec{24.2}
+The name `fine'-tuning does not imply a small change. This section derives in a linear model the mechanism by which fine-tuning lowers out-of-distribution performance while raising in-distribution performance, and traces with the CKA of \refsec{19.4} which layers change, and by how much, in real networks. The measuring instrument of the chapter that built the tools becomes a diagnostic device here.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item By what mechanism does feature distortion lower out-of-distribution performance?
+	\item What does each point on the spectrum of adaptation strength require?
+	\item Why does LP-FT work?
+	\item What governs the amount of representation change in fine-tuning?
+\end{enumerate}
+
+\subsection{Feature Distortion}\labsubsec{24.2.1}
+Suppose pretraining has produced a feature map $\phi_0:\mathcal{X}\to \bbR^d$, and the answer of the target task is given as a linear function of those features, $y=w_\star^{\top}\phi_0(x)$. Fine-tuning moves $\phi$ and $w$ together.
+
+The key observation is this. If the in-distribution data $\mathcal{D}_{\text{in}}$ fill only a subspace $V$ of the feature space, the gradient of fine-tuning carries information only within $V$. Features in the $V^{\perp}$ directions play no role in reducing the loss, so nothing in the data constrains them; under gradient descent they simply stay where they were. Yet out-of-distribution data do have $V^{\perp}$ components.
+
+\begin{theorem}[Feature Distortion]\labthm{24.2.1-dist}
+	In a linear model with features $\phi(x)=\Phi\, x$, suppose the in-distribution inputs are supported only on a subspace $V\subseteq\bbR^p$. The objective is $\min_{\Phi,w}\bbE_{x\sim\mathcal{D}_{\text{in}}}[(w^{\top}\Phi x-y)^2]$, the initialization is $(\Phi_0,w_0)$, and $w_0$ is not optimal in distribution. For the solution $(\Phi_t,w_t)$ obtained by gradient descent,
+	\begin{equation}
+		\Phi_t P_{V^{\perp}}=\Phi_0 P_{V^{\perp}},\ w_t\neq w_0
+		\labeq{24.2.1-dist}
+	\end{equation}
+	holds, where $P_{V^{\perp}}$ is the projection onto $V^{\perp}$. As a result, the prediction error on an out-of-distribution input $x_{\text{out}}$ grows by as much as $w_t$ is away from the true readout $w_\star$.
+\end{theorem}
+
+\begin{proof}
+	Differentiating the loss with respect to $\Phi$ gives $\nabla_\Phi\mathcal{L}=2\,\bbE[(w^{\top}\Phi x-y)\,w\,x^{\top}]$. Since $x$ is supported only on $V$, $\bbE[x x^{\top}]=P_V\Sigma P_V$, and so every gradient is of the form $\{M: M=M P_V\}$. Since all the gradient descent updates lie in this set, so does $\Phi_t-\Phi_0$, and multiplying on the right by $P_{V^{\perp}}$ gives the first equality of \refeq{24.2.1-dist}.
+
+	Meanwhile, the gradient with respect to $w$, $\nabla_w\mathcal{L}=2\,\bbE[(w^{\top}\Phi x-y)\,\Phi x]$, is not 0, so $w_t$ moves. Decomposing an out-of-distribution input as $x_{\text{out}}=x_V+x_{\perp}$, the prediction becomes
+	\begin{equation*}
+		w_t^{\top}\Phi_t x_{\text{out}}=\underbrace{w_t^{\top}\Phi_t x_V}_{\text{adapted}}+\underbrace{w_t^{\top}\Phi_0 x_{\perp}}_{\text{old features, new readout}}
+	\end{equation*}
+	In the second term the features were not updated but the readout changed, so the correspondence $(\Phi_0,w_\star)$ that used to produce the correct answer breaks. This mismatch is the distortion, and it grows in proportion to $\lVert w_t-w_\star\rVert$.
+\end{proof}\index{feature distortion}
+
+Put in one sentence, what \refthm{24.2.1-dist} says is this: \textbf{if the readout moves faster than the features, the two fall out of step in the directions the readout never saw.}
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[font=\footnotesize,
+		ax/.style = {-{Stealth[length=1.8mm]}, black!50, line width=0.55pt}]
+		
+		% ---- axes ----
+		\draw[ax] (-0.25,0) -- (3.45,0);
+		\draw[ax] (0,-0.35) -- (0,2.55);
+		\node[slab, anchor=north east] at (3.42,-0.06) {$V$};
+		\node[slab, anchor=south west] at (0.06,2.40) {$V^{\perp}$};
+		
+		% ---- the band where in-distribution data live ----
+		\fill[okSky!22] (0.12,-0.17) rectangle (3.10,0.17);
+		\foreach \x in {0.45,0.80,1.15,1.50,1.85,2.20,2.55,2.85}{
+			\pgfmathsetmacro{\yy}{0.10*sin(360*\x)}
+			\fill[okSky!80!black] (\x,\yy) circle (1.4pt);}
+		\node[slab, okSky!55!black, anchor=north] at (1.62,-0.28) {in-distribution data};
+		
+		% ---- gradient: only inside V ----
+		\draw[-{Stealth[length=2.4mm]}, okVerm, line width=1.4pt] (0.50,0) -- (2.20,0);
+		\node[slab, okVerm, anchor=south] at (1.30,0.20) {gradient};
+		
+		% ---- out-of-distribution sample ----
+		\fill[okGreen!65!black] (2.60,1.85) circle (2.2pt);
+		\node[slab, okGreen!55!black, anchor=south] at (2.60,2.02) {out of distribution};
+		\draw[black!45, densely dashed, line width=0.5pt] (2.60,1.85) -- (2.60,0);
+		
+		% ---- V^perp component: not updated ----
+		\draw[black!55, line width=1.2pt] (2.45,0.10) -- (2.75,0.10);
+		\draw[black!55, line width=1.2pt] (2.60,0.10) -- (2.60,1.75);
+		\draw[okVerm, line width=1.4pt] (2.44,0.78) -- (2.76,1.10);
+		\draw[okVerm, line width=1.4pt] (2.44,1.10) -- (2.76,0.78);
+		\node[slab, black!60, anchor=east, align=right] at (2.34,1.10)
+		{this component \\ is not updated};
+		
+		% ---- right-angle mark ----
+		\draw[black!45, line width=0.5pt] (0,0.20) -- (0.20,0.20) -- (0.20,0);
+		
+	\end{tikzpicture}
+	\caption[{Feature Distortion}]{The geometry of \refthm{24.2.1-dist}. The gradient carries information only within $V$, and features in the $V^{\perp}$ directions stay at their pretrained values. If only the readout moves, the pairing in those directions falls out of step.}
+	\labfig{24.2.1-dist}
+\end{marginfigure}
+
+\subsection{The Spectrum of Adaptation Strength}\labsubsec{24.2.2}
+``Fitting a pretrained model to a target task'' is not a single act but a continuum. At one end is the linear probe, which does not touch the features at all; at the other is full fine-tuning, which moves every layer.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[{The Spectrum of Adaptation Strength}]{The spectrum of adaptation strength. Going down, the expressive power grows, and with it the data requirement and the risk of distortion. The definitions and parameter counts of adapters and of low-rank adaptation (LoRA) are in \refsec{54.5}.}
+	\labtab{24.2.2-spec}
+	\begin{tabular}{L{0.22\textwidth}L{0.24\textwidth}L{0.16\textwidth}L{0.20\textwidth}}
+		\toprule
+		\bfseries Method & \bfseries Trained parameters & \bfseries Data needed & \bfseries Risk of distortion \\
+		\midrule
+		Linear probe & $O(d)$ & very little & none \\
+		Last block only & $O(d^2)$ & little & low \\
+		Adapters, LoRA & $O(rd)$, $r\ll d$ & little & low \\
+		Partial fine-tuning & grows with the layers trained & moderate & moderate \\
+		Full fine-tuning & all & much & high \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\refthm{24.2.1-dist} explains the last column of this table. The linear probe does not touch $\Phi$ at all, so nothing can break the feature--readout pairing out of distribution. The probe performs well, however, only if the pretrained features are already sufficient for the target task.
+
+\subsection{Why LP-FT Works}\labsubsec{24.2.3}
+If the size of the distortion in \refthm{24.2.1-dist} is proportional to $\lVert w_t-w_\star\rVert$, the prescription is obvious: \textbf{fit the readout first, before fine-tuning starts.}
+
+This is LP-FT\sidecite{kumar2022finetuning}. In stage 1, the trunk is frozen and only a linear probe is trained, moving $w$ to a good value $\hat w$; in stage 2, everything is fine-tuned. Since the readout is already nearly optimal at the start of stage 2, $\lVert w_t-\hat w\rVert$ is small, and so is the gradient applied to $\Phi$.
+
+\begin{algorithm}[!htbp]
+	\caption{LP-FT --- seat the readout first, move the trunk later}\labalg{24.2-lpft}
+	\KwIn{pretrained $(\Phi_0, \cdot)$, target data $D_T$, budget $(T_1, T_2)$, learning rates $(\eta_1,\eta_2)$}
+	\KwOut{adapted $(\Phi, w)$}
+	$\Phi\leftarrow\Phi_0$;\ \ $w\leftarrow$ random initialization\;
+	\tcp{stage 1 --- linear probe: the trunk stays frozen}
+	\For{$t=1$ \KwTo $T_1$}{
+		$w\leftarrow w-\eta_1\nabla_w\mathcal{L}(\Phi, w)$
+		\tcp*[r]{$\nabla_\Phi$ is not even computed}
+	}
+	\tcp{stage 2 --- full fine-tuning: now $w$ is nearly optimal}
+	\For{$t=1$ \KwTo $T_2$}{
+		$(\Phi,w)\leftarrow(\Phi,w)-\eta_2\nabla_{(\Phi,w)}\mathcal{L}(\Phi,w)$\;
+	}
+	\Return $(\Phi,w)$
+	\tcp*[r]{a large $\eta_2$ wipes out the advantage of stage 1 (\refsubsec{24.2.7})}
+\end{algorithm}
+
+There is one caveat. LP-FT is a technique for protecting \emph{out-of-distribution} performance, not for raising in-distribution performance. Looking only at in-distribution metrics, LP-FT and full fine-tuning give almost the same values. The measurement of this section shows exactly that.
+
+\subsection{Following the Distortion by Hand in a Linear Model}\labsubsec{24.2.4}
+We check the size of \refthm{24.2.1-dist} with a one-dimensional example. Let $p=2$, $V=\mathrm{span}(e_1)$, $\Phi_0=I$, $w_0=(1,1)^{\top}$, and let the true value be $y=2x_1$. The in-distribution data have $x_2=0$, so the loss is just $\bbE[(w_1\Phi_{11}x_1-2x_1)^2]$, and $w_1\Phi_{11}\to 2$ is optimal.
+
+Suppose gradient descent moved $w_1$ ($1\to 2$) and left $\Phi_{11}$ at $1$. Then, by \refthm{24.2.1-dist}, the second column of $\Phi$ does not move at all. The prediction for the out-of-distribution input $x=(0,1)^{\top}$ is $w_2\Phi_{22}x_2$, and if $w_2$ was dragged along from $1$ to $1+\delta$ during the updates of $w$, the prediction becomes $1+\delta$ rather than $1$. At the first step $\Phi_{21}=0$, so $\nabla_{w_2}\mathcal{L}=0$, that is, $\delta=0$. But that step pulls $\Phi_{21}$ away from $0$, so from the second step on, $w_2$ moves along that path.
+
+The direction of the movement is determined, too. At the first step the in-distribution residual $w_1\Phi_{11}-2=-1$ is negative, so $\Phi_{21}$ becomes positive ($\Delta\Phi_{21}=2\eta\,w_2\,\bbE[x_1^2]$), and after that, as long as the residual is negative, $\nabla_{w_2}\mathcal{L}=2\Phi_{21}\bbE[x_1^2]\,(w_1\Phi_{11}+w_2\Phi_{21}-2)<0$, so $w_2$ grows. That is, $\delta>0$. The correct answer for the out-of-distribution input is $y=2\cdot0=0$, so the error of the pretrained model was already $1$, and fine-tuning increases it to $1+\delta$. \textbf{The error along a direction that only out-of-distribution data visit grows through in-distribution training alone.}
+
+\begin{exercise}
+	In the setting above, compute exactly how much one gradient descent step that updates $w$ moves $w_2$. How does that amount change if weight decay is added?
+\end{exercise}
+
+\subsection{Which Layers Actually Change}\labsubsec{24.2.5}
+We adapted a small convolutional network pretrained on unrotated digits to $200$ digits rotated by $+15^\circ$ in four ways (linear probe, full fine-tuning, LP-FT, and full fine-tuning with the learning rate raised fivefold), and took the opposite rotation, $-25^\circ$, as out of distribution. Since the source and target tasks use the same ten classes, the pretrained model is evaluated as is with its own readout, and all four adaptations start from the readout of the source task. The per-layer change was measured with the linear CKA of \refsec{19.4}. The results are shown in \reffig{24.2.5-cka}.\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH24/24_2_5_finetune_cka.ipynb}.}
+
+\begin{lstlisting}[caption={Comparing before and after adaptation with per-layer CKA; the tool of \refsec{19.4} is used as is}, language=Python, style=kaolstplain, captionpos=t]
+def layer_cka(net_a, net_b, X):
+    A = acts_of(net_a, X)      # list of per-layer acts
+    B = acts_of(net_b, X)
+    return [cka(a, b) for a, b in zip(A, B)]
+
+# read it together with two accuracies, never alone
+def report(net0, net1, Xin, Yin, Xout, Yout, Xc):
+    return dict(cka=layer_cka(net0, net1, Xc),
+                acc_in=acc_of(net1, Xin, Yin),
+                acc_out=acc_of(net1, Xout, Yout))
+\end{lstlisting}
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_24_2_5.pdf}
+	\caption[{Which Layers Actually Change}]{(a) In-distribution and out-of-distribution performance of the four adaptations, (b) per-layer CKA: the early layers barely change, and only the later layers move, (c) fc1 CKA and the two performances by learning rate, (d) the relation between the amount of representation change and the out-of-distribution degradation.}
+	\labfig{24.2.5-cka}
+\end{figure*}
+
+\textbf{Out-of-distribution degradation is quiet and large.} The out-of-distribution performance of the pretrained model was $0.677$. After adaptation, the in-distribution performance rose in every case, to $0.945$ for the linear probe, $0.968$ for full fine-tuning, and $0.966$ for LP-FT, but the out-of-distribution performance was $0.524$, $0.559$, and $0.538$, respectively, \textbf{all lower than that of the pretrained model}. Looking only at in-distribution metrics, none of the methods seems to have a problem.
+
+\textbf{Only the later layers change.} The per-layer CKA of full fine-tuning was $1.000$ at the input, $1.000$ at conv1, $0.988$ at conv2, $0.948$ at fc1, and $0.948$ at the logits. The first two layers are effectively unchanged. The generality--specificity picture of \refsubsec{19.6.2} is confirmed again by CKA.
+
+\textbf{The effect of LP-FT was not clear at this scale.} Its out-of-distribution $0.538$ is actually lower than the $0.559$ of full fine-tuning. Still, the fc1 CKA of LP-FT was $0.982$, higher than the $0.948$ of full fine-tuning, so the fact that it moved the representation less was itself reproduced. \textbf{The mechanism was reproduced, but it did not carry over to out-of-distribution performance.} One reason may be that the setting differs from the premise of the theory. What \refsubsec{24.2.3} targets is the large gradient that a randomly initialized readout sends into the trunk, whereas here full fine-tuning also starts from an already good readout (that of the source task). We also note that the linear probe is the lowest out of distribution ($0.524$), the opposite of the expectation of \refsubsec{24.2.3} that preserving the features is advantageous out of distribution. Fitting only the readout to the features of $+15^\circ$ inputs with the trunk frozen seems to make it miss more on inputs rotated the other way. It must also be noted that the scale and the setting differ from those of the original paper.
+
+\textbf{The learning rate governs everything.} Raising $\eta$ from $3\times10^{-4}$ to $10^{-2}$ decreased the fc1 CKA monotonically, $0.973 \to 0.960 \to 0.943 \to 0.859$, while the out-of-distribution performance went $0.576 \to 0.581 \to 0.575 \to 0.412$, plunging at the last point. The in-distribution performance hardly changed: $0.965 \to 0.965 \to 0.963 \to 0.958$.
+
+\subsection{Out-of-Distribution Degradation Happens Quietly}\labsubsec{24.2.6}
+The first result of \refsubsec{24.2.5} grounds this subsection. All four adaptations raised the in-distribution performance while lowering the out-of-distribution performance below its pretraining level. A standard evaluation procedure that looks only at an in-distribution validation set will \textbf{never} find this degradation.
+
+The prescription lies in the design of the evaluation. When reporting fine-tuning, at least one out-of-distribution evaluation set must be reported alongside, and that set must not be a random split of the validation set of the target task. What counts as ``out of distribution'' is set by the application; rotation, lighting, capture device, hospital, year, and language variety are common axes.
+
+We met warnings of the same structure in \refsubsec{21.7.7} (artifacts of the pretraining objective becoming a distribution shift downstream) and \refsubsec{22.5.6} (data contamination in zero-shot evaluation). All three converge on one principle: \textbf{a performance number whose evaluation distribution is not stated cannot be interpreted.}
+
+\subsection{The Trap in the Name `Fine'-Tuning}\labsubsec{24.2.7}
+The fourth result of \refsubsec{24.2.5} grounds this subsection. A single learning rate changed the fc1 CKA from $0.973$ to $0.859$. By the standard of \refsubsec{19.4.5}, a CKA of $0.859$ is as different as \emph{two models that differ only in seed} (0.867). The number of steps, the data, and the objective were the same; only the learning rate differed, by a factor of 30.
+
+So the statement ``we fine-tuned'' carries almost no reproducible information. What must be written along with it are the learning rate, the number of steps, which layers were frozen, the learning rate schedule, the weight decay, and, if possible, the per-layer CKA. \textbf{The name does not guarantee the scale.}
+
+\clearpage
+
+\section{Catastrophic Forgetting and Its Quantification}\labsec{24.3}
+Learn tasks in sequence, and you forget the earlier ones. The phenomenon is not as simple as its name, because the prescription differs completely depending on whether having forgotten means that the representation was erased or only that the readout was overwritten. This section defines the standard metrics of forgetting and uses the probe of \refsec{19.2} as a diagnostic device to distinguish the two kinds of forgetting.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item What does each of the three forgetting metrics measure?
+	\item How are representation-level and readout-level forgetting distinguished?
+	\item How much does the task order affect forgetting?
+	\item Which choices of evaluation protocol change the conclusion?
+\end{enumerate}
+
+\subsection{The Performance Matrix and Three Metrics}\labsubsec{24.3.1}
+Suppose tasks $T_1,\dots,T_K$ are learned in this order\sidecite{mccloskey1989catastrophic}. Defining $A_{i,j}$ as ``the performance on $T_j$ measured after training through $T_i$,'' all the information of continual learning is contained in this $K\times K$ matrix.
+
+\begin{definition}[Three Metrics of Continual Learning]\labdef{24.3.1-metrics}
+	For the performance matrix $A\in\bbR^{K\times K}$, we define
+	\begin{align}
+		\text{average accuracy} \quad & \mathrm{ACC}=\frac1K\sum_{j=1}^{K}A_{K,j} \labeq{24.3.1-acc}\\
+		\text{forgetting} \quad & \mathrm{FGT}=\frac{1}{K-1}\sum_{j=1}^{K-1}\bigl(\max_{i\leq K}A_{i,j}-A_{K,j}\bigr) \labeq{24.3.1-fgt}\\
+		\text{backward transfer} \quad & \mathrm{BWT}=\frac{1}{K-1}\sum_{j=1}^{K-1}\bigl(A_{K,j}-A_{j,j}\bigr) \labeq{24.3.1-bwt}
+	\end{align}
+	To these is added\sidecite{lopez2017gradient} \textbf{forward transfer} $\mathrm{FWT}=\frac{1}{K-1}\sum_{j=2}^{K}(A_{j-1,j}-b_j)$, where $b_j$ is the reference performance of learning $T_j$ from random initialization.
+\end{definition}\index{catastrophic forgetting}\index{backward transfer}
+
+The three metrics measure different things. ACC is the overall quality of the final state, FGT the drop from the peak, and BWT the drop from right after learning. FGT and BWT look like almost the same quantity with opposite signs, but when some task \emph{improves} later ($A_{K,j}>A_{j,j}$), BWT becomes positive while FGT is still 0 or more.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\small, scale=0.82]
+		\foreach \i in {0,...,4}{
+			\foreach \j in {0,...,4}{
+				\pgfmathsetmacro{\v}{\j > \i ? 12 : (85 - 16*(\i-\j))}
+				\pgfmathsetmacro{\cc}{\j > \i ? 8 : 14}
+				\fill[okBlue!\v!white] (\j, -\i) rectangle (\j+0.94, -\i+0.94);
+			}
+		}
+		\draw[okVerm, very thick] (0,0.94) -- (0.94,0.94) -- (0.94,0) -- (1.94,0) -- (1.94,-1)
+			-- (2.94,-1) -- (2.94,-2) -- (3.94,-2) -- (3.94,-3) -- (4.94,-3) -- (4.94,-4);
+		\node[okVerm, font=\scriptsize, anchor=west] at (5.1,-1.4) {diagonal $A_{j,j}$};
+		\draw[okGreen, very thick] (-0.06,-4.06) rectangle (4.98,-3.1);
+		\node[okGreen, font=\scriptsize, anchor=west] at (5.1,-3.6) {last row $A_{K,j}$};
+		\node[font=\scriptsize, anchor=east] at (-0.15,0.47) {after $T_1$};
+		\node[font=\scriptsize, anchor=east] at (-0.15,-3.53) {after $T_5$};
+		\node[font=\scriptsize] at (0.47,1.25) {$T_1$};
+		\node[font=\scriptsize] at (4.47,1.25) {$T_5$};
+		\node[font=\scriptsize, anchor=south] at (2.5,1.6) {\bfseries evaluated task};
+		\node[font=\scriptsize, rotate=90, anchor=south] at (-1.35,-1.55) {\bfseries progress of training};
+		\node[font=\scriptsize, gray, anchor=west] at (5.1,0.3) {upper triangle: not yet learned};
+	\end{tikzpicture}
+	\caption[{The Performance Matrix and Three Metrics}]{The structure of the performance matrix. \refeq{24.3.1-acc} is the mean of the last row, and \refeq{24.3.1-fgt} and \refeq{24.3.1-bwt} measure the difference between the diagonal and the last row. The upper triangle is where forward transfer lives.}
+	\labfig{24.3.1-matrix}
+\end{figure}
+
+\begin{algorithm}[!htbp]
+	\caption{Evaluating continual learning --- fill the matrix, then extract the metrics}\labalg{24.3-matrix}
+	\KwIn{task sequence $T_1,\dots,T_K$, model $f_\theta$, budget per task $E$}
+	\KwOut{$A$, $\mathrm{ACC}$, $\mathrm{FGT}$, $\mathrm{BWT}$}
+	\For{$j=1$ \KwTo $K$}{
+		$b_j\leftarrow$ the performance of training $T_j$ from random initialization with budget $E$
+		\tcp*[r]{the baseline for forward transfer; do not omit it}
+	}
+	\For{$i=1$ \KwTo $K$}{
+		$\theta\leftarrow$ train on $T_i$ with budget $E$\;
+		\For{$j=1$ \KwTo $K$}{
+			$A_{i,j}\leftarrow \mathrm{eval}(f_\theta, T_j)$
+			\tcp*[r]{fix here whether the task ID is given (\refsubsec{24.3.6})}
+		}
+	}
+	compute the three metrics with \refeq{24.3.1-acc}--\refeq{24.3.1-bwt}\;
+	\Return the whole $A$, reported in full
+	\tcp*[r]{the three summary numbers alone do not show order effects}
+\end{algorithm}
+
+\subsection{Overwriting and Two Kinds of Forgetting}\labsubsec{24.3.2}
+The mechanism of forgetting is simple. The two tasks share the same parameters, but the gradient of $T_2$ does not take the loss of $T_1$ into account. During training on $T_2$, $\theta$ descends the loss surface of $T_2$, and nothing keeps that trajectory away from directions that raise the loss of $T_1$.
+
+Yet the observation ``the performance on $T_1$ dropped'' mixes two different states.
+
+\begin{definition}[Representation Forgetting and Readout Forgetting]\labdef{24.3.2-two}
+	Let $\phi_K$ be the feature map of the model after the sequential training is finished.
+
+	\textbf{Readout forgetting} The case in which retraining a linear probe for $T_1$ on top of $\phi_K$ restores the original performance: the representation remains, and only the output layer has been overwritten.
+
+	\textbf{Representation forgetting} The case in which retraining the probe does not restore it: the information needed to solve $T_1$ has actually disappeared from the features.
+\end{definition}\index{representation forgetting}\index{readout forgetting}
+
+The two states call for different prescriptions. Readout forgetting disappears simply by keeping a separate head for each task, but representation forgetting does not. In \refsubsec{24.3.5} we see by measurement why this distinction is decisive.
+
+\subsection{How the Solution Moves in a Two-Task Linear Model}\labsubsec{24.3.3}
+We take up the simplest setting in which the size of forgetting can be seen in closed form.
+
+\begin{proposition}[The Shift of Sequential Least Squares]\labprop{24.3.3-seq}
+	Let task $T_1$ be $(X_1,y_1)$ and $T_2$ be $(X_2,y_2)$, with a linear model $f(x)=w^{\top}x$. Let $w_1$ be the solution of $T_1$; starting from $w_1$ and applying gradient descent to the squared loss of $T_2$ until convergence gives the solution
+	\begin{equation}
+		w_2=w_1+X_2^{+}(y_2-X_2w_1)
+		\labeq{24.3.3-seq}
+	\end{equation}
+	($X_2^{+}$ is the pseudoinverse). The resulting increase in the loss on $T_1$ is
+	\begin{equation}
+		\lVert X_1w_2-y_1\rVert^2-\lVert X_1w_1-y_1\rVert^2 = \lVert X_1X_2^{+}r_2\rVert^2, r_2=y_2-X_2w_1
+		\labeq{24.3.3-forget}
+	\end{equation}
+	In particular, if the row space of $X_1$ is orthogonal to the row space of $X_2$, the forgetting is 0.
+\end{proposition}
+
+\begin{proof}
+	The gradient descent update for the squared loss is $\Delta w\propto X_2^{\top}(y_2-X_2w)$, so every update lies in the row space of $X_2$. Hence the limiting solution has the form $w_1+X_2^{\top}\alpha$, and among such vectors that make the residual of $T_2$ zero, the one closest to $w_1$ is \refeq{24.3.3-seq}.
+
+	As for the loss on $T_1$, since $w_1$ is the solution of $T_1$, $X_1w_1=y_1$ (when the system is not overdetermined), and therefore
+	\begin{equation*}
+		\lVert X_1w_2-y_1\rVert^2=\lVert X_1(w_2-w_1)\rVert^2=\lVert X_1X_2^{+}r_2\rVert^2
+	\end{equation*}
+	If the row space of $X_1$ is orthogonal to the row space of $X_2$, then $X_1X_2^{+}=0$, and the right-hand side is 0.
+\end{proof}
+
+What \refeq{24.3.3-forget} says is clear: \textbf{the size of forgetting is determined by how much the two tasks overlap in parameter space.} Without overlap, there is no forgetting. The architectural family of continual learning techniques (\refsubsec{24.4.3}) is precisely an attempt to remove this overlap artificially.
+
+\begin{exercise}
+	Derive how the solution of \refeq{24.3.3-seq} changes if a penalty with coefficient $\lambda$ on $\lVert w-w_1\rVert^2$ is added during training on $T_2$. Map the two limits $\lambda\to\infty$ and $\lambda\to0$ onto the stability--plasticity axis of \refsubsec{24.4.7}.
+\end{exercise}
+
+\subsection{What Changes When the Order Changes}\labsubsec{24.3.4}
+We set up five tasks as digit classification with rotation angles $0^\circ, 20^\circ, 40^\circ, 60^\circ, 80^\circ$ and ran \refalg{24.3-matrix} while changing their order. The results are shown in \reffig{24.3.4-order}.\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH24/24_3_4_forgetting_order.ipynb}.}
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_24_3_4.pdf}
+	\caption[{What Changes When the Order Changes}]{(a) Performance matrix, (b) performance on each task over time, (c) the three metrics for four orders, (d) the difference between direct prediction and the frozen-trunk probe: most of it is readout forgetting.}
+	\labfig{24.3.4-order}
+\end{figure*}
+
+The performance matrix for the default order was as follows.
+\begin{equation*}
+	A=\begin{bmatrix}
+		0.987 & 0.442 & 0.154 & 0.095 & 0.111\\
+		0.846 & 0.980 & 0.397 & 0.127 & 0.106\\
+		0.477 & 0.834 & 0.963 & 0.509 & 0.203\\
+		0.333 & 0.484 & 0.829 & 0.963 & 0.335\\
+		0.308 & 0.283 & 0.432 & 0.769 & 0.966
+	\end{bmatrix}
+\end{equation*}
+$\mathrm{ACC}=0.552$, $\mathrm{FGT}=0.525$, and $\mathrm{BWT}=-0.525$. The diagonal is always $0.96$ or above, while the last row drops as low as $0.308$.
+
+\textbf{The order dependence\sidecite{mirzadeh2020understanding} is large.} Comparing four orders gave $\mathrm{ACC}=0.543$ with the nearest task first, $0.617$ with the farthest first, $0.738$ alternating, and $0.735$ random. \textbf{Same task set, same budget, yet the order alone made a difference of $19.5$ percentage points in ACC.} Alternating was the best, which is natural from the viewpoint of \refeq{24.3.3-forget}: the farther apart two consecutive tasks are, the smaller the overlap of their update directions.
+
+This observation has practical implications. \textbf{When continual learning techniques are compared with only one task order, the technique that happens to favor that order wins.} At a minimum, the mean and variance over several orders must be reported.
+
+\subsection{Forgetting or Overwriting?}\labsubsec{24.3.5}
+The most important result of the experiment of \refsubsec{24.3.4} is the last one. Predicting $T_1$ directly with the model that had finished all the sequential training gave an accuracy of $0.384$ (this diagnosis reran the same procedure with a seed different from that of the performance matrix above, so the value differs slightly from $A_{5,1}=0.308$). But \textbf{retraining only a linear probe for $T_1$ with the trunk frozen restored it to $0.940$}, a recovery of $+55.6$ percentage points.
+
+We also ran a control. For the model trained only on $T_1$, direct prediction gave $0.982$ and probe retraining $0.987$, a difference of only $+0.5$ percentage points. That is, the recovery of $+55.6$ percentage points is not slack that a probe produces anyway but a gap created by the sequential training.
+
+\begin{remark}[A Procedure for Isolating True Forgetting]\labremark{24.3.5-probe}
+	When reporting the performance degradation of continual learning, the following two numbers must be reported together.
+	\begin{enumerate}
+		\item The accuracy of \textbf{direct prediction} after sequential training --- readout forgetting and representation forgetting together
+		\item The accuracy of \textbf{frozen-trunk probe retraining} after sequential training --- representation forgetting only
+	\end{enumerate}
+	The difference between the two is the readout forgetting. In this experiment, most of the degradation ($55.6/59.8=93$\%) was readout forgetting. \textbf{Contrary to what the name ``catastrophic forgetting'' suggests, the representation was largely alive.}
+
+	The tool used in this diagnosis is the linear probe of \refsec{19.2}\sidecite{ramasesh2021anatomy}. This is where the first tool of Part 4 returns as a measuring instrument in its last chapter, and the control requirement of \refsubsec{19.3.6} applies here as is. Since the performance of a probe depends on its capacity, the probe settings must be fixed identically when the two numbers are measured.
+\end{remark}
+
+This result explains in advance why the multi-head technique of \refsubsec{24.4.3} works only in part. Keeping a separate output layer for each task prevents the old heads from being overwritten by the gradients of new tasks. But what produced the recovery above was a \emph{retrained} probe; merely freezing a head leaves it out of step with a trunk that has drifted in the meantime. That multi-head reached only $\mathrm{ACC}=0.630$ in \refsubsec{24.4.5} is the measurement of this. And of course, the remaining representation forgetting does not disappear by splitting the heads.
+
+\subsection{The Protocol Changes the Conclusion}\labsubsec{24.3.6}
+When reading a continual learning paper, three protocol choices must always be checked.
+
+\textbf{Are task boundaries given?}\sidecite{vandeven2022three} A setting that signals ``a new task starts now'' during training and a setting in which the data distribution changes silently differ in difficulty. Most regularization techniques, EWC included, need the boundary signal.
+
+\textbf{Is the task ID given at evaluation time?} If it is (the task-incremental setting), only the head of that task needs to be consulted, so readout forgetting disappears. If not (the class-incremental setting), the outputs of all tasks must compete in one softmax, and the difficulty rises sharply. \textbf{It is common for the same code of the same technique to differ by more than $30$ percentage points between the two settings.}
+
+\textbf{How is the budget per task matched?} Giving more steps to later tasks increases the bias toward recent tasks.
+
+A comparison that leaves even one of the three unstated cannot be interpreted. Adding the order effect shown in \refsubsec{24.3.4} ($19.5$ percentage points), the conclusion of this section is that \textbf{protocol differences can be larger than technique differences}.
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{The Three Families of Continual Learning: Regularization, Replay, and Architecture}\labsec{24.4}
+Methods for reducing forgetting split into three: holding fast the parameters that matter to old tasks (regularization), keeping a little of the old data and showing it again (replay), or dividing the parameters so that they do not overlap at all (architecture). This section derives the three, compares them on the same benchmark with the same memory budget, and then sets up the last control requirement of Part 4.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item Where does the quadratic penalty of EWC come from?
+	\item How are the storage budget and the performance of replay related?
+	\item Putting the three families on the same scale, which wins?
+	\item How are stability and plasticity traded off?
+\end{enumerate}
+
+\subsection{The Regularization Family: Deriving EWC from the Laplace Approximation}\labsubsec{24.4.1}
+Suppose we learn task $A$ and then task $B$. What we really want is the posterior $p(\theta\mid D_A,D_B)$ that explains both data sets. Splitting it by Bayes' theorem gives
+\begin{equation}
+	\log p(\theta| D_A,D_B)=\log p(D_B|\theta)+\log p(\theta| D_A)-\log p(D_B| D_A)
+	\labeq{24.4.1-bayes}
+\end{equation}
+The first term is the loss of the new task, and the third term does not depend on $\theta$. The problem is the second term --- the posterior of the old data --- which we do not have. EWC approximates this term with a quadratic\sidecite{kirkpatrick2017overcoming}.
+
+\begin{theorem}[Derivation of the EWC Penalty]\labthm{24.4.1-ewc}
+	Let $\theta_A^\star=\arg\max_\theta\log p(\theta\mid D_A)$, and suppose that $\log p(\theta\mid D_A)$ is twice differentiable near $\theta_A^\star$. The second-order Taylor expansion around $\theta_A^\star$ is
+	\begin{equation}
+		\log p(\theta\mid D_A)\approx \text{const}-\tfrac12(\theta-\theta_A^\star)^{\top}H_A(\theta-\theta_A^\star)
+		\labeq{24.4.1-laplace}
+	\end{equation}
+	where $H_A=-\nabla^2\log p(\theta\mid D_A)$ is evaluated at $\theta_A^\star$, and the first-order term vanishes because it is 0 at the optimum. Moreover, when the model fits the data well, $H_A$ is approximated by the Fisher information matrix $F_A=\bbE_{x\sim D_A}\bbE_{y\sim p_\theta(\cdot\mid x)}\bigl[\nabla_\theta\log p_\theta(y\mid x)\nabla_\theta\log p_\theta(y\mid x)^{\top}\bigr]$. Approximating $F_A$ further by its diagonal, the objective becomes
+	\begin{equation}
+		\mathcal{L}_{\mathrm{EWC}}(\theta)=\mathcal{L}_B(\theta)+\frac{\lambda}{2}\sum_i F_{A,ii}\,(\theta_i-\theta_{A,i}^\star)^2
+		\labeq{24.4.1-ewc}
+	\end{equation}
+	which is the EWC objective.
+\end{theorem}\index{EWC penalty}
+
+\begin{proof}
+	\refeq{24.4.1-laplace} is the Laplace approximation itself. At the optimum the gradient of the log posterior is 0, so the first-order term vanishes and only the second-order term remains.
+
+	To show $H_A\approx F_A$, we use the Hessian of the negative log-likelihood $\ell(\theta)=-\sum_n\log p_\theta(y_n| x_n)$. For one sample,
+	\begin{equation*}
+		\nabla^2(-\log p_\theta(y| x))=\frac{\nabla p_\theta\nabla p_\theta^{\top}}{p_\theta^2}-\frac{\nabla^2p_\theta}{p_\theta}
+	\end{equation*}
+	and the expectation of the first term is exactly the Fisher information. For the second term, drawing $y$ from the model distribution $p_\theta(\cdot| x)$ and taking the expectation gives
+	\begin{equation*}
+		\bbE_{y\sim p_\theta}\left[\frac{\nabla^2p_\theta(y| x)}{p_\theta(y| x)}\right]=\sum_y\nabla^2p_\theta(y| x)=\nabla^2\sum_yp_\theta(y| x)=\nabla^21=0
+	\end{equation*}
+	so it vanishes. Hence $H_A\approx F_A$ when the model distribution is close to the data distribution, and this approximation is the same identity we already met in \refsec{4.1} as the Gauss--Newton approximation.
+
+	With a uniform prior, the Hessian of $\log p(\theta\mid D_A)$ equals the Hessian of $\ell$. Substituting \refeq{24.4.1-laplace} into \refeq{24.4.1-bayes} and flipping the sign to write it as a minimization problem gives \refeq{24.4.1-ewc}, with the diagonal approximation and a strength coefficient $\lambda$ attached.
+\end{proof}\index{elastic weight consolidation}
+
+The presence of $\lambda$ is the dishonest point of this derivation. But the normalization must be matched first. The $H_A$ of \refeq{24.4.1-laplace} is the Hessian of the \emph{sum} of the log-likelihoods over all of $D_A$, whereas the $F_A$ above is a per-sample \emph{average}, so $H_A\approx\lvert D_A\rvert F_A$, and the coefficient that the derivation prescribes is therefore not $\lambda=1$ but $\lambda=\lvert D_A\rvert$ (the code below also returns the mean Fisher, $v/\mathrm{len}(X)$). Much of the fact that in practice $\lambda$ must be raised to the hundreds or tens of thousands before it works is this normalization constant, and the surplus that remains once it is removed is a sign of \textbf{the error made jointly by the Laplace approximation and the diagonal approximation}\sidecite{zenke2017continual}. One should be wary of accounts that hide this point and write only ``derived in a Bayesian way.''
+
+\begin{lstlisting}[caption={Estimating the Fisher diagonal; the labels must be drawn from the model distribution}, language=Python, style=kaolstplain, captionpos=t]
+def fisher_diag(net, X, n_draw=1, gen=None):
+    F = {n: torch.zeros_like(p)
+         for n, p in net.named_parameters()}
+    for i in range(len(X)):
+        x = X[i:i + 1]
+        logp = F_.log_softmax(net(x), dim=1)
+        # sample y from the MODEL, not the data:
+        # the empirical Fisher is a different object
+        y = torch.multinomial(logp.exp()[0], n_draw,
+                              generator=gen)
+        net.zero_grad()
+        logp[0, y[0]].backward()
+        for n, p in net.named_parameters():
+            if p.grad is not None:
+                F[n] += p.grad.detach() ** 2
+    return {n: v / len(X) for n, v in F.items()}
+\end{lstlisting}
+
+\begin{algorithm}[!htbp]
+	\caption{EWC --- measure the importance per task and accumulate quadratic penalties}\labalg{24.4-ewc}
+	\KwIn{task sequence $T_1,\dots,T_K$, strength $\lambda$}
+	\KwOut{final $\theta$}
+	$\mathcal{A}\leftarrow\varnothing$
+	\tcp*[r]{list of $(\theta^\star, F)$ pairs}
+	\For{$k=1$ \KwTo $K$}{
+		\For{$t=1$ \KwTo $E$}{
+			$g\leftarrow\nabla_\theta\mathcal{L}_{T_k}(\theta)$\;
+			\ForEach{$(\theta^\star,F)\in\mathcal{A}$}{
+				$g\leftarrow g+\lambda\,F\odot(\theta-\theta^\star)$
+				\tcp*[r]{one penalty accumulated per old task}
+			}
+			$\theta\leftarrow\theta-\eta\,g$\;
+		}
+		$F_k\leftarrow$ \texttt{fisher\_diag}$(\theta, T_k)$;\ \
+		$\mathcal{A}\leftarrow\mathcal{A}\cup\{(\theta.\mathrm{clone}(), F_k)\}$
+		\tcp*[r]{memory of $2P$ floats (the basis of the fair comparison in \refsubsec{24.4.5})}
+	}
+	\Return $\theta$
+\end{algorithm}
+
+\subsection{The Replay Family}\labsubsec{24.4.2}
+If regularization remembers old tasks in parameter space, replay remembers them in data space: it keeps $M$ old samples and mixes them in while learning a new task\sidecite{rebuffi2017icarl}.
+
+\begin{algorithm}[!htbp]
+	\caption{Experience replay --- mix old samples into new batches}\labalg{24.4-replay}
+	\KwIn{task sequence $T_1,\dots,T_K$, buffer size $M$, mixing ratio $\rho$}
+	\KwOut{final $\theta$}
+	$\mathcal{B}\leftarrow\varnothing$\;
+	\For{$k=1$ \KwTo $K$}{
+		\For{$t=1$ \KwTo $E$}{
+			$B_{\text{new}}\leftarrow$ $\lceil(1-\rho)B\rceil$ samples from $T_k$\;
+			$B_{\text{old}}\leftarrow$ $\lfloor\rho B\rfloor$ uniform samples from $\mathcal{B}$
+			\tcp*[r]{skipped if $\mathcal{B}=\varnothing$}
+			$\theta\leftarrow\theta-\eta\,\nabla_\theta\mathcal{L}_{B_{\text{new}}\cup B_{\text{old}}}(\theta)$\;
+		}
+		$\mathcal{B}\leftarrow$ insert the samples of $T_k$ with class balance and shrink to $|\mathcal{B}|\leq M$
+		\tcp*[r]{reservoir sampling; class balance greatly affects performance}
+	}
+	\Return $\theta$
+\end{algorithm}
+
+Variants of replay differ in what they store. Storing raw samples is \textbf{experience replay}, training a generative model to produce old samples is \textbf{generative replay}, and storing only logits or features is \textbf{distillation-based replay}. Generative replay reduces the storage but carries the problem that the generative model itself suffers forgetting.
+
+There is one caveat in measuring the relation between storage budget and performance: \textbf{the units of comparison must be unified.} EWC uses $2P$ floats for $P$ parameters, while replay uses $M$ samples. Only after both are converted into bytes do they sit on the same scale. \refsubsec{24.4.5} actually carries out that conversion\sidecite{chaudhry2019tiny}.
+
+\subsection{The Architectural Family}\labsubsec{24.4.3}
+As \refprop{24.3.3-seq} said, if the updates of two tasks do not overlap, there is no forgetting. The architectural family removes that overlap through the architecture.
+
+\textbf{Parameter isolation.} The multi-head configuration, with a separate output head for each task, is the simplest form. Old heads are no longer overwritten, but the trunk keeps drifting, so the frozen old heads fall out of step with the new trunk. This is why multi-head reached only $\mathrm{ACC}=0.630$ and $\mathrm{FGT}=0.444$ in \refsubsec{24.4.5}.
+
+\textbf{Dynamic expansion.} The network is widened for each new task, and the old parameters are frozen. Forgetting becomes 0, but the parameters grow in proportion to the number of tasks.
+
+\textbf{Masking.} A subnetwork is selected for each task, and only that part is updated. The number of parameters is fixed, but the capacity is divided among the tasks.
+
+\begin{marginfigure}[-6cm]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize,
+		pane/.style = {rounded corners=3pt, black!30, line width=0.55pt},
+		ttl/.style  = {font=\footnotesize\bfseries, anchor=south},
+		sub/.style  = {font=\scriptsize, black!55, anchor=north,
+			align=center, text width=4.4cm},
+		old/.style  = {draw=black!45, fill=white, line width=0.7pt},
+		mv/.style   = {-{Stealth[length=1.6mm]}, black!45, line width=0.5pt}]
+		
+		\def\W{4.40}
+		\def\rA{0}  \def\rB{-2.70}  \def\rC{-5.40}
+		
+		% ================= (1) regularization =================
+		\node[ttl, okBlue] at ({\W/2},{\rA+0.10}) {regularization};
+		\draw[pane] (0,{\rA-1.10}) rectangle (\W,\rA);
+		
+		% important parameters: barely move
+		\foreach \x/\y in {1.55/-0.34}{
+			\draw[old] ({\x},{\rA+\y}) circle (2.6pt);
+			\draw[mv] ({\x+0.11},{\rA+\y}) -- ({\x+0.30},{\rA+\y});
+			\fill[okBlue] ({\x+0.39},{\rA+\y}) circle (2.6pt);}
+		% unimportant parameters: move far
+		\foreach \x/\y in {1.55/-0.76}{
+			\draw[old] ({\x},{\rA+\y}) circle (1.7pt);
+			\draw[mv] ({\x+0.09},{\rA+\y}) -- ({\x+1.30},{\rA+\y});
+			\fill[okBlue!35] ({\x+1.39},{\rA+\y}) circle (1.7pt);}
+		\node[font=\scriptsize, black!55, anchor=east] at (1.42,{\rA-0.34}) {important};
+		\node[font=\scriptsize, black!55, anchor=east] at (1.42,{\rA-0.76}) {minor};
+		\node[font=\scriptsize, black!45, anchor=west] at (2.55,{\rA-0.34}) {barely moves};
+		\node[font=\scriptsize, black!45, anchor=west] at (3.05,{\rA-0.76}) {free};
+		\node[sub] at ({\W/2},{\rA-1.22}) {holds on only to what matters};
+		
+		% ================= (2) replay =================
+		\node[ttl, okGreen!65!black] at ({\W/2},{\rB+0.10}) {replay};
+		\draw[pane] (0,{\rB-1.10}) rectangle (\W,\rB);
+		
+		\node[font=\scriptsize, black!55, anchor=east] at (1.04,{\rB-0.32}) {new task};
+		\foreach \i in {0,1,2}{
+			\fill[okGreen!70!black] ({1.10+\i*0.26},{\rB-0.42}) rectangle ++(0.20,0.20);}
+		\node[font=\scriptsize, black!55, anchor=east] at (1.02,{\rB-0.78}) {buffer};
+		\foreach \i in {0,1,2}{
+			\fill[okGreen!30] ({1.10+\i*0.26},{\rB-0.88}) rectangle ++(0.20,0.20);}
+		
+		\draw[-{Stealth[length=1.8mm]}, black!45, line width=0.6pt]
+		(1.98,{\rB-0.32}) -- (2.42,{\rB-0.78});
+		\draw[-{Stealth[length=1.8mm]}, black!45, line width=0.6pt]
+		(1.98,{\rB-0.78}) -- (2.42,{\rB-0.82});
+		
+		\foreach \i/\c in {0/{okGreen!70!black}, 1/{okGreen!30}, 2/{okGreen!70!black},
+			3/{okGreen!30}, 4/{okGreen!70!black}}{
+			\fill[\c] ({2.60+\i*0.26},{\rB-0.92}) rectangle ++(0.20,0.20);}
+		\node[font=\scriptsize, black!55, anchor=south] at (3.25,{\rB-0.62}) {mixed batch};
+		\node[sub] at ({\W/2},{\rB-1.22}) {sees old samples again};
+		
+		% ================= (3) architecture =================
+		\node[ttl, okVerm] at ({\W/2},{\rC+0.10}) {architecture};
+		\draw[pane] (0,{\rC-1.10}) rectangle (\W,\rC);
+		
+		\node[draw=black!55, rounded corners=2pt, line width=0.6pt, fill=black!5,
+		font=\scriptsize, inner sep=2pt] (xin) at (0.62,{\rC-0.55}) {$x$};
+		\draw[black!45, line width=0.8pt] (xin.east) -- (1.35,{\rC-0.55});
+		\fill[black!55] (1.35,{\rC-0.55}) circle (1.3pt);
+		
+		\draw[okVerm, line width=1.1pt]
+		(1.35,{\rC-0.55}) -- (1.90,{\rC-0.30}) -- (3.05,{\rC-0.30});
+		\draw[okVerm!45, line width=1.1pt, densely dashed]
+		(1.35,{\rC-0.55}) -- (1.90,{\rC-0.80}) -- (3.05,{\rC-0.80});
+		\fill[okVerm] (3.05,{\rC-0.30}) circle (2.0pt);
+		\fill[okVerm!45] (3.05,{\rC-0.80}) circle (2.0pt);
+		\node[font=\scriptsize, okVerm, anchor=west] at (3.18,{\rC-0.30}) {task A};
+		\node[font=\scriptsize, okVerm!60!black, anchor=west] at (3.18,{\rC-0.80}) {task B};
+		\node[sub] at ({\W/2},{\rC-1.22}) {separate paths for each task};
+		
+	\end{tikzpicture}
+	\caption[{Three Ways in Which the Three Families Solve the Same Problem}]{Three ways in which the three families solve the same problem. Regularization protects old tasks in parameter space, replay in data space, and architecture in the computation graph.}
+	\labfig{24.4.3-three}
+\end{marginfigure}
+
+\subsection{Checking the EWC Penalty Again from the Posterior}\labsubsec{24.4.4}
+Let us handle the derivation of \refthm{24.4.1-ewc} directly in one dimension. Let $\theta\in\bbR$, let the prior be uniform, and let the negative log-likelihood of task $A$ be $\ell_A(\theta)=\tfrac{a}{2}(\theta-\mu)^2$. Then $\theta_A^\star=\mu$ and $H_A=a$, and the Laplace approximation is exact.
+
+If the loss of task $B$ is $\ell_B(\theta)=\tfrac{b}{2}(\theta-\nu)^2$, the minimizer of \refeq{24.4.1-ewc} is
+\begin{equation*}
+	\theta^\star=\frac{b\nu+\lambda a\mu}{b+\lambda a}
+\end{equation*}
+If $\lambda a\gg b$, then $\theta^\star\to\mu$ (the old task is kept completely); if $\lambda a\ll b$, then $\theta^\star\to\nu$ (only the new task is seen). That \textbf{the single quantity $\lambda a/b$ sets the position on the stability--plasticity axis} is confirmed by measurement in \refsubsec{24.4.7}.
+
+\begin{exercise}
+	In the one-dimensional setting above, show that $\theta^\star$ with $\lambda=1$ coincides exactly with the mode of the true posterior obtained by training on the data of both tasks together. Then compute how far off the Laplace approximation is when $\ell_A$ is not quadratic ($\ell_A(\theta)=\tfrac{a}{4}(\theta-\mu)^4$).
+\end{exercise}
+
+\subsection{Putting Them on the Same Scale}\labsubsec{24.4.5}
+We compared four conditions on the same sequence of five tasks as in \refsubsec{24.3.4}. The results are shown in \reffig{24.4.5-cmp}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH24/24_4_5_continual_families.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_24_4_5.pdf}
+	\caption[{Putting Them on the Same Scale}]{(a) The last row of the performance matrix for the four conditions, (b) comparison of the three metrics, (c) average accuracy and forgetting by replay buffer size, (d) the stability--plasticity curve as $\lambda$ varies.}
+	\labfig{24.4.5-cmp}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Comparison of the three families. All use the same task sequence, the same budget, and the same architecture.}
+	\labtab{24.4.5-cmp}
+	\begin{tabular}{lcccc}
+		\toprule
+		\bfseries Condition & \bfseries ACC & \bfseries FGT & \bfseries BWT & \bfseries Last task \\
+		\midrule
+		No treatment & 0.552 & 0.525 & $-0.525$ & 0.966 \\
+		EWC & 0.654 & 0.388 & $-0.388$ & 0.936 \\
+		Replay (200) & \bfseries 0.929 & \bfseries 0.051 & \bfseries $-0.051$ & 0.963 \\
+		Architecture (multi-head) & 0.630 & 0.430 & $-0.430$ & 0.975 \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\textbf{A replay buffer of 200 samples beat EWC by $27.5$ percentage points.} Nor was this comparison set up in replay's favor in terms of memory. This network has $35{,}914$ parameters, and EWC stores $(\theta^\star, F)$ pairs, so it uses $2P$ floats per task, that is, $281$\,KB. Stacking a pair for each task separately, as in \refalg{24.4-ewc}, multiplies that by $K$ for $K$ tasks; only a version that accumulates the Fisher into one stays at $281$\,KB. The same number of bytes would hold \textbf{$1{,}088$} $8\times8$ digit images. Replay used $200$.
+
+Sweeping the buffer size gave $\mathrm{ACC}=0.840$ at $50$, $0.938$ at $200$, and $0.959$ at $800$. The value for a buffer of $200$ differs from the $0.929$ of \reftab{24.4.5-cmp} because this sweep is a separate run with a different random seed. \textbf{Giving replay the same memory as EWC (the equivalent of $1{,}088$ samples) widens the gap further.}
+
+\begin{remark}[The Sixth and Last Control Requirement of Part 4]\labremark{24.4.5-ctrl}
+	\textbf{Anyone claiming that a continual learning method is better must also report simple experience replay with the same memory budget.} Memory must be compared after conversion into bytes, and it is wrong to contrast a method that stores parameters with one that stores samples as ``uses no memory versus uses memory.'' EWC, too, stores $2P$ floats.
+
+    This requirement does not mean that replay is always right. There are real situations in which the raw data cannot be stored because of privacy or copyright, and that is where the regularization family earns its value. The core of the requirement is \textbf{to state the constraint explicitly}. An improvement reported without a replay baseline in a setting where storage is possible cannot be interpreted.
+\end{remark}
+
+\subsection{The Limits of a Small Benchmark}\labsubsec{24.4.6}
+Let us attach conditions to the conclusion of \refsubsec{24.4.5}. This experiment was obtained with five rotation tasks, $8\times8$ images, and $35{,}914$ parameters. Much of the continual learning literature has been evaluated at a similar scale (permuted MNIST, split CIFAR), and reevaluations finding that the conclusions change as the scale grows have appeared again and again.
+
+Concretely, three things change. First, as the number of tasks grows, the penalty terms of EWC accumulate and plasticity drops sharply. Second, as the data dimension grows, fewer samples fit in the same number of bytes, and the advantage of replay weakens. Third, starting from a large pretrained model greatly reduces forgetting itself, and \textbf{the differences among all the methods disappear.}
+
+We have met the same kind of warning in \refsubsec{11.9.5} (the case in which an architecture comparison was a recipe comparison) and in \refsubsec{21.10.5}. The structure common to the three is that \textbf{there is no guarantee that a ranking measured at a small scale holds at a large scale}.
+
+\subsection{The Stability--Plasticity Dilemma}\labsubsec{24.4.7}
+We already know how to prevent forgetting completely: do not learn. The problem is that then the new task is not learned either.
+
+Sweeping $\lambda$ shows this axis just as it is. The average performance on the old tasks (stability) and the performance on the last task (plasticity) were $(0.462, 0.963)$ at $\lambda=0$, $(0.491, 0.968)$ at $\lambda=50$, $(0.531, 0.956)$ at $\lambda=500$, and $(0.756, 0.595)$ at $\lambda=5000$. \textbf{Raising stability from $0.462$ to $0.756$ cost a drop in plasticity from $0.963$ to $0.595$.}
+
+The one-dimensional calculation of \refsubsec{24.4.4} explains the shape of this curve. In $\theta^\star=(b\nu+\lambda a\mu)/(b+\lambda a)$, the solution is pulled toward $\mu$ as $\lambda$ grows, and that is exactly the increase in the loss of the new task.
+
+\begin{remark}[Reporting the Two Metrics Together]\labremark{24.4.7-sp}
+	When reporting continual learning results, one must not use average accuracy alone. Average accuracy squashes stability and plasticity into one number, so a model that is very stable but learns nothing new and a balanced model can have the same value. \textbf{Always report the old-task average and the last-task performance as a pair, and if possible show the whole curve swept over $\lambda$.}
+
+	We meet a requirement of the same structure again in \refsec{25.4}. It is exactly the same problem as a single FID of a generative model squashing quality and diversity together.
+\end{remark}
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{Meta-Learning: MAML and Prototypical Networks}\labsec{24.5}
+If transfer learning carries what was learned from one source task to one target task, meta-learning learns against a \emph{distribution of tasks}. The goal is not to solve a particular task well but the very ability to learn new tasks quickly. This section derives that formulation and two representative methods, and pits them against simple baselines on the same benchmark.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item What is the objective of meta-learning, and why is the support--query split needed?
+	\item Why does MAML require second derivatives?
+	\item How are prototypical networks related to NC4 of neural collapse?
+	\item Does a sophisticated meta-learner beat simple pretraining?
+\end{enumerate}
+
+\subsection{Expected Loss over a Distribution of Tasks}\labsubsec{24.5.1}
+Suppose a task $\mathcal{T}$ is drawn from a distribution $p(\mathcal{T})$. Each task has its own data distribution, and its data are split into a \textbf{support set} $S_{\mathcal{T}}$ and a \textbf{query set} $Q_{\mathcal{T}}$. A learner $\mathcal{A}$ is a function that takes a support set and returns a predictor.
+
+\begin{definition}[The Objective of Meta-Learning]\labdef{24.5.1-meta}
+	Meta-learning solves
+	\begin{equation}
+		\min_{\omega}\ \bbE_{\mathcal{T}\sim p(\mathcal{T})}\ \bbE_{S,Q\sim\mathcal{T}}\ \mathcal{L}_{Q}\bigl(\mathcal{A}_\omega(S)\bigr)
+		\labeq{24.5.1-meta}
+	\end{equation}
+	where $\omega$ is the parameter of the learner itself (the meta-parameter) and $\mathcal{L}_Q$ is the loss measured on the query set.
+\end{definition}\index{meta-learning}
+
+This is why the support--query split is essential. If $\mathcal{A}_\omega(S)$ is evaluated again on $S$, a learner that ``memorizes the support set'' becomes optimal. The query set is \textbf{a device that pulls generalization into the objective}.
+
+Methods differ in what they take as the learner $\mathcal{A}_\omega$. The \textbf{optimization-based} family takes a few steps of gradient descent starting from $\omega$; the \textbf{metric-based} family, a distance classifier built on summary statistics of the support set; and the \textbf{model-based} family, a forward pass that itself takes the support set as input. The third is the topic of \refsec{24.6}.
+
+\subsection{The Bilevel Optimization of MAML}\labsubsec{24.5.2}
+MAML interprets $\omega$ as an \emph{initialization}\sidecite{finn2017model}. It learns an initialization such that the result of a few gradient descent steps on the support set does well on the query set.
+
+One step of the inner loop is
+\begin{equation}
+	\theta'=\theta-\alpha\nabla_\theta\mathcal{L}_S(\theta)
+	\labeq{24.5.2-inner}
+\end{equation}
+and the outer objective is $\mathcal{L}_Q(\theta')$. Differentiating by the chain rule gives
+\begin{equation}
+	\nabla_\theta\mathcal{L}_Q(\theta')=\bigl(I-\alpha\nabla^2_\theta\mathcal{L}_S(\theta)\bigr)\nabla_{\theta'}\mathcal{L}_Q(\theta')
+	\labeq{24.5.2-outer}
+\end{equation}
+\textbf{The appearance of the Hessian is not a choice but a necessity.} Because the inner loop is a function of $\theta$, differentiating its result with respect to $\theta$ necessarily brings in the derivative of the inner gradient (a second derivative).
+
+In practice the Hessian is never formed. The right-hand side of \refeq{24.5.2-outer} is a Hessian--vector product, so it is computed with two backward passes by the method of \refsec{5.4}. This is the place that \refsubsec{5.4.6} foreshadowed as `where double backpropagation is actually used.'
+
+\begin{marginfigure}[-6cm]
+	\centering
+		% The double loop of MAML --- for the margin.
+		%   The outer update direction was computed as -20.2 degrees, the mean of the descent directions measured at the three endpoints (10, -25, -45 degrees).
+		%   Each inner trajectory takes two steps, and its midpoint is marked with a small dot.
+		\begin{tikzpicture}[font=\footnotesize,
+			inner/.style = {-{Stealth[length=2.0mm]}, line width=1.1pt},
+			gr/.style    = {-{Stealth[length=1.6mm]}, black!55, line width=0.8pt},
+			outer/.style = {-{Stealth[length=2.6mm]}, okPurple, line width=1.7pt}]
+			
+			\fill[okBlue] (1.75,2.15) circle (2.8pt);
+			\node[slab, okBlue, anchor=south east] at (1.66,2.24) {$\theta$};
+			
+			% ---- inner loop ----
+			\draw[inner, okOrange] (1.75,2.15) -- (0.81,1.88) -- (0.09,1.88);
+			\fill[okOrange] (0.81,1.88) circle (1.5pt);
+			\fill[okOrange] (0.09,1.88) circle (2.3pt);
+			\node[slab, okOrange!85!black, anchor=south] at (0.09,2.00) {$\theta'_1$};
+			\draw[gr] (0.09,1.88) -- (0.48,1.95);
+			
+			\draw[inner, okGreen!65!black] (1.75,2.15) -- (1.75,1.17) -- (1.95,0.48);
+			\fill[okGreen!65!black] (1.75,1.17) circle (1.5pt);
+			\fill[okGreen!65!black] (1.95,0.48) circle (2.3pt);
+			\node[slab, okGreen!55!black, anchor=east] at (1.84,0.44) {$\theta'_2$};
+			\draw[gr] (1.95,0.48) -- (2.31,0.31);
+			
+			\draw[inner, okVerm] (1.75,2.15) -- (2.69,1.88) -- (3.41,1.88);
+			\fill[okVerm] (2.69,1.88) circle (1.5pt);
+			\fill[okVerm] (3.41,1.88) circle (2.3pt);
+			\node[slab, okVerm, anchor=south] at (3.41,2.00) {$\theta'_3$};
+			\draw[gr] (3.41,1.88) -- (3.69,1.60);
+			
+			% ---- outer update ----
+			\draw[outer] (1.75,2.15) -- (2.69,1.80);
+			\node[slab, okPurple, anchor=south, align=center] at (1.90,2.72)
+			{outer update --- mean of \\ post-adaptation gradients};
+			\draw[okPurple, line width=0.4pt] (2.24,2.68) -- (2.34,2.02);
+			
+			% ---- legend ----
+			\draw[inner, black!45] (0.05,-0.10) -- (0.45,-0.10);
+			\node[slab, black!55, anchor=west] at (0.53,-0.10) {inner loop (two steps)};
+			\draw[gr] (0.05,-0.50) -- (0.45,-0.50);
+			\node[slab, black!55, anchor=west] at (0.53,-0.50) {post-adaptation gradient};
+			
+		\end{tikzpicture}
+	\caption[{The Double Loop of MAML}]{The double loop of MAML. The inner loops reach out in a different direction for each task, and the outer loop moves the starting point in the direction that lowers the loss at their \emph{endpoints}. The Hessian term of \refeq{24.5.2-outer} carries the bending of the inner trajectories into the outer gradient.}
+	\labfig{24.5.2-maml}
+\end{marginfigure}
+
+\textbf{The first-order approximation (FOMAML)} drops the $\alpha\nabla^2\mathcal{L}_S$ term from \refeq{24.5.2-outer} and sets $\nabla_\theta\mathcal{L}_Q(\theta')\approx\nabla_{\theta'}\mathcal{L}_Q(\theta')$. There are two reasons why this generally works well. First, if $\alpha$ is small, the dropped term is of size $O(\alpha)$\sidecite{nichol2018first}. Second --- and this is the more important reason --- as \refsubsec{24.5.6} shows, \textbf{what the inner loop actually moves is only the last layer}, so the Hessian of that part is simple.
+
+\begin{algorithm}[!htbp]
+	\caption{MAML --- learn the initialization}\labalg{24.5-maml}
+	\KwIn{task distribution $p(\mathcal{T})$, inner learning rate $\alpha$, outer learning rate $\beta$, inner steps $J$, meta-batch $B$}
+	\KwOut{meta-initialization $\theta$}
+	$\theta\leftarrow$ random initialization\;
+	\While{not converged}{
+		$g\leftarrow 0$\;
+		\For{$b=1$ \KwTo $B$}{
+			$\mathcal{T}_b\sim p(\mathcal{T})$;\ \ $(S,Q)\leftarrow$ support--query split of $\mathcal{T}_b$\;
+			$\phi\leftarrow\theta$\;
+			\For{$j=1$ \KwTo $J$}{
+				$\phi\leftarrow\phi-\alpha\nabla_\phi\mathcal{L}_S(\phi)$
+				\tcp*[r]{keep the computation graph (\texttt{create\_graph=True})}
+			}
+			$g\leftarrow g+\tfrac1B\nabla_\theta\mathcal{L}_Q(\phi)$
+			\tcp*[r]{\refeq{24.5.2-outer}: computed as a Hessian--vector product}
+		}
+		$\theta\leftarrow\theta-\beta g$\;
+	}
+	\Return $\theta$
+	\tcp*[r]{ANIL: update only the last layer in the inner loop (\refsubsec{24.5.6})}
+\end{algorithm}
+
+\begin{lstlisting}[caption={A functional inner loop; treating the parameters as arguments brings the second derivatives along naturally}, language=Python, style=kaolstplain, captionpos=t]
+def inner_loop(p, xs, ys, keys, steps, lr, graph):
+    q = dict(p)
+    for _ in range(steps):
+        loss = F.cross_entropy(fnet(q, xs), ys)
+        gs = torch.autograd.grad(
+            loss, [q[k] for k in keys],
+            create_graph=graph)   # graph=True -> MAML
+        q = dict(q, **{k: q[k] - lr * g
+                       for k, g in zip(keys, gs)})
+    return q
+
+# keys = BODY + HEAD  -> MAML
+# keys = HEAD         -> ANIL (24.5.6)
+# graph = False       -> FOMAML
+\end{lstlisting}
+
+\subsection{Prototypical Networks and NC4}\labsubsec{24.5.3}
+Metric-based methods do away with the inner loop altogether. They compute the class means on the support set and assign each query sample to the nearest mean\sidecite{snell2017prototypical}.
+
+\begin{definition}[Prototype Classifier]\labdef{24.5.3-proto}
+	For an embedding $f_\omega$, let the prototype of class $c$ be $\pi_c=\frac{1}{|S_c|}\sum_{x\in S_c}f_\omega(x)$. The predictive distribution of a query sample is
+	\begin{equation}
+		p(c\mid x)=\frac{\exp\bigl(-\lVert f_\omega(x)-\pi_c\rVert^2\bigr)}{\sum_{c'}\exp\bigl(-\lVert f_\omega(x)-\pi_{c'}\rVert^2\bigr)}
+		\labeq{24.5.3-proto}
+	\end{equation}
+	and the only thing that is learned is the embedding $f_\omega$.
+\end{definition}\index{prototypical networks}
+
+Placing \refeq{24.5.3-proto} side by side with NC4 of \refsubsec{23.1.1} shows that the two are the same rule. NC4 is the \emph{observation} that the predictions of a sufficiently trained classifier coincide with the nearest-class-mean rule, and prototypical networks enforce that rule by \emph{design}. \textbf{What emerges on one side is built in as structure on the other.}
+
+This correspondence yields a prediction. If we take the features of a classifier in which neural collapse has occurred as they are and build a nearest-mean classifier on them, the result should be similar to a separately trained prototypical network. \refsubsec{24.5.5} tests that prediction.
+
+\begin{algorithm}[!htbp]
+	\caption{Prototypical networks --- learn a distance episode by episode}\labalg{24.5-proto}
+	\KwIn{task distribution $p(\mathcal{T})$, number of ways $N$, number of shots $k$, learning rate $\beta$}
+	\KwOut{embedding $f_\omega$}
+	\While{not converged}{
+		$\mathcal{T}\sim p(\mathcal{T})$;\ \ draw $N$ classes and \textbf{reshuffle} their labels
+		\tcp*[r]{prevents a solution that memorizes the label order}
+		$S\leftarrow$ $k$ per class, $Q\leftarrow$ $m$ per class\;
+		$\pi_c\leftarrow\frac1k\sum_{x\in S_c}f_\omega(x)$ \textbf{for} $c=1..N$
+		\tcp*[r]{the prototypes are a function of the support set, not parameters}
+		$\mathcal{L}\leftarrow-\frac{1}{|Q|}\sum_{(x,c)\in Q}\log p(c\mid x)$ \ \ (\refeq{24.5.3-proto})\;
+		$\omega\leftarrow\omega-\beta\nabla_\omega\mathcal{L}$
+		\tcp*[r]{the gradient also flows through $\pi_c$}
+	}
+	\Return $f_\omega$
+\end{algorithm}
+
+\subsection{Unrolling the Double Differentiation over Two Steps}\labsubsec{24.5.4}
+When the inner loop has two steps, let us expand by hand what we get by differentiating, with respect to $\theta$, the result of applying \refeq{24.5.2-inner} twice. Write $H(\theta)=\nabla^2_\theta\mathcal{L}_S(\theta)$.
+\begin{equation*}
+	\theta_1=\theta-\alpha\nabla\mathcal{L}_S(\theta),\ \theta_2=\theta_1-\alpha\nabla\mathcal{L}_S(\theta_1)
+\end{equation*}
+so the Jacobians are
+\begin{equation*}
+	\frac{\partial\theta_1}{\partial\theta}=I-\alpha H(\theta),\quad
+	\frac{\partial\theta_2}{\partial\theta_1}=I-\alpha H(\theta_1)
+\end{equation*}
+and by the chain rule we obtain
+\begin{equation}
+	\nabla_\theta\mathcal{L}_Q(\theta_2)=\bigl(I-\alpha H(\theta)\bigr)\bigl(I-\alpha H(\theta_1)\bigr)\nabla_{\theta_2}\mathcal{L}_Q(\theta_2)
+	\labeq{24.5.4-two}
+\end{equation}
+With $J$ steps this becomes a product of $J$ factors, each of the form $I-\alpha H$. This product has exactly the same structure as the one we met in \refsec{12.3} when dealing with backpropagation through time in recurrent networks. \textbf{If $\alpha\lVert H\rVert$ is large, the product explodes or vanishes.} This is the practical reason why MAML usually limits the number of inner steps to between $1$ and $5$.
+
+Dropping the terms of order $\alpha^2$ and higher turns \refeq{24.5.4-two} into $\bigl(I-\alpha(H(\theta)+H(\theta_1))\bigr)\nabla\mathcal{L}_Q$, and dropping all the Hessian terms gives FOMAML.
+
+\begin{exercise}
+	In \refeq{24.5.4-two}, use the fact that $H$ becomes the constant $A$ when $\mathcal{L}_S$ is the quadratic $\tfrac12\theta^{\top}A\theta$ to write the $J$-step Jacobian in the closed form $(I-\alpha A)^J$, and explain what happens when $\alpha$ exceeds $2/\lambda_{\max}(A)$.
+\end{exercise}
+
+\subsection{Putting the Three on the Same Benchmark}\labsubsec{24.5.5}
+We defined each $(\text{digit}, \text{rotation angle})$ pair as one class, giving $80$ classes, and used the $56$ that come from digits $0$--$6$ for meta-training and the $24$ that come from digits $7$--$9$ for meta-testing. All methods use the same trunk ($13{,}381$ parameters). The results are shown in \reffig{24.5.5-fs}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH24/24_5_5_fewshot_comparison.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_24_5_5.pdf}
+	\caption[{Putting the Three on the Same Benchmark}]{(a) 1-shot and 5-shot accuracy of the seven methods, (b) curves sweeping the number of support samples, (c) the reach of the MAML inner loop at test time, (d) layer-wise CKA and weight change ratio before and after the inner loop.}
+	\labfig{24.5.5-fs}
+\end{figure*}
+
+\begin{table*}[!htbp]
+	\centering
+	\caption[{Putting the Three on the Same Benchmark}]{5-way few-shot accuracy. All use the same architecture, the same meta-training classes, and the same test tasks. Training times are for a 2-core CPU.}
+	\labtab{24.5.5-fs}
+	\begin{tabular}{lccc}
+		\toprule
+		\bfseries Method & \bfseries 1-shot & \bfseries 5-shot & \bfseries Training time \\
+		\midrule
+		From scratch (support set only) & $0.821\pm0.012$ & $0.945\pm0.008$ & --- \\
+		Random encoder + nearest mean & $0.688\pm0.009$ & $0.835\pm0.006$ & --- \\
+		\midrule
+		Pretraining + nearest mean & \bfseries $0.869\pm0.007$ & $0.933\pm0.005$ & 7.8\,s \\
+		Pretraining + logistic regression & $0.823\pm0.009$ & \bfseries $0.938\pm0.005$ & 7.8\,s \\
+		Prototypical network & $0.859\pm0.008$ & $0.934\pm0.005$ & 12.9\,s \\
+		ANIL & $0.788\pm0.010$ & $0.876\pm0.007$ & 22.4\,s \\
+		MAML & $0.796\pm0.010$ & $0.874\pm0.008$ & 45.0\,s \\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+\textbf{The simplest method won at 1-shot.} A nearest class mean on top of a pretrained trunk was the best at $0.869$, and MAML was $7.3$ percentage points lower at $0.796$. In training time, at $7.8$ versus $45.0$ seconds, MAML was $5.8$ times as expensive. \textbf{The more expensive and more sophisticated method was worse\sidecite{tian2020rethinking}.}
+
+\textbf{Prototypical networks came out almost the same as pretrained nearest mean} ($0.859$ versus $0.869$), just as \refsubsec{24.5.3} predicted. An embedding learned through episodes and an embedding learned through plain classification gave the same performance under the same nearest-mean rule.
+
+\textbf{The ranking held as the number of samples grew.} For $k=1,2,5,10,20$, pretraining + logistic regression climbed $0.817\to0.977$, whereas MAML stayed at $0.734\to0.914$ (this sweep is an evaluation run separate from the table, so its value at $k{=}1$ is not exactly the same as the table's $0.796\pm0.010$). The common defense that ``MAML has the advantage only in the extreme few-shot regime'' does not hold on this benchmark.
+
+\textbf{What must be recorded honestly.} The baseline trained from scratch on the support set alone reached $0.821$ at $1$-shot and $0.945$ at $5$-shot. \textbf{At $5$-shot this baseline beat every method in the table}, and at $1$-shot it was still higher than ANIL ($0.788$) and MAML ($0.796$) (although the best at $1$-shot is the $0.869$ of pretraining + nearest mean). This is less a refutation of meta-learning than \textbf{a sign that this benchmark is too easy}. Telling $8\times8$ digits apart five ways is solved well enough with only $25$ samples. It is the same kind of limitation as in \refsubsec{24.4.6}, and this result must not be extrapolated to large scales. What remains, however, is that when methods are compared \emph{within this benchmark}, the two floors --- the random encoder ($0.688$) and training from scratch ($0.821$) --- must always be reported alongside them.
+
+\subsection{What MAML Learned Is a Representation}\labsubsec{24.5.6}
+Keeping the same meta-initialization and changing \emph{only the reach of the inner loop at test time}, we can ask directly what MAML learned.
+
+At $5$-shot, full adaptation gave $0.884$, adapting only the last layer $0.827$, adapting only the trunk $0.812$, and no adaptation $0.217$. The last value is at chance level ($0.2$) because the labels are reshuffled for every task. What matters are the first two values. \textbf{Adapting only the last layer already recovers $94$\% of full adaptation.}
+
+Measuring directly how far the inner loop moves the representation shows why. The layer-wise CKA before and after adaptation was $0.9990$ for conv1, $0.9720$ for conv2, $0.9110$ for fc1, and $0.6705$ for the logits, and the weight change ratio $\lVert\Delta w\rVert/\lVert w\rVert$ was $0.0414$, $0.0617$, $0.0724$, and $0.3758$, respectively. \textbf{The last layer moves $5$--$9$ times as much as the rest.}
+
+\begin{remark}[Fast Adaptation or Good Representations?]\labremark{24.5.6-reuse}
+	MAML's own framing is ``learning to adapt quickly,'' but the measurements say otherwise. The inner loop barely touches the trunk, and performance holds even with the trunk frozen. \textbf{What meta-learning provided was not the ability to adapt but a reusable representation\sidecite{raghu2020rapid}.}
+
+	This reassessment has three practical implications. First, restricting the inner loop to the last layer, as ANIL does, reduces the cost of the second derivatives and halves the training time ($45.0$ versus $22.4$ seconds in \reftab{24.5.5-fs}). Second, if there is a cheaper way to obtain the same representation --- in this experiment, simple pretraining was one --- the reason to use meta-learning weakens. Third, any comparison of meta-learners \textbf{must include a pretraining + probe baseline\sidecite{chen2019closer}.}
+
+	This is the same pattern, met for the third time in Part 4. In \refsubsec{21.10.5} sophisticated self-supervised objectives lost to a random encoder, in \refsubsec{23.3.3} the last layer was not the best, and here sophisticated meta-learners lost to simple pretraining. \textbf{Sophistication does not guarantee performance.} And this reinterpretation is the \textbf{sixth reproducibility case} of this book (\refapx{app-repro}).
+\end{remark}
+
+\subsection{Define the Task Distribution First}\labsubsec{24.5.7}
+The expectation in \refeq{24.5.1-meta} is taken over $p(\mathcal{T})$. If this distribution is narrow --- for example, if there are only $10$ tasks and the test tasks also come from among them --- meta-learning cannot be distinguished from multi-task learning, because learning all the tasks at once becomes optimal.
+
+For meta-learning to mean anything, \textbf{the test tasks must not overlap with the training tasks}, and what that ``not overlapping'' means must be stated explicitly. The experiment of \refsubsec{24.5.5} separated them at the level of digits ($0$--$6$ versus $7$--$9$). Had they been separated only at the level of rotation angles, the problem would have been much easier.
+
+When reading a meta-learning paper, there are three things to check: how the tasks are generated, at what level the training and test tasks are separated, and how many tasks there are. Without these three, one cannot tell what the expectation in \refeq{24.5.1-meta} is an expectation over.
+
+\clearpage
+\section{Reading In-Context Learning as Meta-Learning}\labsec{24.6}
+Sometimes performance goes up without a single parameter changing. Just by prepending a few examples to the input, a model solves a new task. This section defines that phenomenon, reads it in the language of meta-learning, and reproduces it in a small transformer. It then examines what is lost when we call it ``the model learns.''
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item Where in meta-learning does in-context learning belong?
+	\item What do results showing that a transformer emulates some algorithm in context actually say?
+	\item What produces that ability?
+	\item What is the problem with calling it ``learning''?
+\end{enumerate}
+
+\subsection{The Inner Loop Is Inside the Forward Pass}\labsubsec{24.6.1}
+In the classification of \refsubsec{24.5.1}, the third family --- model-based meta-learning --- takes $\mathcal{A}_\omega(S)$ to be the forward pass itself. The support set is placed at the front of the input sequence, and the query at the end\sidecite{brown2020language}.
+
+\begin{definition}[In-Context Learning]\labdef{24.6.1-icl}
+	For a model $f_\omega$ with fixed parameters $\omega$, if, when the sequence
+	\begin{equation*}
+		\bigl(x_1, y_1, x_2, y_2, \dots, x_{k}, y_{k}, x_{\text{query}}\bigr)
+	\end{equation*}
+	is given as input, the output comes close to $y_{\text{query}}$ and its accuracy improves as $k$ grows, we say that \textbf{in-context learning} has occurred. The parameters $\omega$ do not change at all in this process.
+\end{definition}\index{in-context learning}
+
+The key in this definition is the condition ``improves as $k$ grows.'' Without it, the phenomenon cannot be told apart from mere task specification --- the prompt telling the model what to do. \refsubsec{24.6.7} discusses why this distinction is hard.
+
+\begin{figure*}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\small, >=stealth, scale=0.98]
+		\foreach \i/\lb/\c in {0/{$x_1$}/okSky, 1/{$y_1$}/okGreen, 2/{$x_2$}/okSky,
+			3/{$y_2$}/okGreen, 4/{$\cdots$}/gray, 5/{$x_k$}/okSky, 6/{$y_k$}/okGreen,
+			7/{$x_{\ast}$}/okVerm}{
+			\draw[rounded corners=2pt, \c!65, fill=\c!12] (\i*1.35, 0) rectangle (\i*1.35+1.1, 0.72);
+			\node[font=\small] at (\i*1.35+0.55, 0.36) {\lb};
+		}
+		\draw[decorate, decoration={brace, amplitude=5pt}, okBlue]
+			(0, 0.92) -- (9.55, 0.92);
+		\node[okBlue, font=\small, anchor=south] at (4.8, 1.2) {support set --- input to the inner loop};
+		\draw[decorate, decoration={brace, amplitude=5pt}, okVerm] (9.75, 0.92) -- (10.55, 0.92);
+		\node[okVerm, font=\small, anchor=south west] at (9.6, 1.2) {query};
+		\draw[rounded corners=3pt, gray!55] (-0.25, -1.55) rectangle (10.8, -0.35);
+		\node[font=\small] at (5.28, -0.95) {fixed parameters $\omega$ --- no updates};
+		\foreach \i in {0,...,7}{
+			\draw[gray!45, ->] (\i*1.35+0.55, -0.02) -- (\i*1.35+0.55, -0.33);}
+		\draw[okPurple, very thick, ->] (10.3, -0.35) .. controls (11.4,-0.35) and (11.4,0.36) .. (10.85, 0.36);
+		\node[okPurple, font=\small, anchor=west] at (11.0, 0.9) {$\hat y_{\ast}$};
+	\end{tikzpicture}
+	\caption[{The Inner Loop Is Inside the Forward Pass}]{The structure of \refdef{24.6.1-icl}. The support set of meta-learning becomes the front part of the input sequence, and the inner loop takes place inside the forward pass. Seen from outside, not a single parameter is updated.}
+	\labfig{24.6.1-icl}
+\end{figure*}
+
+\subsection{Which Algorithm Runs in the Context?}\labsubsec{24.6.2}
+It is known that a transformer trained on synthetic linear regression tasks --- tasks each determined by a single $w\sim\mathcal{N}(0,I_d)$, with $y_i=w^{\top}x_i$ --- makes predictions close to the least-squares solution from the examples in its context\sidecite{garg2022what}. Going further, there is a constructive result that a linear attention layer of a particular configuration can exactly implement \emph{one step of gradient descent} on the context examples\sidecite{vonoswald2023transformers}.
+
+\begin{proposition}[Linear Attention and One Step of Gradient Descent]\labprop{24.6.2-gd}
+	When the tokens hold $(x_i, y_i)$ pairs and the attention is linear (no softmax), then under a suitable choice of weights the output of one layer has the form
+	\begin{equation}
+		\hat y_{\ast}=\bigl(x_{\ast}\bigr)^{\top}\Bigl(\eta\sum_{i=1}^{k}y_i x_i\Bigr)
+		\labeq{24.6.2-gd}
+	\end{equation}
+	This equals applying to $x_{\ast}$ the result $w_1=\eta\sum_i y_i x_i$ of one step of gradient descent on the squared loss starting from $w=0$. Stacking layers corresponds to multiple steps.
+\end{proposition}
+
+\begin{proof}[Proof sketch]
+	The output of linear attention has the form $\sum_i (q^{\top}k_i)\,v_i$. Setting the query to $q=W_Qx_{\ast}$, the keys to $k_i=W_Kx_i$, and the values to $v_i=W_Vy_i$, and choosing $W_Q=W_K=I$ and $W_V=\eta I$, the output becomes $\eta\sum_i(x_{\ast}^{\top}x_i)y_i$, which is \refeq{24.6.2-gd}. A complete argument must specify the positional encoding and the residual path, and carrying the result over to a real transformer with softmax requires additional assumptions. See the original literature.
+\end{proof}
+
+There is something to be careful about when reading such results. \textbf{``It can be constructed'' is different from ``the trained model actually does it.''}\sidecite{akyurek2023what} The measurements in \refsubsec{24.6.5} show this gap directly.
+
+\subsection{What Produces This Ability}\labsubsec{24.6.3}
+In-context learning does not appear in just any model. Observations have accumulated that the distribution of the pretraining data is decisive\sidecite{chan2022data}.
+
+\textbf{Burstiness.} This is the property that the same entity appears several times within a short context. If the data are bursty, the strategy of ``looking at the context to get the answer'' actually reduces the loss, so it is learned. If the data are homogeneous, that strategy gains nothing.
+
+\textbf{Number of tasks (classes).} With few classes, memorizing the answers in the weights is cheaper. When there are so many classes that memorization becomes expensive, the strategy of reading the context wins.
+
+\textbf{The tail of the distribution.} The more rarely appearing items there are, the more a context-dependent strategy is favored.
+
+Reduced to one sentence, the three say this: \textbf{in-context learning is an alternative strategy that appears when memorization becomes expensive.} The finite-pool control of \refsubsec{24.6.5} tests this sentence directly.
+
+\subsection{Predicting the Curve over Context Length from Theory}\labsubsec{24.6.4}
+When $w\sim\mathcal{N}(0,I_d)$ and there is no noise, the optimal predictor from $k$ examples is the minimum-norm least-squares solution. If $k<d$, it is optimal to set the coefficients of the $d-k$ unobserved directions to the prior mean $0$, so the expected squared error is
+\begin{equation}
+	\bbE\bigl[(\hat y-y)^2\bigr]=\frac{d-k}{d}\cdot\bbE[y^2]\quad (k<d),\quad 0\quad (k\geq d)
+	\labeq{24.6.4-curve}
+\end{equation}
+(normalized, the straight line $1-k/d$, which reaches $0$ at $k=d$). \textbf{What theory predicts is a smooth straight line, not a step.} Since the curve gets longer as $d$ grows, the difficulty of a task is precisely the context length it needs.
+
+\begin{exercise}
+	Derive \refeq{24.6.4-curve}. Then show that when the observations carry noise of variance $\sigma^2$ the optimal predictor becomes ridge regression ($\lambda=\sigma^2$), and confirm that the curve does not reach $0$ even for $k\geq d$.
+\end{exercise}
+
+\subsection{Reproducing Emergence at CPU Scale}\labsubsec{24.6.5}
+We trained small transformers on synthetic linear regression tasks with $d=4$ and at most $10$ pairs in the context. The task weight $w$ is drawn anew for every batch, so the probability of seeing the same function twice is $0$. The results are shown in \reffig{24.6.5-icl}.\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH24/24_6_5_icl_emergence.ipynb}.}
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_24_6_5.pdf}
+	\caption[{Reproducing Emergence at CPU Scale}]{(a) Normalized MSE by context length, (b) emergence over training steps with three threshold lines, (c) the finite task pool control, (d) performance at sizes outside the training distribution.}
+	\labfig{24.6.5-icl}
+\end{figure*}
+
+\textbf{First, regression is solved from the context alone.} The normalized MSE of the $4$-layer model ($201{,}857$ parameters) was $0.995$ with $0$ context examples, $0.284$ with $3$, $0.045$ with $6$, and $0.0191$ with $9$. The corresponding values for minimum-norm least squares are $0.992$, $0.242$, $0.000$, and $0.000$. The error falls as examples are added, without a single weight update.
+
+\textbf{Second, scale is the dividing line.} The $1$-layer model ($13{,}665$ parameters) stayed at $0.7253$ even with $9$ context examples, while the $2$-layer model ($101{,}889$) reached $0.1967$. \textbf{With the same data, the same objective, and the same number of steps, scale alone decided whether the ability was there.}
+
+\textbf{Third, the timing of ``emergence'' is set by the threshold.} The step at which the normalized MSE first fell below $0.5$ was $600$ for the $2$-layer model and $450$ for the $4$-layer model; with $0.2$ as the criterion it was $1500$ for $2$ layers and $600$ for $4$ layers; and with $0.05$ as the criterion only the $4$-layer model got there, at $1650$. \textbf{For the same learning curves, the number of ``models in which the ability emerged'' changes with the threshold, from two to two to one.} Seen through a continuous metric, the change is smooth; seen through a binary metric, it is sudden\sidecite{schaeffer2023are}.
+
+\textbf{Fourth, it is not memorization.} A control trained with the task weights restricted to $8$ gave $0.0066$ on the $w$ used in training but collapsed to $0.6524$ on new $w$. By contrast, the model trained with a new $w$ every time gave $0.0159$ on those $8$ values of $w$ --- functions it had never seen. \textbf{Without the control, the curve in (a) could just as well have been explained as ``it memorized a dictionary.''}
+
+\textbf{Fifth, it is not least squares itself.} Scaling $w$ by $\times0.5, \times1, \times2, \times3$ and measuring the MSE normalized by that scale gave $0.0274$, $0.0200$, $0.0409$, and $0.1134$. Least squares is exactly equivariant to scale, so for it all four values are $0$. \textbf{What was learned is something that behaves like least squares but lacks its equivariance.} ``Implicit gradient descent'' is a metaphor, not an identity.
+
+\subsection{The Danger of Writing ``the Model Learns''}\labsubsec{24.6.6}
+\refdef{24.6.1-icl} defines only a phenomenon; it says nothing about the mechanism. Yet the name ``in-context \emph{learning}'' smuggles in a claim about the mechanism. Three things must be kept apart.
+
+\textbf{The phenomenon.} Performance improves as the context examples increase. This is an observation and is beyond dispute.
+
+\textbf{The interpretation.} Reading it as ``an inner loop inside the forward pass.'' This is a useful metaphor, and \refprop{24.6.2-gd} supports it, but it is not evidence that the trained model actually performs that computation.
+
+\textbf{The mechanism.} Which circuits carry out the computation. Mechanism-level explanations, induction heads among them, are treated in \refsec{47.5}\sidecite{olsson2022incontext}.
+
+The fifth result of \refsubsec{24.6.5} shows why this distinction is needed. If the model really ran least squares, it would have to be equivariant to the size of $w$. That it is not is direct evidence that \textbf{the learned computation differs from that algorithm}. Promoting the metaphor to a fact means missing falsifiable predictions like this one.
+
+One more point. The fact that the parameters do not change also matters in practice. An ``ability'' obtained through in-context learning disappears when the context disappears, is not carried over to the next request, and is not stored as part of the model's state.
+
+\subsection{Learning or Task Specification?}\labsubsec{24.6.7}
+It has been reported that performance does not drop much even when the \emph{labels of the context examples are randomized}\sidecite{min2022rethinking}. If the model were really learning the input--output mapping from the examples, this could not happen.
+
+Two interpretations of this observation coexist.
+
+\textbf{The task-specification interpretation.} All the context does is tell the model ``which task this is, in what format to answer, and which label space to use.'' The mapping itself was already learned in pretraining. In this interpretation, in-context learning is not learning but \emph{retrieval}\sidecite{xie2022explanation}.
+
+\textbf{The learning interpretation.} The random-label experiments were carried out on tasks already known from pretraining. On functions absent from pretraining, like the synthetic regression of \refsubsec{24.6.5}, corrupting the labels really does make performance collapse.
+
+The agreed-upon part can be summarized as follows. \textbf{Both happen, and their proportion depends on how well the task is covered by the pretraining distribution.} On tasks already present in pretraining, specification dominates; on an entirely new family of functions, something close to learning happens. There is only one way to tell which is which --- \textbf{to design an experiment that controls the pretraining distribution}, like the finite-pool control of \refsubsec{24.6.5}.
+
+\begin{algorithm}[!htbp]
+	\caption{Evaluating in-context learning --- run four controls together}\labalg{24.6-icl}
+	\KwIn{model $f_\omega$, task distribution $p(\mathcal{T})$, list of context lengths $K$}
+	\KwOut{performance curve over $k$ and four controls}
+	\ForEach{$k\in K$}{
+		$a_k\leftarrow$ performance measured with $k$ normal examples
+		\tcp*[r]{main curve; should increase monotonically in $k$}
+		$r_k\leftarrow$ performance measured with $k$ examples \textbf{with shuffled labels}
+		\tcp*[r]{\refsubsec{24.6.7}: the share of task specification}
+		$i_k\leftarrow$ performance measured with examples that have \textbf{inputs but no labels}
+		\tcp*[r]{the share of format specification}
+		$u_k\leftarrow$ performance measured on \textbf{a family of functions absent from pretraining}
+		\tcp*[r]{\refsubsec{24.6.5}: the control that rules out the memorization hypothesis}
+	}
+	$s\leftarrow$ out-of-distribution performance (size and dimension shifts)
+	\tcp*[r]{\refsubsec{24.6.5}: tests the claim of algorithmic identity}
+	\Return $\{a_k, r_k, i_k, u_k\}$ and $s$ \textbf{in a single figure}
+\end{algorithm}
+
+In \refsubsec{24.1.4}, $+11.4$ of the $+19.1$ percentage points of transfer gain were due not to the representation but to the initialization scale. In \refsubsec{24.3.5}, $93$\% of catastrophic forgetting was a problem not of the representation but of the readout. In \refsubsec{24.4.5}, a replay buffer of $200$ samples beat EWC by $27.5$ percentage points, and matching the memory widened the gap further. In \refsubsec{24.5.5}, simple pretraining + nearest mean beat MAML by $7.3$ percentage points and was $5.8$ times cheaper. In \refsubsec{24.6.5}, in-context learning was reproduced, but it was not least squares.
+
+None of the five results is a story that runs a technique down. \textbf{All five are the result of running one more baseline.} As the code of \refsubsec{24.1.3} shows, the cost of building a control is low. If a low cost can keep the sign of a conclusion from flipping, there is no reason to leave it out.
+
+\begin{center}
+	\decorule
+\end{center}
+
+Part 4 ends here. We defined representations (\refch{CH19}), built tools to measure them (\refch{CH20}, \refch{CH23}), dealt with ways of making them (\refch{CH21}, \refch{CH22}), and examined carrying them over to new uses (\refch{CH24}). The next part moves from \emph{using} representations to the problem of \emph{making} distributions. And there, too, the same question sits on the first page: compared with what?
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_24_ebbinghaus.jpg}
+	\caption{Hermann Ebbinghaus}
+\end{marginfigure}
+
+\begin{kaobox}[title=Five years alone]
+	In 1879, Hermann Ebbinghaus (1850--1909) set out to study memory by experiment. The dominant view in psychology at the time was that higher mental processes such as memory and thought could not be made the objects of experiment.
+	
+	The first problem was the stimuli. With meaningful words, each person's prior knowledge differs, so the results cannot be compared. So he created 2,300 nonsense syllables that had no meaning but could be pronounced.
+	
+	The second problem was the participants. He used himself. With neither assistants nor subjects, he memorized lists of syllables at a steady pace set by a metronome and tested himself again after an interval. He kept this up for five years.
+	
+	The result, published in 1885, is the forgetting curve: forgetting is steep at first and gentler thereafter. Ebbinghaus found two more things. The first is the spacing effect: for the same total time, spreading the memorizing out lasts longer than cramming it together. This is what replay, which shows past data again from time to time, does in deep learning. The second is the savings effect: even what seems completely forgotten is learned faster the second time than the first. Its counterpart in deep learning is the analysis that, when the accuracy on an old task drops, tells whether the representation has vanished or has merely become inaccessible.
+\end{kaobox}
