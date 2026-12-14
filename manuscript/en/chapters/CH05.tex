@@ -1,0 +1,962 @@
+% translated-from: d44eeea chapters/CH05.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Forward and Backward Propagation}\labch{CH05}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}H}{ow} can one obtain the gradient of a function with millions of parameters or more? Backpropagation is the procedure that mechanically produces $\nabla L$ for a function as complex as a neural network, and without it the rest of this book would not exist. On the surface, backpropagation is just the repeated application of the chain rule. That impression is not wrong, but it is dangerously incomplete. The direction in which the chain rule is applied changes the cost by a factor of the number of parameters (\refsec{5.2}); what is stored decides, through memory, whether training is possible at all (\refsec{5.6}); what is returned at points where the derivative is undefined is a matter of convention, not of mathematics (\refsec{5.5}); and operations that deliberately cut the gradient change the objective function itself (\refsec{5.8}). The goal of this chapter is to take automatic differentiation out of the black box, so that the reader can reconstruct its internals by hand and can say exactly what its output is the derivative of. From the viewpoint of Part~2 as a whole, this chapter is the stage machinery. Only after first laying down the path along which signals flow forward (the forward pass) and the path along which the learning signal flows backward (backpropagation) can the following chapters ask how the signals on those paths live and die.
+
+\section{Computational Graphs and the Chain Rule}\labsec{5.1}
+Backpropagation is not a new rule of differentiation but a way of applying the chain rule systematically on a computational graph. So we must first state precisely what the graph is and what form the chain rule takes on it. This section sets up that language and, by building a scalar automatic differentiation engine ourselves, confirms that the language is itself the implementation.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How are contributions that pass along several paths combined?
+	\item What, at a minimum, does an automatic differentiation engine consist of?
+	\item In which structures does the chain rule apply as it stands?
+\end{enumerate}
+
+\subsection{Definition of the Computational Graph and Topological Sort}\labsubsec{5.1.1}
+\begin{definition}[Computational Graph]\labdef{5.1.1-graph}
+	A computational graph is a directed acyclic graph (DAG) $G=(V,E)$ in which each node $v_i\in V$ is one intermediate value and an edge $(v_j\to v_i)\in E$ is the dependency ``the computation of $v_i$ uses $v_j$ directly as an input.'' Input nodes (parameters and data) have no parents, the remaining nodes are computed by primitives $v_i=\phi_i(\mathrm{pa}(v_i))$, and the graph ends at the output node (in deep learning, usually the scalar loss $L$).
+\end{definition}
+
+Each of the three elements of the definition yields one algorithm. First, acyclicity guarantees the existence of a topological sort: the nodes can be lined up so that every edge points only from front to back, and the forward pass evaluates each node once in that order. Second, that each node is a primitive means that the unit of differentiation is fixed. However complex the whole function, what we must know how to differentiate is only a finite list of local operations such as $+$, $\times$, $\exp$, and matrix multiplication, and the strategy of automatic differentiation is always ``prepare the local derivatives exactly, and let the graph assemble the global derivative.'' Third, the fact that the output is a scalar loss plays a decisive role in the cost analysis of the next section. To stress it in advance: what a framework actually builds as it runs the code is exactly this graph. A call such as \texttt{loss.backward()} is not magic but a procedure that walks the graph recorded by the forward pass in reverse order, and the remaining subsections of this section specify that procedure completely.
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[scale=1.32]
+		\node[pt, label={below:{\scriptsize $x$}}] (x) at ({0},{0}) {};
+		\node[pt, label={below:{\scriptsize $y$}}] (y) at ({1.5},{0}) {};
+		\node[box, fill=okSky!14, minimum width=0.72cm] (u) at ({0.75},{1.0}) {\scriptsize $u=xy$};
+		\node[box, fill=okSky!14, minimum width=0.72cm] (v) at ({0.1},{2.0}) {\scriptsize $v=u+x$};
+		\node[box, fill=okGreen!14, minimum width=0.72cm] (w) at ({2.1},{2.0}) {\scriptsize $w=\sin y$};
+		\node[box, fill=okOrange!18, minimum width=0.72cm] (z) at ({1.1},{3.0}) {\scriptsize $z=vw$};
+		\draw[flow] (x) -- (u); \draw[flow] (y) -- (u);
+		\draw[flow] (u) -- (v); \draw[flow] (x) to[bend left=38] (v);
+		\draw[flow] (y) to[bend right=24] (w);
+		\draw[flow] (v) -- (z); \draw[flow] (w) -- (z);
+	\end{tikzpicture}
+	\caption[{Computational Graph of $z=(xy+x)\sin y$}]{Computational graph of $z=(xy+x)\sin y$. $x$ flows into two places ($u$ and $v$), and so does $y$ ($u$ and $w$). These branches produce the path sum of \refsubsec{5.1.2} and the gradient accumulation of \refsubsec{5.1.5}.}
+	\labfig{5.1.1-dag}
+\end{marginfigure}
+
+\subsection{The Multivariate Chain Rule and the Sum of Path Contributions}\labsubsec{5.1.2}
+The chain rule $z'=f'g'$ for a scalar chain $z=f(g(x))$ is familiar. What a computational graph needs is its multivariate version, that is, the rule for a variable that flows in along \emph{several branches}.
+
+\begin{theorem}[Multivariate Chain Rule]\labthm{5.1.2-chain}
+	If $u_1,\dots,u_k$ are differentiable functions of $x$ and $z=\phi(u_1,\dots,u_k)$ is differentiable, then
+	\begin{equation}
+		\frac{\opd z}{\opd x}=\sum_{j=1}^{k}\frac{\partial z}{\partial u_j}\frac{du_j}{dx}.
+		\labeq{5.1.2-chain}
+	\end{equation}
+	Hence, on a computational graph, $\partial L/\partial v$ is obtained by taking, for \textbf{every directed path} from $v$ to the output, the product of the local derivatives of the edges on the path, and \textbf{summing} over the paths.
+\end{theorem}
+
+\begin{proof}
+	By the definition of differentiability, $\Delta u_j=\frac{du_j}{dx}\Delta x+o(\Delta x)$ for $\Delta x$, and by the first-order expansion of $\phi$,
+	\begin{equation*}
+		\Delta z=\sum_{j=1}^{k}\frac{\partial z}{\partial u_j}\Delta u_j+o(\lVert\Delta u\rVert)
+		=\left(\sum_{j=1}^{k}\frac{\partial z}{\partial u_j}\frac{\opd u_j}{\opd x}\right)\Delta x+o(\Delta x)
+	\end{equation*}
+	The uniqueness of the first-order coefficient gives \refeq{5.1.2-chain}. The path-sum interpretation follows by induction. Start at the output node with $\partial L/\partial L=1$, and suppose the claim holds for every child $c$ of some node $v$. Applying \refeq{5.1.2-chain} with $L$ viewed as a function of the children gives
+	\begin{equation}
+		\frac{\partial L}{\partial v}=\sum_{c\in\mathrm{ch}(v)}\frac{\partial L}{\partial c}\frac{\partial c}{\partial v}
+		\labeq{5.1.2-recur}
+	\end{equation}
+	and since each $\partial L/\partial c$ is `the sum of the path products from $c$ to the output,' $\partial L/\partial v$ is the sum of the `sums of the path products that start at $v$ and take $c$ as their first step,' that is, the sum over all paths from $v$.
+\end{proof}
+
+The bridge from the proof to practice is the recursion \refeq{5.1.2-recur}. Counting the paths one by one is impossible because their number is exponential in the depth, but the recursion only gathers the values of the children at each node, so it is linear in the number of edges. Backpropagation is running this recursion in the \emph{reverse} of the topological order, nothing more and nothing less. Let us pin down the whole procedure in pseudocode.
+
+\begin{lstlisting}[caption={The skeleton of backpropagation. The forward pass fills in the values in topological order, and the backward pass fills in the adjoints $\bar v=\partial L/\partial v$ in the reverse order. \texttt{vjp} is the local rule that each primitive has registered in advance (\refsec{5.3}).}, language=Python, style=kaolstplain, captionpos=t]
+def backprop(graph, inputs):
+    # forward: evaluate nodes in topological order
+    for v in topo_order(graph):
+        v.value = v.op(*[p.value for p in v.parents])
+    # initialize the adjoint of the output
+    L = graph.output
+    grad = {L: 1.0}
+    # reverse pass: children push contributions to parents
+    for v in reversed(topo_order(graph)):
+        for p, local in zip(v.parents, v.op.vjp(grad.get(v, 0.0), v)):
+            # contributions from different paths ADD UP
+            grad[p] = grad.get(p, 0.0) + local
+    return grad
+\end{lstlisting}
+
+Keep two things in view. First, the accumulation \texttt{+=} in the inner loop is the summation sign of \refthm{5.1.2-chain} (\refsubsec{5.1.5} shows why this becomes bug number one). Second, backpropagation reads the \texttt{v.value}s stored by the forward pass. This is because local derivatives depend on values (as in $\partial(uv)/\partial u=v$), and this storage gives rise to the memory problem of \refsec{5.6}.
+
+\subsection{Full Expansion of the Partial Derivatives on a Small Graph}\labsubsec{5.1.3}
+\begin{example}
+	Take $z=(xy+x)\sin y$ as the graph of \reffig{5.1.1-dag} ($u=xy$, $v=u+x$, $w=\sin y$, $z=vw$), and at $(x,y)=(2,\frac {\pi}{2})$ fully expand the forward values and $\partial z/\partial x$, $\partial z/\partial y$ with the recursion \refeq{5.1.2-recur}.
+\end{example}
+
+In topological order, the forward pass gives $u=2\cdot\frac {\pi}{2}=\pi$, $v=\pi+2$, $w=\sin\frac {\pi}{2}=1$, and $z=(\pi+2)\cdot1=\pi+2$. The backward pass starts at the output: $\bar z=1$. From $z=vw$, $\bar v=\bar z\cdot w=1$ and $\bar w=\bar z\cdot v=\pi+2$. From $w=\sin y$, the first contribution to $y$ is $\bar w\cos y=(\pi+2)\cdot0=0$. From $v=u+x$, $\bar u=\bar v=1$, and the first contribution to $x$ is $\bar v\cdot1=1$. From $u=xy$, the second contribution to $x$ is $\bar u\cdot y=\frac {\pi}{2}$ and the second contribution to $y$ is $\bar u\cdot x=2$. Now accumulate.
+\begin{equation*}
+	\frac{\partial z}{\partial x}=\underbrace{1}_{x\to v\to z}+\underbrace{\frac {\pi}{2}}_{x\to u\to v\to z}=1+\frac {\pi}{2},\ 
+	\frac{\partial z}{\partial y}=\underbrace{0}_{y\to w\to z}+\underbrace{2}_{y\to u\to v\to z}=2.
+\end{equation*}
+Substituting into the analytic derivatives $\partial z/\partial x=(y+1)\sin y$ and $\partial z/\partial y=x\sin y+(xy+x)\cos y$ gives the same answers. Note the case of $y$. $y$ reaches $z$ along two paths, and although the contribution of one path dies entirely because $\cos\frac {\pi}{2}=0$, the answer is not 0. This two-line computation guards in advance against the mistake of looking at a single path and concluding that `the gradient is 0.'
+
+\subsection{Implementing a Scalar Automatic Differentiation Engine from Scratch}\labsubsec{5.1.4}
+The exercise in this subsection is the most important one in this chapter. With a \texttt{Value} class that holds one scalar value and its adjoint, we implement an entire automatic differentiation engine in under 40 lines. The core skeleton is as follows.
+
+\begin{lstlisting}[caption={The core of a scalar automatic differentiation engine. Once each operation records its parents and a local VJP rule on the result node, \texttt{backward} accumulates the adjoints in reverse topological order. The full code is in the notebook.}, language=Python, style=kaolstplain, captionpos=t]
+class Value:
+    def __init__(self, data, parents=(), local_grads=()):
+        self.data, self.parents = data, parents
+        self.local_grads = local_grads
+        self.grad = 0.0
+    def __mul__(self, o):
+        # local rule: d(xy)/dx = y, d(xy)/dy = x
+        return Value(self.data * o.data, (self, o), (o.data, self.data))
+    def backward(self):
+        self.grad = 1.0
+        for v in reversed(topo(self)):
+            for p, g in zip(v.parents, v.local_grads):
+                # accumulate, never overwrite
+                p.grad += v.grad * g
+    ...
+\end{lstlisting}
+
+In the notebook we build the complete version, with addition, multiplication, $\tanh$, and powers, and verify three things: that the engine's output agrees with the hand computation of \refsubsec{5.1.3}, that it agrees with finite differences (\refsec{5.7}), and that this engine alone can actually train a single neuron. The resulting figures are in \reffig{5.1.4-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_5_1_4.pdf}
+	\caption[{Implementing a Scalar Automatic Differentiation Engine from Scratch}]{(a) Structure of the computational graph recorded by the engine (nodes and edges of the example expression), (b) agreement of the three values from hand computation, the engine, and finite differences (log of the errors), (c) loss curve of a neuron trained with the engine alone, (d) decision boundary before and after training}
+	\labfig{5.1.4-fig1}
+\end{figure*}
+
+Panel (a) of \reffig{5.1.4-fig1} shows how operator overloading draws a graph out of a single line of formula. There is no statement in the code that builds a graph explicitly; parents and local derivatives are simply recorded each time a value passes through an operation. Panel (b) is the point of this subsection. The hand computation and the engine agree to machine precision and agree with central differences to some ten digits (the $\varepsilon^{2/3}$ floor of \refsubsec{5.7.2} sets this limit), which confirms that the difference between a 40-line toy and an industrial framework is not one of principle but only of what is recorded (scalars versus tensors) and of the length of the list of local rules. Panels (c) and (d) demonstrate that this engine can actually run training: the loss goes down and the boundary settles into place. Whenever later chapters say ``the framework takes care of it,'' the reader need only recall these 40 lines\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH05/5_1_4_scalar_autograd.ipynb}.}.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=1.5]
+		\node[box, fill=okSky!14, minimum width=0.8cm] (w) at ({0.2},{0}) {$W$};
+		\node[box, fill=okGreen!14, minimum width=0.8cm] (a) at ({1.9},{0.75}) {\scriptsize Path 1};
+		\node[box, fill=okGreen!14, minimum width=0.8cm] (b) at ({1.9},{-0.75}) {\scriptsize Path 2};
+		\node[box, fill=okOrange!18, minimum width=0.8cm] (l) at ({3.6},{0}) {$L$};
+		\draw[flow] (w) -- (a); \draw[flow] (w) -- (b);
+		\draw[flow] (a) -- (l); \draw[flow] (b) -- (l);
+		\draw[flow, okVerm, dashed] (l) to[bend right=32] node[slab, above]{\scriptsize $\bar g_1$} (a);
+		\draw[flow, okVerm, dashed] (l) to[bend left=32] node[slab, below]{\scriptsize $\bar g_2$} (b);
+		\node[lab] at ({2.2},{-1.5}) {$\bar W=\bar g_1+\bar g_2$ (a sum, not an overwrite)};
+	\end{tikzpicture}
+	\caption[{Implementing a Scalar Automatic Differentiation Engine from Scratch}]{Backpropagation at a fan-out. The adjoints of the two paths are \textbf{added} at $W$. Writing the accumulation as an assignment is bug number one of a from-scratch implementation, and it shows no symptom on test graphs without fan-out.}
+	\labfig{5.1.5-fanout}
+\end{figure}
+
+\subsection{Accumulating Gradients When the Same Tensor Is Used More Than Once}\labsubsec{5.1.5}
+Translated into a practical sentence, the summation sign of \refthm{5.1.2-chain} says this: \textbf{when the same tensor is used in several places, its gradients are added, not multiplied.} This applies wherever there is a fan-out. Layers that share weights (the kernel of a convolution, the reused weights of a recurrent network, tied embeddings), structures in which one value splits into two paths, such as residual connections, and multi-task training in which several loss terms use one feature are all instances of it. Bug number one in a from-scratch implementation arises exactly here: writing the adjoint accumulation as \texttt{grad[p] = ...} instead of \texttt{grad[p] += ...}. What makes this bug vicious is that it shows no symptom at all on graphs without fan-out. If the unit tests cover only chain-shaped graphs, they pass; the moment a residual connection is added, only the contribution of the last path to arrive survives, and the gradient is silently wrong. Always include fan-out in the test graphs. Let us also add a footnote in the opposite direction. The price of the framework doing this accumulation for us is that running the forward pass several times with the same parameters inside a loop piles up the gradients as many times as there are calls. The convention of clearing the gradients to 0 before an update (\texttt{zero\_grad}) is the flip side of these accumulation semantics.
+
+\subsection{Why Recurrent Structures Are Unrolled along the Time Axis}\labsubsec{5.1.6}
+The proof of \refthm{5.1.2-chain} quietly used one assumption. For the induction to proceed from the side nearest the output, the graph must have no cycles; the chain rule itself applies as it stands only on a DAG. How, then, does one differentiate a structure whose definition contains feedback, such as a recurrent neural network? The answer is not to change the rules of differentiation but to change the graph. If a structure in which the state at time $t$ takes the state at time $t-1$ as input is copied and unrolled along the time axis, it becomes a finite DAG, and standard backpropagation on the unrolled graph is exactly backpropagation through time (BPTT). Since the same weights are reused at every time step, the accumulation rule of \refsubsec{5.1.5} makes the weight gradient a sum over the time steps. These two sentences are the skeleton of \refch{CH12}, and the problems created by the length of the unrolled chain (memory proportional to the length, and the vanishing and explosion produced by repeated products) are taken up head-on in \refsec{12.2} and \refsec{12.3}.
+
+\subsection{Hand Computation of Adjoints on a Graph Where Two Paths Overlap}\labsubsec{5.1.7}
+\begin{exercise}\labexercise{5.1.7}
+	Write $z=(x+y)e^{xy}$ as the four nodes $u=xy$, $v=x+y$, $w=e^{u}$, and $z=vw$.
+	\begin{enumerate}
+		\item Draw this computation as a computational graph in the sense of \refdef{5.1.1-graph} and write down one topological sort. Count how many directed paths lead from $x$ and from $y$ to $z$.
+		\item At $(x,y)=(2,0)$, compute the forward values $u,v,w,z$ in topological order.
+		\item Starting from $\bar z=1$, apply \refeq{5.1.2-recur} in reverse order to obtain $\bar v,\bar w,\bar u$ in turn, and write $\bar x$ and $\bar y$ as sums of the per-path contributions of \refthm{5.1.2-chain}.
+		\item Check (3) against the analytic derivatives $\partial z/\partial x=e^{xy}(1+y(x+y))$ and $\partial z/\partial y=e^{xy}(1+x(x+y))$. Explain why $\partial z/\partial x\neq0$ even though one of the two path contributions of $x$ is 0, and decide whether this is the same pitfall that the example of \refsubsec{5.1.3} warned about.
+		\item As \refsubsec{5.1.5} described, how does the answer to (3) change if the accumulation in the reverse sweep is mistakenly replaced by an overwrite? Write down the wrong values of $\bar x$ and $\bar y$, and identify the node at which alone this bug shows itself.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Why Reverse-Mode Automatic Differentiation Is Cheaper than Forward Mode}\labsec{5.2}
+How many forward passes does it take to obtain one gradient? The answer depends on whether the input dimension or the output dimension is larger, and the reason deep learning uses reverse mode lies exactly in that asymmetry. This section counts and compares the costs of the two modes, and also sees that what is gained in time is paid for in memory.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How do forward mode and reverse mode build up the Jacobian differently?
+	\item What is the basis for the advantage of reverse mode in deep learning?
+	\item When we say ``cheap,'' cheap with respect to what?
+\end{enumerate}
+
+\subsection{Definition of Forward Mode and Reverse Mode}\labsubsec{5.2.1}
+By the chain rule, the Jacobian of a composite function $f=f_K\circ\cdots\circ f_1:\bbR^n\to\bbR^m$ is the matrix product
+\begin{equation}
+	J=J_K J_{K-1}\cdots J_1
+	\labeq{5.2.1-jchain}
+\end{equation}
+(where $J_k$ is the Jacobian of $f_k$). The two modes of automatic differentiation are the two directions in which this product can be computed. Forward mode attaches a seed vector $s\in\bbR^n$ on the right and pushes in the order $J_1 s$, $J_2(J_1 s)$, $\dots$, that is, from the input toward the output. One sweep gives one Jacobian-vector product (JVP) $Js$, that is, one \textbf{linear combination of the columns} of $J$. Reverse mode attaches a seed $r\in\bbR^m$ on the left and pushes from the output toward the input in the order $r^{\top}J_K$, $(r^{\top}J_K)J_{K-1}$, $\dots$. One sweep gives one vector-Jacobian product (VJP) $r^{\top}J$, that is, one \textbf{linear combination of the rows} of $J$.
+
+\begin{marginfigure}
+	\begin{tikzpicture}[scale=0.8]
+		\node[box, fill=okSky!14, minimum width=0.9cm] (j3) at ({0.0},{2.1}) {$J_3$};
+		\node[box, fill=okSky!14, minimum width=0.9cm] (j2) at ({1.2},{2.1}) {$J_2$};
+		\node[box, fill=okSky!14, minimum width=0.9cm] (j1) at ({2.4},{2.1}) {$J_1$};
+		\node[box, fill=okGreen!16, minimum width=0.62cm] (s) at ({3.5},{2.1}) {$s$};
+		\draw[->, okGreen, thick] ({3.5},{1.65}) -- node[slab, below]{\scriptsize JVP: from the right} ({0.2},{1.65});
+		\node[box, fill=okOrange!18, minimum width=0.62cm] (r) at ({-1.15},{3.0}) {$r^{\top}$};
+		\node[box, fill=okSky!14, minimum width=0.9cm] (k3) at ({0.0},{3.0}) {$J_3$};
+		\node[box, fill=okSky!14, minimum width=0.9cm] (k2) at ({1.2},{3.0}) {$J_2$};
+		\node[box, fill=okSky!14, minimum width=0.9cm] (k1) at ({2.4},{3.0}) {$J_1$};
+		\draw[->, okOrange, thick] ({-1.1},{3.45}) -- node[slab, above]{\scriptsize VJP: from the left} ({2.3},{3.45});
+	\end{tikzpicture}
+	\caption[{Definition of Forward Mode and Reverse Mode}]{Two ways of parenthesizing the same product \refeq{5.2.1-jchain}. Which end the vector is attached to at the start is all there is to a mode, and the advantage common to both modes is that the intermediate result at every step remains a vector rather than a matrix.}
+	\labfig{5.2.1-modes}
+\end{marginfigure}
+
+Look first at what the two modes have in common. Neither builds the whole of $J$. Since each starts from a vector and ends with a vector, the cost of every step is `one Jacobian times a vector,' and because each $J_k$ is a sparse primitive, this product is of the same size as the forward pass of that layer (the next subsection counts it exactly). The difference is what one sweep gives. Whether columns or rows are needed, and how many of each, is all there is to the choice of mode.
+
+\subsection{Cost Analysis of the Number of Sweeps by Input and Output Dimension}\labsubsec{5.2.2}
+\begin{theorem}[Cost of the Two Modes]\labthm{5.2.2-cost}
+	Let $C$ be the cost of evaluating $f:\bbR^n\to\bbR^m$. If the cost of the local derivatives of the primitives is a constant multiple of their evaluation cost, then one forward sweep and one reverse sweep each cost $O(C)$. Hence the full Jacobian is obtained with $n$ sweeps in forward mode ($s=e_1,\dots,e_n$) and with $m$ sweeps in reverse mode ($r=e_1,\dots,e_m$), at costs $O(nC)$ and $O(mC)$, respectively. In particular, if $m=1$ (a scalar loss), reverse mode gives the whole gradient in \textbf{a single sweep}, a gain of a factor of $n$ over forward mode.
+\end{theorem}
+
+\begin{proof}
+	First, the cost of a sweep. A forward sweep carries, along with the forward pass, the tangent $\dot v=\sum_{p\in\mathrm{pa}(v)}\frac{\partial v}{\partial p}\dot p$ at each node. Since this only adds as many multiplications and additions per node as the node has parents, the whole is $O(C)$ under the assumption that computing the local derivative coefficients $\partial v/\partial p$ costs a constant multiple of evaluating the node. A reverse sweep carries the adjoints $\bar v$ by the recursion \refeq{5.1.2-recur}, and by the same count it takes a constant number of operations per edge, $O(C)$ in total. The number of sweeps is linear algebra. Since $Js$ is a linear combination of the columns of $J$, $s=e_j$ gives the $j$th column, and gathering the $n$ columns completes $J$. Symmetrically, a reverse sweep with $r=e_i$ gives the $i$th row, and there are $m$ rows. If $m=1$, one reverse sweep with $r=1$ gives the only row, that is, the whole of $\nabla f^{\top}$.
+\end{proof}
+
+Let us substitute the situation of deep learning. $n$ is the number of parameters, from millions to hundreds of billions, and $m$ is the dimension of the loss, 1. Obtaining the gradient in forward mode would take one sweep per parameter, that is, $10^{6}$ or more forward passes, whereas reverse mode needs one. This asymmetry is the actual content of the name backpropagation, and the same theorem also says that, conversely, forward mode wins on problems with $n\ll m$ (a few inputs, many outputs). In practice, forward mode appears mostly not because $n$ is small but where `one column is enough.' The R-operator of \refsubsec{5.4.2}, which needs a single directional derivative, is the typical case.
+
+\subsection{The Constant-Factor Theorem for the Cost of Gradient Computation}\labsubsec{5.2.3}
+\refthm{5.2.2-cost} said that `one sweep is of the same size as an evaluation,' but did not say how small the constant is. Remarkably, this constant is universally small.
+
+\begin{proposition}[Cheap Gradient Principle]\labprop{5.2.3-cheap}
+	On a computational graph made of the arithmetic operations $\{+,-,\times,\div\}$ and the standard elementary functions, the cost of computing the whole gradient of a scalar output does not exceed a constant multiple $cC$ of the cost of evaluating the function, with a constant of order $c\leq4$\sidecite{baur1983complexity,griewank2008evaluating}.
+\end{proposition}
+
+The skeleton of the proof is already in our hands. What a reverse sweep does is one `local derivative times adjoint, then accumulate' per edge, and the number of edges is of the same order as the number of operations in the evaluation, so if the local derivatives are cheap (as they are for the four arithmetic operations and the elementary functions), the whole is held to a small constant multiple of the evaluation. The original result of Baur and Strassen proves this rigorously for arithmetic circuits, division included. The weight of this proposition can hardly be overstated. \textbf{Gradients are nearly free.} That all $10^{9}$ partial derivatives of a function with $10^{9}$ parameters can be obtained at three or four times the cost of evaluating the function once is hard to believe without prior knowledge, and it is the real foundation on which first-order methods (\refch{CH03}) became the dominant optimization in deep learning. Had gradients cost $O(nC)$, as finite differences do, everything in this book from \refch{CH03} onward would have had to be rewritten.
+
+\subsection{Measuring the Running Times of JVP and VJP}\labsubsec{5.2.4}
+The exercise in this subsection checks \refthm{5.2.2-cost} with a clock. Sweeping the input dimension $n$, we compute the gradient of $f:\bbR^n\to\bbR$ (a small MLP) in three ways: one reverse sweep (VJP), $n$ forward sweeps ($n$ JVPs), and $n+1$ finite-difference evaluations. The expectation is clear. The VJP grows with $n$ at the same slope as one evaluation, and the other two become $n$ times heavier. Measured at the same time is the constant of one sweep, that is, the $c$ of \refprop{5.2.3-cheap}. The resulting figures are in \reffig{5.2.4-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_5_2_4.pdf}
+	\caption[{Measuring the Running Times of JVP and VJP}]{(a) Gradient computation time versus input dimension: one reverse sweep versus $n$ forward sweeps versus $n{+}1$ finite differences (log--log), (b) the same data as multiples of the evaluation time: the constant $c$ of cheap gradients, (c) the reversal when the output dimension grows: $m$ reverse sweeps meet forward mode again, (d) the crossover of the two modes when computing the full Jacobian (a map of $n$ versus $m$)}
+	\labfig{5.2.4-fig1}
+\end{figure*}
+
+In panel (a) of \reffig{5.2.4-fig1}, the slopes of the three curves part ways as the theory says. The reverse sweep is nearly independent of $n$, while $n$ forward sweeps and finite differences grow linearly in $n$, opening a gap of several hundred times at large $n$. Panel (b) is the measurement of \refprop{5.2.3-cheap}: the cost of one reverse sweep stays within three or four times that of an evaluation. Panels (c) and (d) teach the lesson in the opposite direction. As the output dimension $m$ grows, the advantage of reverse mode is diluted by a factor of $m$, and from the point where $m>n$ forward mode wins. Map (d) shows at a glance that the sentence ``backpropagation is cheap'' is not an unconditional truth but a statement about deep learning's special circumstance $m=1$\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH05/5_2_4_jvp_vjp_timing.ipynb}.}.
+
+\subsection{The Gain in Time and the Price in Memory}\labsubsec{5.2.5}
+The ``cheap'' of \refthm{5.2.2-cost} is a statement about time, not about memory. The memory profiles of the two modes are opposite. Forward mode carries the tangent in the \emph{same direction} as the forward pass, so it computes the value and the tangent of each node together as it passes the node, and values already passed may be discarded. The memory needed is of the order of the width of the graph. Reverse mode carries the adjoint in the \emph{opposite direction}, so when the reverse sweep begins, the intermediate values of the forward pass must still be alive as material for the local derivatives. For a network of depth $L$, $L$ layers' worth of activations, multiplied by the batch and the sequence length, are held until the reverse sweep ends. The dominant term in GPU memory during training is usually not the parameters but this storage of activations (the Estimation Exercise of the Part 1 Closing counted only parameters, gradients, and optimizer states; the count that includes activations is done in the Part 2 Closing), and it is also mostly here that the real bottleneck limiting the batch size of large models lies. This trade, paying for the gain in time with memory, is a matter of engineering choice, and its options (what to discard and what to recompute) are the subject of \refsec{5.6}.
+
+\subsection{The Exception When the Full Jacobian Is Needed}\labsubsec{5.2.6}
+The advantage of reverse mode comes from ``one row is enough,'' so it disappears on problems that need the \emph{whole} Jacobian. As \refthm{5.2.2-cost} says, the total cost is $\min(n,m)$ sweeps, so if a square Jacobian with $n\approx m$ is needed in full, neither mode can avoid $O(nC)$. In deep learning, the place where this exception really hurts is normalizing flows. The log-likelihood of an invertible transformation $f:\bbR^d\to\bbR^d$ contains $\log\lvert\det J_f\rvert$, and the determinant is a function of the whole that no single row or column determines. The designs of that camp therefore developed from the start along two lines, `constrain the transformation so that the Jacobian is triangular and the determinant becomes a product of diagonal entries, or retreat to an estimator of the determinant,' and the details are in \refch{CH27}. What to remember here is the diagnostic rule. If a method looks strangely expensive, first count \emph{which part} of the Jacobian (or Hessian) it requires. Whether it is a few vector products, a few rows, or the whole sets the order of magnitude of the cost.
+
+\subsection{Mixed Modes and the Hardness of the Optimal Order of Operations}\labsubsec{5.2.7}
+The product \refeq{5.2.1-jchain} need not be started from one end only. A mixed mode (cross-country elimination), in which a few neighboring Jacobians in the middle of the chain are first multiplied into a matrix and the rest are handled by vector sweeps, is also possible, and on chains whose per-layer dimensions are uneven, an order that is neither pure forward nor pure reverse can be optimal (the structure is the same as the parenthesization problem of matrix chain multiplication). Then why not find the optimal order on a general graph? Why not is known as a theorem: finding the order of Jacobian accumulation that minimizes the number of multiplications on a general computational graph is NP-complete\sidecite{naumann2008optimal}. Real systems therefore give up on optimization and offer only the two standard modes (and simple compositions of the two, as in \refsubsec{5.4.2}), and this is not laziness but a reasonable compromise forced by computational complexity. This subsection is a starred item. The detailed proof and the mixed-mode algorithms are left to specialized texts on automatic differentiation\sidecite{griewank2008evaluating}; at the level of this book, it is enough to take away that the two modes are not everything, but that there are reasons why the two modes suffice.
+
+\subsection{Computing the Choice of Mode from the Input and Output Dimensions}\labsubsec{5.2.8}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{5.2.8}
+	We apply the count of \refthm{5.2.2-cost} to several $(n,m)$. Write $C$ for the evaluation cost.
+	\begin{enumerate}
+		\item For $(n,m)$ equal to $(10^6,1)$, $(3,10^4)$, and $(100,100)$, write down the number of sweeps needed to obtain the full Jacobian in each of the two modes, and decide which mode is favorable. Write the condition under which the two modes break even as an expression in $n$ and $m$.
+		\item Take the constant of \refprop{5.2.3-cheap} to be $c=4$. For a scalar loss with $n=10^6$, compute the ratio of the costs of one reverse sweep and of $n+1$ finite-difference evaluations. State how this number quantifies what \refprop{5.2.3-cheap} means when it says ``gradients are nearly free.''
+		\item Confirm the exception of \refsubsec{5.2.6} by counting. When $\log\lvert\det J_f\rvert$ of an invertible transformation with $d=64$ is needed, state which product in \refeq{5.2.1-jchain} must be built in full, and express its cost as a multiple of $C$. State in one line what structure that camp imposes on the Jacobian to avoid this cost.
+		\item Let us count the bill of \refsubsec{5.2.5}. With depth $L=48$, batch $B=8$, sequence length $T=1024$, width $d=1024$, and 2 bytes per element, compute the activation storage of one layer and of all 48 layers, in bytes and in GiB. How would this term change if the same network were differentiated in forward mode?
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Rewriting in Terms of Vector-Jacobian Products}\labsec{5.3}
+Backpropagation cannot be implemented from the description ``the gradient flows backward.'' What each layer actually does is compute one vector-Jacobian product, and the decisive point is that it computes only that product without building the Jacobian. This section collects the vector-Jacobian products of the main layers in closed form and sets up a procedure for writing and verifying user-defined derivative functions.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What do the VJP and the JVP each compute?
+	\item What operation does the VJP of a convolution become?
+	\item What goes wrong when the Jacobian is built explicitly?
+\end{enumerate}
+
+\subsection{Definitions of the VJP and the JVP, and a Unified Notation}\labsubsec{5.3.1}
+\begin{definition}[VJP and JVP]\labdef{5.3.1-vjp}
+	For a differentiable $f:\bbR^n\to\bbR^m$ and a point $x$, we define the Jacobian-vector product and the vector-Jacobian product as
+	\begin{gather*}
+		\mathrm{JVP}_f(x)[s]=J_f(x) s\quad(s\in\bbR^n)\\
+		\mathrm{VJP}_f(x)[\delta]=J_f(x)^{\top}\delta\quad(\delta\in\bbR^m)
+	\end{gather*}
+	The JVP is the first-order change in the output produced by an input perturbation $s$, and the VJP is the map that sends the output-side adjoint $\delta=\partial L/\partial(\text{output})$ back to the input-side adjoint $\partial L/\partial(\text{input})$.
+\end{definition}
+
+From now on, this book writes the backpropagation of every layer as a single VJP. Given a layer $h=f(x;W)$, all that backpropagation has to do at that layer is to take the arriving $\delta_h=\partial L/\partial h$ and compute the two VJPs
+\begin{equation*}
+	\delta_x=\left(\frac{\partial h}{\partial x}\right)^{ \top}\delta_h,\ 
+	\delta_W=\left(\frac{\partial h}{\partial W}\right)^{ \top}\delta_h
+\end{equation*}
+passing one down to the layer below and accumulating the other as a parameter gradient. This is exactly the function called \texttt{vjp} in the pseudocode of \refsubsec{5.1.2}, and adding a new operation to a framework means registering this one map (\refsubsec{5.3.4}). The benefit of the unified notation will keep paying off: BPTT in \refch{CH12}, backpropagation through attention in \refch{CH13}, and routing gradients in \refch{CH17} all become different answers to the same question, what the VJP of that layer is.
+
+\subsection{Closed-Form VJPs of the Main Layers}\labsubsec{5.3.2}
+We collect in closed form the VJPs of four frequently used layers. \reftab{5.3.2-vjp} is the reference table of this section, and each row is worth deriving by hand once.
+
+\begin{table*}[!htbp]
+	\centering
+	\caption[{Closed-Form VJPs of the Main Layers}]{Forward passes and VJPs of the main layers. $\odot$ is the elementwise product, $\mathbf{1}$ the all-ones vector, $\star$ correlation (convolution), and $\mathrm{rot}$ the 180-degree rotation of the kernel along its spatial axes.}
+	\labtab{5.3.2-vjp}
+	\begin{tabular}{lll}
+		\toprule
+		\bfseries Layer &\bfseries Forward pass &\bfseries VJP ($\delta$ is the output adjoint) \\
+		\midrule
+		Linear & $h=Wx+b$ & $\delta_x=W^{\top}\delta$, $\delta_W=\delta x^{\top}$, $\delta_b=\delta$ \\
+		Elementwise & $h=\phi(x)$ & $\delta_x=\phi'(x)\odot\delta$ \\
+		Softmax & $p=\mathrm{softmax}(z)$ & $\delta_z=p\odot(\delta-(p^{\top}\delta)\mathbf{1})$ \\
+		Convolution & $h=x\star K$ & $\delta_x=\delta\star\mathrm{rot}(K)$ (transposed convolution), $\delta_K=x\star\delta$ \\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+Let us point out just two rows. The Jacobian of the softmax is $J=\mathrm{diag}(p)-pp^{\top}$, so the VJP is
+\begin{equation*}
+	J^{\top}\delta=p\odot\delta-p (p^{\top}\delta)=p\odot\bigl(\delta-(p^{\top}\delta)\mathbf{1}\bigr)
+\end{equation*}
+which takes two vector operations with no need to build a $K\times K$ matrix (what happens if one does build it is in \refsubsec{5.3.5}). The convolution row is the highlight of this table. Since each output of the correlation $h=x\star K$ is the inner product of a local window of the input with the kernel, the VJP that sends the adjoint back to the input is the operation of `correlating the output adjoint again with the flipped version of the kernel,' that is, a transposed convolution. The transposed convolution used as an upsampling layer (\refsec{11.6}) is not a new invention but a reuse of the backpropagation of convolution, and the checkerboard patterns that appear in the transposed version when a stride is involved (\refsubsec{11.6.3}) also have their roots in this correspondence.
+
+\subsection{Hand Computation of the Linear-Layer VJP and a Dimension Check}\labsubsec{5.3.3}
+\begin{example}
+	For $h=Wx$ ($W\in\bbR^{m\times n}$, $x\in\bbR^n$) and the adjoint $\delta=\partial L/\partial h\in\bbR^m$, derive $\delta_x$ and $\delta_W$ componentwise, and finish with a shape check.
+\end{example}
+
+Written componentwise, $h_i=\sum_j W_{ij}x_j$. On the input side,
+\begin{equation*}
+	(\delta_x)_j=\frac{\partial L}{\partial x_j}=\sum_i\frac{\partial L}{\partial h_i}\frac{\partial h_i}{\partial x_j}=\sum_i\delta_i W_{ij}=(W^{\top}\delta)_j
+\end{equation*}
+and on the parameter side, $\partial h_i/\partial W_{kj}=\bbone\{i=k\} x_j$, so
+\begin{equation*}
+	(\delta_W)_{kj}=\sum_i\delta_i \bbone\{i=k\} x_j=\delta_k x_j,\ \text{that is, }\delta_W=\delta x^{\top}
+\end{equation*}
+Now the check. $\delta_x=W^{\top}\delta$ is $(n\times m)(m)=n$-dimensional, the same as $x$, and $\delta_W=\delta x^{\top}$ is $(m)(1\times n)=m\times n$, the same as $W$. The check rule that \textbf{the shape of a gradient is always the same as the shape of its variable} looks trivial, but once a batch dimension enters (\refsubsec{5.3.6}) it is the cheapest safety net for catching axis mistakes. Remember also the structure of the outer product $\delta x^{\top}$. The weight gradient is `the outer product of the arriving adjoint and the incoming input,' and this form leads straight to the discussion of the zero-centeredness of activations in \refch{CH06} (the sign of the input $x$ ties the signs of the gradient together).
+
+\subsection{Writing and Verifying User-Defined Automatic Differentiation Functions}\labsubsec{5.3.4}
+The need to add an operation that the framework lacks comes more often than one might think: a special layer from a new paper, a numerically rewritten stable version, a call into an external library. What one writes then is a user-defined automatic differentiation function, and the contract is always the same. In the forward pass, store what the backward pass needs; in the backward pass, implement the VJP of \refdef{5.3.1-vjp}.
+
+\begin{lstlisting}[caption={The contract of a user-defined automatic differentiation function. In any framework only the names of these two methods differ. Store as little as possible, and write the VJP in product form, as in Table~\ref*{tab:5.3.2-vjp}.}, language=Python, style=kaolstplain, captionpos=t]
+class SafeLogSigmoid(Function):
+    def forward(ctx, z):
+        # save only what backward needs
+        ctx.save(z)
+        return -softplus(-z)
+    def backward(ctx, delta):
+        z = ctx.saved
+        # VJP: elementwise sigmoid(-z) * delta
+        return sigmoid(-z) * delta
+\end{lstlisting}
+
+More important than writing is verifying. A hand-derived VJP easily gets one sign or one transpose wrong, and a wrong gradient throws no exception. The standard verification is a comparison with numerical differentiation (\texttt{gradcheck}): at a random input and a random adjoint, $\delta^{\top}J$ is computed once by the implementation and once by central differences, and the relative error is measured. Choosing the step size and precision badly makes the verification itself meaningless, a pitfall treated separately in \refsec{5.7}. The exercise in this subsection actually walks through the contract above. We implement one numerically dangerous operation twice, as a naive version and as a stable version, verify the VJP of the stable version with gradcheck, and see where the naive version goes wrong. The resulting figures are in \reffig{5.3.4-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_5_3_4.pdf}
+	\caption[{Writing and Verifying User-Defined Automatic Differentiation Functions}]{(a) Forward values of the naive and stable implementations of $\log\sigma(z)$ (breakdown at large $\lvert z\rvert$), (b) gradients of the two implementations: the naive version collapses into NaN and 0, (c) distribution of the gradcheck relative errors of the stable version's VJP (float64), (d) a linearity check of the VJP measured with randomly varied adjoints}
+	\labfig{5.3.4-fig1}
+\end{figure*}
+
+Panels (a) and (b) of \reffig{5.3.4-fig1} are the concrete reason why user-defined functions are needed. Computing $\log\sigma(z)$ by its definition, $\sigma(z)$ underflows at $z=-40$, giving $\log 0=-\infty$, and the gradient becomes NaN. The stable version rewrites the same function as $-\mathrm{softplus}(-z)$ and keeps the whole range alive. Panel (c) is the proof that the contract is fulfilled: the relative errors between the implemented VJP and central differences gather below $10^{-8}$ in float64 (a median around $10^{-10}$). Panel (d) checks a property that is easy to miss. Since the VJP must be linear in $\delta$ (because $J^{\top}$ is a matrix), measuring whether the output for a linear combination of $\delta$s equals the linear combination of the outputs catches even storage mistakes (bugs that store the wrong forward values and so depend nonlinearly on $\delta$)\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH05/5_3_4_custom_vjp_gradcheck.ipynb}.}.
+
+\subsection{The Memory Explosion of Building the Jacobian Explicitly}\labsubsec{5.3.5}
+There is a reason why every row of \reftab{5.3.2-vjp} shares the feature of computing only `the result of the product' without building the Jacobian itself. Let us count with the softmax. The softmax Jacobian for a vocabulary of size $K=50{,}000$ is $K\times K$, $10^{10}$ bytes in float32, that is, 10GB. With a batch of 256 it is 2.5TB, a tensor that cannot exist. The VJP $p\odot(\delta-(p^{\top}\delta)\mathbf{1})$, by contrast, is a few vectors of length $K$, tens of MB even with the batch multiplied in. The same disease is common in elementwise layers. $\phi'(x)$ is a vector of length $n$, but an implementation that materializes it as $\mathrm{diag}(\phi'(x))$ and then does a matrix multiplication burns $n$ times the memory and the time at once. There is one rule: \textbf{let the Jacobian exist only in the form of products.} To the rejoinder that frameworks plainly have a \texttt{jacobian()} utility, the answer is that this utility is implemented as exactly `a loop that runs the VJP $m$ times (or the JVP $n$ times).' It is a verification and analysis tool for small problems, not something that belongs on the training path, and the exceptional situation in which the whole really is needed is the one of \refsubsec{5.2.6}.
+
+\subsection{Block-Diagonal Structure in the Batch Dimension}\labsubsec{5.3.6}
+With a batch, the input and output of a layer become $X\in\bbR^{B\times n}$ and $H\in\bbR^{B\times m}$, and for layers in which the samples do not mix (linear, elementwise, softmax), the full Jacobian $\partial H/\partial X$ is a block-diagonal matrix with the per-sample Jacobians on the diagonal. This structure gives two practical rules. First, the VJP vectorizes over the batch as it stands. A single matrix operation of the form $\delta_X=\Delta W$ processes the $B$ per-sample VJPs at once, which is why the batched backpropagation of frameworks is fast. Second, since the parameters are \emph{shared} by all samples, the accumulation rule of \refsubsec{5.1.5} applies to the parameter gradient along the batch axis: $\delta_W=\sum_b\delta^{(b)}(x^{(b)})^{\top}$, or in matrix form, $\delta_W=\Delta^{\top}X$. This is exactly where axis mistakes slip through silently. $\Delta^{\top}X$ and $X^{\top}\Delta$ both have shapes that `make sense' ($m\times n$ versus $n\times m$), so they run, and training sometimes even rolls along to some extent with a transposed gradient. In addition to the shape check of \refsubsec{5.3.3}, make it a habit to reduce the batch size to 1 and compare against the per-sample outer product. Let us also mark in advance which layer \emph{breaks} the block-diagonal structure. Batch normalization (\refch{CH08}) ties the samples together through statistics and creates cross terms between samples, and the problems these cross terms cause take up a section of that chapter.
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{Hessian-Vector Products and Double Backpropagation}\labsec{5.4}
+There are places where first-order gradients alone are not enough: optimization that uses curvature, the bilevel optimization of meta-learning, and Jacobian penalties. This section derives how to obtain Hessian-vector products by running backpropagation twice, examines what the price is, and confirms why the curvature term disappears for piecewise linear activations.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What is the principle for obtaining a Hessian-vector product without building the Hessian?
+	\item For piecewise linear activations, which terms of the Hessian remain?
+	\item Why are methods that rely on double backpropagation expensive?
+\end{enumerate}
+
+\subsection{Hessian-Vector Products from Two Backpropagations}\labsubsec{5.4.1}
+When we discussed the eigenvalues of the Hessian in \refch{CH04}, we promised that the spectrum could be measured without building an $n\times n$ matrix (\refsubsec{4.1.4}). The following proposition keeps that promise.
+
+\begin{proposition}[HVP by Double Backpropagation]\labprop{5.4.1-hvp}
+	For a twice-differentiable $f:\bbR^n\to\bbR$ and a fixed vector $v$, define the scalar function $g(\theta)=\nabla f(\theta)^{\top}v$. Then
+	\begin{equation}
+		\nabla g(\theta)=H(\theta) v
+		\labeq{5.4.1-hvp}
+	\end{equation}
+	That is, the Hessian-vector product (HVP) is obtained with two backpropagations, one that computes the gradient and one that differentiates again the scalar given by the inner product of that gradient with $v$; its cost is $O(C)$, and since the Hessian is not stored, the memory is the parameter size $O(n)$ plus the share for holding on to the graph (intermediate values) of the first backpropagation (\refsubsec{5.4.6}).
+\end{proposition}
+
+\begin{proof}
+	Componentwise, $g(\theta)=\sum_j\partial_j f(\theta) v_j$, so
+	\begin{equation*}
+		\partial_i g=\sum_j\partial_i\partial_j f v_j=(Hv)_i
+	\end{equation*}
+	and this is all there is to \refeq{5.4.1-hvp} ($\partial_i\partial_j=\partial_j\partial_i$ for continuous second derivatives is Schwarz's theorem). The cost claim is a reuse of \refprop{5.2.3-cheap}. $g$ is the scalar output of a computational graph that includes a backpropagation, and since the evaluation cost of that graph is $O(C)$, the gradient of $g$ is also $O(C)$. The only requirement is that the first backpropagation itself be \emph{recorded} as a differentiable graph.
+\end{proof}
+
+\begin{lstlisting}[caption={The HVP idiom. The key is the option that leaves the first backpropagation as a graph (\texttt{create\_graph}), and a backpropagation with this option on is ``double backpropagation.''}, language=Python, style=kaolstplain, captionpos=t]
+def hvp(f, theta, v):
+    # first backward, recorded as a graph
+    g = grad(f(theta), theta, create_graph=True)
+    # scalar g.v, then second backward
+    return grad(g @ v, theta)
+\end{lstlisting}
+
+The door this proposition opens is wide. Matrix-free linear algebra, such as the power method or the Lanczos iteration, accesses a matrix only through the ability to multiply it by a vector, so a single HVP makes the top eigenvalues and eigenvectors, the spectral density, and the search for curvature directions all possible. The spectral figures of \refch{CH04} were actually computed this way (\refsubsec{4.1.5}, \refsubsec{4.4.3}), and the exercise of this section (\refsubsec{5.4.4}) assembles the same machine by hand.
+
+\subsection{The R-Operator and a Comparison of Costs}\labsubsec{5.4.2}
+There is a second route to the same HVP. $Hv$ is the directional derivative of the gradient map $\nabla f:\bbR^n\to\bbR^n$,
+\begin{equation*}
+	Hv=\lim_{\alpha\to0}\frac{\nabla f(\theta+\alpha v)-\nabla f(\theta)}{\alpha}=\mathrm{JVP}_{\nabla f}(\theta)[v]
+\end{equation*}
+so one may also apply `forward mode once to the function $\nabla f$ defined by backpropagation.' This forward-over-reverse combination is Pearlmutter's R-operator\sidecite{pearlmutter1994fast}. Let us put the costs of the two routes side by side.
+
+\begin{table*}[!htbp]
+	\centering
+	\caption[{The R-Operator and a Comparison of Costs}]{Two implementations of the HVP. Both take a constant multiple of an evaluation in time, but their memory profiles and implementation requirements differ.}
+	\labtab{5.4.2-rop}
+	\begin{tabular}{l|L{0.6\textwidth}L{0.5\textwidth}}
+		\toprule
+		 &\bfseries Reverse-over-reverse (double backpropagation) &\bfseries Forward-over-reverse (R-operator) \\
+		\midrule
+		Construction & $\nabla(\nabla f^{\top}v)$ & $\mathrm{JVP}_{\nabla f}[v]$ \\
+		Time & about $4C$ & about $4C$ \\
+		Extra memory & stores the graph of the first backpropagation & tangent variables, $O(\text{width})$ \\
+		Required feature & differentiable backpropagation & forward-mode support \\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+In time, either way is the same, about three or four forward passes. The difference is memory. Double backpropagation must hold on to the entire computation of the first backpropagation as a graph, so its activation storage grows to about twice that of standard backpropagation, whereas the R-operator carries the tangent as it passes, so its extra storage stays at the order of the width. The table sums up to this: in a framework that supports forward mode, the R-operator is the better choice for the HVP of a large model, and even without that support the detour of double backpropagation is always available.
+
+\subsection{Hand Computation of a Hessian-Vector Product for a Quadratic Function}\labsubsec{5.4.3}
+\begin{example}
+	For $f(\theta)=\frac 12\theta^{\top}A\theta$, $A=\begin{pmatrix}3&1\\1&2\end{pmatrix}$, and $v=(1,0)^{\top}$, walk through the procedure of \refprop{5.4.1-hvp} by hand to obtain $Hv$.
+\end{example}
+
+First backpropagation: $\nabla f(\theta)=A\theta=(3\theta_1+\theta_2,\ \theta_1+2\theta_2)^{\top}$. Inner product: $g(\theta)=\nabla f(\theta)^{\top}v=3\theta_1+\theta_2$. Second backpropagation: $\nabla g=(3,1)^{\top}$. Check: since $H=A$, $Hv=A(1,0)^{\top}=(3,1)^{\top}$, which agrees. The hand computation reveals two points. First, $g$ is a \emph{function} of $\theta$. If $\nabla f(\theta)$ is frozen into a vector of numbers before taking the inner product, $g$ becomes a constant and the second gradient is 0. Running the first backpropagation in code without a graph (without \texttt{create\_graph}) is exactly this mistake, and its symptom, an HVP that is all zeros, is fortunately loud. Second, $v$ is treated as a constant. If $v$ is a vector that depends on $\theta$ (for example, a normalized gradient direction), then $\nabla(\nabla f^{\top}v)$ picks up terms from the derivative of $v$ and is no longer $Hv$. In that case a stop-gradient (\refsec{5.8}) must be put on $v$.
+
+\subsection{Implementing Double Backpropagation and Estimating the Top Eigenvalues}\labsubsec{5.4.4}
+The exercise in this subsection assembles \refprop{5.4.1-hvp} and reconstructs the spectral tools of \refch{CH04}. For the loss of a small MLP we implement the HVP in three ways and verify them against one another (a dual-number R-operator that carries the tangent through the whole gradient computation, a version that applies the complex step of \refsubsec{5.7.7} to the gradient, and central differences of the gradient), plug the verified HVP into the Lanczos iteration to estimate the top eigenvalues, and finally, on a reduced version with a few dozen parameters, reconstruct the full Hessian with $n$ HVPs and compare it with the Gauss--Newton term (a preview of \refsubsec{5.4.5}). The resulting figures are in \reffig{5.4.4-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_5_4_4.pdf}
+	\caption[{Implementing Double Backpropagation and Estimating the Top Eigenvalues}]{(a) Mutual errors of the three HVP implementations: the dual-number R-operator and the complex step agree to machine precision, while central differences of the gradient fluctuate around $10^{-10}$, (b) convergence of the largest-eigenvalue estimate with the number of Lanczos iterations, (c) the estimated top spectrum against the eigenvalues of the full Hessian (reduced version), (d) anatomy of $\lVert H-G\rVert/\lVert H\rVert$: the overall ratio is $O(1)$ even for ReLU, but the $(W_1,b_1)$ block, where the activation curvature lives, is exactly 0, and as training reduces the residual the whole comes down together}
+	\labfig{5.4.4-fig1}
+\end{figure*}
+
+Panel (a) of \reffig{5.4.4-fig1} is the model procedure for verification. When three mutually independent implementations agree, the probability that all three are right is overwhelming, and the complex-step version, free of catastrophic cancellation, gives practically the same precision as the analytic solution. Panels (b) and (c) demonstrate matrix-free linear algebra. Without ever building an $n\times n$ matrix, a few dozen HVPs pin down the top eigenvalues to the last digit. This is because Lanczos converges geometrically when the top eigenvalues are well separated, and the shape of the spectrum seen in \refch{CH04}, a few outlying eigenvalues plus a bulk (\refsubsec{4.4.3}), is exactly a shape that favors this method. Panel (d) is the measurement for the next subsection, and instead of simply confirming the folklore, it shows what the precise version of the folklore is\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH05/5_4_4_hvp_lanczos.ipynb}.}.
+
+\subsection{The Curvature Term That Vanishes for Piecewise Linear Activations}\labsubsec{5.4.5}
+Expanding the Hessian of the loss $L=\ell(f(\theta))$ by the chain rule gives two terms.
+\begin{equation}
+	H=\underbrace{J_f^{\top} (\nabla^2\ell) J_f}_{G\ (\text{Gauss--Newton term})}+\underbrace{\textstyle\sum_k(\nabla\ell)_k \nabla^2 f_k}_{\text{function curvature term}}.
+	\labeq{5.4.5-gn}
+\end{equation}
+The first term is the part of the loss curvature seen through the first-order structure of the network, and the second term is the second-order structure of the network itself. The widely circulated folklore here is the sentence `with a piecewise linear activation such as ReLU, the second term vanishes entirely and $H=G$,' and the measurement of \reffig{5.4.4-fig1}(d) rejects this sentence as it stands. At random initialization, $\lVert H-G\rVert/\lVert H\rVert$ is 0.27 for tanh and 0.39 for ReLU, so it is $O(1)$ on the ReLU side too. The reason lies in the block structure of $\nabla^2 f_k$. What the second derivative $\phi''$ of the activation produces is only the diagonal block within a layer (the $(W_1,b_1)$ block for our two-layer network), whereas the cross blocks \emph{across} layers (of the form $\partial^2 f/\partial W_1\partial W_2$) are built from $\phi'$ alone and remain even when the activation is piecewise linear. What piecewise linearity eliminates exactly is the former. The proof is that in the measurement the residual of the $(W_1,b_1)$ block settles at $O(0.1)$ for tanh and at $10^{-16}$ for ReLU. Where, then, does the practical sense that the GN approximation works well for ReLU networks (\refsubsec{4.1.2}) come from? It comes from the fact that the whole second term of \refeq{5.4.5-gn} is \textbf{weighted by the residual}, $(\nabla\ell)_k$. As training lowers the loss, the second term dies along with it regardless of the activation (measured: of order $10^{-3}$ for both activations near convergence), and piecewise linearity adds to this the exact elimination of the activation-curvature block. `Elimination $+$ residual decay' is the precise version of the folklore. Let us add one caution. Zero almost everywhere is not always zero. At the kinks of ReLU the second derivative exists only in the sense of distributions (a Dirac mass), and for a tiny step passing near a kink the piece changes and the first-order structure itself jumps. Not confusing ``the Hessian is 0'' with ``the landscape is flat'' is the bridge to \refsec{5.5}.
+
+\subsection{The Time and Memory Cost of Double Backpropagation}\labsubsec{5.4.6}
+The `cost $O(C)$' of \refprop{5.4.1-hvp} hides a constant. One double backpropagation consists roughly of one forward pass, one backpropagation that leaves a graph, and one backpropagation over that graph, so it takes about the $4C$ of \reftab{5.4.2-rop} in time, around 1.3 times a standard training step ($\approx3C$), and since it also holds on to the intermediate values of the first backpropagation, its memory is 2--3 times that of a standard step. The later chapters contain a whole list of methods that pay this price at \emph{every step} of training: SAM, which differentiates again the gradient at a perturbed point to find flat minima (\refch{CH34}); MAML, which differentiates through entire inner training steps (\refch{CH24}); WGAN-GP, which penalizes the norm of the discriminator gradient (\refch{CH28}); and influence functions, which measure the influence of training examples (\refch{CH39}). The reason the papers on these methods all have a `computational cost' section, and the reason approximate versions (stopping gradients, first-order approximations, subsampling) are tried first in practice, is entirely the arithmetic of this subsection. Reduced to a rule: \textbf{if the loss of a method contains a gradient, estimate that its memory starts at 2--3 times that of standard training and that its time grows accordingly.} Counting the $\nabla$ symbols in the loss formula while reading a paper is the first step in estimating the cost.
+
+\subsection{A List of Places Where Higher-Order Derivatives Are Needed}\labsubsec{5.4.7}
+Without this section, the reader would get stuck five times in the later parts of this book. Let us collect them in advance into a map.
+
+\begin{table*}[!htbp]
+	\centering
+	\caption[{A List of Places Where Higher-Order Derivatives Are Needed}]{Places in this book where higher-order derivatives (HVPs or double backpropagation) appear. The third column distinguishes whether the cost is paid at every step (training cost) or only for analysis (diagnostic cost).}
+	\labtab{5.4.7-where}
+	\begin{tabular}{L{0.42\textwidth}L{0.55\textwidth}L{0.32\textwidth}}
+		\toprule
+		\bfseries Place &\bfseries Use &\bfseries Nature of the cost \\
+		\midrule
+		Hessian spectrum (\refsubsec{4.1.5}, \refsubsec{5.4.4}) & curvature diagnosis, Lanczos & diagnostic \\
+		SAM(\refch{CH34}) & differentiating again the gradient at a perturbed point & training, every step \\
+		MAML(\refch{CH24}) & differentiating through the inner loop & training, every step \\
+		WGAN-GP(\refch{CH28}) & gradient-norm penalty & training, every step \\
+		Influence functions (\refch{CH39}) & inverse-Hessian-vector products & diagnostic, repeated HVPs \\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+Keep in view the grammar shared by the second column of the table. All five places take a `function of the gradient' as an objective or penalize it, and so the gradient computation itself must become a graph to be differentiated. Which of the two routes of \refsubsec{5.4.2} is used, and whether an approximation enters (the one-step approximation of SAM, the first-order version of MAML), is stated in each chapter as the occasion arises.
+
+\clearpage
+\section{Nondifferentiable Points and Subgradients}\labsec{5.5}
+What value does a framework return at the origin of ReLU? The answer is not `the value decided by mathematics' but `the convention chosen by the implementation,' and writing the same function differently gives different values. This section organizes the situation in the language of subgradients and pins down with counterexamples that what automatic differentiation actually gives is the derivative of the \emph{chosen branch}.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How are subgradients and generalized gradients defined?
+	\item Why do mathematically identical expressions give different gradients?
+	\item What is the value returned by automatic differentiation the derivative of?
+\end{enumerate}
+
+\subsection{Definitions of the Subgradient and the Clarke Generalized Gradient}\labsubsec{5.5.1}
+ReLU, absolute value, maximum, hinge: the loss landscapes of deep learning are full of kinks where the derivative is undefined, and the convergence discussions up to \refch{CH04} assumed differentiability. There are two standard notions that take the place of the gradient at a kink.
+
+\begin{definition}[Subgradient]\labdef{5.5.1-subgrad}
+	For a convex function $f:\bbR^n\to\bbR$ and a point $x$, a $g$ satisfying, for all $y$,
+	\begin{equation*}
+		f(y)\geq f(x)+g^{\top}(y-x)
+	\end{equation*}
+	is called a subgradient at $x$, and the set of all of them is called the subdifferential $\partial f(x)$. If $f$ is differentiable at $x$, then $\partial f(x)=\{\nabla f(x)\}$; at a kink it becomes a set. For example, $f(x)=\lvert x\rvert$ has $\partial f(0)=[-1,1]$.
+\end{definition}\index{subgradient}\index{subdifferential}
+
+\begin{definition}[Clarke Generalized Gradient]\labdef{5.5.1-clarke}
+	For a locally Lipschitz function $f$ and a point $x$, the Clarke generalized gradient is
+	\begin{equation*}
+		\partial_C f(x)=\mathrm{conv}\left\{\lim_{k\to\infty}\nabla f(x_k):x_k\to x,\ f\text{ is differentiable at }x_k\right\}
+	\end{equation*}
+	that is, `the convex hull of the limits of the gradients at differentiable neighboring points.' For convex functions it coincides with the subdifferential, and it is defined for nonconvex functions as well.
+\end{definition}\index{Clarke generalized gradient}
+
+The practical sense the two definitions give is this. At a kink, the `correct gradient' is not a single vector but a \emph{set}, and at the origin of ReLU any value in $\partial_C\mathrm{ReLU}(0)=[0,1]$ has theoretically equal standing. Optimization theory guarantees (in the convex case) the convergence of the subgradient method, which picks any element of this set and takes a step, at the price of step-size conditions that are more demanding than in the smooth case. The practical situation of deep learning is more forgiving. The event that a training trajectory lands exactly on a kink has measure zero, so `almost every step' lies inside a smooth piece, and the role of the kinks shows up not in the values at individual points but in the shape of the landscape that the pieces form. This section is needed nonetheless because automatic differentiation must return \emph{something} at a kink, and that something is a choice of the implementation, not of mathematics.
+
+\subsection{The Value a Framework Takes at the Origin Is a Convention}\labsubsec{5.5.2}
+Frameworks return $\mathrm{ReLU}'(0)=0$. This value is an element of $[0,1]$, so it is not wrong, but returning 1 or $\frac 12$ would have been just as not wrong. There are homely engineering reasons why 0 was chosen: testing the branch for $x>0$ as $x>0$ rather than $x\geq0$ naturally gives 0, 0 fits the intuition that a dead activation has no gradient, and it makes the gradient sparse. Every operation has a convention of the same kind. The origin of $\lvert x\rvert$ gets 0 (the center of the subdifferential $[-1,1]$), a tie in $\max(a,b)$ is resolved, depending on the implementation, by giving everything to one side or by splitting it half and half, and the boundary of $\mathrm{clamp}$ is usually treated as the inside of the interval. There is one sentence to remember: \textbf{the value returned at a kink is a convention, not a theorem, and conventions may differ across frameworks and versions.} The rest of this section separates why this fact is harmless (measure zero) from the places where it stops being harmless (the next two subsections).
+
+\subsection{Counterexamples in Which Identical Expressions Give Different Gradients}\labsubsec{5.5.3}
+\begin{example}
+	Of the following four expressions, (i) equals the identity function $x$ as a real function, and the other three equal the absolute value $|x|$. Find the value that automatic differentiation returns at $x=0$ for each.
+	\begin{align*}
+		&\text{(i) }x=\mathrm{ReLU}(x)-\mathrm{ReLU}(-x)\\
+		&\text{(ii) }\lvert x\rvert=\mathrm{abs}(x)\\
+		&\text{(iii) }\lvert x\rvert=\sqrt{x^2}\\
+		&\text{(iv) }\lvert x\rvert=\mathrm{ReLU}(x)+\mathrm{ReLU}(-x)
+	\end{align*}
+\end{example}
+
+(i) By the chain rule, $\mathrm{ReLU}'(0)-\mathrm{ReLU}'(0)\cdot(-1)=0+0=0$. The function is the identity and its true derivative is 1, yet automatic differentiation gives \textbf{0}. (ii) By convention, \textbf{0}, an answer that qualifies as a true value ($0\in[-1,1]$). (iii) $\frac{d}{dx}\sqrt{x^2}=\frac{2x}{2\sqrt{x^2}}$ is $\frac{0}{0}$ at the origin, and automatic differentiation gives \textbf{NaN}. (iv) $0+0=\textbf{0}$. The same function $\lvert x\rvert$ becomes 0 or NaN depending on the expression used, and the gradient of the identity function can come out as 0. What the counterexamples teach is that automatic differentiation differentiates not a \emph{function} but an \emph{expression}, more precisely the computational graph that the expression builds. (i) is especially vicious because, instead of being loud like NaN, it quietly returns a plausible number, 0. In practice this pattern sneaks in at the moment a formula is rewritten for numerical stability. A stabilizing rewrite can change not only the forward values but even the gradient convention at the kinks, which also connects to why the gradcheck of \refsubsec{5.3.4} must be run at points that avoid the kinks (\refsubsec{5.7.6}).
+
+\subsection{A Table of Gradient Flow for Piecewise-Defined Operations}\labsubsec{5.5.4}
+We collect in one table where and how the gradient flows in operations defined piecewise. Here `selection' means the branch, element, or order chosen by the forward pass.
+
+\begin{table*}[!htbp]
+	\centering
+	\caption[{A Table of Gradient Flow for Piecewise-Defined Operations}]{Gradient flow of piecewise operations. The values in the right column are the conventions of the dominant frameworks, and the details at kinks and ties may differ across implementations.}
+	\labtab{5.5.4-flow}
+	\begin{tabular}{lL{0.55\textwidth}L{0.62\textwidth}}
+		\toprule
+		\bfseries Operation &\bfseries Where the gradient goes &\bfseries Convention at kinks and boundaries \\
+		\midrule
+		$\mathrm{abs}$ & passes through multiplied by the sign & 0 at the origin \\
+		$\mathrm{clamp}(x;a,b)$ & passes only inside the interval, 0 outside & boundary points usually pass \\
+		$\mathrm{sign}$ & passes nowhere (0 almost everywhere) & 0 at the origin too \\
+		$\max(a,b)$ & passes only to the winner & ties go to one side or half and half \\
+		$\mathrm{sort}$ & a permutation back to the original positions & order of ties follows the stable-sort convention \\
+		$\mathrm{topk}$ & passes only to the $k$ selected positions & ties at the boundary go only to the selected side \\
+		$\mathrm{round}$ & passes nowhere & a step function, so 0 almost everywhere \\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+Two principles run through the table. First, \textbf{selection is not differentiated}. The gradients of $\max$, $\mathrm{sort}$, and $\mathrm{topk}$ treat who was selected as a fixed fact and flow only along the selected paths; the effect of the selection itself changing with the input (the jump at the moment a boundary is crossed) is absent from the gradient. Second, \textbf{steps annihilate the gradient}. Operations with discrete outputs, such as $\mathrm{sign}$ and $\mathrm{round}$, have derivative 0 almost everywhere, so no learning signal attached after them is passed forward. The first principle is mostly harmless (the correct derivative within the selected piece); the second is fatal and needs a workaround (\refsubsec{5.5.7}).
+
+\subsection{Comparing Gradients near the Origin across Frameworks}\labsubsec{5.5.5}
+The exercise in this subsection actually runs the counterexamples of \refsubsec{5.5.3}. We differentiate several expressions of the same function near the origin with the automatic differentiation of an industrial framework and compare them, fill in the conventions of \reftab{5.5.4-flow} by measurement, and finally see what this difference actually does to training (reproducing the same counterexamples with our 40-line engine is left as an exercise). The resulting figures are in \reffig{5.5.5-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_5_5_5.pdf}
+	\caption[{Comparing Gradients near the Origin across Frameworks}]{(a) Three expressions of $\lvert x\rvert$: the forward passes coincide, but the automatic-differentiation values at the origin split into 0, 0, and NaN, (b) two expressions of the identity function: the gradients of $x$ and of $\mathrm{ReLU}(x)-\mathrm{ReLU}(-x)$, (c) a map of the gradients of piecewise operations near the origin (measured), (d) learning curves of a network containing $\mathrm{round}$ and of its workaround version: the step annihilating training, and the way around it}
+	\labfig{5.5.5-fig1}
+\end{figure*}
+
+Panels (a) and (b) of \reffig{5.5.5-fig1} measure the counterexamples. The forward curves coincide pixel for pixel, yet the gradients at the origin split into 0, 0, and NaN, and on the identity-function side into 1 and 0. The point is that the split is not an implementation bug but follows necessarily from the graph structure of the expressions. Panel (c) is the measured version of \reftab{5.5.4-flow}, and panel (d) is the practical conclusion. A network with a $\mathrm{round}$ in the middle does not lower its loss by a single step (the gradient is annihilated), and inserting a straight-through estimator (\refsubsec{5.8.3}) into the same network brings training back to life. This is exactly the point at which nondifferentiability stops being a matter of theoretical fastidiousness and becomes a matter of life and death for training\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH05/5_5_5_subgradient_zoo.ipynb}.}.
+
+\subsection{What Automatic Differentiation Gives Is the Derivative of the Chosen Branch}\labsubsec{5.5.6}
+Let us fix the conclusion of this section in one sentence. \textbf{Automatic differentiation returns not the derivative of the function but the derivative of the branch chosen by the expression.} At smooth points the two coincide, so this distinction is almost always harmless, but there is an outside to the ``almost.'' On a kink, convention decides the answer (\refsubsec{5.5.2}); different expressions of the same function give different answers (\refsubsec{5.5.3}); and selection operations do not reflect changes of the selection in the derivative (\refsubsec{5.5.4}). The moment automatic differentiation is treated as an oracle, this outside becomes invisible, so it is safer to turn the sentence around into a verification habit: if a gradient looks strange, suspect the expression before suspecting the function. For balance, let us also write that this distinction is not a defect but a definition. The derivative of a branch is exact within that branch, and every guarantee we built in Sections 5.1 through 5.4 holds in full within the smooth pieces. Trouble arises only when we ask about the effect of \emph{crossing} kinks, and the engineering answer to the typical situation in which we must ask it (wanting to learn a discrete choice) is the next subsection and \refsec{5.8}.
+
+\subsection{Working around Operations That Cut the Gradient, and the Straight-Through Estimator}\labsubsec{5.5.7}
+If an operation that annihilates the gradient, like the $\mathrm{sign}$ and $\mathrm{round}$ rows of \reftab{5.5.4-flow}, must be put on the training path, there are three options. First, replace the operation with a smooth surrogate ($\mathrm{sign}\to\tanh(x/\tau)$, hard selection$\to$softmax). The bias--variance trade-off created by the temperature $\tau$ is taken up head-on in the routing of \refch{CH17} (\refsubsec{17.3.1}). Second, redefine the gradient itself. That is the straight-through estimator, which uses the discrete operation as it is in the forward pass but lets the gradient of the identity (or of another smooth function) flow through in the backward pass only; the derivation and bias of this idiom, implemented with a single line of stop-gradient, are completed in \refsubsec{5.8.3}. Third, give up on the gradient and move to score-function estimators (the REINFORCE family). This is the last resort when the discrete structure is large and no suitable surrogate exists, and its circumstances, which turn into a fight against variance, are treated in the chapters on reinforcement learning and discrete latent variables. Whichever of the three is chosen, the common price is that what we descend is no longer the gradient of the original loss, and the language for counting that price exactly is the subject of the next section and of \refsec{5.8}.
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{The Memory--Computation Trade-off and Gradient Checkpointing}\labsec{5.6}
+Storing every activation blows up memory, and discarding them all makes backpropagation impossible. In between lies a continuum of options that trade storage for recomputation. This section builds a cost model to derive the optimal number of segments, and also covers pitfalls that show up only in implementations, such as why the random-number state must be stored as well.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What determines the optimal number of segments in uniform checkpointing?
+	\item Why must recomputation be deterministic?
+	\item What kind of memory does checkpointing reduce?
+\end{enumerate}
+
+\subsection{A Cost Model of Storage and Recomputation, and the Optimal Number of Segments}\labsubsec{5.6.1}
+Look again at the bill of \refsubsec{5.2.5}. In a network of depth $L$, standard backpropagation holds $L$ layers' worth of activations until the end of the reverse sweep. At the opposite extreme, storing nothing means that every time layer $l$ is backpropagated, the forward pass from the input to layer $l$ must be redone, so the computation becomes $O(L^2)$. Gradient checkpointing is a plan between the two extremes. The network is cut into $k$ segments and only the activations at the segment boundaries are stored; when the reverse sweep arrives at a segment, only that segment is forwarded again from its boundary to restore its internal activations, and then it is backpropagated.
+
+\begin{proposition}[Cost of Uniform Checkpointing]\labprop{5.6.1-ckpt}
+	Assume that the activation size and the computational cost are uniform across layers. In uniform checkpointing with $k$ segments, the activation memory resident at one time is
+	\begin{equation*}
+		M(k)=\underbrace{k}_{\text{boundary storage}}+\underbrace{L/k}_{\text{inside the restored segment}}
+	\end{equation*}
+	layers' worth, which attains its minimum $M(k^{*})=2\sqrt{L}$ at $k^{*}=\sqrt{L}$. The extra computation is one forward pass's worth, and with the standard ratio of 1 for the forward pass to 2 for the backward pass, the cost of a step becomes $(1+1+2)/(1+2)=4/3\approx1.33$ times.
+\end{proposition}
+\begin{proof}
+	Memory first. During the forward pass, $k$ boundary activations are stored. While the reverse sweep processes a segment, the $L/k$ internal activations of that segment are restored and resident alongside them, and they are discarded once the segment is done, so the maximum resident amount is $k+L/k$. By the AM--GM inequality, $k+L/k\geq2\sqrt{L}$, with equality at $k=L/k$, that is, $k=\sqrt{L}$. As for computation, each segment is re-forwarded exactly once, so the extra work adds up to one full forward pass, and the claim about the factor is a substitution of the standard ratio.
+\end{proof}
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize]
+		
+		\def\p{0.90}   % cell spacing
+		\def\w{0.72}   % cell width
+		\pgfmathsetmacro{\segL}{3*\p}
+		\pgfmathsetmacro{\segR}{5*\p+\w}
+		\pgfmathsetmacro{\ck}{3*\p+\w/2}
+		
+		% ---- restored segment marker (drawn under the top row) ----
+		\fill[black!7, rounded corners=3pt] ({\segL-0.10},2.38) rectangle ({\segR+0.10},3.22);
+		
+		% ---- top row: forward activations ----
+		\foreach \i in {0,...,8}{
+			\draw[black!35, dashed, line width=0.5pt]
+			({\i*\p},2.50) rectangle ({\i*\p+\w},3.10);}
+		\foreach \i in {0,3,6}{
+			\fill[okOrange!25] ({\i*\p},2.50) rectangle ({\i*\p+\w},3.10);
+			\draw[okOrange, line width=1.3pt] ({\i*\p},2.50) rectangle ({\i*\p+\w},3.10);}
+		
+		\node[slab, anchor=south west] at (0,3.30)
+		{Stored: boundaries only (orange) \; --- \; dashed cells are discarded};
+		
+		% ---- re-forward ----
+		\draw[flow, okSky] (\ck,2.38) -- (\ck,1.88);
+		\node[slab, okSky!55!black, anchor=west] at ({\ck+0.24},2.13)
+		{Recompute only this segment from its checkpoint};
+		
+		% ---- bottom row: restored segment ----
+		\foreach \i in {3,4,5}{
+			\fill[okSky!22] ({\i*\p},1.20) rectangle ({\i*\p+\w},1.80);
+			\draw[okSky, line width=1.1pt] ({\i*\p},1.20) rectangle ({\i*\p+\w},1.80);}
+		
+		% ---- backward (exactly as wide as the restored segment) ----
+		\draw[flow, okVerm] (\segR,0.92) -- (\segL,0.92);
+		\node[slab, okVerm, anchor=west] at ({\segR+0.24},0.92)
+		{Backpropagate the restored segment};
+		
+	\end{tikzpicture}
+	\caption[{A Cost Model of Storage and Recomputation, and the Optimal Number of Segments}]{Uniform checkpointing. Only the boundaries (orange) are stored; when the reverse sweep enters a segment, that segment is forwarded again (sky blue) and then backpropagated (red). The total extra computation is one forward pass's worth.}
+	\labfig{5.6.1-ckpt}
+\end{figure}
+
+For $L=100$, the memory drops from 100 layers' worth to 20 layers' worth, and the time grows by one third. The reason this trade is almost always a good bargain in practice is that the two resources hit different walls. Memory is a hard constraint, since exceeding it makes running impossible at all, whereas time is a soft cost, paid off by spending 33\% more. Since the gains opened up by larger batches or longer sequences often exceed 33\%, checkpointing in large-model training is closer to a default than to an option.
+
+\begin{lstlisting}[caption={Pseudocode for uniform checkpointing. The only differences from standard backpropagation are the two lines that store only the segment boundaries and re-forward a segment in the reverse sweep.}, language=Python, style=kaolstplain, captionpos=t]
+def checkpointed_backprop(layers, x, k):
+    # forward: keep only k segment boundaries
+    bounds = [x]
+    for seg in split(layers, k):
+        bounds.append(forward(seg, bounds[-1]))
+    delta = d_loss(bounds[-1])
+    for seg, x0 in reversed(list(zip(split(layers, k), bounds))):
+        # recompute this segment's activations
+        acts = forward_with_cache(seg, x0)
+        # ordinary backward inside the segment
+        delta = backward(seg, acts, delta)
+    return delta
+\end{lstlisting}
+
+\subsection{Optimal Checkpoint Placement by Dynamic Programming}\labsubsec{5.6.2}
+\refprop{5.6.1-ckpt} is the answer under the assumptions that the layers are uniform and that recomputation is done only once. Relaxing the two assumptions makes the problem richer. If the activation size and computational cost differ from layer to layer (attention layers and MLP layers, a convolutional stack whose resolution shrinks), it is better to bunch the boundaries in front of expensive activations, and if memory is more precious, recursive recomputation that splits the restored segments \emph{again} can push memory down to $O(\log L)$ in exchange for $O(L\log L)$ computation. The placement that minimizes the total recomputation under a given memory budget is solved exactly by dynamic programming, and the classical result that with $s$ storage slots and length $L$ the optimal policy has a binomial-coefficient structure, together with its implementation, is set out as the revolve algorithm\sidecite{griewank2000revolve}. On the deep-network side, a formulation generalized to arbitrary graphs has been proposed\sidecite{chen2016training}, and the automatic checkpointing features of frameworks run approximations of this family. Since this subsection is a starred item, the details are left to the literature, and we take away only one design sense: \textbf{uniform $\sqrt{L}$ is a good default, and the more uneven the layers, the wider the gap from the optimal placement.} In practice, a selective version that recomputes only a few expensive layers (\refsubsec{5.6.6}) is tried before exact DP.
+
+\subsection{Batch Size and Step Time before and after Checkpointing}\labsubsec{5.6.3}
+The exercise in this subsection measures the two curves of \refprop{5.6.1-ckpt}. On a small stack of networks that accounts explicitly for the activation bytes of each layer, we sweep the number of segments $k$, measure the maximum resident activations and the step time, and check the maximum batch size that checkpointing opens up under a fixed memory ceiling. The resulting figures are in \reffig{5.6.3-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_5_6_3.pdf}
+	\caption[{Batch Size and Step Time before and after Checkpointing}]{(a) Maximum resident activation memory versus the number of segments $k$: the $k+L/k$ curve and the measurements overlap, with the minimum near $\sqrt{L}$, (b) step time over the same sweep: an even penalty independent of $k$ (1.1--1.25 times in this implementation, at most 4/3), (c) maximum batch under the same memory ceiling: from 8 to 30, (d) 2.6 times the throughput even after paying the penalty, on the condition that this is a regime in which small batches could not fill the hardware}
+	\labfig{5.6.3-fig1}
+\end{figure*}
+
+In panel (a) of \reffig{5.6.3-fig1}, the measured memory sticks to the $k+L/k$ curve, and the minimum comes near $\sqrt{L}=8$ (at $L=64$, 65 layers' worth becomes 17 layers' worth, about 4 times less; the factor $2\sqrt{L}/L$ is more dramatic the larger $L$ is). The time in (b) is a flat line nearly independent of $k$. This is because the total recomputation is once per segment, one full pass in total, independent of $k$, and this flatness is why $k$ can be chosen on memory considerations alone. Let us also record that the measured penalty, 1.1--1.25 times, is cheaper than the theoretical 4/3. In this implementation the backward pass weighs more than twice the forward pass, which lowers the relative price of one re-forward (4/3 is the upper bound at a forward-to-backward ratio of 1 to 2). Panels (c) and (d) are the practical arithmetic. Under the same memory ceiling, the maximum batch grows from 8 to 30, and even after paying the penalty, 2.6 times the throughput remains. The source of the gain must be stated honestly. It is that this was a regime in which small batches could not fill the hardware, so the cost per sample was high; in a saturated regime, where enlarging the batch does not lower the cost per sample, the throughput gain disappears and only feasibility remains (that larger models and longer sequences can run). And since this gain applies only when there is a reason to enlarge the batch, it must be read together with the conclusion of Part~1 that beyond the critical batch (\refsubsec{3.8.4}) nothing is gained by saving memory\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH05/5_6_3_checkpointing_tradeoff.ipynb}.}.
+
+\subsection{Why the Random-Number State Must Be Stored as Well}\labsubsec{5.6.4}
+The legitimacy of checkpointing rests on a single equation: that the restored activations are the same as the original ones. If there is randomness inside a segment, this equation breaks. If dropout draws a different mask in the re-forward, the function that backpropagation differentiates becomes a different function from the one evaluated in the forward pass, and the gradient is \emph{silently} wrong. The loss goes down plausibly, so it is hard to catch by its symptoms. That is why storing the random-number state alongside is an essential element of a checkpointing implementation. At each segment boundary, the RNG state at that moment is stored together with the activations, and it is rewound just before the re-forward so that the same mask is drawn again. Let us also note that the same requirement can spread to layers without randomness. Layers whose forward pass changes state as a \emph{side effect}, like the running statistics of batch normalization, need their updates turned off so that the statistics are not updated twice in the re-forward. In general: \textbf{a recomputed segment must behave like a pure function, and everything that is not pure (random numbers, running statistics, counters) must be stored or sealed.} This principle is extended to the system level in the discussion of reproducibility in Part~9.
+
+\subsection{Distinguishing Activation, Parameter, and Optimizer-State Memory}\labsubsec{5.6.5}
+The sentence ``out of memory'' lumps together three different sentences. Training memory divides into activations (proportional to batch, sequence, width, and depth, and resident until the reverse sweep), parameters (the model size), and optimizer states (with Adam, an extra twice the parameters). In the Estimation Exercise of the Part 1 Closing we computed the latter two terms by hand. What checkpointing reduces is \textbf{the first term only}. Parameters and optimizer states are not things to recompute but states that training must keep, so they have nothing to do with checkpointing, and there are separate means of reducing them (mixed precision, state partitioning, offloading; \refch{CH53}). A diagnostic order follows. When memory runs out, first estimate the sizes of the three terms. If activations dominate (long sequences, large batches), checkpointing is a candidate answer; if optimizer states dominate (huge models, small batches), checkpointing solves almost nothing. This is the memory version of a habit repeated since Part~1: accounting comes before prescription.
+
+\subsection{Comparing the Costs of Selective Recomputation and Offloading}\labsubsec{5.6.6}
+Uniform checkpointing is not the only plan. We collect three variants used in practice, together with the nature of their costs.
+
+\begin{table*}[!htbp]
+	\centering
+	\caption[{Comparing the Costs of Selective Recomputation and Offloading}]{Three plans for reducing activation memory. The hiding condition is the condition under which the extra cost does not show up in wall-clock time.}
+	\labtab{5.6.6-variants}
+	\begin{tabular}{L{0.26\textwidth}L{0.36\textwidth}L{0.30\textwidth}L{0.42\textwidth}}
+		\toprule
+		\bfseries Plan &\bfseries What it saves &\bfseries Extra cost &\bfseries When it hides \\
+		\midrule
+		Uniform checkpointing & internal activations of every segment & one re-forward ($+33\%$) & never (paid in time) \\
+		Selective recomputation & only large, cheap activations & re-forwarding those layers & when the recomputed layers are cheap \\
+		Offloading & moves where activations reside, to the CPU & transfer time & when transfers overlap with computation \\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+The representative case of selective recomputation is attention. The attention matrix is large, quadratic in the sequence, but rebuilding it costs only a few matrix multiplications, so it fits the condition `large and cheap' exactly. The backward pass of FlashAttention (\refsubsec{13.7.7}), which we will see in \refch{CH13}, is exactly this strategy: a version that does not store the attention matrix and recomputes it tile by tile in the backward pass. Offloading is a plan that, instead of discarding activations, moves them to slower memory, and its pitfall is that the moment the transfer bandwidth becomes the bottleneck, the cost is charged straight to wall-clock time. With an implementation that overlaps transfers with computation it hides; without that overlap, a reversal in which it becomes slower than checkpointing is common. The three are not mutually exclusive, so the practical setup of large-scale training is usually a combination, selective recomputation for attention, uniform checkpointing for the rest, and offloading if memory is still short, and designing the budget of such a combination is the business of \refch{CH53}.
+
+\subsection{Computing the Number of Checkpointing Segments and the Memory Budget}\labsubsec{5.6.7}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{5.6.7}
+	We put numbers into the cost model of \refprop{5.6.1-ckpt}.
+	\begin{enumerate}
+		\item For $L=1024$, compute $M(k)=k+L/k$ for $k=8,16,32,64,128$, and check whether the $k$ that gives the minimum and its value agree with $k^{*}=\sqrt L$ and $M(k^{*})=2\sqrt L$.
+		\item Compute the memory reduction factor $2\sqrt L/L$ for $L=64$, $100$, and $10^4$. Explain why the gain grows with $L$ in terms of the order of the $L$-dependence of $M(k^{*})$.
+		\item Rederive the step cost $4/3$ of \refprop{5.6.1-ckpt} from the ratio of 1 for the forward pass to 2 for the backward pass. In an implementation where the backward pass costs three times the forward pass, what does this factor become? Use that count to explain why the measured penalty comes out cheaper than the theoretical value.
+		\item Do the accounting of the three terms of \refsubsec{5.6.5}. For a model with 7 billion parameters trained with 32-bit floating point and Adam, estimate in GB the memory of the parameters, the gradients, and the optimizer states, and find their sum. State which of these terms checkpointing reduces, and how large the activation term would have to be for checkpointing to be an effective prescription in this accounting.
+		\item Let us violate the requirement of \refsubsec{5.6.4}. If a segment containing dropout is re-forwarded without rewinding the random-number state, what function does the reverse sweep actually differentiate? Discuss why this error hardly shows up in the loss curve.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Checking with Numerical Differentiation}\labsec{5.7}
+The most common way to check that a gradient implementation is correct is a comparison with numerical differentiation. Yet if the step size is chosen badly, this check yields no conclusion at all, caught between truncation error and rounding error. This section derives the optimal step from the trade-off between the two errors, and shows by computation why in single precision this check itself becomes meaningless.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What determines the optimal step size of the central difference?
+	\item Why does the error curve trace a V?
+	\item When is a failed check normal?
+\end{enumerate}
+
+\subsection{Truncation Errors of the Forward and Central Differences}\labsubsec{5.7.1}
+In the end, the checking tool for automatic differentiation is the definition of the derivative itself: finite differences. Let us measure the accuracy of the two formulas with Taylor expansions. If $f$ is smooth enough,
+\begin{equation*}
+	f(x+h)=f(x)+hf'(x)+\frac {h^2}{2}f''(x)+\frac {h^3}{6}f'''(x)+O(h^4)
+\end{equation*}
+so the forward difference
+\begin{equation*}
+	\frac{f(x+h)-f(x)}{h}=f'(x)+\frac {h}{2}f''(x)+O(h^2)
+\end{equation*}
+has truncation error $O(h)$. For the central difference, subtracting the expansions of $f(x+h)$ and $f(x-h)$ cancels the even-order terms, giving
+\begin{equation}
+	\frac{f(x+h)-f(x-h)}{2h}=f'(x)+\frac {h^2}{6}f'''(x)+O(h^4)
+	\labeq{5.7.1-central}
+\end{equation}
+which is $O(h^2)$. Since it buys one order of accuracy for the price of two function evaluations, the central difference is the standard for checking. Looking only at the truncation error, $h$ seems better the smaller it is. Why that intuition is wrong is the next subsection, and every practical rule of this section comes from there.
+
+\subsection{The Trade-off between Truncation and Rounding Errors, and the Optimal Step}\labsubsec{5.7.2}
+\begin{proposition}[Optimal Step of the Central Difference]\labprop{5.7.2-hstar}
+	Let $\varepsilon$ be the relative precision of floating point. When function evaluations are computed with relative error of order $\varepsilon$, the total error of the central difference is
+	\begin{equation}
+		E(h)\approx\underbrace{\frac {h^2}{6}\lvert f'''\rvert}_{\text{truncation}}+\underbrace{\frac {\varepsilon\lvert f\rvert}{h}}_{\text{rounding}}
+		\labeq{5.7.2-err}
+	\end{equation}
+	and the optimal step and the smallest achievable error are
+	\begin{equation*}
+		h^{*}=\Bigl(\frac{3\varepsilon\lvert f\rvert}{\lvert f'''\rvert}\Bigr)^{1/3}\sim\varepsilon^{1/3},\ 
+		E(h^{*})\sim\varepsilon^{2/3}
+	\end{equation*}
+	For the forward difference, the same argument gives $h^{*}\sim\varepsilon^{1/2}$ and $E(h^{*})\sim\varepsilon^{1/2}$.
+\end{proposition}\index{central difference}
+
+\begin{proof}
+	The truncation term is the remainder of \refeq{5.7.1-central}. For the rounding term, each of the two evaluations in the numerator has an absolute error of order $\varepsilon\lvert f\rvert$, and the subtraction cannot cancel it, so it is the numerator error $2\varepsilon\lvert f\rvert$ divided by $2h$, that is, $\varepsilon\lvert f\rvert/h$. $E(h)$ is the sum of an increasing and a decreasing function of $h$, so differentiating and setting the result to 0 gives $\frac {h}{3}\lvert f'''\rvert=\frac {\varepsilon\lvert f\rvert}{h^{2}}$, that is, $h^{*3}=3\varepsilon\lvert f\rvert/\lvert f'''\rvert$, and substituting makes the two terms of the same order, so that $E(h^{*})\sim\lvert f\rvert^{2/3}\lvert f'''\rvert^{1/3}\varepsilon^{2/3}$. For the forward difference the truncation is $\frac {h}{2}\lvert f''\rvert$, and the same computation gives the $\varepsilon^{1/2}$ scale.
+\end{proof}
+
+On log--log axes the two terms of \refeq{5.7.2-err} are two lines of slopes $+2$ and $-1$, and the total error becomes a \textbf{V} that follows the larger of the two lines. As $h$ is reduced, the error first goes down as the truncation error shrinks, but the moment $h^{*}$ is passed, catastrophic cancellation dominates and the error climbs back up. The naive choice `just make $h$ very small' climbs the right wall of the V and ruins the check, and the second lesson of this proposition is that even the optimum gets down only to $\varepsilon^{2/3}$, not to $\varepsilon$. However well used, finite differences are not a check at machine precision.
+
+\subsection{Optimal Steps and the Smallest Achievable Errors by Precision}\labsubsec{5.7.3}
+\begin{example}
+	Suppose $\lvert f\rvert$ and $\lvert f'''\rvert$ are of order 1. Estimate $h^{*}$ and $E(h^{*})$ of the central difference in float64 ($\varepsilon\approx2.2\times10^{-16}$) and in float32 ($\varepsilon\approx1.2\times10^{-7}$).
+\end{example}
+
+float64: $h^{*}\approx(3\cdot2.2\times10^{-16})^{1/3}=(6.6\times10^{-16})^{1/3}\approx8.7\times10^{-6}$, $E(h^{*})\approx\varepsilon^{2/3}\approx3.7\times10^{-11}$. float32: $h^{*}\approx(3.6\times10^{-7})^{1/3}\approx7.1\times10^{-3}$, $E(h^{*})\approx(1.2\times10^{-7})^{2/3}\approx2.4\times10^{-5}$. Putting the two pairs of numbers side by side already shows the conclusion of \refsubsec{5.7.5}. A check in float64 can see some ten digits, but a check in float32 sees four or five digits at best, and only when $h$ is taken as large as around $10^{-2}$. And one caution about the constants: $h^{*}$ depends on $\lvert f\rvert/\lvert f'''\rvert$, so its order of magnitude shifts with the scale of the function. The convention in practical gradchecks of normalizing the inputs to order 1 and taking $h$ around $10^{-6}$ (in float64) is exactly the product of this estimate.
+
+\subsection{The V-Shaped Error Curve as a Function of the Step Size}\labsubsec{5.7.4}
+The exercise in this subsection draws the V of \refprop{5.7.2-hstar} directly. On test functions whose analytic derivatives are known, we sweep $h$ on a log scale, measure the errors of the central and forward differences, overlay float32 and float64, and put the complex step of \refsubsec{5.7.7} on the same axes for comparison. The resulting figures are in \reffig{5.7.4-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_5_7_4.pdf}
+	\caption[{The V-Shaped Error Curve as a Function of the Step Size}]{(a) Errors of the forward and central differences versus $h$ in float64: the V formed by the left walls of slopes $+1$/$+2$ and the right wall of slope $-1$, overlapping the theoretical optimum (dotted), (b) the same curves in float32: the bottom of the V rises by five orders of magnitude, (c) the complex step: even with $h$ reduced to $10^{-100}$, the error stays on the machine-precision floor, (d) the detection limit of each method when an artificial error is mixed into the true gradient}
+	\labfig{5.7.4-fig1}
+\end{figure*}
+
+Panel (a) of \reffig{5.7.4-fig1} puts the theory of this section into a single picture. The slopes of the left wall (forward $+1$, central $+2$), the common slope $-1$ of the right wall, and the position and depth of the bottom of the V all sit on the predictions of the proposition. In (b), the same V is pushed up wholesale in float32, and its bottom comes near $10^{-5}$. Panel (c) demonstrates the complex step. With no subtraction, the right wall does not exist at all, and even with $h$ reduced absurdly the error stays on the $\varepsilon$ floor. Panel (d) is the interpretation as a checking tool. If an error of relative size $10^{-3}$ is planted in the gradient, all three catch it, but an error of $10^{-6}$ lies below the floor of the float32 central difference and passes, and only float64 and the complex step catch it. The sensitivity of a check is set by the floor of the tool\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH05/5_7_4_finite_difference_vcurve.ipynb}.}.
+
+\subsection{Why Gradient Checks Are Meaningless in Single Precision}\labsubsec{5.7.5}
+Let us harden the numbers of \refsubsec{5.7.3} into a rule. The best a float32 central difference can do is a relative error of order $10^{-5}$, so implementation errors smaller than that (not the several-percent kind produced by a transpose mistake, but subtle errors of order $10^{-6}$ produced by a missing term, or the residual of an approximate formula) are invisible in principle. Moreover, as the network gets deeper $\lvert f'''\rvert$ grows and the bottom of the V rises further, until it becomes unclear even where to put the threshold between passing and failing a check. The practical rule is therefore firm: \textbf{do gradient checks in float64.} The standard procedure is to cast the model to float64 temporarily, normalize the inputs to order 1, and use a relative error of at most $10^{-7}$ at $h\approx10^{-6}$ as the passing criterion. Running gradcheck in plain float32 and accepting `it fails now and then but roughly passes' is not much different from not checking at all, and this is exactly where the debugging time most commonly wasted in practice comes from. Let us add that checking is independent of the training precision. Even if training is done in float32 or mixed precision, the \emph{correctness} of a VJP implementation is a property that needs to be established only once, in float64.
+
+\subsection{A Failed Check near a Nonsmooth Point Is Not a Bug}\labsubsec{5.7.6}
+There are cases in which a failed check is normal: near the kinks of \refsec{5.5}. The central difference uses function values on both sides of $x$, so if the interval $[x-h,x+h]$ \emph{straddles} the origin of ReLU or the boundary of a clamp, it subtracts values from two different pieces and gives a value different from the derivative of either branch. The mismatch between automatic differentiation (the derivative of the chosen branch) and finite differences (a mixture of two pieces) is then the result of both doing their jobs, not a bug. \marginnote{The diagnostic rule is this. If \texttt{gradcheck} fails \emph{only at a few coordinates}, the activations at the failing coordinates lie within $h$ of a kink threshold, and the failing coordinates move along when the input is shifted slightly, then this is the normal signal of nonsmoothness. The prescription is to keep the check point away from the kinks: redraw a few random inputs, choose inputs whose activations are at least several times $h$ away from the thresholds, or, for checking only, replace the activation with a smooth version (for example, softplus) to verify the wiring of the VJP itself.} Conversely, if failures occur systematically over a wide range of coordinates, that is a signal of a real bug. The \emph{pattern} of the failures tells the causes apart.
+
+\subsection{Complex-Step Differentiation and the Avoidance of Catastrophic Cancellation}\labsubsec{5.7.7}
+The right wall of the V came from subtraction. Is there, then, a difference quotient without subtraction? For real-analytic functions there is. Extending $f$ to complex arguments and taking a purely imaginary step gives
+\begin{equation*}
+	f(x+ih)=f(x)+ihf'(x)-\frac {h^2}{2}f''(x)-i\frac {h^3}{6}f'''(x)+O(h^4)
+\end{equation*}
+and taking only the imaginary part,
+\begin{equation}
+	\frac{\mathrm{Im} f(x+ih)}{h}=f'(x)-\frac {h^2}{6}f'''(x)+O(h^4).
+	\labeq{5.7.7-cstep}
+\end{equation}
+The error is $O(h^2)$, but \textbf{nowhere is there a subtraction between large numbers}. Since $f(x)$ is separated into the real part and does not contaminate the imaginary part, the rounding wall does not appear even if $h$ is taken as small as $10^{-100}$ to make the truncation term practically 0, and the accuracy goes all the way down to machine precision $\varepsilon$\sidecite{squire1998complex}. \reffig{5.7.4-fig1}(c) was its measurement. There are two conditions. The function must be real-analytic (if there is a kink, the extension is meaningless), and the implementation path must pass correctly through complex arithmetic (there are pitfalls such as implementing the absolute value as a complex modulus instead of $\sqrt{x^2}$, which breaks analyticity). It is not an everyday tool in deep learning practice, but it earns its keep in two places: as the highest-precision baseline for VJP checks, and, as used in \refsubsec{5.4.4}, as a reference implementation for verification that measures the directional derivative of the gradient (the HVP) without cancellation.
+
+\subsection{Computing Optimal Steps and Check Thresholds by Precision}\labsubsec{5.7.8}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{5.7.8}
+	We check $f(x)=e^{x}$ at $x=1$. At this point, $\lvert f\rvert=\lvert f'''\rvert=e$.
+	\begin{enumerate}
+		\item Compute $h^{*}=(3\varepsilon\lvert f\rvert/\lvert f'''\rvert)^{1/3}$ and $E(h^{*})$ of \refprop{5.7.2-hstar} in float64 ($\varepsilon\approx2.2\times10^{-16}$) and in float32 ($\varepsilon\approx1.2\times10^{-7}$).
+		\item In float64, compute the truncation term and the rounding term of \refeq{5.7.2-err} for $h=10^{-2},10^{-5},10^{-10}$, and decide which term dominates. Show that on log--log axes the two terms are lines of slopes $+2$ and $-1$, and check whether the bottom of the V matches the $h^{*}$ of (1).
+		\item If the forward difference is used instead of \refeq{5.7.1-central}, the truncation term is $\frac h2\lvert f''\rvert$. By the same argument, find $h^{*}$ and $E(h^{*})$ in float64 and compare them with (1). How many digits of accuracy are gained at the price of one more function evaluation?
+		\item Suppose the relative size of an implementation error is $10^{-6}$. Compare with the floor values of (1) to decide whether each of the float32 central difference, the float64 central difference, and the complex step of \refeq{5.7.7-cstep} can detect that error. State how the practical rule of \refsubsec{5.7.5} follows from this decision.
+		\item Explain, in terms of the presence or absence of catastrophic cancellation, why the error does not grow in \refeq{5.7.7-cstep} even with $h=10^{-20}$. Together with the discussion of \refsubsec{5.7.6}, state why this method cannot be used to check the VJP of a ReLU network.
+	\end{enumerate}
+\end{exercise}
+
+%\medspace
+%\begin{center}
+%	\decorule
+%\end{center}
+%\medspace
+\clearpage
+\section{Where Stop-Gradients Appear}\labsec{5.8}
+Operations that deliberately cut the gradient are found throughout deep learning. Yet that one line is not a mere implementation trick but \textbf{a manipulation that changes the objective function}, and what is learned depends on where it is placed. This section collects and organizes the places where stop-gradients appear, and confirms that the updates they produce may not be the gradient of any loss.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How does a stop-gradient change the objective function itself?
+	\item What is the gradient of the straight-through estimator an estimator of?
+	\item Which guarantees disappear when stop-gradients are present?
+\end{enumerate}
+
+\subsection{Definition of the Stop-Gradient and the Change of the Objective}\labsubsec{5.8.1}
+\begin{definition}[Stop-Gradient]\labdef{5.8.1-sg}
+	The stop-gradient operation $\mathrm{sg}$ is the identity in the forward pass and 0 in the backward pass. That is, as a value $\mathrm{sg}(u)=u$, but automatic differentiation treats $\mathrm{sg}$ as a constant and sends no adjoint into it.
+\end{definition}\index{stop-gradient}
+
+There is something to pin down from the very first sentence. $\mathrm{sg}$ is not a shortcut in computing gradients but \textbf{an operation that changes the objective}. Running backpropagation on the loss $L(\theta)=\ell(\theta,\mathrm{sg}(u(\theta)))$ yields not $\nabla L$ but the partial gradient with the second argument held constant,
+\begin{equation*}
+	g(\theta)=\partial_1\ell(\theta,u(\theta))
+\end{equation*}
+The contribution $\partial_2\ell\cdot\nabla u$ of the dependence through $u$ is missing entirely, so $g$ is not the gradient of the original $L$. Then of what is it the gradient? In general, \emph{of no function at all} (\refsubsec{5.8.6}). So the right way to read training that contains $\mathrm{sg}$ is not as `lowering the loss $L$' but as dynamics that follow the update rule $g$, and where those dynamics are headed must be argued separately in each case. This change of viewpoint is the key to this whole section.
+
+\subsection{A List of Places Where Stop-Gradients Appear}\labsubsec{5.8.2}
+\begin{table*}[!htbp]
+	\centering
+	\caption{Places where stop-gradients appear. The last column is where this book treats the topic.}
+	\labtab{5.8.2-sites}
+	\begin{tabular}{L{0.38\textwidth}L{0.60\textwidth}L{0.36\textwidth}}
+		\toprule
+		\bfseries Place &\bfseries Role of \boldmath$\mathrm{sg}$ &\bfseries Where \\
+		\midrule
+		Straight-through estimator & redefining the gradient of a discrete operation & \refsubsec{5.8.3}, \refsubsec{17.3.2}, \refch{CH54} \\
+		VQ codebook & passing through quantization $+$ separating the flows of two losses & \refsubsec{5.8.4}, \refch{CH26} \\
+		Target network (TD target) & freezing the regression target & reinforcement learning chapters \\
+		BYOL and self-distillation & making one branch the target (part of the anti-collapse machinery) & \refch{CH21} \\
+		Alternating updates in GANs & blocking the flow into the opponent's parameters & \refch{CH28} \\
+		Direction vector of the HVP & holding $v$ constant (\refsubsec{5.4.3}) & \refsec{5.4} \\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+The situations in which $\mathrm{sg}$ becomes necessary look scattered, but the motives come in three groups: getting around nondifferentiability (straight-through), fixing the target of optimization (target freezing), and designing the direction in which gradients flow (flow blocking).
+
+The six rows of the table share a common structure. All are implemented with the same single line, `use it in the forward pass but block the backward pass,' and in all of them the update ceases to be the gradient of the original loss. The justification differs from place to place: straight-through is an approximation that accepts a bias (\refsubsec{5.8.3}), target freezing is the stabilization of a moving target, and for GANs it is the very definition of the game. The purpose of this table is to make it possible to ask `why is there an sg here?'
+
+\subsection{The Straight-Through Estimator Idiom and Its Bias}\labsubsec{5.8.3}
+The idiom of the straight-through estimator, which uses a discrete operation $q$ (rounding, quantization, an argmax one-hot) in the forward pass while keeping training alive, is the following single line\sidecite{bengio2013estimating}.
+\begin{equation}
+	\hat y=x+\mathrm{sg}\bigl(q(x)-x\bigr).
+	\labeq{5.8.3-ste}
+\end{equation}
+As a value, $\hat y=x+q(x)-x=q(x)$, so the forward pass uses exactly the quantized value; as a derivative, the $\mathrm{sg}$ term is a constant, so $\partial\hat y/\partial x=1$, that is, the backward pass lets the adjoint through \emph{as if} $q$ were the identity. If the downstream loss is $\ell(\hat y)$, the STE gradient is $\ell'(q(x))$, while the true gradient $\ell'(q(x)) q'(x)$ is 0 because $q'=0$ (almost everywhere). The STE is therefore \textbf{a biased estimator that discards the true value 0 and takes a useful false value}. This bias is defended along two lines. Practically, since nothing can be learned with a zero gradient, training progresses as long as the biased signal is positively correlated with a descent direction. Theoretically, there is an interpretation in which the STE gradient resembles the gradient of a smoothed function in which $q$ is blurred by noise. Either way the guarantees are weak, and in practice, in quantization-aware training (\refch{CH54}) and in discrete routing (\refsubsec{17.3.2}), the STE is treated as a tool that works well but occasionally fails in strange ways. There are variants of \refeq{5.8.3-ste} that replace the identity in the backward pass with the derivative of a $\mathrm{clip}$ or a $\tanh$, and these are empirical answers to the empirical question of which false gradient is less harmful.
+
+\subsection{Gradient Flow in a Codebook Loss Depending on Where the Stop-Gradient Is Placed}\labsubsec{5.8.4}
+\begin{example}
+	A vector quantization (VQ) layer replaces the encoder output $z_e$ with the nearest code $e$ in the codebook and passes $z_q=e$ to the decoder. For each of the three terms of the standard loss
+	\begin{equation*}
+		L=\underbrace{\lVert\hat x(z_e+\mathrm{sg}(z_q-z_e))-x\rVert^2}_{\text{reconstruction}}+\underbrace{\lVert\mathrm{sg}(z_e)-e\rVert^2}_{\text{codebook}}+\beta\underbrace{\lVert z_e-\mathrm{sg}(e)\rVert^2}_{\text{commitment}}
+	\end{equation*}
+	expand the gradients that flow to the encoder ($z_e$) and to the code ($e$)\sidecite{oord2017neural}.
+\end{example}
+
+Reconstruction term: it has the STE form of \refeq{5.8.3-ste}, so the value uses $\hat x(z_q)$, but $\partial/\partial z_e$ treats the quantization as the identity, and the decoder adjoint flows straight into the encoder. It sends 0 toward $e$, which appears only inside $\mathrm{sg}$. Codebook term: $\mathrm{sg}(z_e)$ is a constant, so it gives 0 toward $z_e$, while $2(e-z_e)$ flows toward $e$, pulling the code toward the encoder outputs assigned to it. Commitment term: $\mathrm{sg}(e)$ is a constant, so it gives 0 toward $e$, while $2\beta(z_e-e)$ flows toward $z_e$, holding the encoder so that it does not drift far from the code. In short, each of the three terms takes charge of one of three flows (\reffig{5.8.4-vq}). What is worth checking by hand is that the same $\lVert z_e-e\rVert^2$ becomes either the codebook term or the commitment term purely by the position of $\mathrm{sg}$. $\mathrm{sg}$ decides not the \emph{value} of the loss but \emph{who moves}, and the ratio $\beta$ of the coefficients of the two terms decides how much the encoder and the codebook each give way. What happens when the position is wrong is the next exercise.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize]
+		
+		\node[box, fill=okSky!14,   minimum width=1.1cm] (ze) at (0,0)    {$z_e$};
+		\node[box, fill=okYellow!28, minimum width=1.1cm] (zq) at (3.4,0)  {$z_q$};
+		\node[box, fill=okGreen!14,  minimum width=1.4cm] (dec) at (6.5,0) {Reconstruction $\hat x$};
+		\node[box, fill=okOrange!18, minimum width=1.1cm] (e)  at (0,-2.0) {$e$};
+		
+		% ---- forward ----
+		\draw[flow] (ze) -- node[slab, above]{nearest} (zq);
+		\draw[flow] (zq) -- (dec);
+		
+		% ---- the codebook supplies z_q ----
+		\draw[flow, black!45] (e.east) -- (3.40,-2.0) -- (zq.south);
+		\node[slab, black!55, anchor=north] at (2.05,-2.06) {chosen from the codebook};
+		
+		% ---- the two losses: two vertical lines ----
+		\draw[flow, okOrange] (-0.30,-0.30) -- (-0.30,-1.70);
+		\node[slab, okOrange!80!black, anchor=east, align=right] at (-0.44,-1.00)
+		{Codebook loss \\ $\lVert\mathrm{sg}(z_e)-e\rVert^{2}$};
+		
+		\draw[flow, okSky] (0.30,-1.70) -- (0.30,-0.30);
+		\node[slab, okSky!55!black, anchor=west, align=left] at (0.44,-1.00)
+		{Commitment loss \\ $\beta\lVert z_e-\mathrm{sg}(e)\rVert^{2}$};
+		
+		% ---- STE: the gradient that skips the quantization ----
+		\draw[flow, okVerm, dashed] (zq.north) to[out=110, in=70] (ze.north);
+		\node[slab, okVerm, anchor=south] at (1.70,1.10) {STE: skips the quantization};
+		
+	\end{tikzpicture}
+	\caption[{Gradient Flow in a Codebook Loss Depending on Where the Stop-Gradient Is Placed}]{The three gradient flows of VQ. The reconstruction loss flows to the encoder across the quantization by the STE (red dashed), the codebook loss only to the code $e$ (orange), and the commitment loss only to the encoder (sky blue).}
+	\labfig{5.8.4-vq}
+\end{figure}
+
+\subsection{Comparing Codebook Usage Depending on Where the Stop-Gradient Is Placed}\labsubsec{5.8.5}
+The exercise in this subsection assembles the three terms of \refsubsec{5.8.4} into a small VQ autoencoder and deliberately changes the position of $\mathrm{sg}$ to observe what happens. Four versions are compared: the standard version, a version without the STE in the reconstruction term (the gradient annihilated at the quantization), a version without the $\mathrm{sg}$ in the codebook term, and a version without the commitment term ($\beta=0$). The resulting figures are in \reffig{5.8.5-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_5_8_5.pdf}
+	\caption[{Comparing Codebook Usage Depending on Where the Stop-Gradient Is Placed}]{(a) Learning curves of the reconstruction error for the four versions, (b) codebook usage (perplexity of the code-usage distribution): the standard version versus the variants, (c) encoder and decoder gradients of the reconstruction path alone: the version without the STE has exactly 0 at the encoder, (d) placement of the codes in the latent space: the standard version against the version without commitment}
+	\labfig{5.8.5-fig1}
+\end{figure*}
+
+In panels (a) and (c) of \reffig{5.8.5-fig1}, the failure of the version without the STE is loud. The encoder gradient on the reconstruction path is literally 0, so the encoder freezes at its initialization, code usage collapses to a single code (perplexity 1.0), and the reconstruction error stops at the level of a constant prediction (of the order of the data variance). The version without the $\mathrm{sg}$ in the codebook term is the one that defied expectations. Its performance was practically the same as the standard version's, and expanding the formula shows why. The encoder-side gradient of $\lVert z_e-e\rVert^2$ without $\mathrm{sg}$ has the same form as the gradient of the commitment term, so this mistake is equivalent to quietly raising the commitment coefficient to $1+\beta$. Not every $\mathrm{sg}$ error is a disaster, and some errors disguise themselves as \emph{unauthorized changes of hyperparameters}; that is the lesson of this version. The disease of the version without commitment is the quiet kind. The encoder outputs drift away from the codes, the reconstruction error gets twice as bad, and the latent space spreads out. The real lesson of this exercise is that all four versions, without exception, \emph{run, and their losses go down}. Errors in $\mathrm{sg}$ are not syntax errors but semantic errors, and unless diagnostic metrics (usage, per-layer gradient norms) are watched separately, they survive disguised as models whose performance is a little disappointing\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH05/5_8_5_vq_stop_gradient.ipynb}.}.
+
+\subsection{Updates That Become Nonconservative Vector Fields and the Loss of Convergence Guarantees}\labsubsec{5.8.6}
+Let us prove the `gradient of no function at all' of \refsubsec{5.8.1} with two variables. The loss
+\begin{equation*}
+	L(x,y)=x \mathrm{sg}(y)-\mathrm{sg}(x) y
+\end{equation*}
+is, as a value, identically $xy-xy=0$, a function that is nothing at all. Yet the gradient that automatic differentiation gives is
+\begin{equation*}
+	g(x,y)=\bigl(\partial_x L,\partial_y L\bigr)=(y,\ -x)
+\end{equation*}
+which is not 0, and this vector field cannot be the gradient of any scalar function: a gradient field would need symmetric cross partial derivatives, but $\partial_y g_1=1\ne-1=\partial_x g_2$. Indeed, the continuous dynamics that follow $-g$ are a rotation that circles the origin forever, and the finite-step gradient-descent version spirals out and \emph{diverges}. The parameters run away while minimizing a constant function. It is an extreme toy, but the structure is general. Updates produced by $\mathrm{sg}$ may not be a conservative vector field, and at that moment the whole convergence argument of \refch{CH03} and \refch{CH04}, which starts from `the loss is a decreasing sequence,' loses its object. Dynamics such as cycles, oscillations, and tugs of war between two losses become possible in principle, and this is less a defect than the grammar of a \emph{game}. The alternating updates of GANs are exactly such nonconservative dynamics (\refch{CH28}), and questions such as the quasi-static approximation produced by freezing a target network, or why BYOL does not collapse, all become problems of analyzing the fixed points and stability of these dynamics directly, without a loss. The question the reader must swap in the moment $\mathrm{sg}$ is used is this: not what goes down, but \textbf{what the fixed points are, and whether they are stable}.
+
+\subsection{Silent Bugs from Missing or Excess Gradient Detachment}\labsubsec{5.8.7}
+Bugs in $\mathrm{sg}$ (\texttt{detach} in code) are silent in both directions. \textbf{Missing}: if a TD target is differentiated as is, without a target network, or the $\mathrm{sg}$ of the codebook term is left out, a shortcut appears in which the target comes out to meet the prediction. The loss actually goes down \emph{better} (since the target moves too), so the curve alone looks like an improvement, and the disease shows only in separate metrics such as performance or usage. \textbf{Excess}: if a \texttt{detach} slips into a path that should exist (the common mistake of a preprocessing function that takes a tensor out to numpy and back, or reusing a \texttt{.item()} value meant for logging), the gradient of the affected parameters becomes 0 and only that part freezes at its initialization. Again, everything runs fine. The only defense is to make diagnostic procedures a routine. First, \textbf{print the gradient norm of every parameter once right after training starts}. A parameter group with 0 is a candidate for excess detachment (\reffig{5.8.5-fig1}(c) is that picture). Second, for every intended $\mathrm{sg}$, leave a comment saying `whom this term moves,' and check in a unit test that, with only that term switched on, only the parameters that should move do move. Third, do not read a decreasing loss as evidence of success. As this section has shown, in the world of $\mathrm{sg}$ the loss curve is not the curve of an objective function but merely one observation of the dynamics we designed.
+
+\begin{center}
+	\decorule
+\end{center}
+
+This concludes \refch{CH05}. We now know how gradients are computed, at what cost, and under which conventions, and we have the tools to check and modify that computation. It is time to look into the paths along which signals flow. The local derivative $\phi'$ that backpropagation multiplies at every layer is the derivative of the activation function we chose, and repeated products of these derivatives can keep the learning signal alive or kill it. Which nonlinearity should we choose? What does that choice do to expressivity, and what to the dynamics? These are the questions of the next chapter.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_5_linnainmaa.jpeg}
+	\caption{Seppo Linnainmaa}
+\end{marginfigure}
+
+\begin{kaobox}[title=A thesis without a word about neural networks]
+	In 1970, Seppo Linnainmaa (born 1945) submitted a master's thesis to the University of Helsinki titled ``The representation of the cumulative rounding error of an algorithm as a Taylor expansion of the local rounding errors.'' The problem Linnainmaa set out to solve was not learning but how rounding errors accumulate in numerical computation. To know that, however, he needed to know how much each intermediate variable influences the final result.
+
+	Trying to compute that sensitivity efficiently, he arrived at a procedure: sweep through the computation once in order, recording the values, and then sweep through it once backward, accumulating derivatives. This is the reverse mode of automatic differentiation, what we call backpropagation.
+\end{kaobox}

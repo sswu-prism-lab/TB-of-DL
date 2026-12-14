@@ -1,0 +1,1503 @@
+% translated-from: d44eeea chapters/CH10.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Regularization}\labch{CH10}
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}I}{n} Part~2 we chose activations, matched initializations, adjusted continually with normalization, and opened identity paths with residuals. As a result we enabled the training signal to flow and became able to train very deep and very large networks. Then the next question comes: \emph{we can now fit the training data perfectly, but is that a good thing?}
+
+The classical answer is ``no,'' and the prescription is regularization. Yet one exercise in this chapter shakes that answer. In \refsubsec{10.8.4}, training a network with 376 times as many parameters as training samples with all explicit regularization switched off gave training accuracy 1.000 and test accuracy 0.989. It was the same, to the third decimal place, as the version with all regularization switched on. Since the same network also memorized random labels 100\%, it did not generalize because it lacked capacity, either.
+
+So this chapter proceeds in two strands. The first six sections treat the explicit regularizers one by one, \emph{exactly}: they derive which penalty each technique is equivalent to, measure how far that holds, and clear away common misconceptions. The last two sections change direction and go to \emph{regularization made by things that are not regularization terms}. Early stopping (\refsec{10.7}) serves as the bridge, and \refsec{10.8} becomes the trailer for all of Part~6. Finishing this chapter closes Part~2.
+
+\section{Dropout and Scale Correction at Inference}\labsec{10.1}
+Dropout is nothing more than switching off some neurons at random during training. Yet how to undo that simple operation at inference takes up half of the implementation, the conventions differ from framework to framework, and missing a single mode switch only lowers performance without any exception being raised. This section starts from the condition of expectation preservation and points out those pitfalls in turn.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Why did inverted dropout become the standard?
+	\item In linear regression, what penalty term is dropout equivalent to?
+	\item Why have dropout rates become lower in large models?
+\end{enumerate}
+
+\subsection{The Condition of Expectation Preservation and Inverted Dropout}\labsubsec{10.1.1}
+Dropout\sidecite{srivastava2014dropout}\index{dropout} switches off units stochastically during training. Let $q$ be the probability of keeping a unit, and let the mask be $m_i\sim\mathrm{Bernoulli}(q)$. The originally proposed form was
+\begin{equation}
+	\begin{split}
+		&\text{training:}\ y_i=m_i x_i\\
+		&\text{inference:}\ y_i=q\,x_i
+	\end{split}
+	\labeq{10.1.1-classic}
+\end{equation}
+The reason for multiplying by $q$ at inference is \textbf{expectation preservation}. Since the expected output during training is $\bbE[m_ix_i]=qx_i$, that value is used at inference too. Only then does the size of the signal the later layers saw during training match the size they see at inference.
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[scale=0.9]
+		\node[slab] at ({1.75},{3.05}) {\textbf{classic convention}};
+		\node[slab] at ({-0.55},{2.35}) {\scriptsize train};
+		\node[box, fill=okSky!12, minimum width=0.5cm] (c0) at ({0.35},{2.35}) {$x$};
+		\node[box, fill=okOrange!20] (cm) at ({1.75},{2.35}) {$m$};
+		\node[box, fill=okSky!12, minimum width=0.5cm] (c1) at ({3.25},{2.35}) {$mx$};
+		\draw[flow] (c0) -- (cm); \draw[flow] (cm) -- (c1);
+		\node[slab] at ({-0.55},{1.55}) {\scriptsize infer};
+		\node[box, fill=okSky!12, minimum width=0.5cm] (d0) at ({0.35},{1.55}) {$x$};
+		\node[box, fill=okVerm!22] (dq) at ({1.75},{1.55}) {$\times q$};
+		\node[box, fill=okSky!12, minimum width=0.5cm] (d1) at ({3.25},{1.55}) {$qx$};
+		\draw[flow] (d0) -- (dq); \draw[flow, okVerm, line width=1.1pt] (dq) -- (d1);
+		\node[slab] at ({1.75},{0.75}) {\textbf{inverted convention}};
+		\node[slab] at ({-0.55},{0.05}) {\scriptsize train};
+		\node[box, fill=okSky!12, minimum width=0.5cm] (e0) at ({0.35},{0.05}) {$x$};
+		\node[box, fill=okOrange!20] (em) at ({1.75},{0.05}) {$m/q$};
+		\node[box, fill=okSky!12, minimum width=0.5cm] (e1) at ({3.25},{0.05}) {$\frac {m}{q}x$};
+		\draw[flow] (e0) -- (em); \draw[flow] (em) -- (e1);
+		\node[slab] at ({-0.55},{-0.75}) {\scriptsize infer};
+		\node[box, fill=okSky!12, minimum width=0.5cm] (f0) at ({0.35},{-0.75}) {$x$};
+		\node[box, fill=okGreen!20] (fq) at ({1.75},{-0.75}) {identity};
+		\node[box, fill=okSky!12, minimum width=0.5cm] (f1) at ({3.25},{-0.75}) {$x$};
+		\draw[flow] (f0) -- (fq); \draw[flow, okGreen, line width=1.1pt] (fq) -- (f1);
+		\node[slab, okGreen, align=left] at ({1.75},{-1.45}) {\scriptsize no $q$ remains on the deployed path};
+	\end{tikzpicture}
+	\caption[{Matching the Same Expectation in Two Ways}]{Matching the same expectation in two ways. Where the division is placed is the only difference, and that choice decides whether a hyperparameter is left in the deployed code.}
+	\labfig{10.1.1-conv}
+\end{marginfigure}
+
+This form has a practical inconvenience: \emph{a training hyperparameter seeps into the inference path.} The deployed code must know $q$; if a different $q$ was used in each layer, all of them must be carried around; and if a constant remains after dropout is removed, things are silently wrong. So moving the division to the training side gives \textbf{inverted dropout}:
+\begin{equation}
+	\text{training}:\ y_i=\frac{m_i}{q}x_i,
+	\ 
+	\text{inference}:\ y_i=x_i.
+	\labeq{10.1.1-inverted}
+\end{equation}
+The expectation is still preserved as $\bbE[m_i/q\cdot x_i]=x_i$, and the inference path is the identity. In the check of \refsubsec{10.1.4}, varying $q$ from 0.3 to 1.0 and averaging over masks gave values all near 1.00.
+
+There is one price: the \emph{second moment} of the signal on the training side grows.
+\begin{equation}
+	\bbE\left[\left(\frac{m_i}{q}x_i\right)^2\right]=\frac{\bbE[m_i^2]}{q^2}x_i^2=\frac{1}{q}x_i^2.
+	\labeq{10.1.1-var}
+\end{equation}
+We used $m_i^2=m_i$, since $m_i\in\{0,1\}$, and $\bbE[m_i]=q$. That is, \textbf{inverted dropout preserves the expectation but inflates the second moment by a factor of $1/q$.} The measurements of \refsubsec{10.1.4} gave $1.999$ at $q=0.5$ and $3.334$ at $q=0.3$, agreeing with theory to the third decimal place. This one line gives rise to the problem of \refsubsec{10.1.5}.
+
+Putting in one place the four branches made by the two conventions and the two modes (training and inference) makes the relationship clear. \refalg{10.1-drop} writes the training and inference paths of the two conventions side by side, and \reffig{10.1.1-conv} is a picture of the same content. \emph{The only thing that changes is the position of the division}, and that one thing decides whether a hyperparameter is left in the deployed code.
+
+\begin{algorithm}[!htbp]
+	\caption{Dropout --- The Training and Inference Paths of the Two Conventions}\labalg{10.1-drop}
+	\KwIn{input $x\in\bbR^d$, keep probability $q$, mode, convention}
+	\KwOut{output $y$}
+	\uIf{mode $=$ training}{
+		$m_i\sim\mathrm{Bernoulli}(q)$, \quad $i=1,\dots,d$\;
+		\uIf{convention $=$ classic}{
+			$y\leftarrow m\odot x$ \tcp*[r]{\refeq{10.1.1-classic}}
+		}
+		\Else{
+			$y\leftarrow(m\odot x)/q$ \tcp*[r]{\refeq{10.1.1-inverted}}
+		}
+	}
+	\Else{
+		\uIf{convention $=$ classic}{
+			$y\leftarrow q\,x$ \tcp*[r]{the deployed path must know $q$}
+		}
+		\Else{
+			$y\leftarrow x$ \tcp*[r]{the deployed path is the identity}
+		}
+	}
+	\Return $y$\;
+\end{algorithm}
+
+The places to note in \refalg{10.1-drop} are the two branches under \textbf{Else}. In the inference branch of the classic convention $q$ is still alive, and the inference branch of the inverted convention is the identity. That single line is exactly where accidents happen when dropout is later removed or a different $q$ is used in each layer.
+
+\subsection{The Penalty Term Induced by Dropout in Linear Regression}\labsubsec{10.1.2}
+What tells most exactly what dropout does is the computation in a linear model.
+
+\begin{proposition}[Dropout and Feature-Scale-Dependent L2]\labprop{10.1.2-dropl2}
+	In linear regression $f(x)=w^\top x$, applying inverted dropout to the input and using the squared loss, the expected loss over masks becomes
+	\begin{equation}
+		\bbE_m\Bigl[\bigl(w^\top(m\odot x/q)-y\bigr)^2\Bigr]
+		=(w^\top x-y)^2+\frac{1-q}{q}\sum_{i}w_i^2x_i^2
+		\labeq{10.1.2-pen}
+	\end{equation}
+	Averaged over the whole data, the penalty is $\frac{1-q}{q}\sum_i w_i^2\,\overline{x_i^2}$, which is \textbf{L2 weighted by the second moments of the features}.
+\end{proposition}
+
+\begin{proof}
+	With $\tilde x_i=m_ix_i/q$, $\bbE[\tilde x_i]=x_i$ and
+	\begin{equation*}
+		\operatorname{Var}[\tilde x_i]=\frac{x_i^2}{q^2}\operatorname{Var}[m_i]=\frac{x_i^2}{q^2}q(1-q)=\frac{1-q}{q}x_i^2
+	\end{equation*}
+	Since the masks are independent across coordinates, $\operatorname{Var}[w^\top\tilde x]=\sum_i w_i^2\operatorname{Var}[\tilde x_i]$. Now, for any random variable $Z$, $\bbE[(Z-y)^2]=(\bbE[Z]-y)^2+\operatorname{Var}[Z]$, so putting in $Z=w^\top\tilde x$ gives \refeq{10.1.2-pen}.
+\end{proof}
+
+Let us take in what the proposition says. First, \textbf{dropout is not magic but L2}, at least exactly so in linear models. Second, what differs from ordinary L2 is that \emph{weights are attached}: the coefficients of features that are frequently and strongly on (features with large $\overline{x_i^2}$) are penalized more heavily. Third, the strength of the penalty is $\frac{1-q}{q}$, so it is 1 at $q=0.5$, $0.25$ at $q=0.8$, and goes to 0 as $q\to1$. Fourth, this derivation relies entirely on the assumption of \emph{linearity}. In nonlinear networks higher-order terms remain, and what they are is not known in general.
+
+\subsection{Differences in Probability Conventions across Frameworks}\labsubsec{10.1.3}
+\begin{example}
+	Suppose that in one framework \texttt{Dropout(0.2)} means ``drop 20\%,'' and in another framework the argument of the same name means ``keep 20\%.'' When a paper writes only ``dropout 0.2 was used,'' compute the possible error in terms of the penalty strength of \refprop{10.1.2-dropl2}.
+\end{example}
+
+Let the drop probability be $p$ and the keep probability $q=1-p$. The penalty strength is $\frac{1-q}{q}=\frac{p}{1-p}$.
+
+Read under convention A (drop), $p=0.2$, so the strength is $0.2/0.8=0.25$. Read under convention B (keep), $q=0.2$, that is, $p=0.8$, so the strength is $0.8/0.2=4.0$. \textbf{A 16-fold difference.} And the version read under convention B switches off 80\% of the units, so training may not work at all.
+
+This example looks trivial but often causes accidents in practice. The way to check is simple: pass one batch through in training mode and directly count the fraction of activations that are 0. Seeing whether that fraction is $p$ or $q$ settles the convention. When porting a paper into an implementation, whether or not this one-line check is done decides whether the reproduction succeeds.
+
+Written as code, that check is as follows. It matters that two numbers are measured. \emph{The fraction of zeros} alone sometimes cannot tell whether \texttt{0.2} is a drop or a keep probability, and looking at \emph{the mask mean} together settles at once even whether the convention is classic or inverted.
+
+\begin{lstlisting}[caption={A minimal diagnosis that settles the convention by numbers, not by names}, language=Python, style=kaolstplain, captionpos=t]
+import torch
+
+@torch.no_grad()
+def probe_dropout(layer, d=4096, trials=512):
+    # Two numbers settle the convention.
+    # Never trust the argument name.
+    layer.train()
+    zeros, total, acc = 0, 0, 0.0
+    for _ in range(trials):
+        y = layer(torch.ones(1, d))
+        zeros += (y == 0).sum().item()   # units killed
+        total += y.numel()
+        acc += y.mean().item()           # mask-averaged
+    return zeros / total, acc / trials
+
+# Read the pair (p_hat, scale) together:
+#   (0.20, 1.00) ->  drop 20 percent , inverted
+#   (0.80, 1.00) ->  keep 20 percent , inverted
+#   (0.20, 0.80) -> classic; the deployed path
+#                   has to multiply by q
+# Penalty strength is p_hat / (1 - p_hat), so a slip
+# of 0.2 vs 0.8 moves it from 0.25 to 4.0.
+\end{lstlisting}
+
+\subsection{Reproducing a Missed Mode Switch and the Equivalence of the Two Implementations}\labsubsec{10.1.4}
+The exercise in this subsection checks the relationship between the two implementations numerically, measures the loss from a missed mode switch, and looks at what happens when dropout and normalization are used together. The resulting figures are in \reffig{10.1.4-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_10_1_4.pdf}
+	\caption[{Reproducing a Missed Mode Switch and the Equivalence of the Two Implementations}]{(a) Inverted dropout enlarges the second moment on the training side by a factor of $1/q$, (b) the loss from a missed mode switch, (c) recovery when averaging several times, (d) results of using dropout and batch normalization together}
+	\labfig{10.1.4-fig1}
+\end{figure*}
+
+Panel (a) is the check of \refeq{10.1.1-var}. The measured ratios are $1.110$ at $q=0.9$ (theory $1.111$), $1.999$ at $q=0.5$ (theory $2.000$), and $3.334$ at $q=0.3$ (theory $3.333$). Panel (b) is the loss in test accuracy when the mode switch is missed: $0.006$ at $q=0.9$, $0.010$ at $q=0.5$, and $0.048$ at $q=0.3$. Note that the absolute size is not large. Looking only at accuracy makes it hard to notice, which is why a \emph{determinism} check such as the permutation test of \refsubsec{8.1.6} is needed.
+
+In (c), the test accuracy of predictions averaged over $T$ draws with dropout left on reaches the same value as the accuracy of normal inference already from $T=2$. This is the computation of \refsec{10.2}, and it also means that ``code that missed the mode switch'' and ``code that measures uncertainty'' look the same on the surface.
+
+Panel (d) catches a common belief. There is a widespread story that using dropout and batch normalization together is harmful, but at this scale the combined version is rather slightly better ($0.990$ versus $0.976$ at $q=0.5$). The variance shift confirmed by (a) is real, but whether it shows up as a loss in performance is a separate question. This book's discipline, that \textbf{a mechanism existing and that mechanism dominating are different claims}, applies here too.
+
+One more thing. With the same weights and the same masks, the ratio of the hidden outputs of the two implementations is exactly $1/q$, so the gradient of a step differs, and therefore the training trajectories differ too. Saying that the two implementations are the same is a statement \emph{at the level of expectations}, not at the level of trajectories\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH10/10_1_4_dropout_modes.ipynb}.}.
+
+\subsection{The Variance Shift Created Jointly by Dropout and Batch Normalization}\labsubsec{10.1.5}
+Even though no performance loss was observed in the previous subsection, the mechanism itself is worth recording exactly\sidecite{li2019understanding}. The sequence goes like this.
+
+During training, the second moment of the signal that has passed through dropout is $1/q$ times larger, by \refeq{10.1.1-var}. If batch normalization follows, it sees the \emph{inflated} variance and builds its running statistics from it. At inference dropout is the identity, so the variance is not inflated, but normalization standardizes with the statistics made during training. As a result, at inference it \textbf{divides too much}, and the signal becomes $\sqrt q$ times smaller.
+
+There are several conditions under which this mismatch grows: the smaller $q$ is, the fewer layers there are between dropout and normalization, and when the normalization is batch normalization (layer normalization re-measures the statistics of the sample even at inference, so it does not have this problem). The advantages of batch-independent normalization listed in \refsubsec{8.3.2} gain one more item here.
+
+There are three practical prescriptions: reverse the order and put normalization \emph{before} dropout, put dropout only near the last layer, or use only one of the two. Why the third has become the de facto standard in modern architectures is in the next subsection.
+
+\subsection{The Need for Regularization as a Function of the Amount of Data}\labsubsec{10.1.6}
+Convolutional networks of the mid-2010s commonly used a dropout rate of 0.5. Today's large language models use 0 or a very small value. What changed?
+
+The answer is \emph{the amount of data}. Regularization is needed when the model is larger than the data, and when the data are large enough, the need shrinks. Put a little more precisely, the gain of regularization is proportional to \textbf{the room for overfitting}. Without that room, regularization only adds bias. The measurement of \refsubsec{10.5.4} is an extreme case of this principle: applying a calibration device (Mixup) where the baseline was already well calibrated pushed it over to the other side, worsening the expected calibration error from $0.016$ to $0.14$.
+
+Let us set down one general principle here.
+
+\begin{quote}
+	\textbf{The need for regularization is a function of the amount of data.} When reading a report that some technique is ``good,'' one must read together at what amount of data and what model size it was measured, and when carrying it over to one's own setting, one must check that the ratio is similar.
+\end{quote}
+
+This principle applies to this whole chapter. The augmentation of \refsubsec{10.4.4}, the Mixup of \refsubsec{10.5.4}, and the noise injection of \refsubsec{10.6.3} all gain a lot when the data are small and little when they are large. And as \refsec{10.8} shows, with enough data, switching off all explicit regularization does not make things collapse.
+
+\subsection{A List of Dropout Variants}\labsubsec{10.1.7}
+ Changing ``what is switched off together'' gives variants. Let us organize them in a table.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Dropout variants. The only difference is the unit that is switched off.}
+	\labtab{10.1.7-var}
+	\small
+	\begin{tabular}{L{0.25\textwidth}L{0.33\textwidth}L{0.29\textwidth}}
+		\toprule
+		\bfseries Name &\bfseries Unit switched off &\bfseries Where it is used\\
+		\midrule
+		Dropout & one unit & fully connected layers\\
+		DropConnect & one weight & fully connected layers\\
+		DropBlock & adjacent region of a feature map & convolutional networks\\
+		DropPath & one residual block & residual networks (\refsubsec{9.4.1})\\
+		Attention dropout & one attention weight & transformer blocks (\refsec{13.8})\\
+		Embedding dropout & a token's whole embedding & language models\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+What to read from \reftab{10.1.7-var} is a design principle: \textbf{the unit switched off must be a unit in which information is redundant in that structure.} Switching off a single pixel of a convolutional feature map has no effect, because the neighboring pixels hold almost the same information. That is why DropBlock\sidecite{ghiasi2018dropblock} switches off whole adjacent regions. The same is why, in residual networks, switching off a block is more meaningful than switching off a unit (as \refsubsec{9.3.3} showed, a single block is wholly redundant).
+
+And let us remember the computational difference seen in \refsubsec{9.4.5}: switching off at the block level reduces computation, while switching off at the unit level actually increases it. Even under the same name, they do different jobs.
+
+\begin{figure*}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize,
+		edge/.style     = {black!22, line width=0.35pt},
+		cutedge/.style  = {black!18, densely dotted, line width=0.35pt},
+		io/.style       = {black!55},
+		live/.style     = {okBlue},
+		gone/.style     = {black!35, dashed, line width=0.5pt, fill=white},
+		xm/.style       = {okVerm!80, line width=0.7pt},
+		cell/.style     = {okSky!45},
+		grid/.style     = {black!30, line width=0.3pt},
+		blockout/.style = {okVerm, line width=1.1pt},
+		spine/.style    = {okGreen, line width=1.4pt},
+		junc/.style     = {circle, fill=black, inner sep=0pt, minimum size=2.6pt},
+		op/.style       = {circle, draw, fill=white, line width=0.6pt, inner sep=1.2pt,
+			font=\scriptsize},
+		livebox/.style  = {draw, rounded corners=3pt, line width=0.6pt, fill=okGreen!14,
+			font=\scriptsize, inner sep=2.5pt, minimum width=0.75cm},
+		gonebox/.style  = {draw=black!35, dashed, rounded corners=3pt, line width=0.6pt,
+			fill=white, text=black!40,
+			font=\scriptsize, inner sep=2.5pt, minimum width=0.75cm},
+		thinar/.style   = {-{Stealth[length=1.7mm]}, black!45, line width=0.5pt}]
+		
+		% ------------------------------------------------------------
+		%  The drawing commands below were pasted from the output of gen_drops.py (seed 11).
+		%  To change the masks, edit that script and run it again.
+		% ------------------------------------------------------------
+		% --- panel 1: dropout (units) ---
+		\begin{scope}[shift={(0,1.85)}]
+			\draw[edge] (0.00,-0.750) -- (0.85,-1.100);
+			\draw[edge] (0.00,-0.750) -- (0.85,-0.220);
+			\draw[edge] (0.00,-0.750) -- (0.85,0.220);
+			\draw[edge] (0.00,-0.750) -- (0.85,1.100);
+			\draw[edge] (0.00,-0.250) -- (0.85,-1.100);
+			\draw[edge] (0.00,-0.250) -- (0.85,-0.220);
+			\draw[edge] (0.00,-0.250) -- (0.85,0.220);
+			\draw[edge] (0.00,-0.250) -- (0.85,1.100);
+			\draw[edge] (0.00,0.250) -- (0.85,-1.100);
+			\draw[edge] (0.00,0.250) -- (0.85,-0.220);
+			\draw[edge] (0.00,0.250) -- (0.85,0.220);
+			\draw[edge] (0.00,0.250) -- (0.85,1.100);
+			\draw[edge] (0.00,0.750) -- (0.85,-1.100);
+			\draw[edge] (0.00,0.750) -- (0.85,-0.220);
+			\draw[edge] (0.00,0.750) -- (0.85,0.220);
+			\draw[edge] (0.00,0.750) -- (0.85,1.100);
+			\draw[edge] (0.85,-1.100) -- (1.70,-0.660);
+			\draw[edge] (0.85,-1.100) -- (1.70,-0.220);
+			\draw[edge] (0.85,-1.100) -- (1.70,0.660);
+			\draw[edge] (0.85,-1.100) -- (1.70,1.100);
+			\draw[edge] (0.85,-0.220) -- (1.70,-0.660);
+			\draw[edge] (0.85,-0.220) -- (1.70,-0.220);
+			\draw[edge] (0.85,-0.220) -- (1.70,0.660);
+			\draw[edge] (0.85,-0.220) -- (1.70,1.100);
+			\draw[edge] (0.85,0.220) -- (1.70,-0.660);
+			\draw[edge] (0.85,0.220) -- (1.70,-0.220);
+			\draw[edge] (0.85,0.220) -- (1.70,0.660);
+			\draw[edge] (0.85,0.220) -- (1.70,1.100);
+			\draw[edge] (0.85,1.100) -- (1.70,-0.660);
+			\draw[edge] (0.85,1.100) -- (1.70,-0.220);
+			\draw[edge] (0.85,1.100) -- (1.70,0.660);
+			\draw[edge] (0.85,1.100) -- (1.70,1.100);
+			\draw[edge] (1.70,-0.660) -- (2.55,-0.500);
+			\draw[edge] (1.70,-0.660) -- (2.55,0.000);
+			\draw[edge] (1.70,-0.660) -- (2.55,0.500);
+			\draw[edge] (1.70,-0.220) -- (2.55,-0.500);
+			\draw[edge] (1.70,-0.220) -- (2.55,0.000);
+			\draw[edge] (1.70,-0.220) -- (2.55,0.500);
+			\draw[edge] (1.70,0.660) -- (2.55,-0.500);
+			\draw[edge] (1.70,0.660) -- (2.55,0.000);
+			\draw[edge] (1.70,0.660) -- (2.55,0.500);
+			\draw[edge] (1.70,1.100) -- (2.55,-0.500);
+			\draw[edge] (1.70,1.100) -- (2.55,0.000);
+			\draw[edge] (1.70,1.100) -- (2.55,0.500);
+			\fill[io] (0.00,-0.750) circle (2.0pt);
+			\fill[io] (0.00,-0.250) circle (2.0pt);
+			\fill[io] (0.00,0.250) circle (2.0pt);
+			\fill[io] (0.00,0.750) circle (2.0pt);
+			\fill[io] (2.55,-0.500) circle (2.0pt);
+			\fill[io] (2.55,0.000) circle (2.0pt);
+			\fill[io] (2.55,0.500) circle (2.0pt);
+			\fill[live] (0.85,-1.100) circle (2.3pt);
+			\fill[live] (0.85,-0.220) circle (2.3pt);
+			\fill[live] (0.85,0.220) circle (2.3pt);
+			\fill[live] (0.85,1.100) circle (2.3pt);
+			\draw[gone] (0.85,-0.660) circle (2.6pt);
+			\draw[xm] (0.74,-0.770) -- (0.96,-0.550);
+			\draw[xm] (0.74,-0.550) -- (0.96,-0.770);
+			\draw[gone] (0.85,0.660) circle (2.6pt);
+			\draw[xm] (0.74,0.550) -- (0.96,0.770);
+			\draw[xm] (0.74,0.770) -- (0.96,0.550);
+			\fill[live] (1.70,-0.660) circle (2.3pt);
+			\fill[live] (1.70,-0.220) circle (2.3pt);
+			\fill[live] (1.70,0.660) circle (2.3pt);
+			\fill[live] (1.70,1.100) circle (2.3pt);
+			\draw[gone] (1.70,-1.100) circle (2.6pt);
+			\draw[xm] (1.59,-1.210) -- (1.81,-0.990);
+			\draw[xm] (1.59,-0.990) -- (1.81,-1.210);
+			\draw[gone] (1.70,0.220) circle (2.6pt);
+			\draw[xm] (1.59,0.110) -- (1.81,0.330);
+			\draw[xm] (1.59,0.330) -- (1.81,0.110);
+		\end{scope}
+		
+		% --- panel 2: DropConnect (weights) ---
+		\begin{scope}[shift={(3.72,1.85)}]
+			\draw[edge] (0.00,-0.750) -- (0.85,-1.100);
+			\draw[edge] (0.00,-0.750) -- (0.85,0.220);
+			\draw[edge] (0.00,-0.750) -- (0.85,0.660);
+			\draw[edge] (0.00,-0.250) -- (0.85,-1.100);
+			\draw[edge] (0.00,-0.250) -- (0.85,-0.660);
+			\draw[edge] (0.00,-0.250) -- (0.85,0.660);
+			\draw[edge] (0.00,-0.250) -- (0.85,1.100);
+			\draw[edge] (0.00,0.250) -- (0.85,-1.100);
+			\draw[edge] (0.00,0.250) -- (0.85,0.220);
+			\draw[edge] (0.00,0.750) -- (0.85,-0.220);
+			\draw[edge] (0.00,0.750) -- (0.85,0.220);
+			\draw[edge] (0.00,0.750) -- (0.85,0.660);
+			\draw[edge] (0.00,0.750) -- (0.85,1.100);
+			\draw[edge] (0.85,-1.100) -- (1.70,-1.100);
+			\draw[edge] (0.85,-1.100) -- (1.70,-0.660);
+			\draw[edge] (0.85,-1.100) -- (1.70,-0.220);
+			\draw[edge] (0.85,-1.100) -- (1.70,0.220);
+			\draw[edge] (0.85,-1.100) -- (1.70,0.660);
+			\draw[edge] (0.85,-0.660) -- (1.70,-1.100);
+			\draw[edge] (0.85,-0.660) -- (1.70,-0.220);
+			\draw[edge] (0.85,-0.660) -- (1.70,0.660);
+			\draw[edge] (0.85,-0.660) -- (1.70,1.100);
+			\draw[edge] (0.85,-0.220) -- (1.70,0.660);
+			\draw[edge] (0.85,-0.220) -- (1.70,1.100);
+			\draw[edge] (0.85,0.220) -- (1.70,-1.100);
+			\draw[edge] (0.85,0.220) -- (1.70,-0.660);
+			\draw[edge] (0.85,0.220) -- (1.70,0.220);
+			\draw[edge] (0.85,0.220) -- (1.70,1.100);
+			\draw[edge] (0.85,0.660) -- (1.70,-0.220);
+			\draw[edge] (0.85,0.660) -- (1.70,0.220);
+			\draw[edge] (0.85,0.660) -- (1.70,1.100);
+			\draw[edge] (0.85,1.100) -- (1.70,-0.660);
+			\draw[edge] (0.85,1.100) -- (1.70,-0.220);
+			\draw[edge] (0.85,1.100) -- (1.70,1.100);
+			\draw[edge] (1.70,-1.100) -- (2.55,-0.500);
+			\draw[edge] (1.70,-1.100) -- (2.55,0.000);
+			\draw[edge] (1.70,-0.660) -- (2.55,0.000);
+			\draw[edge] (1.70,-0.660) -- (2.55,0.500);
+			\draw[edge] (1.70,-0.220) -- (2.55,-0.500);
+			\draw[edge] (1.70,-0.220) -- (2.55,0.000);
+			\draw[edge] (1.70,0.220) -- (2.55,-0.500);
+			\draw[edge] (1.70,0.220) -- (2.55,0.500);
+			\draw[edge] (1.70,0.660) -- (2.55,-0.500);
+			\draw[edge] (1.70,0.660) -- (2.55,0.500);
+			\draw[edge] (1.70,1.100) -- (2.55,0.000);
+			\draw[edge] (1.70,1.100) -- (2.55,0.500);
+			\draw[cutedge] (0.85,-0.660) -- (1.70,0.220);
+			\draw[xm] (1.19,-0.300) -- (1.35,-0.140);
+			\draw[xm] (1.19,-0.140) -- (1.35,-0.300);
+			\draw[cutedge] (0.00,-0.750) -- (0.85,-0.660);
+			\draw[xm] (0.34,-0.785) -- (0.51,-0.625);
+			\draw[xm] (0.34,-0.625) -- (0.51,-0.785);
+			\draw[cutedge] (0.85,-0.220) -- (1.70,0.220);
+			\draw[xm] (1.19,-0.080) -- (1.35,0.080);
+			\draw[xm] (1.19,0.080) -- (1.35,-0.080);
+			\fill[io] (0.00,-0.750) circle (2.0pt);
+			\fill[io] (0.00,-0.250) circle (2.0pt);
+			\fill[io] (0.00,0.250) circle (2.0pt);
+			\fill[io] (0.00,0.750) circle (2.0pt);
+			\fill[io] (2.55,-0.500) circle (2.0pt);
+			\fill[io] (2.55,0.000) circle (2.0pt);
+			\fill[io] (2.55,0.500) circle (2.0pt);
+			\fill[live] (0.85,-1.100) circle (2.3pt);
+			\fill[live] (0.85,-0.660) circle (2.3pt);
+			\fill[live] (0.85,-0.220) circle (2.3pt);
+			\fill[live] (0.85,0.220) circle (2.3pt);
+			\fill[live] (0.85,0.660) circle (2.3pt);
+			\fill[live] (0.85,1.100) circle (2.3pt);
+			\fill[live] (1.70,-1.100) circle (2.3pt);
+			\fill[live] (1.70,-0.660) circle (2.3pt);
+			\fill[live] (1.70,-0.220) circle (2.3pt);
+			\fill[live] (1.70,0.220) circle (2.3pt);
+			\fill[live] (1.70,0.660) circle (2.3pt);
+			\fill[live] (1.70,1.100) circle (2.3pt);
+		\end{scope}
+		
+		% --- panel 3: DropBlock (spatial blocks) ---
+		\begin{scope}[shift={(7.44,1.85)}]
+			\fill[cell] (0.000,0.990) rectangle ++(0.33,0.33);
+			\fill[cell] (0.330,0.990) rectangle ++(0.33,0.33);
+			\fill[cell] (0.660,0.990) rectangle ++(0.33,0.33);
+			\fill[cell] (0.990,0.990) rectangle ++(0.33,0.33);
+			\fill[cell] (1.320,0.990) rectangle ++(0.33,0.33);
+			\fill[cell] (1.650,0.990) rectangle ++(0.33,0.33);
+			\fill[cell] (1.980,0.990) rectangle ++(0.33,0.33);
+			\fill[cell] (2.310,0.990) rectangle ++(0.33,0.33);
+			\fill[cell] (0.000,0.660) rectangle ++(0.33,0.33);
+			\fill[cell] (0.330,0.660) rectangle ++(0.33,0.33);
+			\fill[cell] (0.660,0.660) rectangle ++(0.33,0.33);
+			\fill[cell] (0.990,0.660) rectangle ++(0.33,0.33);
+			\fill[white] (1.320,0.660) rectangle ++(0.33,0.33);
+			\fill[white] (1.650,0.660) rectangle ++(0.33,0.33);
+			\fill[white] (1.980,0.660) rectangle ++(0.33,0.33);
+			\fill[cell] (2.310,0.660) rectangle ++(0.33,0.33);
+			\fill[cell] (0.000,0.330) rectangle ++(0.33,0.33);
+			\fill[cell] (0.330,0.330) rectangle ++(0.33,0.33);
+			\fill[cell] (0.660,0.330) rectangle ++(0.33,0.33);
+			\fill[cell] (0.990,0.330) rectangle ++(0.33,0.33);
+			\fill[white] (1.320,0.330) rectangle ++(0.33,0.33);
+			\fill[white] (1.650,0.330) rectangle ++(0.33,0.33);
+			\fill[white] (1.980,0.330) rectangle ++(0.33,0.33);
+			\fill[cell] (2.310,0.330) rectangle ++(0.33,0.33);
+			\fill[cell] (0.000,0.000) rectangle ++(0.33,0.33);
+			\fill[cell] (0.330,0.000) rectangle ++(0.33,0.33);
+			\fill[cell] (0.660,0.000) rectangle ++(0.33,0.33);
+			\fill[cell] (0.990,0.000) rectangle ++(0.33,0.33);
+			\fill[white] (1.320,0.000) rectangle ++(0.33,0.33);
+			\fill[white] (1.650,0.000) rectangle ++(0.33,0.33);
+			\fill[white] (1.980,0.000) rectangle ++(0.33,0.33);
+			\fill[cell] (2.310,0.000) rectangle ++(0.33,0.33);
+			\fill[cell] (0.000,-0.330) rectangle ++(0.33,0.33);
+			\fill[cell] (0.330,-0.330) rectangle ++(0.33,0.33);
+			\fill[cell] (0.660,-0.330) rectangle ++(0.33,0.33);
+			\fill[cell] (0.990,-0.330) rectangle ++(0.33,0.33);
+			\fill[cell] (1.320,-0.330) rectangle ++(0.33,0.33);
+			\fill[cell] (1.650,-0.330) rectangle ++(0.33,0.33);
+			\fill[cell] (1.980,-0.330) rectangle ++(0.33,0.33);
+			\fill[cell] (2.310,-0.330) rectangle ++(0.33,0.33);
+			\fill[white] (0.000,-0.660) rectangle ++(0.33,0.33);
+			\fill[white] (0.330,-0.660) rectangle ++(0.33,0.33);
+			\fill[cell] (0.660,-0.660) rectangle ++(0.33,0.33);
+			\fill[cell] (0.990,-0.660) rectangle ++(0.33,0.33);
+			\fill[cell] (1.320,-0.660) rectangle ++(0.33,0.33);
+			\fill[cell] (1.650,-0.660) rectangle ++(0.33,0.33);
+			\fill[cell] (1.980,-0.660) rectangle ++(0.33,0.33);
+			\fill[cell] (2.310,-0.660) rectangle ++(0.33,0.33);
+			\fill[white] (0.000,-0.990) rectangle ++(0.33,0.33);
+			\fill[white] (0.330,-0.990) rectangle ++(0.33,0.33);
+			\fill[cell] (0.660,-0.990) rectangle ++(0.33,0.33);
+			\fill[cell] (0.990,-0.990) rectangle ++(0.33,0.33);
+			\fill[cell] (1.320,-0.990) rectangle ++(0.33,0.33);
+			\fill[cell] (1.650,-0.990) rectangle ++(0.33,0.33);
+			\fill[cell] (1.980,-0.990) rectangle ++(0.33,0.33);
+			\fill[cell] (2.310,-0.990) rectangle ++(0.33,0.33);
+			\fill[cell] (0.000,-1.320) rectangle ++(0.33,0.33);
+			\fill[cell] (0.330,-1.320) rectangle ++(0.33,0.33);
+			\fill[cell] (0.660,-1.320) rectangle ++(0.33,0.33);
+			\fill[cell] (0.990,-1.320) rectangle ++(0.33,0.33);
+			\fill[cell] (1.320,-1.320) rectangle ++(0.33,0.33);
+			\fill[cell] (1.650,-1.320) rectangle ++(0.33,0.33);
+			\fill[cell] (1.980,-1.320) rectangle ++(0.33,0.33);
+			\fill[cell] (2.310,-1.320) rectangle ++(0.33,0.33);
+			\draw[grid] (0,-1.320) grid[step=0.33] (2.640,1.320);
+			\draw[blockout] (1.320,0.000) rectangle ++(0.990,0.990);
+			\draw[blockout] (0.000,-0.990) rectangle ++(0.660,0.660);
+		\end{scope}
+		
+		% --- panel 4: DropPath (residual branch) ---
+		\begin{scope}[shift={(11.79,0)}]
+			\draw[spine,-{Stealth[length=2.4mm]}] (0,0.15) -- (0,3.62);
+			\node[junc] at (0,0.30) {};
+			\node[op] at (0,1.20) {$+$};
+			\node[livebox] (fb0) at (0.95,0.75) {$F_{1}$};
+			\draw[thinar] (0,0.30) -- (0.95,0.30) -- (0.95,0.55);
+			\draw[thinar] (0.95,0.95) -- (0.95,1.20) -- (0.16,1.20);
+			\node[junc] at (0,1.35) {};
+			\node[op] at (0,2.25) {$+$};
+			\node[gonebox] (fb1) at (0.95,1.80) {$F_{2}$};
+			\draw[xm] (0.40,1.69) -- (0.62,1.91);
+			\draw[xm] (0.40,1.91) -- (0.62,1.69);
+			\node[junc] at (0,2.40) {};
+			\node[op] at (0,3.30) {$+$};
+			\node[livebox] (fb2) at (0.95,2.85) {$F_{3}$};
+			\draw[thinar] (0,2.40) -- (0.95,2.40) -- (0.95,2.65);
+			\draw[thinar] (0.95,3.05) -- (0.95,3.30) -- (0.16,3.30);
+		\end{scope}
+		
+		% ---------------- titles ----------------
+		\node[slab, anchor=south] at (1.275,3.78) {\textbf{Dropout} \; --- \; unit};
+		\node[slab, anchor=south] at (4.995,3.78) {\textbf{DropConnect} \; --- \; weight};
+		\node[slab, anchor=south] at (8.760,3.78) {\textbf{DropBlock} \; --- \; spatial block};
+		\node[slab, anchor=south] at (12.44,3.78) {\textbf{DropPath} \; --- \; residual branch};
+		
+		% ---------------- descriptions ----------------
+		\node[slab, anchor=north, align=center, text width=3.5cm] at (1.275,-0.10)
+		{when a unit is switched off, \emph{all} the edges attached to it disappear};
+		\node[slab, anchor=north, align=center, text width=3.5cm] at (4.995,-0.10)
+		{all units stay alive and only edges are cut individually};
+		\node[slab, anchor=north, align=center, text width=3.5cm] at (8.760,-0.10)
+		{adjacent cells of the feature map are switched off together --- switched off one by one, the neighbors fill in the information};
+		\node[slab, anchor=north, align=center, text width=3.5cm] at (12.44,-0.10)
+		{the whole residual branch is skipped; the identity path remains};
+		
+%		% ---------------- note below ----------------
+%		\draw[black!25, dashed, line width=0.5pt] (-0.48,-1.62) -- (14.20,-1.62);
+%		\node[slab, anchor=north west, text width=14.6cm] at (-0.48,-1.80)
+%		{The four are different \textbf{granularities} of the same idea --- unit, weight, spatial block, branch.
+%			\; The first two can be placed in the same picture, but the last two act on different objects
+%			(convolutional feature maps, residual blocks) and cannot be set on the same axis.
+%			\; All four need a correction matching the expectation at inference,
+%			and implementations that divide in advance during training, as in inverted dropout, are standard.};
+%		\node[slab, okVerm, anchor=north west, text width=14.6cm] at (-0.48,-2.72)
+%		{\textbf{Pitfall.} \; DropBlock is needed not ``to switch off more strongly'' but
+%			because \emph{adjacent activations are correlated}, so that single-unit dropout erases almost no information.
+%			Fully connected layers do not have this problem, so DropBlock brings no gain there.};
+		
+	\end{tikzpicture}
+	\caption[{A List of Dropout Variants}]{Schematics of the top four rows of \reftab{10.1.7-var}. The four are different ways (unit, weight, spatial block, branch) of the same idea. All four need a correction that matches the expectation at inference, and implementations that divide in advance during training, as in inverted dropout, are standard. DropBlock is needed not \emph{to switch off more strongly} but because \emph{adjacent activations are correlated}, so that dropping single units erases almost no information. In the fully connected case this problem does not exist, so DropBlock brings no gain.}
+\end{figure*}
+
+\subsection{Computing Probability Conventions and Penalty Strengths}\labsubsec{10.1.8}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{10.1.8}
+	Apply inverted dropout to a linear regression with only two input features, and let $\overline{x_1^2}=100$ and $\overline{x_2^2}=1$ over the whole data.
+	\begin{enumerate}
+		\item In \refeq{10.1.2-pen} of \refprop{10.1.2-dropl2}, find the ratio of the penalties received by the two coefficients $w_1,w_2$. State in one sentence how this penalty differs from ordinary L2.
+		\item When a paper writes only that dropout $0.2$ was used, compute the penalty strength $\frac{1-q}{q}$ for the case in which it means the keep probability $q=0.8$ and for the case in which it means $q=0.2$, and find their ratio.
+		\item Using \refeq{10.1.1-var}, find by what factor the second moment of the training signal is inflated under each of the two interpretations of (2). Under which interpretation does the problem pointed out in \refsubsec{10.1.5} become more serious?
+		\item Check that the two conventions of \refeq{10.1.1-classic} and \refeq{10.1.1-inverted} give the same expectation, and state by what factor their outputs during training differ. If the layer right after this one is linear, explain why the families of functions the two conventions represent become the same.
+		\item Among the four branches of \refalg{10.1-drop}, identify where accidents happen at deployment. Write down, for each of the two conventions, the procedure for deleting the dropout layer after training, and decide which one can be silently wrong.
+	\end{enumerate}
+\end{exercise}
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{Reading Dropout as a Bayesian Approximation}\labsec{10.2}
+Running inference several times with dropout left on yields a distribution of predictions. An interpretation that reads it as an approximation of a Bayesian posterior is widely used, but the assumptions its derivation requires are more than one might think. This section lists those assumptions explicitly and confirms a structural problem: \textbf{uncertainty that does not shrink even as data grow}.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What form does the approximate posterior of this method have?
+	\item What assumptions does its derivation require?
+	\item Does epistemic uncertainty shrink when data are added?
+\end{enumerate}
+
+\subsection{The Variational Interpretation and the Form of the Approximate Posterior}\labsubsec{10.2.1}
+The claim of Monte-Carlo dropout (MC dropout)\sidecite{gal2016dropout} is this: keeping a network trained with dropout in training mode \emph{even at inference}, making $T$ predictions, and taking their mean and variance gives an approximation to the predictive distribution of a Bayesian neural network.
+
+The skeleton of the derivation is variational inference. The approximating family is taken, for the weight matrix of layer $\ell$, as
+\begin{equation*}
+	W_\ell=M_\ell\,\mathrm{diag}(z_\ell),\  z_{\ell,i}\sim\mathrm{Bernoulli}(q_\ell)
+\end{equation*}
+That is, what is learned is $M_\ell$, and the posterior is a \textbf{Bernoulli mixture} that stochastically switches off columns of $M_\ell$. The core of the claim is that maximizing the evidence lower bound (ELBO) within this approximating family gives an objective of the same form as maximum likelihood training with dropout plus an L2 penalty.
+
+Let us take in the form exactly. This posterior is \emph{not a continuous distribution}. It is a discrete distribution with mass on $2^{(\text{number of units})}$ points, each point corresponding to ``which units were switched on.'' The positions of those points are set by $M_\ell$ alone, and the allocation of mass by $q_\ell$.
+
+The procedure itself is short. \refalg{10.2-mc} is all there is, and the code is practically the same as what \refsubsec{10.1.4} called ``code that missed the mode switch.'' The difference is the intent and a single $T$: drawing once is a bug, and drawing many times to take the mean and variance is an uncertainty estimate.
+
+\begin{algorithm}[!htbp]
+	\caption{MC Dropout Prediction --- The Same Code as a Missed Mode Switch}\labalg{10.2-mc}
+	\KwIn{trained network $f_\theta$, input $x$, number of samples $T$, keep probability $q$}
+	\KwOut{predictive mean $\bar y$, predictive variance $v$}
+	mode $\leftarrow$ training \tcp*[r]{inference, yet left in training mode}
+	\For{$t\leftarrow1$ \KwTo $T$}{
+		$m^{(t)}\sim\mathrm{Bernoulli}(q)$ \tcp*[r]{a new mask for every sample}
+		$y^{(t)}\leftarrow f_\theta\bigl(x;m^{(t)}\bigr)$\;
+	}
+	$\bar y\leftarrow\frac1T\sum_{t}y^{(t)}$\;
+	$v\leftarrow\frac1T\sum_{t}\bigl(y^{(t)}-\bar y\bigr)^2$ \tcp*[r]{what sets the width is not the data but $q$}
+	\Return $(\bar y,\,v)$\;
+\end{algorithm}
+
+The conclusion of this section is already in the last line of \refalg{10.2-mc}. What sets the size of $v$ is not the amount of data but the $q$ a person chose, and \refsubsec{10.2.4} and \refsubsec{10.2.5} measure the consequences.
+
+\subsection{The List of Assumptions the Derivation Requires}\labsubsec{10.2.2}
+The core of this section is not the conclusion but \emph{the list of assumptions}. We write them one by one.
+
+\emph{1. Prior.} A Gaussian prior is placed on the weights, and its precision must correspond to the L2 coefficient in a specific way. The L2 coefficients used in practice are not values chosen to satisfy this correspondence.
+
+\emph{2. Likelihood.} In regression, the observation noise is assumed to be Gaussian with known variance. Carried over to classification, the correspondence becomes looser.
+
+\emph{3. Approximating family.} The approximate posterior is restricted to the Bernoulli-mixture family above. This is a very strong constraint, and if the true posterior is not in that family, the approximation can be bad even when the KL divergence is minimized within the family.
+
+\emph{4. Fixed dropout rate.} $q_\ell$ is set by a person. It is a variational parameter, yet it is not optimized.
+
+\emph{5. Number of samples.} The predictive distribution is exact only as $T\to\infty$. At finite $T$ a Monte Carlo error remains.
+
+Assumption 4 decides the fate of this method. In variational inference the parameters of the approximating family should be learned from the data, but here the parameter that sets the width is not learned. Then the width of the posterior is determined \textbf{not by the data but by a hyperparameter}. The next two subsections look at the consequences.
+
+\subsection{Comparing the Predictive Distributions of Three Uncertainty Estimation Methods}\labsubsec{10.2.3}
+The exercise in this subsection draws the predictive distributions of three methods on the same problem. The data are given as two clumps with the middle left empty, to see whether the bands widen in the empty interval and in the extrapolation intervals. The resulting figures are in \reffig{10.2.3-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_10_2_3.pdf}
+	\caption[{Comparing the Predictive Distributions of Three Uncertainty Estimation Methods}]{Predictive distributions of (a) MC dropout, (b) deep ensembles, and (c) the Laplace approximation, (d) the predictive standard deviation as a function of the number of data points}
+	\labfig{10.2.3-fig1}
+\end{figure*}
+
+The shapes of the three bands in (a) through (c) differ. Measuring how much the band widens outside the data, as a ratio to the data interval, gives $1.17$ times for MC dropout, $2.49$ times for deep ensembles, and $6.73$ times for the Laplace approximation. \textbf{MC dropout barely marks the extrapolation intervals.} The reason is structural: the variation dropout makes is roughly similar wherever the input is.
+
+Panel (d) is the decisive test. When the data were increased 16-fold, from 40 to 640 points, the factor by which the predictive standard deviation shrank was $1.026$ for MC dropout (that is, \emph{no shrinking}), $0.182$ for deep ensembles, and $0.219$ for Laplace. The latter two are near the $n^{-1/2}$ prediction of $0.25$, while the former does not shrink at all\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH10/10_2_3_uncertainty_three_ways.ipynb}.}.
+
+\subsection{The Problem of the Posterior Width Being Determined by a Hyperparameter}\labsubsec{10.2.4}
+What explains (d) of the previous subsection is assumption 4 of \refsubsec{10.2.2}. Changing the dropout rate changes the width of the band, and increasing the data does not. In the sweep of \refsubsec{10.2.3}, the predictive standard deviation increased monotonically from $0.094$ at a dropout rate (drop probability $1-q$) of $0.02$ to $0.248$ at $0.4$. While the rate grew $20$-fold, the standard deviation grew $2.6$-fold, so it is not proportional, but it is clear that what sets the width is the rate.
+
+Let us say exactly why this is a problem. In Bayesian inference, the width of the posterior should express \emph{how much the data tell}. It should be wide when data are few and narrow when they are many, and the speed of that narrowing should reflect the amount of information. In MC dropout the width is tied to the $q$ a person chose, so the number that comes out tells not ``how much the model does not know'' but ``what I set $q$ to.'' \marginnote{There is a practical consequence: uncertainty measured with this method must not be used as an absolute value. For example, a rule like ``hand over to a person if the predictive variance exceeds 0.3'' changes meaning the moment $q$ is changed. The \emph{relative} ranking (which input is more uncertain) may be usable, and using it that way is in fact safe.}
+
+\subsection{Epistemic Uncertainty That Does Not Shrink Even as Data Grow}\labsubsec{10.2.5}
+Let us revisit the problem of \refsubsec{10.2.4} through definitions. Anticipating the distinction to be treated in Part~8 (\refch{CH50}), there are two kinds of uncertainty. \textbf{Aleatoric uncertainty} comes from the noise of the data themselves and does not shrink when data are added. \textbf{Epistemic uncertainty} comes from what the model does not know and \emph{should shrink when data are added}. This property is close to the definition of epistemic uncertainty.
+
+What \reffig{10.2.3-fig1}(d) showed is that MC dropout does not have this property. If the band stays the same even with 16 times the data, that band is not epistemic uncertainty. Then what is it? It is noise imposed by the approximating family; if one must name it, \emph{model noise}.
+
+Here comes the conclusion of this section: \textbf{the name ``Bayesian approximation'' and the properties a Bayesian method should have are different things.} That a derivation exists and that the assumptions it requires hold in practical settings are also different things. The habit of making the list of assumptions of \refsubsec{10.2.2} is what makes this distinction possible.
+
+\subsection{Where the Verdict Is Taken Back by Empirical Performance}\labsubsec{10.2.6}
+Then should MC dropout not be used? That cannot be concluded, and the verdict is deferred to Part~8 (\refch{CH50}). The reason is this.
+
+Even if the theoretical criticism is justified, \emph{empirical performance} is a separate matter. A method that is flawed in principle can give useful rankings on a particular task, and conversely, a method that is right in principle is useless if it cannot be computed. Uncertainty estimation is an area where this gap is especially large, so empirical studies comparing several methods on the same metrics become the final ground for the verdict.
+
+To note in advance, what repeatedly does well in those comparisons is deep ensembles\sidecite{lakshminarayanan2017simple}. Their theoretical justification is the thinnest, yet their performance is often the best. This paradox is revisited in Part~8. Here, let us remember only two things. In \emph{computational cost}, MC dropout is much cheaper than ensembles, and in \emph{quality}, ensembles are better. And whichever one uses, it is good to run once, in one's own setting, a check like \reffig{10.2.3-fig1}(d).
+
+\clearpage
+\section{Weight Decay, L2, and the Decoupling of AdamW}\labsec{10.3}
+Weight decay and the L2 penalty are the same thing in stochastic gradient descent but different in Adam, because the second moment also multiplies the penalty term. This section places the two update rules side by side to point out where they diverge, and reads the decoupling of AdamW as a proximal operation. It also recalls from \refsec{8.5} that for the weights before normalization this term is not regularization.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item When are the L2 penalty and weight decay the same, and when do they differ?
+	\item As what operation can the update rule of AdamW be read?
+	\item May the decay coefficient be carried over as it is between settings?
+\end{enumerate}
+
+\subsection{Comparing the Update Rules Where the Two Schemes Diverge}\labsubsec{10.3.1}
+Let us distinguish the two exactly.
+
+\emph{The L2 penalty} changes the objective. Since it minimizes $\tilde L(w)=L(w)+\frac\lambda2\|w\|^2$, the gradient becomes $\nabla L+\lambda w$.
+
+\emph{Weight decay} changes the update rule. It leaves the gradient as it is and multiplies $w$ by $(1-\eta\lambda)$. There is a form that applies this multiplication to $w$ before the update ($w\leftarrow(1-\eta\lambda)w-\eta\nabla L$; the original paper and the PyTorch implementation) and a form that applies it to $w$ after the update (\refalg{10.3-adamw}; the proximal-operator interpretation of \refsubsec{10.3.2}). The difference between the two is $\eta^2\lambda\nabla L$, of second order in the learning rate. The proposition below and \refeq{10.3.1-adamw} are written in the former form.
+
+\begin{proposition}[The Condition under Which the Two Schemes Coincide]\labprop{10.3.1-equiv}
+	In gradient descent without momentum the two schemes are the same:
+	\begin{equation*}
+		\underbrace{w-\eta(\nabla L+\lambda w)}_{\text{L2}}
+		=\underbrace{(1-\eta\lambda)w-\eta\nabla L}_{\text{decay}}.
+	\end{equation*}
+	But when some transformation $T$ is applied to the gradient, so that the update is $w\leftarrow w-\eta\,T(\nabla)$, in general $T(\nabla L+\lambda w)\neq T(\nabla L)+\lambda w$, and the two schemes differ.
+\end{proposition}
+
+\begin{proof}
+	The first equality is checked immediately by expanding. The second claim is a general statement about the case in which $T$ is nonlinear or $T$ has a state, and the two examples below make it concrete.
+\end{proof}
+
+\emph{Example 1: momentum.} If $T$ is the accumulator $v\leftarrow\beta v+\nabla$, the penalty term is accumulated along with it and amplified by a factor of $\frac{1}{1-\beta}$ in the steady state. With $\beta=0.9$ that is 10 times.
+
+\emph{Example 2: adaptive methods.} In Adam $T(\nabla)=\hat m/(\sqrt{\hat v}+\varepsilon)$, so adding L2 to the gradient makes the penalty term divided by $\sqrt{\hat v}$:
+\begin{equation}
+	\begin{split}
+		&\text{Adam + L2:}\ w\leftarrow w-\eta\frac{\hat m+\lambda w}{\sqrt{\hat v}+\varepsilon}\\
+		&\text{AdamW:}\ w\leftarrow w-\eta\frac{\hat m}{\sqrt{\hat v}+\varepsilon}-\eta\lambda w
+	\end{split}
+	\labeq{10.3.1-adamw}
+\end{equation}
+AdamW\sidecite{loshchilov2019decoupled} takes the penalty \emph{outside} the adaptive scaling, and this operation is called \textbf{decoupling}.
+
+The measurements of \refsubsec{10.3.4} confirm \refprop{10.3.1-equiv}. At momentum 0, the difference between the accuracy curves of the two schemes is at most $0.0013$ and $0.0001$ on average, practically overlapping, while at momentum $0.9$ they diverge, with a maximum of $0.836$ and an average of $0.105$. \textbf{The condition under which the two schemes diverge is not ``adaptive methods'' but ``every case in which the gradient is transformed.''} Surprisingly few people know that switching on momentum alone makes them diverge.
+
+Putting the two schemes into one procedure and marking only the lines where they diverge gives \refalg{10.3-adamw}.
+
+\begin{algorithm}[!htbp]
+	\caption{Adam$+$L2 and AdamW --- The Position of One Line Sets Them Apart}\labalg{10.3-adamw}
+	\KwIn{loss $L$, learning rate $\eta$, decay coefficient $\lambda$, $\beta_1,\beta_2,\varepsilon$, scheme}
+	\KwOut{parameters $w$}
+	$m\leftarrow0$, \quad $v\leftarrow0$\;
+	\For{$t\leftarrow1$ \KwTo $T$}{
+		$g\leftarrow\nabla L(w)$\;
+		\If{scheme $=$ \textup{Adam}$+$\textup{L2}}{
+			$g\leftarrow g+\lambda w$ \tcp*[r]{added here, it also receives the scaling below}
+		}
+		$m\leftarrow\beta_1m+(1-\beta_1)g$, \quad $v\leftarrow\beta_2v+(1-\beta_2)g^{2}$\;
+		$\hat m\leftarrow m/(1-\beta_1^{t})$, \quad $\hat v\leftarrow v/(1-\beta_2^{t})$\;
+		$w\leftarrow w-\eta\,\hat m/(\sqrt{\hat v}+\varepsilon)$\;
+		\If{scheme $=$ \textup{AdamW}}{
+			$w\leftarrow w-\eta\lambda w$ \tcp*[r]{outside the scaling --- the proximal step}
+		}
+	}
+	\Return $w$\;
+\end{algorithm}
+
+The two \textbf{If} blocks are mutually exclusive, and they are only three lines apart. But $\hat m/(\sqrt{\hat v}+\varepsilon)$ sits between them, so placed above, the penalty is rescaled coordinate by coordinate, and placed below, it stays as it is. \textbf{That the algorithms differ by three lines and that the effect is small are separate matters.}
+
+\subsection{AdamW and the Proximal-Operator Interpretation}\labsubsec{10.3.2}
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[scale=0.92]
+		\draw[axis] ({-0.15},{0}) -- ({3.9},{0}) node[right, slab] {\scriptsize $w_1$};
+		\draw[axis] ({0},{-0.15}) -- ({0},{2.9}) node[above, slab] {\scriptsize $w_2$};
+		\draw[faint] ({0},{0}) -- ({3.15},{2.35});
+		\node[pt] (w) at ({3.15},{2.35}) {};
+		\node[slab] at ({3.45},{2.6}) {\scriptsize $w$};
+		\draw[flow, okGreen, line width=1.2pt] (w) -- ({2.35},{1.75});
+		\node[slab, okGreen, align=left] at ({1.85},{2.35}) {\scriptsize AdamW:\\[-2pt] \scriptsize toward the origin};
+		\draw[flow, okVerm, line width=1.2pt, densely dashed] (w) -- ({3.0},{0.85});
+		\node[slab, okVerm, align=left] at ({2.55},{0.35}) {\scriptsize Adam$+$L2:\\[-2pt] \scriptsize bent by $\sqrt{\hat v}$};
+	\end{tikzpicture}
+	\caption[{The Direction in Which Decay Points}]{The direction in which decay points. The decoupled form always points toward the origin, but the form mixed into the gradient is stretched again by $1/\sqrt{\hat v}$ in each coordinate, bending the direction. Coordinates with small gradients are pulled the longest.}
+	\labfig{10.3.2-prox}
+\end{marginfigure}
+There is another way to read the AdamW update of \refeq{10.3.1-adamw}. Splitting it into two steps in the form that applies decay to $w$ after the update (\refalg{10.3-adamw}) gives
+\begin{equation*}
+	w^{+}=w-\eta\frac{\hat m}{\sqrt{\hat v}+\varepsilon},
+	\ 
+	w'=\frac{w^{+}}{1+\eta\lambda}\ \ (\approx(1-\eta\lambda)w^{+})
+\end{equation*}
+and the second step is exactly the solution of
+\begin{equation*}
+	w'=\arg\min_{u}\left\{\frac{1}{2\eta}\|u-w^{+}\|^2+\frac\lambda2\|u\|^2\right\}
+\end{equation*}
+(ignoring terms of order $\eta^2\lambda$, it is the same as \refeq{10.3.1-adamw}). That is, \textbf{the decay step of AdamW is the proximal operator for the L2 penalty}. From this viewpoint, AdamW is an instance of the proximal gradient method, a scheme that descends the loss adaptively but handles the penalty in Euclidean geometry.
+
+Two things follow. First, an answer to \emph{why decoupling is natural}: the penalty is a property of parameter space, so it makes sense to handle it independently of the curvature of the loss. Second, \emph{the meaning of $\lambda$ becomes stable}. In AdamW the amount of decay in one step is $\eta\lambda w$, independent of the gradient, so one can predict how the norm will change when $\lambda$ is changed. In Adam+L2 one cannot. \reffig{10.3.2-prox} overlays the directions in which the two decays point in parameter space, and the bent one tells the same story as the hand computation of \refsubsec{10.3.3}.
+
+\subsection{Checking Whether the Second Moment Multiplies the Penalty Term}\labsubsec{10.3.3}
+\begin{example}
+	Suppose there are six coordinates whose gradient sizes are $|g|=10^{-3},10^{-2},10^{-1},1,3,10$, and $\hat v\approx g^2$. With $\eta=10^{-2}$ and $\lambda=0.1$, compare the amount of weight that Adam+L2 and AdamW remove in one step at each coordinate.
+\end{example}
+
+The amount of decay in AdamW is $\eta\lambda|w|$, independent of the coordinate. The amount of decay in Adam+L2 is $\eta\lambda|w|/(\sqrt{\hat v}+\varepsilon)\approx\eta\lambda|w|/|g|$, inversely proportional to $|g|$. Computing the ratio,
+\begin{equation*}
+	\frac{\text{Adam+L2}}{\text{AdamW}}\approx\frac{1}{|g|}
+\end{equation*}
+and at the six coordinates it is $1000,\ 100,\ 10,\ 1,\ 0.33,\ 0.1$, respectively. The numbers of \refsubsec{10.3.4} give exactly these values.
+
+What to read is at which coordinates this ratio is large. \textbf{Adam+L2 penalizes the coordinates with small gradients the most.} But a small gradient mostly means that the coordinate is already well fitted. Pulling the well-fitted coordinates down the hardest cannot be what was intended as regularization. All AdamW does is cut this coupling, and that alone changes practical performance.
+
+\subsection{How the Shape of the Performance Curve Changes with the Decay Coefficient}\labsubsec{10.3.4}
+The exercise in this subsection checks the previous three subsections in turn. The resulting figures are in \reffig{10.3.4-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_10_3_4.pdf}
+	\caption[{How the Shape of the Performance Curve Changes with the Decay Coefficient}]{(a) At momentum 0 the two schemes overlap, (b) at momentum 0.9 they diverge, (c) Adam and AdamW, (d) the amount of decay per coordinate}
+	\labfig{10.3.4-fig1}
+\end{figure*}
+
+Panels (a) and (b) were already read in \refsubsec{10.3.1}. In (c), the optimal $\lambda$ \textbf{moves by two orders of magnitude}, from $3.2\times10^{-4}$ for Adam+L2 to $3.2\times10^{-2}$ for AdamW. And the curve of AdamW is much flatter: the cells achieving at least 90\% of the best performance number 8/11 for Adam+L2 and 11/11 for AdamW. That \emph{it delivers the same performance over a much wider range} is the practical gain of AdamW.
+
+Panel (d) confirms the hand computation of \refsubsec{10.3.3} as it is\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH10/10_3_4_adamw_decoupling.ipynb}.}.
+
+\subsection{What Decay on the Weights before Normalization Really Is}\labsubsec{10.3.5}
+We recall here what was already proved in \refsubsec{8.5.6}. The weights before a normalization layer are scale-invariant, so $\|w\|$ does not change the function at all. Therefore penalizing $\|w\|$ is not penalizing the complexity of the function, and what decay actually does is raise the effective learning rate $\eta/\|w\|^2$.
+
+This fact explains a practice. When applying decay, it is standard to \textbf{exclude the biases and the normalization parameters ($\gamma,\beta$)}, and the grounds are twofold. The biases and $\gamma,\beta$ are few in number and contribute almost nothing to overfitting, and at the same time they are not scale-invariant, so decay means something different for them than for the other parameters. Binding knobs with different meanings into a single $\lambda$ means neither is adjusted properly.
+
+Then how should they be divided? \marginnote{The division itself is short code: scan once to mark which weights feed into normalization layers, and group the parameters of dimension 1 or less as biases and gains.} The practical recommendation is to divide the parameters into three groups: \emph{weights before normalization} (decay is a learning rate knob), \emph{weights of layers without normalization} (decay is ordinary regularization), and \emph{biases and normalization parameters} (usually excluded from decay). Giving each of the three groups its own $\lambda$ is right in principle, and in practice a common compromise is to exclude only the third and bind the first two together.
+
+\begin{lstlisting}[caption={A minimal implementation splitting decay into three groups; knobs with different meanings are not bound into one}, language=Python, style=kaolstplain, captionpos=t]
+import torch.nn as nn
+
+NORMS = (nn.BatchNorm1d, nn.BatchNorm2d,
+         nn.LayerNorm, nn.GroupNorm)
+
+def param_groups(model, wd_pre, wd_plain, wd_bias=0.0):
+    # Decay means three different things here:
+    #   pre-norm weights : scale invariant, so decay
+    #                      acts as a step-size knob
+    #   plain weights    : ordinary L2 regularization
+    #   biases and gains : usually excluded
+    feeds_norm, prev = set(), None
+    for name, mod in model.named_modules():
+        if isinstance(mod, NORMS) and prev is not None:
+            feeds_norm.add(prev)
+        if isinstance(mod, (nn.Linear, nn.Conv2d)):
+            prev = name
+    pre, plain, bias = [], [], []
+    for name, p in model.named_parameters():
+        if p.ndim <= 1:
+            bias.append(p)
+        elif name.rsplit('.', 1)[0] in feeds_norm:
+            pre.append(p)
+        else:
+            plain.append(p)
+    return [{'params': pre,   'weight_decay': wd_pre},
+            {'params': plain, 'weight_decay': wd_plain},
+            {'params': bias,  'weight_decay': wd_bias}]
+\end{lstlisting}
+
+What this code reveals is not the difficulty of implementation but \emph{the number of decisions}. The moment a single decay coefficient is used, three different decisions are bound into one number, and then the entanglement of \refsubsec{10.3.6} gains another layer.
+
+\subsection{The Entanglement of the Decay Coefficient with the Learning Rate, Batch Size, and Number of Steps}\labsubsec{10.3.6}
+$\lambda$ has no meaning on its own. Let us write down what it is entangled with.
+
+\emph{Entanglement with the learning rate}. \refeq{8.6.2-eq} said that the effective learning rate is proportional to $\sqrt{\eta\lambda}$. So doubling $\eta$ requires halving $\lambda$ to stay in the same place. \reffig{8.5.5-fig1}(d) was the measurement of that relation.
+
+\emph{Entanglement with the number of steps}. It takes time for decay to actually reduce the norm. If the total number of steps is small, the equilibrium is not reached, so the same $\lambda$ acts less. In \refsubsec{8.6.3}, the weak-decay side not reaching equilibrium within 1500 steps is an example.
+
+\emph{Entanglement with the batch size}. Enlarging the batch reduces the number of steps in the same epoch and also reduces gradient noise. Both change the effective decay.
+
+\emph{Entanglement with the optimizer}. As seen in \refsubsec{10.3.4}, the optimal $\lambda$ moves by two orders of magnitude between Adam and AdamW.
+
+So let us set down a rule: \textbf{when changing the setting, do not carry over $\lambda$ alone as it is.} If it must be carried over, it is better to match \emph{combined quantities} such as $\sqrt{\eta\lambda}$ or the total amount of decay $\eta\lambda T$. Most of the reason why using a paper's $\lambda$ as it is does not work well lies in this entanglement.
+
+\subsection{Computing the Amount Removed per Coordinate by the Two Decay Schemes}\labsubsec{10.3.7}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{10.3.7}
+	Let $\eta=10^{-3}$, $\lambda=0.05$, and let the weight of some coordinate be $|w|=0.4$. Taking $\hat v\approx g^2$, compare the two updates of \refeq{10.3.1-adamw}.
+	\begin{enumerate}
+		\item Expand and check the first equality of \refprop{10.3.1-equiv}, and derive by what factor the penalty term is amplified in the steady state of the momentum accumulator $v\leftarrow\beta v+\nabla$. Write that factor for $\beta=0.9,0.95,0.99$.
+		\item At three coordinates with $|g|=10^{-2},1,5$, compute the amount of weight removed in one step by AdamW and by Adam$+$L2, and find their ratios. As \refsubsec{10.3.3} said, identify which coordinate is penalized the most.
+		\item In the proximal interpretation of \refsubsec{10.3.2}, confirm by solving the minimization problem that the decay step is $w'=w^{+}/(1+\eta\lambda)$. Compute the relative difference between $1/(1+\eta\lambda)$ and $1-\eta\lambda$ at $\eta\lambda=0.1$, and compare with the value at the practical $\eta\lambda=5\times10^{-5}$.
+		\item With the gradient at 0, find the number of steps it takes for AdamW's decay alone to halve $\lVert w\rVert$. Repeat the same computation with only $\eta$ made 10 times larger, and explain the entanglement described in \refsubsec{10.3.6} with these two values.
+		\item State which line would receive what along with it if the positions of the two \textbf{If} blocks of \refalg{10.3-adamw} were swapped. Using the result of (4), propose what quantity must actually be preserved when using a paper's $\lambda$ as it is at a different $\eta$ and batch size.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Why Data Augmentation Is Regularization}\labsec{10.4}
+Data augmentation looks like increasing the data, but expanding the expected loss yields a penalty on curvature. That is, \textbf{augmentation is another name for a regularization term.} This section derives that expansion, computes the case in which input noise is exactly equivalent to ridge regression, and then looks at what happens when an invariance the data do not have is injected.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Into what terms does the expected loss over augmentations decompose?
+	\item What is the relation between input noise and ridge regression?
+	\item What happens when a wrong invariance is injected?
+\end{enumerate}
+
+\subsection{Expanding the Expected Loss of Augmentation and the Curvature Term}\labsubsec{10.4.1}
+Augmentation scatters a single data point $x$ with a distribution of transformations $T$ to make $\tilde x=T(x)$ and measures the loss on it. The objective becomes
+\begin{equation}
+	\bbE_{T}\bigl[\ell\bigl(f(T(x)),y\bigr)\bigr]
+	\labeq{10.4.1-aug}
+\end{equation}
+and reading it in terms of how far it is from the original loss requires an expansion. Let $T(x)=x+\delta$ be a small perturbation with $\bbE[\delta]=0$ and $\operatorname{Cov}[\delta]=\Sigma$. With $g(x)=\ell(f(x),y)$, expanding to second order gives
+\begin{equation*}
+	\bbE_\delta[g(x+\delta)]
+	\approx g(x)+\bbE[\delta]^\top\nabla g+\frac 12\bbE[\delta^\top\nabla^2g\,\delta]
+	=g(x)+\frac 12\operatorname{tr}\bigl(\Sigma\,\nabla^2 g(x)\bigr)
+\end{equation*}
+That is, \textbf{augmentation adds to the original loss a weighted trace of the curvature in input directions.} For isotropic noise with $\Sigma=\sigma^2I$, the penalty is $\frac{\sigma^2}{2}\operatorname{tr}(\nabla^2g)$, that is, the Laplacian.
+
+Let us read two things here. First, what the penalty attaches to is the curvature in \emph{input directions}, not in parameter directions. So augmentation makes the function flat with respect to the input. Second, the shape of $\Sigma$ determines the shape of the penalty. With rotation augmentation, the function becomes flat only in the rotational direction and stays as it is in other directions. \textbf{Augmentation is a claim about ``in which directions the function should be flat,''} and whether that claim fits the data is the problem of \refsubsec{10.4.5}.
+
+The expectation written as a formula is in practice approximated by samples. Written as a procedure, it is \refalg{10.4-aug}.
+
+\begin{algorithm}[!htbp]
+	\caption{One Step of Training with Augmentation --- A Monte Carlo Estimate of \refeq{10.4.1-aug}}\labalg{10.4-aug}
+	\KwIn{batch $\{(x_b,y_b)\}_{b=1}^{B}$, distribution of transformations $T$, number of samples $K$, model $f_\theta$}
+	\KwOut{gradient estimate $\hat g$}
+	$\hat g\leftarrow0$\;
+	\For{$b\leftarrow1$ \KwTo $B$}{
+		\For{$k\leftarrow1$ \KwTo $K$}{
+			$\tau\sim T$ \tcp*[r]{drawn anew for every sample and every step}
+			$\tilde x\leftarrow\tau(x_b)$ \tcp*[r]{the label $y_b$ does not change}
+			$\hat g\leftarrow\hat g+\frac{1}{BK}\nabla_\theta\,\ell\bigl(f_\theta(\tilde x),\,y_b\bigr)$\;
+		}
+	}
+	\Return $\hat g$\;
+\end{algorithm}
+
+Most practical implementations use $K=1$. They draw only one transformation per sample and instead draw anew every time while cycling through epochs, so that the average is taken along the time axis. That is why \textbf{augmentation is entangled with the number of epochs.} Even with the same augmentation, the range of $T$ actually integrated differs between training that passes through the data once and training that passes through it a hundred times. Part of the reason why the optimal augmentation strength moves with the data size in \refsubsec{10.4.4} lies here.
+
+In the special case of the squared loss and a linear model, this expansion becomes not an approximation but an equality. The next subsection is that computation.
+
+\subsection{The Equivalence of Input Noise and Ridge Regression}\labsubsec{10.4.2}
+\begin{proposition}[Gaussian Input Noise = Ridge Regression]\labprop{10.4.2-ridge}
+	For a linear model $f(x)=w^\top x$ and the squared loss, adding $\epsilon\sim\mathcal N(0,\sigma^2I)$ to the input gives
+	\begin{equation}
+		\bbE_\epsilon\bigl[(w^\top(x+\epsilon)-y)^2\bigr]
+		=(w^\top x-y)^2+\sigma^2\|w\|^2
+		\labeq{10.4.2-ridge}
+	\end{equation}
+	Hence least squares with noise added is exactly the same as ridge regression with penalty coefficient $\lambda=\sigma^2$.
+\end{proposition}
+
+\begin{proof}
+	With $Z=w^\top(x+\epsilon)$, $\bbE[Z]=w^\top x$ and
+	\begin{equation*}
+		\operatorname{Var}[Z]=w^\top\operatorname{Cov}[\epsilon]\,w=\sigma^2\|w\|^2
+	\end{equation*}
+	Putting this into the variance decomposition $\bbE[(Z-y)^2]=(\bbE[Z]-y)^2+\operatorname{Var}[Z]$ gives \refeq{10.4.2-ridge}. Note that no approximation was involved, because with a quadratic loss and a linear model there are no terms of third or higher order.
+\end{proof}
+
+This proposition is short but gives three things at once. First, there are cases in which \textbf{saying augmentation is regularization is not a metaphor but an equality}. Second, \emph{the size of the noise and the strength of the penalty correspond exactly} ($\lambda=\sigma^2$). Third, it has the same structure as the dropout computation of \refprop{10.1.2-dropl2}. Both are operations that ``preserve the mean and add variance,'' and the variance becomes the penalty. The only difference is that the variance of dropout is proportional to $x_i^2$ and differs from feature to feature, while the variance of Gaussian noise is uniform.
+
+In the numerical check of \refsubsec{10.4.4}, the distance between the solution obtained by actually adding noise and the ridge solution with $\lambda=\sigma^2$ was $0.015$ at $\sigma=0.1$ and $0.061$ at $\sigma=1.0$, while the distance between the same solution and the least-squares solution was $0.076$ to $3.21$. The residual comes from the finite number of augmented samples.
+
+\subsection{Augmentation and Group Averaging --- Approximate Equivariance}\labsubsec{10.4.3}
+When we say that augmentation injects invariance, let us be exact about what that invariance means.
+
+\emph{Exact} invariance under a group $G$ means that $f(gx)=f(x)$ holds for every $g\in G$ and every $x$. The way to enforce this through structure is the equivariant neural networks of \refch{CH18}, which put the symmetry into the architecture itself.
+
+Augmentation is different. It only changes the training objective to $\bbE_{g\sim G}[\ell(f(gx),y)]$, so it \emph{encourages} the learned $f$ to be $G$-invariant but does not guarantee it. Precisely, augmentation makes the model prefer invariant functions within the region of low loss, and the strength of that preference is set by the strength of the augmentation and the amount of data.
+
+Three practical differences follow. \emph{Range of generalization}: invariance built into the structure holds exactly even for transformations never seen in training, while augmentation holds only approximately within the range seen. \emph{Data efficiency}: with the structure, no data need be spent learning that symmetry. \emph{Flexibility}: augmentation can naturally handle symmetries that are approximate (for example, data that are ``mostly rotation invariant but not completely''), and structure cannot.
+
+So a selection criterion follows: if the symmetry is \emph{exact and known}, put it into the structure; if it is \emph{approximate or uncertain}, put it in through augmentation.
+
+\subsection{Generalization Gap Curves as a Function of Augmentation Strength}\labsubsec{10.4.4}
+The exercise in this subsection checks \refprop{10.4.2-ridge} numerically, sweeps the augmentation strength to find where it backfires, and tries injecting an invariance the data do not have. The resulting figures are in \reffig{10.4.4-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_10_4_4.pdf}
+	\caption[{Generalization Gap Curves as a Function of Augmentation Strength}]{(a) Distance between the input-noise solution and the ridge solution, (b) training and test accuracy as functions of augmentation strength, (c) the generalization gap, (d) when a wrong invariance is injected}
+	\labfig{10.4.4-fig1}
+\end{figure*}
+
+Panel (a) is the check of \refprop{10.4.2-ridge}. In (b), noise augmentation gives a clear gain at strength $0.2$, $0.885\to0.941$, and then bends, falling to $0.233$ at strength $1.5$. Geometric augmentation reaches $0.889$ at strength $0.4$, a gain within the seed spread, so judgment is reserved. In (c), the generalization gap shrinks monotonically with augmentation strength, but seen together with (b), it is clear that a small gap is not necessarily good. \textbf{The gap and performance must be looked at together.}
+
+Panel (d) is the warning of this section. Injecting horizontal flips with probability $0.5$ drops accuracy $0.885\to0.827$, and 180-degree rotation $0.885\to0.815$. Seen class by class, the loss is not spread evenly but concentrated on particular digits. Under 180-degree rotation, the digit 9 was damaged the most, $0.929\to0.643$, and the digit 1, $0.824\to0.706$. The drop for 9 is because it gets mixed up with 6. The drop for 1 does not come out of this explanation (a 1 rotated by 180 degrees is still almost a 1)\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH10/10_4_4_augmentation_strength.ipynb}.}.
+
+\subsection{The Error of Injecting an Invariance the Data Do Not Have}\labsubsec{10.4.5}
+Let us promote (d) of the previous subsection to a principle.
+
+\begin{quote}
+	\textbf{Augmentation is a claim about the data}: the claim that ``this transformation does not change the label,'' and it helps only when that claim is true. If it is false, it amounts to forcing different classes to be made the same, and losses come easily.
+\end{quote}
+
+Let us write down a few commonly encountered examples. \emph{180-degree rotation of the digits 6 and 9}. \emph{Horizontal flips of medical images} --- the heart is on the left, and the left--right arrangement of the internal organs is diagnostic information. \emph{Shuffling word order in text} --- in languages where word order carries meaning, the label changes. \emph{Time reversal of time series} --- the causal structure is reversed. \emph{Color transformations} --- fatal in tasks where color determines the class (traffic signals, diagnosis of plant diseases).
+
+The diagnosis is easy: check whether a person looking at the augmented samples can relabel them. If a person is confused, the model is confused too. And looking at \emph{per-class} accuracy, as in \reffig{10.4.4-fig1}(d), catches this much better than looking only at overall accuracy. When the overall accuracy drops 3\%, a particular class can drop 30\%, and if that class is an important one, the average says nothing.
+
+\subsection{Why Test-Time Augmentation Must Be Evaluated Separately}\labsubsec{10.4.6}
+Test-time augmentation is a technique that transforms the input several times at inference and averages the predictions. Its name is similar to training augmentation, and it sometimes uses the same transformations, but it is \textbf{an entirely different technique}.
+
+Let us write down what differs. Training augmentation is \emph{regularization} and changes the model. Test-time augmentation is an \emph{ensemble} and averages predictions while leaving the model as it is. So training augmentation does not increase inference cost (though training time and the number of epochs needed may increase), while the gain of test-time augmentation is bought at the price of \emph{$K$ times the inference cost}.
+
+Here is why the two must not be mixed in evaluation. Reporting a score measured with test-time augmentation on as the effect of training augmentation actually reports the score of an ensemble that used $K$ times the computation. A fair comparison must give the baseline the same $K$ times the computation. The discipline set in \refsubsec{9.4.7} --- say, along with the axis, what was reduced and what was increased --- applies here too.
+
+And test-time augmentation has one risk of its own: \emph{calibration} can get worse. Averaging several predictions lowers the confidence, and if the model was well calibrated to begin with, that becomes underconfidence. We see the same phenomenon with Mixup in \refsubsec{10.5.4}.
+
+\subsection{Hand-Computing the Penalty Created by Input Noise}\labsubsec{10.4.7}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{10.4.7}
+	For a linear model $f(x)=w^{\top}x$ and the squared loss, add noise with mean 0 and covariance $\Sigma$ to the input.
+	\begin{enumerate}
+		\item Expand \refeq{10.4.1-aug} to second order to confirm that the penalty is $\frac12\operatorname{tr}(\Sigma\nabla^2g)$, and compute $\nabla^2 g$ explicitly for this model. State why, unlike the general expansion of \refsubsec{10.4.1}, the expansion for this model is not an approximation but an equality.
+		\item With $\Sigma=\sigma^2I$, use the correspondence $\lambda=\sigma^2$ of \refeq{10.4.2-ridge} to find the $\lambda$ corresponding to $\sigma=0.3$, and conversely find the $\sigma$ that reproduces $\lambda=0.05$.
+		\item For anisotropic noise with $\Sigma=\mathrm{diag}(0.5^2,0.05^2)$, write the penalty explicitly and find the ratio of the penalties received by the two coordinates. State in one sentence the invariance this noise claims.
+		\item Write the penalty of \refprop{10.1.2-dropl2} and that of \refeq{10.4.2-ridge} side by side, and find the dropout probability $q$ that gives the same penalty as Gaussian noise with $\sigma=0.5$ when $\overline{x_i^2}=1$ for every feature. Why does this correspondence break when the feature scales are not uniform?
+		\item \refsubsec{10.4.3} said that augmentation only encourages invariance and does not guarantee it. Define one metric measuring whether a trained model is actually $G$-invariant, and state why that metric alone cannot catch the injection of a wrong invariance warned against in \refsubsec{10.4.5}.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Mixup and CutMix, and Their Theoretical Interpretation}\labsec{10.5}
+Mixup mixes two samples and their two labels in the same proportion. What this operation demands is \emph{linearity in input space}, and that demand acts in different directions on accuracy, calibration, and robustness. This section organizes the interpretation as a combination of label smoothing and a Jacobian penalty, and measures the boundary where improved calibration tips over into underconfidence.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What constraint do convex combinations of inputs and labels implicitly enforce?
+	\item To first order, as a combination of what can this technique be read?
+	\item How do mixed labels conflict with the likelihood interpretation?
+\end{enumerate}
+
+\subsection{The Linearity in Input Space Enforced by Convex Combinations}\labsubsec{10.5.1}
+Mixup\sidecite{zhang2018mixup}\index{Mixup} mixes two samples with the same coefficient:
+\begin{equation}
+	\begin{gathered}
+		\tilde x=\lambda x_i+(1-\lambda)x_j,
+		\ 
+		\tilde y=\lambda y_i+(1-\lambda)y_j,\\
+		\lambda\sim\mathrm{Beta}(\alpha,\alpha).
+	\end{gathered}
+	\labeq{10.5.1-mixup}
+\end{equation}
+Using \emph{the same} $\lambda$ for input and label is the key. The objective then demands that ``if the inputs were mixed half and half, the labels should be mixed half and half too,'' and this is precisely the constraint that \textbf{the model should be linear on the straight line connecting the two samples}.
+
+Written exactly, it is this. If the model is $f$ and the loss is convex, minimizing \refeq{10.5.1-mixup} demands that $f(\lambda x_i+(1-\lambda)x_j)$ be close to $\lambda f(x_i)+(1-\lambda)f(x_j)$. It enforces linear interpolation on the segments connecting data points, and keeps the decision boundary from bending sharply between two classes.
+
+The role of $\alpha$ also comes from here. As $\alpha\to0$, $\lambda$ crowds near 0 or 1 and there is hardly any mixing; when $\alpha$ is large, it crowds near $0.5$ and the mixing is always half and half. That is, $\alpha$ decides \emph{where linearity is demanded}.
+
+CutMix\sidecite{yun2019cutmix} moves the same idea into space. Instead of mixing pixels, it cuts and pastes a rectangular region of one image into another, and mixes the labels by area ratio. CutOut\sidecite{devries2017cutout} only erases a region to 0 and leaves the label as it is. The relationship among the three is organized in \refsubsec{10.5.3}.
+
+Writing the three techniques as one procedure brings their relationship into view. In \refalg{10.5-mix}, Mixup and CutMix differ only in \emph{how they mix} and share the last line. \reffig{10.5.1-line} shows in a picture what that last line demands.
+
+\begin{algorithm}[!htbp]
+	\caption{Mixup and CutMix --- Two Ways of Mixing a Batch}\labalg{10.5-mix}
+	\KwIn{batch $(X,Y)$, size $B$, scheme, coefficient $\alpha$, image size $W\times H$}
+	\KwOut{mixed batch $(\tilde X,\tilde Y)$}
+	$\pi\leftarrow\{1,\dots,B\}$ in random order \tcp*[r]{pairs are made within the same batch}
+	$\lambda\sim\mathrm{Beta}(\alpha,\alpha)$\;
+	\uIf{scheme $=$ \textup{Mixup}}{
+		$\tilde X\leftarrow\lambda X+(1-\lambda)X_{\pi}$ \tcp*[r]{\refeq{10.5.1-mixup}}
+	}
+	\Else{
+		$(r_w,r_h)\leftarrow\bigl(W\sqrt{1-\lambda},\,H\sqrt{1-\lambda}\bigr)$\;
+		draw a center $(c_x,c_y)$ uniformly and set a rectangular region $R$\;
+		$\tilde X\leftarrow X$ with only $R$ replaced by the same place in $X_{\pi}$\;
+		$\lambda\leftarrow1-\lvert R\rvert/(WH)$ \tcp*[r]{recomputed from the clipped area}
+	}
+	$\tilde Y\leftarrow\lambda Y+(1-\lambda)Y_{\pi}$ \tcp*[r]{\emph{the same} $\lambda$ as the input --- this is the key}
+	\Return $(\tilde X,\,\tilde Y)$\;
+\end{algorithm}
+
+Let us point out two things. First, the standard implementation makes the pairs as \emph{a permutation within the same batch}, which relies on the assumption that the samples in a batch are independent of one another. With a sampling scheme that fills a batch with the same class, label mixing does nothing (the inputs are still mixed). Second, the line that \emph{recomputes} $\lambda$ in CutMix matters. If the rectangle is clipped at the boundary and goes outside the image, the actual replaced area differs from the drawn $\lambda$, and if that is not corrected, the proportions of input and label disagree.
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[scale=0.92]
+		\draw[axis] ({-0.15},{0}) -- ({3.9},{0});
+		\draw[axis] ({0},{-0.15}) -- ({0},{2.9});
+		\draw[okGreen, line width=1.2pt] ({0.7},{2.3}) -- ({3.3},{0.6});
+		\foreach \t in {0.25,0.5,0.75} {
+			\node[pt, okGreen, scale=0.65] at ({0.7+\t*2.6},{2.3-\t*1.7}) {};
+		}
+		\node[pt, okSky] at ({0.7},{2.3}) {};
+		\node[pt, okVerm] at ({3.3},{0.6}) {};
+		\node[slab, okSky] at ({0.6},{2.62}) {\scriptsize $x_i$};
+		\node[slab, okVerm] at ({3.35},{0.28}) {\scriptsize $x_j$};
+		\node[slab, okGreen, align=left] at ({2.75},{2.25}) {\scriptsize output must be linear\\[-2pt] \scriptsize on this segment};
+		\node[slab, align=left] at ({1.05},{0.55}) {\scriptsize $\tilde y$ in the\\[-2pt] \scriptsize same proportion};
+	\end{tikzpicture}
+	\caption[{What Mixup Actually Demands}]{What Mixup actually demands. It demands that the model be linear on the segment connecting two samples, and $\alpha$ decides which parts of that segment are swept often.}
+	\labfig{10.5.1-line}
+\end{marginfigure}
+
+\subsection{Reading It as a Combination of Label Smoothing and a Jacobian Penalty}\labsubsec{10.5.2}
+There is a reading that decomposes Mixup into two familiar pieces. It is not a complete derivation but a sketch at first order.
+
+Consider the region where $\lambda$ is close to 1. Since $\tilde x=x_i+(1-\lambda)(x_j-x_i)$, it is a small perturbation with $\delta=(1-\lambda)(x_j-x_i)$, and $\tilde y=y_i+(1-\lambda)(y_j-y_i)$. Expanding the loss yields two kinds of terms.
+
+\emph{On the label side}: $\tilde y$ is not one-hot but a distribution that has leaked by $(1-\lambda)$ into another class. This has the same form as \textbf{label smoothing}\sidecite{szegedy2016rethinking}, and it suppresses overconfidence by raising the entropy of the target distribution.
+
+\emph{On the input side}: since the prediction must change linearly in the direction $\delta$, a penalty attaches to the second-order curvature in that direction. This is the same computation as in \refsubsec{10.4.1}, the only difference being that the direction of $\delta$ is not isotropic but \emph{points toward other data points}. As a result it becomes \textbf{a Jacobian and curvature penalty in directions pointing toward other data points}. By the Gauss--Newton decomposition of \refsubsec{10.6.1}, where the residuals are small, this curvature penalty equals a penalty on the Jacobian norm in that direction.
+
+This reading is useful because the two pieces can be switched on and off separately. In the exercise of \refsubsec{10.5.4}, the confidence curve with label smoothing alone almost overlapped that of Mixup. This means that \textbf{a substantial part of Mixup's calibration effect comes from the label-side term}, and if so, what the input-side term does must be checked separately.
+
+\subsection{The Difference between Destroying Local Features and Enforcing Global Linearity}\labsubsec{10.5.3}
+\emph{CutOut} erases a region and leaves the label as it is. Its goal is to keep the model from depending on only one part, that is, to \textbf{break dependence on local features}. Since the label does not change, the likelihood interpretation is maintained.
+
+\emph{Mixup} mixes the whole and mixes the labels too. Its goal is \textbf{enforcing global linearity}. In return, the labels change.
+
+\emph{CutMix} combines the two. Pasting regions breaks local dependence, and mixing labels by area also demands linearity. And unlike Mixup, it preserves \emph{natural image statistics} to some extent, because pasted pieces are closer to real images than two images overlaid translucently.
+
+Which is better is decided by the task. In tasks where local cues are too strong (getting it right by looking only at the background), the CutOut family works; in tasks where the decision boundary between data is too sharp, the Mixup family works. And as \refsubsec{10.5.7} shows, none of the three can be used as it is in structured-output tasks.
+
+\subsection{Measuring Accuracy, Calibration, and Robustness Together as Functions of the Mixing Coefficient}\labsubsec{10.5.4}
+The exercise in this subsection measures three metrics \emph{together}. The resulting figures are in \reffig{10.5.4-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_10_5_4.pdf}
+	\caption[{Measuring Accuracy, Calibration, and Robustness Together as Functions of the Mixing Coefficient}]{(a) Accuracy and robustness to corruption, (b) expected calibration error, (c) the difference between confidence and accuracy, (d) the nonlinear deviation of logits along a straight line}
+	\labfig{10.5.4-fig1}
+\end{figure*}
+
+This exercise trips up common beliefs three times. We write them in order.
+
+(a) Accuracy is highest at $\alpha=0.2$, but the gain is small, and \textbf{robustness to corruption is highest at $\alpha=0$}. The sentence ``Mixup gives robustness'' does not hold in this setting.
+
+(b) Calibration is the same. The expected calibration error is best at $\alpha=0$, $0.016$, and gets worse up to $0.14$ as $\alpha$ is raised. There is an important clue here: this baseline is \emph{already well calibrated} (confidence $-$ accuracy $=+0.005$). Applying a calibration device where there is nothing to fix pushes it over to the other side.
+
+(c) That tipping over shows in the sign. At $\alpha=1.6$, the confidence is $0.133$ lower than the accuracy. And the label smoothing curve has almost the same shape.
+
+(d) This is the most unexpected result. \refsubsec{10.5.1} says that Mixup makes predictions linear along straight lines, but measuring the nonlinear deviation of the logits along the straight line connecting two test samples, it \emph{grows} as $\alpha$ increases ($0.104\to0.264$). One reason may be the difference that what was used in training are lines connecting pairs of training samples, while what was measured here are lines connecting pairs of test samples. Either way, \textbf{whether the constraint the theory speaks of was actually imposed can be known only by measuring}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH10/10_5_4_mixup_three_metrics.ipynb}.}.
+
+Putting the three results together: there are clearly places where Mixup works (the large-scale experiments of the original paper are such places), but at this scale and on these data the gain is nil or harmful. The principle of \refsubsec{10.1.6} operates here just as it is.
+
+\subsection{The Boundary between Improved Calibration and Underconfidence}\labsubsec{10.5.5}
+Reports that Mixup improves calibration\sidecite{thulasidasan2019mixup} are widely cited. How should they be reconciled with the results of the previous subsection?
+
+The key is \emph{the starting point}. Modern deep networks are mostly skewed toward overconfidence\sidecite{guo2017calibration}, and applying a device that lowers confidence in that state improves calibration. But if the starting point is already balanced or on the underconfident side, the same device makes things worse. The baseline of \refsubsec{10.5.4} was balanced, with a confidence--accuracy difference of $+0.005$, and that is why every $\alpha$ applied pushed it to the other side.
+
+A discipline of measurement comes out here: \textbf{the expected calibration error alone cannot tell the sign.} This metric averages absolute values, so overconfidence and underconfidence give the same value. What must be looked at together is \emph{confidence $-$ accuracy}, and this one number tells the direction. It is the same context as what \refsubsec{2.8.6} said, that label smoothing can rather make calibration worse.
+
+Written as a practical procedure: before applying a calibration device, first measure the sign of the baseline; apply it if overconfident, do not apply it if balanced, and measure the sign again after applying it. And compare with post hoc methods such as temperature scaling. If post hoc adjustment is enough, there is no reason to touch the training objective.
+
+\subsection{Where Mixed Labels Break the Likelihood Interpretation}\labsubsec{10.5.6}
+In \refch{CH02} we said that choosing a loss is choosing a noise model. The cross-entropy is the negative log of a categorical likelihood, and the target distribution should be the \emph{actually observed} label.
+
+Mixup breaks this interpretation. $\tilde y=\lambda y_i+(1-\lambda)y_j$ is a distribution not observed in any sample. An observation that ``this image is 30\% cat and 70\% dog'' does not exist. Therefore the objective of Mixup is not a likelihood, and minimizing it does not converge to the maximum likelihood estimator.
+
+Let us not gloss over this. The exact statement is this: \textbf{Mixup minimizes not a likelihood-based objective but a regularized surrogate objective.} This does not mean the surrogate is bad; the surrogate can be useful, and empirically it is. But one must know that every argument relying on the likelihood interpretation --- consistency, asymptotic normality, theoretical guarantees of calibration --- does not hold here.
+
+There is one concrete consequence. Special care is needed in systems that interpret the outputs of a model trained with Mixup as \emph{probabilities} and pass them to other modules. The underconfidence shown by \refsubsec{10.5.4} systematically distorts those probabilities.
+
+\subsection{Constraints When Applied to Structured-Output Tasks}\labsubsec{10.5.7}
+Mixing labels is at least defined in classification. When the output has structure, it is not.
+
+\emph{Segmentation}. Mixing pixel-wise labels yields a mask with blurred boundaries. What that means is unclear, and if the loss is pixel-wise cross-entropy, a blurred mask becomes a signal not to learn boundaries. CutMix moves regions wholesale, so it has this problem less.
+
+\emph{Detection}. Mixing two images yields two sets of boxes. For translucently overlaid objects, how to express ``there is an object here to the extent $\lambda$'' is not settled.
+
+\emph{Regression}. If the output is continuous, $\lambda y_i+(1-\lambda)y_j$ looks plausible, but if the target lives on a nonlinear scale (say, a log scale), a linear combination changes its meaning.
+
+\emph{Sequential generation}. Mixing the token distributions of two sentences creates a target that is no sentence. So in language models, Mixup is applied at the level of input embeddings or not used at all.
+
+There is one principle running through these: techniques of this family can be used \textbf{only when the label space is closed under convex combination and the combination has meaning}. Otherwise, one must apply the transformation only on the input side (CutOut) or design a separate kind of mixing that respects the structure.
+
+\clearpage
+\section{Noise Injection: Input, Weights, Gradients, and Labels}\labsec{10.6}
+Noise can be put in four places --- input, weights, gradients, and labels --- and the penalty each induces is different. This section derives the four positions individually and gathers them into one table, and makes clear that since the natural scales of the four noises differ, \textbf{comparing them at the same strength is not even meaningful}.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item Depending on where it is injected, as what penalty is each noise read?
+	\item How should noise magnitudes at different positions be compared?
+\end{enumerate}
+
+\subsection{Deriving the Effect of Noise at Each of the Four Positions}\labsubsec{10.6.1}
+There are four places to put noise, and each becomes a different penalty.
+
+\emph{Input noise}. \refprop{10.4.2-ridge} showed that it is exactly ridge in linear models, and in general models a penalty attaches to the curvature in input directions, by the expansion of \refsubsec{10.4.1}. Splitting the input Hessian of the loss in Gauss--Newton form, $\nabla_x^2L=J_f^{\top}(\nabla_f^2\ell)J_f+\sum_k(\partial\ell/\partial f_k)\nabla_x^2f_k$, and dropping the second term because the residuals are small, for the squared loss one gets $\frac{\sigma^2}{2}\operatorname{tr}(\nabla_x^2L)\approx\sigma^2\lVert J_f\rVert_F^2$. So to first order it is read as a penalty on the \textbf{Jacobian norm} of the prediction function.
+
+\emph{Weight noise}. Expanding the loss at $w+\epsilon$ gives $\bbE[L(w+\epsilon)]\approx L(w)+\frac{\sigma^2}{2}\operatorname{tr}(\nabla^2_wL)$, so a penalty attaches to the \textbf{curvature in parameter directions}. That is, it makes flat minima preferred. This connects directly to the flatness discussion of \refch{CH04}.
+
+\emph{Gradient noise}. Adding $\eta\sigma\epsilon$ to the update is a discretization of Langevin dynamics and is the same as raising the temperature of the stationary distribution. It is less a penalty than a tool for \textbf{exploration}, on the same axis as escaping saddle points (\refsubsec{4.4.2}).
+
+\emph{Label noise}. It raises the entropy of the target distribution and so raises the entropy of the output distribution too. It is \textbf{suppression of overconfidence}, in the same direction as label smoothing. The difference is that smoothing changes the target deterministically while noise changes it stochastically.
+
+\subsection{Organizing the Four Cases in One Table}\labsubsec{10.6.2}
+\begin{example}
+	Reusing the proof of \refprop{10.4.2-ridge}, organize the effects of the four positions in one table. For each case, write (i) on what quantity the penalty attaches, (ii) what the natural scale is, and (iii) what the corresponding deterministic technique is.
+\end{example}
+
+For input, weight, and activation noise, the skeleton of the proof is the same (gradient noise and label noise do not come out of this decomposition and must be read in the languages of exploration and of entropy, respectively). It is $\bbE[(Z-y)^2]=(\bbE[Z]-y)^2+\operatorname{Var}[Z]$ or its second-order expansion, and where the noise is put determines the form of $\operatorname{Var}[Z]$.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Noise at four positions. The same computation yields different penalties depending on the position.}
+	\labtab{10.6.2-four}
+	\small
+	\begin{tabular}{L{0.15\textwidth}L{0.25\textwidth}L{0.19\textwidth}L{0.25\textwidth}}
+		\toprule
+		\bfseries Position &\bfseries Quantity penalized &\bfseries Natural scale &\bfseries Deterministic counterpart\\
+		\midrule
+		Input & input Jacobian and curvature & $\mathrm{sd}(x)$ & ridge and Jacobian penalties\\
+		Weights & parameter curvature & $\mathrm{sd}(w)$ & seeking flatness (SAM)\\
+		Gradients & (exploration) & sd of the gradient & learning rate and temperature\\
+		Labels & output entropy & flip probability & label smoothing\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The third column of \reftab{10.6.2-four} is the subject of the next subsection. The four quantities have different units, so \emph{a comparison that puts in the same $\sigma$ is no comparison}.
+
+\subsection{Comparing the Positions after Normalizing by Natural Scales}\labsubsec{10.6.3}
+The exercise in this subsection first measures the natural scale of each position and then sweeps in multiples of it. The resulting figures are in \reffig{10.6.3-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_10_6_3.pdf}
+	\caption[{Comparing the Positions after Normalizing by Natural Scales}]{(a) Comparison after matching natural scales, (b) the generalization gap, (c) the input Jacobian norm, (d) how many times the natural scale the same $\sigma$ is}
+	\labfig{10.6.3-fig1}
+\end{figure*}
+
+Let us look at (d) first. The measured natural scales were $\mathrm{sd}(x)=0.377$ for the input, $\mathrm{sd}(w)=0.0585$ for the weights, and a minibatch gradient sd $=0.000622$. So an absolute size $\sigma=0.1$ is $0.27$, $1.71$, and $160.8$ times the respective natural scales, and a flip probability of $0.10$ for the labels. \textbf{The orders of magnitude differ.} An experiment that ``compared by putting the same $\sigma$ at the four positions'' compared nothing.
+
+Panel (a) is the comparison after matching. Input noise gives a small gain at a multiple of $0.4$, $0.976\to0.982$; weight noise and gradient noise are almost flat in this range; and label noise is monotonically harmful ($0.976\to0.287$). The generalization gap of (b) mostly shrinks, but it must be read together with (a). Panel (c) is the place that checks the derivation of \refsubsec{10.6.1}, showing that which noise penalizes which quantity can be distinguished by \emph{measuring}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH10/10_6_3_noise_positions.ipynb}.}.
+
+\subsection{Distinguishing Deliberate Label Noise from the Noisy-Label Problem}\labsubsec{10.6.4}
+The last row of \reftab{10.6.2-four} easily invites a misunderstanding. Label noise \emph{put in deliberately} and noisy labels \emph{originally present in the data} have exactly opposite purposes.
+
+\emph{Deliberate injection} is regularization. It raises the entropy of the target distribution to suppress overconfidence, the probability $p$ is set by a person, and it can be switched off at will. And as \reffig{10.6.3-fig1}(a) shows, putting it in strongly makes performance collapse.
+
+\emph{Noisy labels in the data} are a problem. One does not know how wrong the labels are, nor which samples are wrong, and they cannot be switched off. The response is not regularization but \emph{robust losses} or \emph{sample selection}. The loss design treated in \refch{CH02} belongs here.
+
+Mixing the two situations leads to strange conclusions, such as the sentence ``since label noise is regularization, noisy labels in the data also help,'' which is wrong. Deliberate injection helps because the noise is \emph{uniform and known}, so the model can average it out. Noise in the data is often concentrated in particular classes or particular samples, and then it is learned rather than averaged.
+
+\subsection{Noise Scales That Differ by Position and the Conditions for Fair Comparison}\labsubsec{10.6.5}
+Let us promote (d) of \refsubsec{10.6.3} to a discipline.
+
+\begin{quote}
+	\textbf{To compare noise magnitudes, one must first decide what to normalize by,} and that choice must be stated. A comparison written only as ``$\sigma=0.1$'' without normalization can be neither reproduced nor interpreted.
+\end{quote}
+
+Let us write down a few candidates for normalization. \emph{The standard deviation of that quantity} (the method this section used) is the simplest, \emph{the signal-to-noise ratio} is more interpretable, and there is also the method of matching by \emph{the increase in loss}. The last defines the strength of each noise as ``the size that raises the training loss by $\epsilon$,'' and it is especially fair when comparing different techniques.
+
+Written as code, the first method is as follows. That the function takes not an absolute size $\sigma$ but a \emph{multiple} $k$ is the whole of the design.
+
+\begin{lstlisting}[caption={Noise at the four positions in one function; what is given is not an absolute size but a multiple of the natural scale}, language=Python, style=kaolstplain, captionpos=t]
+import torch
+
+@torch.no_grad()
+def natural_scales(model, x, grads):
+    # One unit per injection site, from this batch.
+    ws = [p.flatten() for p in model.parameters()
+          if p.ndim > 1]
+    gs = [q.flatten() for q in grads]
+    return {'input': x.std().item(),         # sd(x)
+            'weight': torch.cat(ws).std().item(),
+            'grad': torch.cat(gs).std().item(),
+            'label': 1.0}     # already a probability
+
+def noisy_step(model, x, y, loss_fn, site, k, sc):
+    # k is a MULTIPLE of the natural scale. Feeding the
+    # same absolute sigma to all four sites compares
+    # nothing: the units differ by decades.
+    sigma, backup = k * sc[site], None
+    if site == 'input':
+        x = x + sigma * torch.randn_like(x)
+    elif site == 'label':
+        flip = torch.rand(len(y)) < k
+        y = torch.where(flip,
+                        torch.randint_like(y, 10), y)
+    elif site == 'weight':
+        backup = [p.detach().clone()
+                  for p in model.parameters()]
+        with torch.no_grad():
+            for p in model.parameters():
+                p.add_(sigma * torch.randn_like(p))
+    model.zero_grad(set_to_none=False)
+    loss_fn(model(x), y).backward()
+    if backup is not None:
+        with torch.no_grad():     # score at w + eps,
+            for p, b in zip(model.parameters(), backup):
+                p.copy_(b)        # but update from w
+    if site == 'grad':
+        with torch.no_grad():
+            for p in model.parameters():
+                e = torch.randn_like(p.grad)
+                p.grad.add_(sigma * e)
+    return model
+\end{lstlisting}
+
+Let us see why the weight-noise branch became long. Noise should be put only \emph{where the gradient is measured}, and the update must be made from the original weights. If this restoration is left out, it becomes not noise injection but a random walk, and the performance drop then observed would be wrongly read as ``weight noise is harmful.''
+
+This discipline does not apply only to noise. Every knob in this chapter --- the dropout rate, the decay coefficient, the augmentation strength, the $\alpha$ of Mixup --- has a different unit. When comparing two techniques, comparing each at its optimum is the minimum (\refsubsec{9.4.7}), and to go further and compare them \emph{at the same regularization strength}, a common scale for measuring strength must first be decided. Candidates for such a scale are the increase in training loss, the effective degrees of freedom, and the step-count correspondence that \refsec{10.7} will provide.
+
+\clearpage
+\section{The Implicit Regularization of Early Stopping}\labsec{10.7}
+Why is stopping early regularization? In linear models the answer is exact. There is a correspondence between the number of gradient descent steps and the ridge coefficient, and since directions with large singular values are learned first, stopping early suppresses the small directions. This section derives that correspondence and checks it numerically, and also looks at how this classical advice breaks down in the double-descent regime.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item To what penalty coefficient does the number of gradient descent steps correspond?
+	\item Which directions are learned first?
+	\item Is stopping early always advantageous?
+\end{enumerate}
+
+\subsection{The Correspondence between the Number of Steps and the Ridge Coefficient in Linear Models}\labsubsec{10.7.1}
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[scale=1.1]
+		\draw[axis] ({0},{0}) -- ({3.7},{0}) node[right, slab] {\scriptsize $s$};
+		\draw[axis] ({0},{0}) -- ({0},{2.45});
+		\draw[faint] ({0},{2.1}) -- ({3.6},{2.1});
+		\node[slab] at ({-0.28},{2.1}) {\scriptsize $1$};
+		\node[slab] at ({-0.28},{0}) {\scriptsize $0$};
+		\draw[faint, densely dotted] ({1.0},{0}) -- ({1.0},{2.1});
+		\draw[okGreen, line width=1.2pt, smooth] plot[domain=0.02:3.6, samples=70]
+			(\x, {2.1*(1-exp(-1.6*\x*\x))});
+		\draw[okVerm, line width=1.2pt, densely dashed, smooth] plot[domain=0.02:3.6, samples=70]
+			(\x, {2.1*(\x*\x)/(\x*\x+0.75)});
+		\draw[okGreen, line width=1.2pt] ({0.05},{-0.62}) -- ({0.45},{-0.62});
+		\node[slab, okGreen, anchor=west] at ({0.55},{-0.62}) {\scriptsize gradient descent, $t$ steps};
+		\draw[okVerm, line width=1.2pt, densely dashed] ({0.05},{-1.12}) -- ({0.45},{-1.12});
+		\node[slab, okVerm, anchor=west] at ({0.55},{-1.12}) {\scriptsize ridge $\lambda$};
+	\end{tikzpicture}
+	\caption[{The Two Shrinkage Factors on the Same Axes}]{The two shrinkage factors on the same axes. The vertical axis is the shrinkage factor multiplying a coefficient. At both ends the two stick to $0$ and $1$, but in the intermediate range of singular values around the dotted line their shapes differ, so they cannot be matched exactly with a single $\lambda$.}
+	\labfig{10.7.1-shrink}
+\end{marginfigure}
+All the regularization so far touched the objective or the data. Early stopping touches nothing and decides only \emph{when to stop}. Yet it works like regularization.
+
+\begin{proposition}[The Correspondence between Early Stopping and Ridge Regression]\labprop{10.7.1-early}
+	Running gradient descent on the least squares $\frac{1}{2n}\|Xw-y\|^2$ from $w_0=0$ with learning rate $\eta$ for $t$ steps gives, in the singular-value coordinates of $X=U\Sigma V^\top$,
+	\begin{equation}
+		\bigl(V^\top w_{\mathrm{GD}}(t)\bigr)_i
+		=\underbrace{\Bigl[1-\Bigl(1-\frac{\eta s_i^2}{n}\Bigr)^{t}\Bigr]}_{\text{shrinkage factor}}\cdot\frac{u_i^\top y}{s_i}
+		\labeq{10.7.1-gd}
+	\end{equation}
+	and the solution of ridge regression is
+	\begin{equation}
+		\bigl(V^\top w_{\mathrm{ridge}}(\lambda)\bigr)_i
+		=\underbrace{\frac{s_i^2}{s_i^2+n\lambda}}_{\text{shrinkage factor}}\cdot\frac{u_i^\top y}{s_i}
+		\labeq{10.7.1-ridge}
+	\end{equation}
+	The two shrinkage factors approximate each other when $\lambda\approx1/(\eta t)$, in the regime $\eta s_i^2/n\ll1$.
+\end{proposition}
+
+\begin{proof}
+	The gradient descent update is $w_{k+1}=w_k-\frac{\eta}{n}X^\top(Xw_k-y)$, and in $V^\top$ coordinates it separates by component into $a_i^{(k+1)}=(1-\eta s_i^2/n)a_i^{(k)}+\frac{\eta s_i}{n}u_i^\top y$. Summing the geometric series with $a_i^{(0)}=0$ gives \refeq{10.7.1-gd}. Solving the normal equation $(X^\top X/n+\lambda I)w=X^\top y/n$ in the same coordinates immediately gives the ridge solution \refeq{10.7.1-ridge}. For the last claim, with $\rho_i=\eta s_i^2/n$, $1-(1-\rho_i)^t\approx1-e^{-\rho_i t}$, which is $\approx\rho_it$ when $\rho_it$ is small, while $\frac{s_i^2}{s_i^2+n\lambda}=\frac{\rho_i}{\rho_i+\eta\lambda}\approx\rho_i/(\eta\lambda)$, so the two values match at $t\approx1/(\eta\lambda)$.
+\end{proof}
+
+What the proposition says is that \textbf{the two methods multiply the same places by shrinkage factors}. The functional shapes of the two factors differ, however, so the correspondence is approximate, and \reffig{10.7.1-shrink} shows in which range the difference opens up. In the measurements of \refsubsec{10.7.4}, the best-fitting $\lambda$ was $0.46$ to $0.83$ times the predicted value $1/(\eta t)$, and the relative distance between the two solutions was at least $0.09$. \emph{``Early stopping is ridge regression'' is not an exact equality but a good approximation}.
+
+\subsection{The Order in Which Directions with Large Singular Values Are Learned First}\labsubsec{10.7.2}
+Look again at the shrinkage factor of \refeq{10.7.1-gd}. The speed at which coordinate $i$ fills in is set by $\rho_i=\eta s_i^2/n$, and the number of steps it takes to fill halfway is $\ln2/\rho_i$. That \textbf{directions with large singular values are learned first} follows immediately, and the difference opens up quadratically.
+
+The numbers make it vivid. In the setting of \refsubsec{10.7.4}, the direction with the largest singular value, $s=6.0$, took $0.8$ steps, and the one with the smallest, $s=0.05$, took $11090$ steps. \textbf{A 14400-fold difference.}
+
+Why this order becomes regularization is clear. The signal of the data mostly lies in the directions with large singular values, while noise is spread evenly over all directions. In directions with small singular values the signal-to-noise ratio is poor, so stopping while those directions are not yet filled in means fitting less noise. \emph{What early stopping does is leave alone the directions with a poor signal-to-noise ratio}, and that is the same as what ridge does.
+
+This observation is greatly extended in Part~6. In deep networks, what ``the directions learned first'' are is described by the spectrum of the neural tangent kernel (\refch{CH35}), and it is another face of the same phenomenon as the spectral bias by which low frequencies are learned first (\refch{CH16}).
+
+\subsection{Checking the Correspondence by Computation in a Low-Dimensional Problem}\labsubsec{10.7.3}
+\begin{example}
+	Dropping the $1/n$ factor of the loss, consider a problem whose two coordinates are separated, of the form $X=\begin{pmatrix}s_1&0\\0&s_2\end{pmatrix}$. With $s_1=2$, $s_2=0.2$, $\eta=0.2$, and $u_i^\top y=1$ for each coordinate ($i=1,2$), find the shrinkage factors of the two coordinates at $t=5$ and $t=50$, and find the corresponding $\lambda$ for each.
+\end{example}
+
+Since $\rho_i=\eta s_i^2$, $\rho_1=0.2\cdot4=0.8$ and $\rho_2=0.2\cdot0.04=0.008$.
+
+$t=5$: the factor of coordinate 1 is $1-(1-0.8)^5=1-0.2^5=0.99968$, and that of coordinate 2 is $1-(1-0.008)^5=1-0.9606=0.0394$. Inverting $\frac{s_i^2}{s_i^2+\lambda}$ to find the $\lambda$ giving the same factor in ridge, coordinate 1 needs $\lambda=4(1/0.99968-1)=0.00128$ and coordinate 2 needs $\lambda=0.04(1/0.0394-1)=0.976$. \textbf{The $\lambda$ required by the two coordinates differ by a factor of 760.}
+
+$t=50$: coordinate 1 gives $1-0.2^{50}\approx1$, and coordinate 2 gives $1-0.992^{50}=1-0.670=0.330$. The $\lambda$ values are $\approx0$ and $0.04(1/0.330-1)=0.0812$, respectively.
+
+This hand computation makes concrete the proviso ``approximation'' of \refsubsec{10.7.1}. Gradient descent in effect applies a different effective $\lambda$ to each coordinate, and it cannot be reproduced exactly with a single $\lambda$. The prediction formula $\lambda=1/(\eta t)$ gives $1$ at $t=5$ and $0.1$ at $t=50$, which are close to the values for coordinate 2 found above, $0.976$ and $0.0812$. \emph{The formula is the value that matches the coordinates with small singular values}, and since those coordinates are the target of regularization, that is enough in practice.
+
+\subsection{A Numerical Comparison of the Two Solutions with the Number of Steps and the Ridge Coefficient Matched}\labsubsec{10.7.4}
+The exercise in this subsection checks the previous three subsections in turn and finds the conditions under which early stopping pays off. The resulting figures are in \reffig{10.7.4-fig1}.
+
+In (a), the distance to the \emph{closest} ridge solution found by sweeping $\lambda$ is much smaller than the distance to the ridge solution matched by the formula $\lambda=1/(\eta t)$. The best-matching $\lambda$ is $0.46$ to $0.83$ times the predicted value, and the minimum relative distance is $0.09$ to $0.24$. The correspondence holds, but the formula is an approximation. Panel (b) shows the reason: the shapes of the two shrinkage-factor functions part most in the intermediate range of singular values.
+
+Panel (c) is the check of \refsubsec{10.7.2}. Panel (d) is the practical conclusion of this section. On noisy data, the test error is minimal at $t=14$ ($2.685$), and going to the end makes it $7.081$, $2.64$ times worse. For reference, the ridge solution with the optimal $\lambda$ gives $2.801$, so \emph{early stopping was slightly better than ridge}. On noiseless data, however, going to the end is best, so early stopping is a loss. \textbf{The need for regularization is set by the noise and the amount of data}. Here we confirm the principle of \refsubsec{10.1.6} (the amount of data) in a form extended to include noise\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH10/10_7_4_early_stopping_ridge.ipynb}.}.
+
+\subsection{The Price of Choosing the Stopping Point by Validation Loss}\labsubsec{10.7.5}
+Using early stopping requires deciding when to stop, and the standard method is to stop when the validation loss starts to rise. There is a price to this.
+
+First, \textbf{the validation set is consumed.} If the stopping point was chosen by the validation loss, that validation loss is no longer an unbiased estimate of generalization. Since the best of several points was chosen, it is skewed optimistically. The more points there are to choose from, the larger the skew.
+
+Second, \textbf{validation noise enters the choice of point.} If the validation set is small, the loss curve fluctuates, and a trough of that fluctuation can be mistaken for the optimum. This is why a patience parameter is used in practice, but then the patience itself becomes yet another hyperparameter.
+
+Third, \textbf{it is entangled with other hyperparameters.} The optimal stopping point depends on the learning rate ($\eta t$ appears together in \refeq{10.7.1-gd}), and also on the batch size and the decay coefficient. So ``early stopping was used'' alone does not specify the setting.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_10_7_4.pdf}
+	\caption[{The Price of Choosing the Stopping Point by Validation Loss}]{(a) Relative distance between the two solutions, (b) comparison of the shrinkage factors, (c) learning speed by singular value, (d) the conditions under which early stopping pays off}
+	\labfig{10.7.4-fig1}
+\end{figure*}
+
+Seeing where the three prices are in the code makes it clearer. They are marked in \refalg{10.7-early}.
+
+\begin{algorithm}[!htbp]
+	\caption{Early Stopping with Patience --- Three More Knobs}\labalg{10.7-early}
+	\KwIn{validation set $\mathcal V$, patience $P$, evaluation interval $E$, minimum improvement $\delta$}
+	\KwOut{selected parameters $w^\star$}
+	$b\leftarrow+\infty$, \quad $c\leftarrow0$, \quad $w^\star\leftarrow w_0$\;
+	\For{$t\leftarrow1,2,\dots$}{
+		$w_t\leftarrow$ one training step$(w_{t-1})$\;
+		\If{$t\bmod E=0$}{
+			$\ell\leftarrow L_{\mathcal V}(w_t)$\;
+			\uIf{$\ell<b-\delta$}{
+				$b\leftarrow\ell$, \quad $w^\star\leftarrow w_t$, \quad $c\leftarrow0$\;
+			}
+			\Else{
+				$c\leftarrow c+1$\;
+				\lIf{$c\geq P$}{\textbf{break}}
+			}
+		}
+	}
+	\Return $w^\star$ \tcp*[r]{$b$ is not an unbiased estimate of generalization}
+\end{algorithm}
+
+The input line has three more hyperparameters ($P$, $E$, $\delta$), and the return line records the first price. And making $E$ large reduces the number of validation comparisons and thus the first price (selection bias), but may overshoot the optimal point, so these three do not cancel one another and must be explored together.\marginnote{The prescription is standard: separate the set used to choose the stopping point from the set on which the final performance is reported. And treat early stopping as part of the hyperparameter search, putting it into the search budget along with the other knobs.}
+
+\subsection{Classical Advice That Breaks Down in the Double-Descent Regime}\labsubsec{10.7.6}
+ The advice ``stop when the validation loss starts to rise'' relies on the assumption that the test error traces a $U$ shape. In the linear model of \reffig{10.7.4-fig1}(d) it actually did. In overparameterized deep networks, however, the shape may not be that.
+
+\textbf{Double descent}\sidecite{belkin2019reconciling, nakkiran2021deep}\index{double descent} \marginnote{The explanation of double descent itself is deferred to \refch{CH33}. Here the goal is to know \emph{in which regime} the classical advice is valid. The same goes for the other techniques of this chapter: used without knowing the range of validity, they go silently wrong outside it.} is the phenomenon in which the test error, as model size or training time increases, rises once and then \emph{falls again}. A peak forms near the interpolation threshold (the point at which the model starts fitting the training data exactly), and beyond it things get better again. The same phenomenon is observed along the time axis, and it is called epoch-wise double descent.
+
+What this does to the early stopping advice is clear. Stopping at the point where the validation loss starts to rise amounts to \emph{stopping at the peak}, which can be worse than continuing. So the right advice is not ``stop when it rises'' but \textbf{``go long enough, look at the whole curve, and then decide.''} Do so as far as computation allows, and if it does not allow, it is good at least once to go to the end and check the shape of the curve.
+
+\subsection{Computing the Number of Steps and the Ridge Coefficient That Match Shrinkage Factors}\labsubsec{10.7.7}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{10.7.7}
+	Dropping the $1/n$ factor of the loss, consider a three-coordinate problem in which the singular values of $X$ are $s=(3,\ 0.6,\ 0.1)$, $\eta=0.1$, and $u_i^{\top}y=1$.
+	\begin{enumerate}
+		\item Find $\rho_i=\eta s_i^2/n$ of \refeq{10.7.1-gd} at the three coordinates, and compute the shrinkage factor of each coordinate at $t=20$. Check whether the condition $\rho_i<2$ for gradient descent not to diverge is satisfied at all three coordinates.
+		\item Invert, coordinate by coordinate, the $\lambda$ for which \refeq{10.7.1-ridge} reproduces exactly the three factors of (1). State how much the three values differ, and connect the impossibility of matching the three coordinates at once with a single $\lambda$ to the proviso of \refprop{10.7.1-early}.
+		\item Compute the value given by the prediction formula $\lambda\approx1/(\eta t)$ at $t=20$ and at $t=200$, and decide which coordinate's value among the three obtained in (2) it is close to. State why that coordinate happens to be the target of regularization.
+		\item Using the estimate $\ln2/\rho_i$ of \refsubsec{10.7.2}, find the number of steps for the three coordinates to fill halfway. Check that the ratio of the fastest coordinate to the slowest equals $(s_1/s_3)^2$.
+		\item \refsubsec{10.7.5} listed three prices of choosing the stopping point by the validation loss. Discuss qualitatively how the optimistic skew of the selected validation loss grows with $K$ when there are $K$ candidate points, and from the fact that $\eta$ and $t$ appear in \refeq{10.7.1-gd} only as a product, derive a rule for how to move the stopping point when the learning rate is changed.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Regularization Made Not by Regularization Terms but by Optimization Trajectories}\labsec{10.8}
+Even with all explicit regularization switched off, networks generalize, even though the same network can completely memorize random labels. So much of what creates generalization is not a term added to the loss but \textbf{the trajectory that optimization has traveled}. This section organizes that observation and, through the result that convergence on separable data goes to the maximum margin, presents one case of implicit regularization exactly.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How are explicit and implicit regularization distinguished?
+	\item What did the random-label memorization experiment bring down?
+	\item May implicit-bias results be extrapolated to deep networks?
+\end{enumerate}
+
+\subsection{The Definitions of Explicit and Implicit Regularization}\labsubsec{10.8.1}
+Let us fix the definitions first.
+
+\textbf{Explicit regularization} changes the objective or the data. L2 penalties, dropout, augmentation, Mixup, and noise injection belong here. What they have in common is that \emph{they appear in the code as terms or operations}, and they can be switched on and off.
+
+\textbf{Implicit regularization} changes \emph{which minimum is reached} without changing the objective. The choice of optimization algorithm, the learning rate, the batch size, initialization, and early stopping belong here. The solution changes even though there is no penalty term in the code.
+
+The point of the distinction is this. When the loss has several global minima (which is always the case in overparameterized networks), explicit regularization changes \emph{which points are minima}, while implicit regularization leaves the set of minima as it is and changes \emph{where among them one goes}.
+
+It is interesting that the early stopping of \refsec{10.7} sits on the boundary between the two categories. It does not change the objective, so it is implicit, yet, as \refprop{10.7.1-early} shows, it corresponds to an explicit penalty. Cases with such correspondences are a clue to understanding implicit regularization, and the whole of \refch{CH34} follows this clue.
+
+\subsection{Why Random-Label Memorization Is Not Explained Explicitly}\labsubsec{10.8.2}
+Classical generalization theory had roughly this form: if the hypothesis space is large, the model overfits, and regularization reduces its effective size. What brought down this picture was the random-label experiment\sidecite{zhang2017understanding}.
+
+The experiment is simple. Give a standard network data whose labels have been randomized and train it. The result: it \emph{memorizes them completely}. In the reproduction of \refsubsec{10.8.4}, a network with 376 times as many parameters as samples memorized random labels 100\%, and it was the same with explicit regularization switched on.
+
+Let us state exactly what this observation brings down. The same network, the same regularization, and the same algorithm memorize random labels while generalizing on the true labels. Therefore
+
+\begin{itemize}
+	\item \textbf{It is not explained by capacity.} It generalizes even though it has the capacity to memorize.
+	\item \textbf{It is not explained by explicit regularization.} With it on, the network memorizes; with it off, the network generalizes.
+	\item What remains is the interaction between the \emph{data} and the \emph{algorithm}. The same algorithm finds simple solutions first on the true labels, and on random labels, where there are no such solutions, it goes all the way to memorization.
+\end{itemize}
+
+The third is the starting point of research on implicit regularization. Characterizing \emph{which solutions the algorithm prefers} becomes the goal, in the picture where that preference meets the structure of the data to produce generalization.
+
+\subsection{Convergence to the Maximum Margin on Separable Data}\labsubsec{10.8.3}
+There are a few results that pin down that preference exactly. We transcribe only the statement of the cleanest one.
+
+\begin{theorem}[Implicit Margin Bias]
+	On linearly separable data, running gradient descent on the logistic loss indefinitely makes the norm of the weights diverge, but its \emph{direction} converges to the maximum-margin separating hyperplane, that is, the solution of the hard-margin SVM. The rate of that convergence, however, is very slow, $O(1/\log t)$\sidecite{soudry2018implicit}.
+\end{theorem}\index{implicit margin bias}
+
+Let us point out why this result matters. On separable data the minimum of the logistic loss does not exist (enlarging the norm keeps decreasing the loss), and the loss alone selects none of the many separating hyperplanes. Yet gradient descent picks one of them, and the very maximum-margin solution that \emph{regularization theory calls good}. Margin maximization happens without a single penalty term.
+
+Let us record three provisos with it. First, this is a result for \emph{linear} models. Second, the convergence is extremely slow, $1/\log t$, so in finite time the direction can differ considerably from the maximum margin. Third, it depends on the exponential tail of the loss, so other losses, such as the squared loss, give a different bias. Nevertheless, this result is the case that first gave concrete content to the picture that ``the algorithm picks the solution,'' and it is extended in several directions in \refch{CH34}.
+
+\subsection{Reproducing Generalization with All Explicit Regularization Switched Off}\labsubsec{10.8.4}
+The exercise in this subsection checks three things: what happens when explicit regularizers are switched off one at a time and all together, when the same network is given random labels, and when only the initialization and learning rate are changed. The resulting figures are in \reffig{10.8.4-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_10_8_4.pdf}
+	\caption[{Reproducing Generalization with All Explicit Regularization Switched Off}]{(a) When explicit regularization is switched off, (b) memorization of random labels, (c) when only the initialization and learning rate are changed, (d) the norm and performance of the solutions reached}
+	\labfig{10.8.4-fig1}
+\end{figure*}
+
+In (a), switching off decay, dropout, and augmentation one at a time and all together in a network with 376 times as many parameters as training samples leaves the test accuracy between $0.985$ and $0.989$. \textbf{The difference between the all-on version and the all-off version is $0.000$.} This differs from the picture classical theory predicts.
+
+In (b), the same network memorizes random labels $100\%$ (test accuracy $0.088$, chance level). It memorizes $100\%$ even with explicit regularization on. This is decisive evidence that it does not generalize for lack of capacity.
+
+Panels (c) and (d) point to the remaining candidate. With all explicit regularization switched off and only the initialization scale and the learning rate changed, the test accuracy moves from $0.971$ to $0.989$, and the final weight norm spreads from $12.5$ to $58.1$. The training accuracies are all $0.99$ or higher, so \textbf{the network reached different solutions while fitting the same data equally well}. What decided which solution would be reached was not a penalty term but the trajectory\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH10/10_8_4_implicit_regularization.ipynb}.}.
+
+\subsection{What a Regularization On--Off Design Fails to Control}\labsubsec{10.8.5}
+One pitfall of experimental design comes out of (c) of the previous subsection.
+
+Suppose we compare two versions, ``on'' and ``off,'' to measure the effect of some explicit regularizer. But switching on the regularizer changes the optimal learning rate, changes the optimal number of steps, and changes the trajectory of the weight norm. If these axes are not held fixed, what is compared is \emph{two different trajectories}, not the presence or absence of regularization.
+
+Let us take a concrete example. Switching on dropout makes the effective signal waver and slows training, so at the same number of steps the model is less converged than with it off. Comparing those states and saying ``dropout prevented overfitting'' may actually be comparing \emph{a less-trained model with a more-trained model}. As \refsec{10.7} says, being less trained is itself regularization.
+
+A fair design is this: optimize the learning rate and the number of steps \emph{separately} for each version, and compare those optima. And match the computational budgets, following the discipline of \refsubsec{9.4.7}. Because this is cumbersome, it is often skipped in practice, and as a result conflicting reports pile up in the literature. When meeting contradictory reports about the effect of some technique, this control is the first thing to suspect.
+
+\subsection{Caution When Extrapolating Results Proved for Simple Models}\labsubsec{10.8.6}
+The result of \refsubsec{10.8.3} is for linear models. Does the same hold for deep networks? The answer is ``only partly known,'' and extrapolation requires three cautions.
+
+\emph{First, the difference in models.} In a linear model the ``solution'' is a single weight vector and the definition of the margin is clear. In deep networks the parameterization has redundancy (the scale invariance of \refsubsec{8.5.1} is one example), and even how to measure the margin requires a choice. \refsec{34.4} treats this problem.
+
+\emph{Second, the difference in losses.} The margin convergence result depends on the exponential tail of the loss. The squared loss gives a different bias (the minimum-norm solution), and for some losses no characterization is known.
+
+\emph{Third, the difference in regimes.} The results are mostly limits of infinite time or infinite width. The $1/\log t$ convergence rate of \refsubsec{10.8.3} tells the size of that gap: even at $t=10^6$, $\log t\approx14$.
+
+Are these results then useless? No. Their use lies in \emph{naming phenomena accurately}. The vague statement ``the algorithm picks the solution'' becomes the testable statement ``on losses with exponential tails, gradient descent goes in the maximum-margin direction,'' and then one can ask which part of that statement holds in deep networks. The value of theory lies not only in giving answers but also in \emph{making questions precise}.
+
+\subsection{A Bridge to the Discussion of Training Dynamics}\labsubsec{10.8.7}
+Here we close Part~2. Let us summarize in one paragraph what ran through its six chapters.
+
+In \refch{CH05} we computed how signals flow forward and backward; in \refch{CH06} we saw that the choice of a single activation determines that flow; in \refch{CH07}, that initialization determines the fate of the whole depth; in \refch{CH08}, that normalization rewrites that fate at every step; and in \refch{CH09}, that a single identity path changes the optimization problem itself. And in \refch{CH10} we saw that, once all of that is in place, the remaining question is not \emph{how to fit the data} but \emph{how much to fit}.
+
+There is one structure Part~2 met again and again: a technique is widely used and works well, yet the standard explanation of why is wrong or partial. The internal covariate shift of batch normalization (\refsec{8.2}), the gradient vanishing of residual connections (\refsubsec{9.1.5}), the Bayesian interpretation of dropout (\refsec{10.2}), and the linearity enforcement of Mixup (\refsubsec{10.5.4}) were all like that. This must not be read cynically. \textbf{Knowing that something works and knowing why are different things, and both are needed}; learning that was the purpose of this part.
+
+\begin{center}
+	\decorule
+\end{center}
+
+And the door opened by the last section leads to Part~6. If generalization happens without explicit regularization, random labels can be memorized, and the solution reached changes just by changing the initialization and the learning rate, then what explains generalization is neither the size of the model nor penalty terms. What remains is \emph{the dynamics of training}, and \refch{CH33} through \refch{CH39} treat it. \refch{CH34} is the direct continuation of this section, and the results whose statements were merely transcribed here return there with their derivations.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_10_tychonoff.jpg}
+	\caption{Andrey Tikhonov}
+\end{marginfigure}
+
+\begin{kaobox}[title=To exclude ill-posed problems or to handle them]
+	Suppose there is the problem of finding the underground structure from gravity values measured at the surface. The actual shape underground is only one, but several underground structures can give the same gravity values, so the answer is not determined uniquely. Moreover, a change of only 0.1\% in the measurements makes the estimated strata come out completely different. Hadamard called such problems \emph{ill-posed problems} and tried to exclude them as physically meaningless: if the solution does not depend continuously on the data, there is no way to handle it.
+	
+	Andrey Tikhonov (1906--1993) held that if most of the problems that matter in practice are ill-posed, one should not exclude them but create ways of handling them. He put in a constraint that the solution must not be too large or oscillate. That is Tikhonov regularization, what we today call ridge regression or the L2 penalty.
+	
+	Tikhonov started out in topology. A theorem he proved at twenty-three is still widely used; he then moved on to geophysics and numerical analysis, becoming a rare case of a name left in both pure and applied mathematics.
+\end{kaobox}
+
+

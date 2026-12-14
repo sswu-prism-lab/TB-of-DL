@@ -146,7 +146,10 @@ def norm_math(m):
     # Korean percentage-point unit inside math ($0.9\%p$) is translated as words
     # ("$0.9$ percentage points", STYLE.md), so the unit is not part of the comparison
     m = re.sub(r'\\%p(?![A-Za-z])', '', m)
-    m = remove_groups(m, TEXT_IN_MATH, keep='\\text{T}')
+    # words inside math (\text{...}) are translated, and Korean postpositions split them around
+    # the symbols differently from English word order (f\text{는 }x_k\text{에서 미분 가능} ->
+    # f\text{ is differentiable at }x_k), so the groups are dropped, not just their contents
+    m = remove_groups(m, TEXT_IN_MATH, keep='')
     m = remove_groups(m, KOREAN_CMD, keep='T')
     m = re.sub(r'\\(refeq|Refeq|refsec|refsubsec|refch|refthm|refdef|refprop|reflemma|refapx)\{[^{}]*\}', 'R', m)
     return re.sub(r'\s+', '', m)
@@ -256,7 +259,19 @@ def audit(unit, glossary):
     # math (a bare \cdot between words is the Korean interpunct, not mathematics)
     def spans_of(t):
         t = remove_groups(t, MYCMT)   # math inside a dropped gloss (\mycmt{$k$-means}) has no English counterpart
-        return [m for m in (norm_math(x[2]) for x in math_spans(t)) if m != '\\cdot']
+        out = []
+        for x in math_spans(t):
+            m = norm_math(x[2])
+            if m == '\\cdot':
+                continue
+            if m.startswith('\\cdot') and m[5:] and not m[5].isalpha():
+                m = m[5:]    # an interpunct fused with the math after it ($\cdot1/\sqrt L$)
+            parts = m.split('\\cdot')
+            if len(parts) > 1 and all(re.fullmatch(r'[A-Za-z]', p) for p in parts):
+                out.extend(parts)   # a list of symbols joined by interpuncts ($Q\cdot K\cdot V$ -> $Q$, $K$, and $V$)
+                continue
+            out.append(m)
+        return out
     km, em = spans_of(k), spans_of(e)
     if len(km) != len(em):
         errors.append(f'math spans: Korean {len(km)}, English {len(em)}')
