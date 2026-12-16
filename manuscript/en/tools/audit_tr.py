@@ -265,8 +265,8 @@ def audit(unit, glossary):
             m = norm_math(x[2])
             if m == '\\cdot':
                 continue
-            if re.match(r'\s*[만억]', t[x[1]:x[1] + 3]) and re.fullmatch(r'[\d.,{}]+', m):
-                continue     # $25$만: English converts the Korean large-number unit (250,000)
+            if re.match(r'\s*[만억](?!큼)', t[x[1]:x[1] + 3]) and re.fullmatch(r'[\d.,{}]+', m):
+                continue     # $25$만: English converts the Korean large-number unit (250,000); 만큼 ('as much as') is not that unit
             if m.startswith('\\cdot') and m[5:] and not m[5].isalpha():
                 m = m[5:]    # an interpunct fused with the math after it ($\cdot1/\sqrt L$)
             if m.endswith('\\cdot') and m[:-5].strip():

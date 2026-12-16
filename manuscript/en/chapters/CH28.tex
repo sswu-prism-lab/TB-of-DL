@@ -1,0 +1,794 @@
+% translated-from: d44eeea chapters/CH28.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Adversarial Learning}\labch{CH28}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}W}{hat} remains if we give up the density? \refch{CH26} and \refch{CH27} handled the likelihood with latent variables and with invertible transformations, respectively, and in return got blurry samples and architectural constraints. This chapter's answer is radical: \textbf{do not compute the likelihood at all.} Instead, set up a second network to ask ``can this be told apart from the real thing?'', and train the generator not to lose on that question.
+
+The gains are large. The generator is unconstrained, so any architecture can be used; sampling is a single forward pass; and the loss is not a pixel distance, so the cause of blurriness (\refsubsec{26.2.7}) disappears.
+
+The losses are large too. Without a likelihood, \textbf{there is no validation loss}, so a criterion for early stopping is absent in principle (\refsec{28.7}). The objective is a game between two networks, so there is no guarantee that the optimization converges (\refsec{28.1}). And the loss can be low even when the generator covers only part of the data distribution (\refsec{28.3}).
+
+This chapter needs a narrative caution stronger than other chapters do: \textbf{the gap between theory and practice is larger for GANs than for anything else in this book.} There is a beautiful derivation showing that substituting the optimal discriminator yields the Jensen--Shannon divergence, but practical GANs use losses to which that derivation does not apply. There are even cases where the theoretical optimum is the practical worst. Not glossing over that gap is the principle of this chapter.
+
+The chapter is organized as follows. \refsec{28.1} covers the game and its equilibrium, \refsec{28.2} the view of the discriminator as a density-ratio estimator, and \refsec{28.3} mode collapse. \refsec{28.4} covers the Wasserstein distance and the Lipschitz constraint, \refsec{28.5} the optimal transport theory behind it, \refsec{28.6} stabilization techniques, and \refsec{28.7} the fundamental problem of evaluation.
+
+\section{The Minimax Game and Its Equilibrium}\labsec{28.1}
+We define a game in which two networks have opposing goals and derive what comes out when the optimal discriminator is substituted. Then we show, through rotational dynamics, that this derivation is as far from actual optimization as it is beautiful.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item What is the optimal discriminator?
+	\item Which divergence comes out when it is substituted?
+	\item Why does simultaneous gradient descent not go to the equilibrium?
+	\item Does that derivation apply to practical GANs?
+\end{enumerate}
+
+\subsection{The Optimal Discriminator}\labsubsec{28.1.1}
+\begin{definition}[GAN Objective]\labdef{28.1.1-gan}
+	For a generator $G$ and a discriminator $D$,\sidecite{goodfellow2014generative} the objective is
+	\begin{equation}
+		\min_G\max_DV(G,D)=\bbE_{x\sim p_{\text{data}}} [\log D(x) ]+\bbE_{z\sim p(z)} [\log (1-D(G(z)) ) ]
+		\labeq{28.1.1-obj}
+	\end{equation}
+	We write $p_g$ for the distribution of $G(z)$.
+\end{definition}\index{generative adversarial network}
+
+\begin{theorem}[Optimal Discriminator]\labthm{28.1.1-opt}
+	With $G$ fixed, the discriminator that maximizes \refeq{28.1.1-obj} is
+	\begin{equation}
+		D^\star(x)=\frac{p_{\text{data}}(x)}{p_{\text{data}}(x)+p_g(x)}
+		\labeq{28.1.1-dstar}
+	\end{equation}
+	and its logit is $\log (p_{\text{data}}(x)/p_g(x) )$.
+\end{theorem}
+
+\begin{proof}
+	Writing \refeq{28.1.1-obj} as an integral,
+	\begin{equation*}
+		V=\int (p_{\text{data}}(x)\log D(x)+p_g(x)\log (1-D(x) ) )\opd x
+	\end{equation*}
+	It suffices to maximize for each $x$ independently, so we maximize $a\log t+b\log(1-t)$ over $t\in(0,1)$. Differentiating gives $a/t-b/(1-t)=0$, that is, $t=a/(a+b)$. This is \refeq{28.1.1-dstar}, and $\mathrm{logit}(t)=\log\frac{t}{1-t}=\log\frac{a}{b}$.
+\end{proof}
+
+That the logit is the log density ratio is the starting point of all of \refsec{28.2}. \textbf{The discriminator is not a classifier but a density-ratio estimator.}
+
+\subsection{The Jensen--Shannon Divergence}\labsubsec{28.1.2}
+\begin{theorem}[The GAN Objective and the JS Divergence]\labthm{28.1.2-js}
+	Substituting \refeq{28.1.1-dstar} into \refeq{28.1.1-obj} gives
+	\begin{equation}
+		V(G,D^\star)=2 \mathrm{JS} (p_{\text{data}}\| p_g )-2\log2
+		\labeq{28.1.2-js}
+	\end{equation}
+	where $\mathrm{JS}(p\| q)=\frac12\kl(p\| m)+\frac12\kl(q\| m)$ and $m=\frac12(p+q)$. So the global minimum is attained at $p_g=p_{\text{data}}$, and its value is $-2\log2$.
+\end{theorem}
+
+\begin{proof}
+	Substituting \refeq{28.1.1-dstar},
+	\begin{align*}
+		V(G,D^\star)&=\bbE_{p_{\text{data}}} [\log\frac{p_{\text{data}}}{2m} ]+\bbE_{p_g} [\log\frac{p_g}{2m} ]\\
+		&=\kl(p_{\text{data}}\| m)+\kl(p_g\| m)-2\log2
+	\end{align*}
+	(since $m=\frac12(p_{\text{data}}+p_g)$, we have $p_{\text{data}}+p_g=2m$),
+	and by definition the sum of the first two terms is $2 \mathrm{JS}$. JS is nonnegative and zero only when the two distributions are equal, so the minimum is $-2\log2$.
+\end{proof}\index{Jensen--Shannon divergence}
+
+This theorem justifies GANs theoretically. \refsubsec{28.1.6} and \refsubsec{28.1.7}, however, point out two holes in that justification.
+
+\subsection{The Equilibrium Exists but Is Not Reached}\labsubsec{28.1.3}
+\refthm{28.1.2-js} says where the minimum is \emph{for the optimal discriminator}.\sidecite{mescheder2018which} Actual training only updates the two networks a little at a time, in turn, and there is no guarantee that those dynamics go to the equilibrium.
+
+The reason lies in the geometry of minimax problems. A minimization problem has a direction in which the loss decreases monotonically, but a saddle-point problem has no such direction: when one side goes down, the other goes up.
+
+\begin{proposition}[Divergence in a Bilinear Game]\labprop{28.1.3-rot}
+	For $\min_x\max_yxy$, simultaneous gradient descent with learning rate $\eta$ is
+	\begin{equation}
+		\begin{pmatrix}x_{t+1}\\ y_{t+1}\end{pmatrix}=\begin{pmatrix}1 & -\eta\\ \eta & 1\end{pmatrix}\begin{pmatrix}x_t\\ y_t\end{pmatrix}
+		\labeq{28.1.3-mat}
+	\end{equation}
+	and the eigenvalues of this matrix are $1\pm i\eta$, with magnitude $\sqrt{1+\eta^2}>1$. So \textbf{for every $\eta>0$ it spirals outward and diverges.}
+\end{proposition}
+
+\begin{proof}
+	Since $\partial(xy)/\partial x=y$ and $\partial(xy)/\partial y=x$, the updates are $x\leftarrow x-\eta y$ and $y\leftarrow y+\eta x$, which is \refeq{28.1.3-mat}. The characteristic equation $(1-\lambda)^2+\eta^2=0$ gives $\lambda=1\pm i\eta$, and $|\lambda|=\sqrt{1+\eta^2}$.
+\end{proof}
+
+What this proposition says matters: \textbf{lowering the learning rate does not solve it.} A small $\eta$ only slows the divergence. Alternating updates, extrapolation, and averaging the iterates are the real remedies, and \refsubsec{28.1.5} measures all three.
+
+\subsection{The Bilinear Game by Hand}\labsubsec{28.1.4}
+In polar coordinates \refeq{28.1.3-mat} becomes clearer still. With $r_t=\sqrt{x_t^2+y_t^2}$,
+\begin{equation*}
+	r_{t+1}^2=(x-\eta y)^2+(y+\eta x)^2=(1+\eta^2)(x^2+y^2)=(1+\eta^2)r_t^2
+\end{equation*}
+so $r_{t+1}=\sqrt{1+\eta^2} r_t$. Every step moves exactly $\sqrt{1+\eta^2}$ times farther away.
+
+\begin{exercise}
+	Write the matrix of the alternating update, $x\leftarrow x-\eta y$ followed by $y\leftarrow y+\eta x_{\text{new}}$, and find the magnitude of its eigenvalues. Show that for $\eta<2$ the magnitude is exactly 1, and explain why this is ``neutral'' rather than ``convergent.''
+\end{exercise}
+
+\subsection{Seeing the Rotational Dynamics}\labsubsec{28.1.5}
+We measured together the trajectories of the bilinear game, the dependence on the learning rate, the oscillation of an actual GAN, and the vanishing gradient at the optimal discriminator. The results are shown in \reffig{28.1.5-rot}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH28/28_1_5_rotation_dynamics.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_28_1_5.pdf}
+	\caption[{Seeing the Rotational Dynamics}]{(a) Trajectories of three update rules, (b) divergence versus learning rate, (c) the oscillation of an actual GAN, (d) the gradients of the two losses versus the gap between supports.}
+	\labfig{28.1.5-rot}
+\end{figure*}
+
+\textbf{First, the theory is exactly right.} The theoretical per-step factor $\sqrt{1+0.08^2}=1.003195$ and the measured value agreed to six decimal places. After $400$ steps the radius grew from $1.118$ to $4.005$.
+
+\textbf{Second, the update rule changes the outcome.} Over the same $400$ steps, simultaneous updates diverged with a factor of $3.582$, alternating updates were nearly neutral at $1.0016$, and extrapolated updates converged at $0.279$. And \textbf{the \emph{running average} of the simultaneous updates came down to a radius of $0.0984$}---but this is a transient at $T=400$. The magnitude of the cumulative average grows as $r_0(1+\eta^2)^{T/2}/(T\eta)$, so \textbf{the average eventually diverges too.} The same formula gives $4.1$ at $T=2000$.
+
+\textbf{Third, the learning rate does not solve it.} After $200$ steps the radius was $1.164$, $1.435$, $3.024$, $56.47$, and $3.1\times10^{6}$ for $\eta=0.02,0.05,0.1,0.2,0.4$, respectively. A small $\eta$ diverges too, only more slowly.
+
+\textbf{Fourth, an actual GAN oscillates too.} For a one-dimensional target $\mu=2.0$, with $1$ discriminator step the mean over the last $100$ steps was $2.0483$ (standard deviation $0.0206$), and with $5$ steps it was $1.9991$ (standard deviation $0.0037$). Updating the discriminator more reduces the amplitude, but the oscillation itself remains.
+
+\textbf{Fifth.} Widening the gap between the two distributions collapses the gradient of the saturating loss. The ratio of the non-saturating to the saturating gradient was $79.8$ at a gap of $0.5$, $12{,}111$ at $1.0$, and \textbf{$56{,}336$} at $4.0$. At the same points the discriminator accuracy is $1.000$.
+
+\subsection{The JS Derivation Does Not Apply to Practical GANs}\labsubsec{28.1.6}
+\refthm{28.1.2-js} presupposes the generator term $\log(1-D(G(z)))$ of \refeq{28.1.1-obj}. Practice, however, does not use it.
+
+\begin{definition}[Non-Saturating Loss]\labdef{28.1.6-ns}
+	Replacing, in the generator's loss, the minimization of $\log(1-D(G(z)))$ by the minimization of
+	\begin{equation}
+		\mathcal{L}_G=-\bbE_z [\log D(G(z)) ]
+		\labeq{28.1.6-ns}
+	\end{equation}
+	gives what is called the \textbf{non-saturating} loss.
+\end{definition}\index{non-saturating loss}
+
+The two losses have the same optimum but \emph{different gradients}.\sidecite{goodfellow2017nips} And the moment one switches to \refeq{28.1.6-ns}, the minimax structure of $V(G,D)$ breaks, so the derivation of \refthm{28.1.2-js} no longer applies as is. What a GAN with the non-saturating loss minimizes is not the JS divergence but a different quantity.
+
+So the statement ``GANs minimize the JS divergence'' is \textbf{a statement about the textbook derivation, not about practical GANs.} Blurring this distinction produces faulty inferences of the kind seen in \refsubsec{25.5.3}, ``GANs are reverse KL, so they mode-collapse.''
+
+\subsection{When the Theoretical Optimum Is the Practical Worst}\labsubsec{28.1.7}
+The fifth result of \refsubsec{28.1.5} is the basis of this section.
+
+\refthm{28.1.1-opt} reads as if it told us to train the discriminator all the way to optimality. What happens if we actually do? If the supports of the two distributions do not overlap, the optimal discriminator separates them perfectly; $D(G(z))\to0$, so $\log(1-D(G(z)))\to0$, and its gradient goes to 0 as well. \textbf{The signal the generator would receive disappears.}
+
+The measured factor is $56{,}336$: at a gap of $4.0$, the gradient of the saturating loss is $1.4\times10^{-7}$, while that of the non-saturating loss is $8.0\times10^{-3}$.
+
+This is the fundamental tension of GAN practice. If the discriminator is weak, the density-ratio estimate is poor (\refsec{28.2}); if it is strong, the gradient vanishes. Striking the balance between the two is what the stabilization techniques of \refsec{28.6} do, and it is also why they are largely empirical rather than derived from principles.
+
+\clearpage
+\section{What Does the Discriminator Estimate?}\labsec{28.2}
+The logit of \refthm{28.1.1-opt} was the log density ratio. This section pushes that view further, reads the discriminator not as a classifier but as a \textbf{density-ratio estimator}, and covers what that reading predicts and when it breaks down.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item What does the discriminator's logit estimate?
+	\item Which problems share the mathematics of density-ratio estimation?
+	\item What does the discriminator learn instead when its capacity is insufficient?
+	\item What happens when there is a shortcut?
+\end{enumerate}
+
+\subsection{Reading the Discriminator as a Density-Ratio Estimator}\labsubsec{28.2.1}
+From \refeq{28.1.1-dstar}, the logit of the optimal discriminator is
+\begin{equation}
+	\mathrm{logit} D^\star(x)=\log\frac{p_{\text{data}}(x)}{p_g(x)}
+	\labeq{28.2.1-ratio}
+\end{equation}
+This identity makes one see GANs differently. It amounts to \textbf{estimating the ratio of two densities from two samples alone}, without ever needing to know either density itself.
+
+This view brings three benefits. First, the discriminator's output can be used as a diagnostic tool: regions where the logit is large are where the generator covers too little. Second, knowing the density ratio, one can correct the generated samples with importance weighting (\refsubsec{28.2.3}). Third, one comes to see that this problem appears outside GANs too.
+
+\subsection{Density-Ratio Estimation as a Common Framework}\labsubsec{28.2.2}
+Label the samples from two distributions and train a classifier, and the logit becomes the log density ratio. This procedure was invented independently in several places\sidecite{nowozin2016fgan}.
+
+\textbf{Noise-contrastive estimation} (\refsec{29.5}) learns an unnormalized density with a classifier that distinguishes data from noise. \textbf{Contrastive learning} (\refsec{21.1}) distinguishes positive pairs from negative pairs, and the optimal discriminator of InfoNCE is also a density ratio. \textbf{Covariate shift correction} builds importance weights with a classifier that distinguishes the training distribution from the test distribution.
+
+\textbf{The four problems share the same mathematics.} That is why a pitfall found in one place (for example, ``a higher mutual-information bound does not make the representation better'' of \refsubsec{21.1.6}) shows up in the others too.
+
+\subsection{Correcting Samples with the Discriminator}\labsubsec{28.2.3}
+Knowing the density ratio, one can reweight the generated samples toward the data distribution. To estimate the expectation of a function $f$, one can write
+\begin{equation}
+	\bbE_{p_{\text{data}}}[f]=\bbE_{p_g} \left[\frac{p_{\text{data}}}{p_g}f \right]\approx\frac{1}{N}\sum_i w_if(x_i),\  w_i\propto\exp (\mathrm{logit} D(x_i) )
+	\labeq{28.2.3-is}
+\end{equation}
+The ratio can also be used to select the samples themselves: resampling in proportion to the weights brings the generated distribution closer to the data distribution.
+
+The price is variance. If the two distributions differ a lot, a few samples monopolize the weights and the effective sample size plummets. It is a problem with the same structure as the one we will meet in \refsec{49.2}.
+
+\subsection{Closed Form for Two Gaussians}\labsubsec{28.2.4}
+If $p=\mathcal{N}(0,1)$ and $q=\mathcal{N}(\delta,1)$,
+\begin{equation*}
+	\log\frac{p(x)}{q(x)}=-\frac{x^2}{2}+\frac{(x-\delta)^2}{2}=-\delta x+\frac{\delta^2}{2}
+\end{equation*}
+which is \textbf{linear in $x$}. So the optimal discriminator has a linear logit and is represented exactly by a single logistic regression.
+
+\begin{exercise}
+	Find the log density ratio of two Gaussians with different variances, $\mathcal{N}(0,\sigma_1^2)$ and $\mathcal{N}(0,\sigma_2^2)$. Determine its degree as a polynomial in $x$, and discuss what this says about the minimum capacity of the discriminator.
+\end{exercise}
+
+\subsection{Measuring What the Discriminator Actually Learns}\labsubsec{28.2.5}
+In a setting where the true log density ratio is known, we compared the logits of trained discriminators, and also measured what happens when the capacity is reduced and when there is a shortcut. The results are shown in \reffig{28.2.5-ratio}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH28/28_2_5_density_ratio.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_28_2_5.pdf}
+	\caption[{Measuring What the Discriminator Actually Learns}]{(a) The discriminator logit for a linear target, (b) a nonlinear target, (c) estimation error versus capacity, (d) the direction of the discriminator gradient when there is a shortcut.}
+	\labfig{28.2.5-ratio}
+\end{figure*}
+
+\textbf{First, an adequate discriminator recovers the log density ratio accurately.} For the linear target, the weighted RMSE at hidden widths $4$ and $16$ was $0.0419$ and $0.0420$, respectively. \refeq{28.2.1-ratio} is confirmed by measurement.
+
+\textbf{Second, an overly large discriminator actually gets worse.} The error rose to $0.0658$ at width $64$ and to $0.1277$ at $256$. This is because it overfits the finite sample, and it is \textbf{one more piece of evidence that `make the discriminator as large as possible' is not the answer}.
+
+\textbf{Third, a nonlinear target requires a minimum capacity.} The log density ratio for a two-mode mixture is nonlinear, and a discriminator of width $2$ failed with an RMSE of $1.1740$. At width $8$ it drops to $0.0309$. \textbf{A discriminator without enough capacity learns not the density ratio but a coarse approximation of it, and the generator receives the gradient of that approximation.}
+
+\textbf{Fourth, if there is a shortcut, the discriminator seizes it.} When a deterministic high-frequency artifact is planted in addition to the true signal (a shift of $0.40$ in every coordinate), the alignment of the discriminator gradient with the artifact direction was $0.106$ for an artifact of size $0.05$ and \textbf{$0.525$} for $0.25$. Over the same range, the alignment with the true-signal direction falls from $0.993$ to $0.850$. Although the artifact is only a little over $60$\% of the true signal ($0.40$) in size, the alignment with the artifact direction exceeds $60$\% of that with the true-signal direction (0.850). In squared terms, about $28$\% of the gradient points toward the artifact.
+
+The implication of the fourth result is significant. The generator sees only the discriminator's gradient, so \textbf{it fixes the artifact and leaves the real difference in place.} The checkerboard artifacts of \refsubsec{11.6.6} become, here, a mechanism that distorts training.
+
+\subsection{A Discriminator of the Wrong Capacity Misestimates the Density Ratio}\labsubsec{28.2.6}
+The second and third results of \refsubsec{28.2.5} are the basis of this section. \refthm{28.1.1-opt} speaks of the optimum over \emph{the whole function space}, and a neural network of finite capacity does not reach it.
+
+What, then, does it learn? The answer is `whatever maximizes the objective within its own function family,' which is some projection of the log density ratio. The properties of the projection depend on the function family, so \textbf{the discriminator architecture itself determines the character of the signal the generator receives.}
+
+This has a practical implication: changing the discriminator architecture is not regularization but \emph{changing the objective}. So the results of two GANs with different discriminator architectures must not be compared as ``the same objective, different implementations.''
+
+\subsection{When the Discriminator Seizes a Shortcut, the Generator Is Distorted}\labsubsec{28.2.7}
+The fourth result of \refsubsec{28.2.5} is the basis of this section.
+
+The mechanism, in summary: the discriminator's goal is discrimination, not density-ratio estimation; density-ratio estimation is a property that comes along \emph{when the discriminator is optimal}. So if a cheap cue that discriminates perfectly is available, the discriminator uses it, and at that point the correspondence between the logit and the log density ratio breaks.
+
+In practice such cues arise often: checkerboard patterns from upsampling (\refsubsec{11.6.6}), the range of values produced by the last-layer activation, traces of JPEG compression, differences in normalization. \textbf{Unless the generation pipeline and the data pipeline are exactly the same, a shortcut appears somewhere.}
+
+The remedy is diagnosis: visualize the discriminator's input gradient to see which components it looks at, and eliminate a suspected cue by applying it equally to both sides. It is the same kind of work as the probe diagnostics of \refsec{19.3}.
+
+\clearpage
+\section{Diagnosing and Mitigating Mode Collapse}\labsec{28.3}
+A generator can fool the discriminator while covering only part of the data distribution. This section defines that state, sets up diagnostic tools, compares mitigations under the same conditions, and asks whether collapse is a necessity of the objective or a failure of optimization.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item How do partial and complete collapse differ?
+	\item With what tools is collapse diagnosed?
+	\item Do the mitigations actually work?
+	\item Is collapse a necessity of the objective?
+\end{enumerate}
+
+\subsection{Two Kinds of Collapse}\labsubsec{28.3.1}
+\begin{definition}[Mode Collapse]\labdef{28.3.1-collapse}
+	When the data distribution has $K$ well-separated modes, the state in which the generated distribution places mass on only $k<K$ of them is called \textbf{partial collapse}. If $k=1$, it is \textbf{complete collapse}.
+
+	As diagnostics, the number of covered modes and the mode-usage \textbf{perplexity} $\exp(-\sum_j p_j\log p_j)$ are used together. The latter is $K$ if the modes are covered uniformly and $1$ if only one is covered.
+\end{definition}\index{mode collapse}
+
+There is a reason the perplexity is needed. Counting modes alone cannot distinguish the state `all eight are covered, but one holds $99$\%' from the state `all eight are covered evenly.' It is the same logic as the codebook perplexity of \refsubsec{26.6.2}.
+
+\subsection{Three Diagnostic Views}\labsubsec{28.3.2}
+\textbf{The reverse-KL view:} An objective that heavily penalizes the generator for putting mass where there is no data tends to seek modes. But as we saw in \refsubsec{25.5.6}, this explanation alone is not enough.
+
+\textbf{Precision--recall:} Partial collapse is a state of \emph{high precision and low recall}. In the measurements of \refsubsec{25.4.5}, the mode-collapse samples had a precision of $0.887$ and a recall of $0.253$.
+
+\textbf{Mode count and perplexity:} These can be used only on synthetic problems where the true modes are known, but for that very reason they are well suited to validating mitigations.
+
+The reason for using all three together is in \refsubsec{28.3.7}: \textbf{a single FID-like number does not catch partial collapse.}
+
+\subsection{A Lineage of Mitigations}\labsubsec{28.3.3}
+\textbf{Minibatch discrimination:} The discriminator is also given statistics across the samples in a batch (e.g., the mean distance). Then the state of ``producing the same thing every time'' is exposed at the batch level.
+
+\textbf{Unrolled GAN\sidecite{metz2017unrolled}:} The generator updates while taking into account even the discriminator's \emph{future} updates. It knows in advance that if it crowds into one mode, the discriminator will soon catch it.
+
+\textbf{Diversity regularization:} A term linking distances in latent space to distances in output space is added, forcing different $z$ to produce different $x$.
+
+\textbf{Multiple generators:} Several generators are used, each in charge of a different region.
+
+\subsection{A Collapsed Generator Can Have a Lower Loss}\labsubsec{28.3.4}
+A simple calculation confirms it. Suppose the data are split $1/2$ each between two modes, and the generator either (i) covers the two modes exactly half and half or (ii) covers only one mode.
+
+In (ii), the optimal discriminator is $D^\star=1/3$ on the covered mode (the data density of that mode is $\frac12$, while the generator puts all its mass there, so it is $\frac12/(\frac12+1)$) and $D^\star=1$ on the uncovered mode. What happens if the discriminator, having finite capacity, cannot tell the two modes apart? Then it outputs an averaged value everywhere, and \textbf{the generator of (ii) can receive a loss similar to or even lower than that of (i).}
+
+\begin{exercise}
+	Suppose the two modes are delta distributions of zero width and the discriminator can represent only constant functions. For each of (i) and (ii), find the optimal constant discriminator and the generator loss under it, and decide which is lower.
+\end{exercise}
+
+\subsection{Producing Collapse and Fixing It}\labsubsec{28.3.5}
+On a ring with eight modes, we induced collapse by reducing the generator's latent dimension, then turned on the mitigations one at a time and ran several seeds. The results are shown in \reffig{28.3.5-mode}.\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH28/28_3_5_mode_collapse.ipynb}.}
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_28_3_5.pdf}
+	\caption[{Producing Collapse and Fixing It}]{(a) Samples of a generator with a one-dimensional latent, (b) with WGAN-GP added, (c) learning curves of the mode count, (d) a comparison of the rankings by mode fraction and by energy distance.}
+	\labfig{28.3.5-mode}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[{Producing Collapse and Fixing It}]{Collapse and its mitigation on the eight-mode ring. Perplexity is the effective number of modes. The values in the table come from a single-seed run; the $5.7$ and $7.7$ of the second and third results in the text are averages over three seeds of the same settings.}
+	\labtab{28.3.5-mode}
+	\begin{tabular}{L{3.0cm}C{1.4cm}lC{1.6cm}}
+		\toprule
+		\bfseries Setting & \bfseries Modes covered & \bfseries Perplexity & \bfseries Energy distance \\
+		\midrule
+		Baseline (2-dimensional latent) & 8/8 & 7.92 & 0.0071 \\
+		1-dimensional latent & 8/8 & 7.37 & 0.0524 \\
+		\quad + minibatch discrimination & 8/8 & 7.76 & 0.0267 \\
+		\quad + 5 discriminator steps & 6/8 & 5.39 & 0.1279 \\
+		\quad + WGAN-GP & 3/8 & 2.59 & 0.6423 \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\textbf{First, the generator's latent dimension created the conditions for collapse.} With a two-dimensional latent, all eight modes were covered in every setting. Reduced to one dimension, the image of the generator becomes a curve, and from then on collapse appears depending on the setting. A one-dimensional latent alone, however, still covered $8/8$ (perplexity $7.37$); collapse appeared when 5 discriminator steps or WGAN-GP were added on top, and in one of three seeds.
+
+\textbf{Second.} In the same setting, \textbf{changing only the seed split the results into $8$, $1$, and $8$.} One of the three seeds collapsed completely. The objective, the data, and the architecture are the same; only the initialization differs. This is the key evidence for \refsubsec{28.3.6}.
+
+\textbf{Third, minibatch discrimination reduced that variation.} With the same three seeds it gave $8$, $7$, $8$ (mean $7.7$), more stable than the untreated mean of $5.7$.
+
+\textbf{Fourth, the mode count alone did not settle the ranking.} Energy distance and perplexity gave the same order, but the number of covered modes is tied among the first three settings, so it cannot rank those three. The conclusion established in \refsubsec{25.3.6} repeats itself in GAN evaluation.
+
+\textbf{Fifth.} In this experiment WGAN-GP was the worst ($3/8$). Because it updates the discriminator five times within the same number of steps, the generator's effective amount of training was smaller, and counting the cost of the gradient penalty it is even more disadvantaged on wall-clock terms. \textbf{The statement ``WGAN fixes mode collapse'' must be confirmed in a budget-matched comparison.}
+
+\subsection{A Necessity of the Objective or a Failure of Optimization?}\labsubsec{28.3.6}
+The second result of \refsubsec{28.3.5} gives a partial answer to this question.
+
+\textbf{If, with the same objective, the same data, and the same architecture, changing only the initialization split the results into $8$ and $1$, then at least that difference is the share of optimization.} If the objective has a single optimum, it is a question of whether one reaches it or not.
+
+That does not mean the objective has no share. As the calculation of \refsubsec{28.3.4} shows, under a discriminator of finite capacity a collapsed generator can have a low loss, and then collapse is the optimal solution.
+
+The agreed statement is this: \textbf{both causes operate, and which dominates depends on the setting.} The first experiment to tell them apart is to run several seeds. If the outcome splits by seed, optimization has a share; if every seed goes to the same place, the share is likely the objective's. Since there are also optimization failures in which every seed stops at the same place, this cannot be stated definitively.
+
+\subsection{FID Alone Cannot Tell Collapse from Blur}\labsubsec{28.3.7}
+The fourth result of \refsubsec{28.3.5} and the measurements of \refsubsec{25.4.5} together are the basis of this section.
+
+In \refsubsec{25.4.5}, the mode-collapse samples had an FID of $221.05$ and the blurry samples an FID of $221.00$: the same number for opposite failures. And precision--recall split them, $0.887/0.253$ against $0.494/0.028$.
+
+So the minimum requirement for reporting GAN results is this: \textbf{report not FID alone but precision and recall along with it, and, where possible, direct metrics such as the mode count.} The order of validating on synthetic problems before moving to real data (\refsubsec{25.4.4}) holds here too.
+
+\clearpage
+
+\section{Wasserstein GANs and the Lipschitz Constraint}\labsec{28.4}
+When the supports do not overlap, neither KL nor JS gives a useful gradient. The Wasserstein distance remains finite and continuous even then. This section shows the difference with the parallel-lines example and covers the Lipschitz constraint that duality gives rise to and the lineage of its implementations.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item What does each of the three divergences give when the supports do not overlap?
+	\item Why does duality lead to a 1-Lipschitz constraint?
+	\item What did the three generations of constraint implementations fix?
+	\item Is the empirical effect as strong as the theoretical motivation?
+\end{enumerate}
+
+\subsection{The Parallel-Lines Example}\labsubsec{28.4.1}
+\begin{proposition}[Parallel Lines]\labprop{28.4.1-lines}
+	Let $p$ be the uniform distribution on $\{0\}\times[-1,1]$ and $q_\theta$ the uniform distribution on $\{\theta\}\times[-1,1]$. Then for $\theta\neq0$,
+	\begin{equation}
+		\kl(p\| q_\theta)=\infty,\  \mathrm{JS}(p\| q_\theta)=\log2,\  W_1(p,q_\theta)=|\theta|
+		\labeq{28.4.1-three}
+	\end{equation}
+	In particular, JS is constant in $\theta$, so \textbf{its gradient is 0}, whereas $W_1$ is a smooth function of $\theta$.
+\end{proposition}
+
+\begin{proof}
+	If $\theta\neq0$, the two supports are disjoint. KL is $\infty$ because there are points with $p>0$ and $q=0$. For JS, with the mixture $m=\frac12(p+q)$, we have $m=\frac12p$ on the support of $p$, so $\kl(p\| m)=\log2$, and symmetrically $\kl(q\| m)=\log2$, so $\mathrm{JS}=\log2$. For $W_1$, moving each point horizontally by $|\theta|$ is the optimal transport, so it is $|\theta|$.
+
+	In the limit $\theta\to0$, KL and JS are discontinuous ($\infty\to0$ and $\log2\to0$, respectively), while $W_1$ is continuous.
+\end{proof}\index{Wasserstein distance}
+
+This example is the whole motivation for WGAN.\sidecite{arjovsky2017towards} But as \refsubsec{28.4.7} shows, the non-saturating loss used by practical GANs behaves differently from the JS of \refeq{28.4.1-three}, so this motivation does not translate directly into an empirical advantage.
+
+\subsection{Kantorovich--Rubinstein Duality}\labsubsec{28.4.2}
+\begin{theorem}[Dual Form---Statement]\labthm{28.4.2-kr}
+	\begin{equation}
+		W_1(p,q)=\sup_{\lVert f\rVert_L\leq1} (\bbE_{x\sim p}[f(x)]-\bbE_{x\sim q}[f(x)] )
+		\labeq{28.4.2-kr}
+	\end{equation}
+	where the supremum is taken over all 1-Lipschitz functions.
+\end{theorem}
+
+The full proof is deferred to \refsubsec{28.5.2}.\sidecite{villani2009optimal} What to note here is that \refeq{28.4.2-kr} has exactly the form of a GAN: $f$ is the discriminator (critic), and the generator raises $\bbE_q[f]$. There is only one difference: \textbf{$f$ must be 1-Lipschitz.}
+
+So the objective of WGAN becomes
+\begin{equation}
+	\min_G\max_{\lVert D\rVert_L\leq1}\bbE_{p_{\text{data}}}[D(x)]-\bbE_{p_g}[D(x)]
+	\labeq{28.4.2-wgan}
+\end{equation}
+There is no logarithm and no sigmoid. The remaining problem is how to impose the Lipschitz constraint.
+
+\subsection{Three Generations of Constraint Implementations}\labsubsec{28.4.3}
+\textbf{Weight clipping.} Every weight is clipped to $[-c,c]$. This makes the Lipschitz constant finite, but its value is unknown, and if $c$ is small, expressiveness shrinks severely and gradients vanish.
+
+\textbf{Gradient penalty.}\sidecite{gulrajani2017improved} At points on the segments joining data and generated samples, deviations of $\lVert\nabla_xD\rVert$ from 1 are penalized. The necessary condition for 1-Lipschitz is $\lVert\nabla_xD\rVert\leq1$, and this penalty imposes the stronger $\lVert\nabla_xD\rVert=1$, a property the optimal critic satisfies. Because it puts the Lipschitz constant directly on the gradient, it is much more accurate than clipping. The price is \textbf{double backpropagation} (\refsubsec{5.4.6}).
+
+\textbf{Spectral normalization.}\sidecite{miyato2018spectral} The weights of each layer are divided by their largest singular value. Each layer's Lipschitz constant becomes 1, and the whole network is bounded by their product. No double backpropagation is needed and the cost is almost zero. The bound, however, is loose (\refsubsec{28.6.1}).
+
+\subsection{A Calculation for Two Delta Distributions}\labsubsec{28.4.4}
+Here is the shortest check. If $p=\delta_0$ and $q=\delta_\theta$,
+\begin{equation*}
+	W_1=|\theta|,\  \mathrm{JS}=\log2(\theta\neq0),\  \kl=\infty(\theta\neq0)
+\end{equation*}
+Only $W_1$ is a function of $\theta$, and it gives a signal to reduce $\theta$.
+
+\begin{exercise}
+	Compute all three quantities for $p=\mathcal{N}(0,\sigma^2)$ and $q=\mathcal{N}(\theta,\sigma^2)$. Check whether each goes to the value of \refprop{28.4.1-lines} in the limit $\sigma\to0$, and explain why JS has a gradient when $\sigma>0$.
+\end{exercise}
+
+\subsection{Measuring the Gradients of Four Losses}\labsubsec{28.4.5}
+On the parallel-lines problem we measured the gradients of four settings, actually optimized $\theta$, measured the Lipschitz constants, and measured the cost of the gradient penalty. The results are shown in \reffig{28.4.5-wgan}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH28/28_4_5_wasserstein.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_28_4_5.pdf}
+	\caption[{Measuring the Gradients of Four Losses}]{(a) Gradient magnitude versus the gap, (b) optimization trajectories of $\theta$, (c) the actual Lipschitz constants, (d) the cost of the gradient penalty.}
+	\labfig{28.4.5-wgan}
+\end{figure*}
+
+\textbf{First, how much the Lipschitz constraint is actually enforced differs greatly.} The maximum discriminator gradient norm measured after training was $44.889$ for JS, $1.601$ for weight clipping, $1.046$ for the gradient penalty, and $1.000$ for spectral normalization. \textbf{Only the gradient penalty and spectral normalization are close to $1$.}
+
+\textbf{Second, the gradients of the Wasserstein family are near $1$ regardless of the gap.} With the gradient penalty they were $0.99$--$1.05$ from $\theta=0.05$ to $2.0$, and with spectral normalization a constant $0.9999$. This matches exactly the prediction that, since \refeq{28.4.2-kr} gives $W_1=|\theta|$, we must have $\partial W_1/\partial\theta=\pm1$.
+
+\textbf{Third.} \textbf{The non-saturating loss did not lose its gradient either.} Even at $\theta=2.0$ the gradient magnitude was $14.83$. The vanishing predicted by \refprop{28.4.1-lines} is a story about the \emph{saturating} loss (confirmed in \refsubsec{28.1.5} as a factor of $56{,}336$), and it does not apply to the non-saturating loss used in practice.
+
+\textbf{Fourth, in actual optimization the WGAN family did not win.} Starting $\theta$ at $2.0$ and making $250$ outer updates, JS ended closest to $0$ at $-0.0150$, with the gradient penalty at $+0.1168$, weight clipping at $+0.2788$, and spectral normalization at $-0.2732$.
+
+\textbf{Fifth, the gradient penalty is $1.89$ times as expensive.} One discriminator step went from $2.342$ ms to $4.421$ ms. This is the cost of double backpropagation.
+
+\subsection{The Gradient Penalty Requires Double Backpropagation}\labsubsec{28.4.6}
+The fifth result of \refsubsec{28.4.5} is the basis of this section. Differentiating the penalty term $(\lVert\nabla_xD(x)\rVert-1)^2$ with respect to the parameters requires differentiating again while keeping $\nabla_xD$ in the computational graph (\refsubsec{5.4.6}).
+
+The measured cost is a factor of $1.89$. This cost attaches only to discriminator steps, but WGAN usually updates the discriminator $5$ times, so the increase in the total training cost is larger. \textbf{Compared on the same wall-clock budget, WGAN-GP gets less effective training.} That WGAN-GP was the worst in \refsubsec{28.3.5} is not unrelated to this effect.
+
+\subsection{Distinguish Theoretical Motivation from Empirical Effect}\labsubsec{28.4.7}
+The third and fourth results of \refsubsec{28.4.5} are the basis of this section.
+
+The theoretical motivation of WGAN is solid. \refprop{28.4.1-lines} is true, \refthm{28.4.2-kr} is true, and it was confirmed that the Lipschitz constraint is actually enforced.
+
+But the situation that motivation presupposes---a saturating loss and a discriminator close to optimal---is not the situation of practice. Practice uses the non-saturating loss, which keeps its gradient even when the supports are apart. So \textbf{much of the problem WGAN set out to fix had already been fixed by other means.}
+
+This observation agrees with the report from a large-scale reevaluation that the differences between GAN variants were mostly explained by the budget for hyperparameter search. \refsubsec{28.7.7} returns to that reevaluation.
+
+In summary: \textbf{``a theoretically better divergence'' and ``empirically better training'' are different claims, and each needs its own evidence.} The principle set up in \refsubsec{11.9.5} and \refsubsec{24.1.5}---compare on the same budget---applies here unchanged.
+
+\clearpage
+
+\section{Optimal Transport and Duality}\labsec{28.5}
+We only stated \refthm{28.4.2-kr} and moved on. This section pays that debt. Starting from the Monge problem and going through the Kantorovich relaxation, it derives the dual problem and completes the logic by which the 1-Lipschitz constraint emerges from it. It then covers entropic regularization, which makes the computation tractable, and its price.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item Why must the Monge problem be relaxed?
+	\item How does the 1-Lipschitz constraint arise from the dual problem?
+	\item What does entropic regularization buy, and what does it sell?
+	\item Why is sample-based estimation hard?
+\end{enumerate}
+
+\subsection{The Monge Problem and the Kantorovich Relaxation}\labsubsec{28.5.1}
+\begin{definition}[Two Forms of Optimal Transport]\labdef{28.5.1-ot}
+	The \textbf{Monge problem} seeks a map $T$:
+	\begin{equation*}
+		\min_{T: T_{\#}p=q}\int c (x,T(x) ) \opd p(x)
+	\end{equation*}
+	The \textbf{Kantorovich relaxation} seeks a joint distribution $\pi$:
+	\begin{equation}
+		W_c(p,q)=\min_{\pi\in\Pi(p,q)}\int c(x,y) \opd \pi(x,y)
+		\labeq{28.5.1-kant}
+	\end{equation}
+	Here $\Pi(p,q)$ is the set of all joint distributions with marginals $p$ and $q$.
+\end{definition}\index{optimal transport}
+
+The relaxation is needed because a solution of the Monge problem \emph{may not exist}. In the simplest example, $p=\delta_0$ and $q=\frac12\delta_{-1}+\frac12\delta_{1}$: since $T$ is a function, $T(0)$ must be a single value, and the mass cannot be split and sent half each way. The Kantorovich form can split mass, so it always has a solution.
+
+\refeq{28.5.1-kant} is a linear program: both the objective and the constraints are linear in $\pi$, so duality theory applies directly.
+
+\subsection{Deriving the Dual and the 1-Lipschitz Constraint}\labsubsec{28.5.2}
+\begin{theorem}[Kantorovich Duality and $W_1$]\labthm{28.5.2-dual}
+	The dual problem of \refeq{28.5.1-kant} is
+	\begin{equation}
+		W_c(p,q)=\sup_{\varphi(x)+\psi(y)\leq c(x,y)} (\bbE_p[\varphi]+\bbE_q[\psi] )
+		\labeq{28.5.2-dual}
+	\end{equation}
+	and when $c(x,y)=\lVert x-y\rVert$, \refeq{28.5.2-dual} reduces to \refeq{28.4.2-kr}.
+\end{theorem}
+
+\begin{proof}
+	\textbf{Dual form.} Write the constraints of \refeq{28.5.1-kant} with Lagrange multipliers. Since $\pi\geq0$ and there are marginal constraints, the problem is
+	\begin{equation*}
+		\min_{\pi\geq0}\int c \opd\pi+\sup_{\varphi,\psi} \left(\bbE_p[\varphi]-\int\varphi d\pi+\bbE_q[\psi]-\int\psi \opd\pi \right)
+	\end{equation*}
+	The inner supremum becomes $+\infty$ if the marginals of $\pi$ disagree with $p,q$, so what its finiteness imposes is the marginal constraint. Exchanging the min and the max gives a form whose outer part is $\sup_{\varphi,\psi}$ and whose inner part is $\min_{\pi\geq0}\int (c(x,y)-\varphi(x)-\psi(y) ) d\pi$. This minimum is $0$ if $\varphi(x)+\psi(y)\leq c(x,y)$ holds at every $(x,y)$, and $-\infty$ if it fails at even a single point, since $\pi$ can pile its mass there. So that constraint remains, and we obtain \refeq{28.5.2-dual}.
+
+	\textbf{The $c$-transform.} For a given $\varphi$, the best $\psi$ satisfying the constraint is
+	\begin{equation*}
+		\psi(y)=\inf_x (c(x,y)-\varphi(x) )
+	\end{equation*}
+	which is called the $c$-transform of $\varphi$.
+
+	\textbf{The case $c=\lVert x-y\rVert$.} Here, applying the $c$-transform twice makes $\varphi$ 1-Lipschitz, and in that case the optimal $\psi$ is exactly $-\varphi$. Indeed, if $\varphi$ is 1-Lipschitz, then for all $x,y$
+	\begin{equation*}
+		\varphi(x)-\varphi(y)\leq\lVert x-y\rVert
+	\end{equation*}
+	so $\varphi(x)+(-\varphi(y))\leq c(x,y)$ holds and the constraint of \refeq{28.5.2-dual} is satisfied. Conversely, the $c$-transform guarantees that for a feasible $(\varphi,\psi)$ one may set $\psi=-\varphi$. Substituting gives
+	\begin{equation*}
+		W_1(p,q)=\sup_{\lVert\varphi\rVert_L\leq1} (\bbE_p[\varphi]-\bbE_q[\varphi] )
+	\end{equation*}
+	which is \refeq{28.4.2-kr}.
+\end{proof}
+
+This repays what was only stated in \refsubsec{28.4.2}. \textbf{The 1-Lipschitz constraint is not an arbitrarily added regularizer but what the cost function $\lVert x-y\rVert$ gives rise to in the dual}, and changing the cost changes the constraint.
+
+\subsection{Entropic Regularization and Sinkhorn}\labsubsec{28.5.3}
+\refeq{28.5.1-kant} is a linear program, but it has $n\times m$ variables, and for $n=m$ general solvers take $O(n^3\log n)$. Adding an entropy term makes it much cheaper.
+\begin{equation}
+	W_c^\varepsilon(p,q)=\min_{\pi\in\Pi(p,q)} \left(\int c \opd\pi+\varepsilon\int\pi\log\pi \right)
+	\labeq{28.5.3-ent}
+\end{equation}
+The optimal solution of this problem has the form $\pi_{ij}=u_iK_{ij}v_j$ (with $K=e^{-c/\varepsilon}$), and $u,v$ are found by iterations that alternately enforce the marginal constraints. That is the Sinkhorn algorithm.\sidecite{peyre2019computational}
+
+\textbf{We met the same algorithm in \refsubsec{21.6.2}.} There it was used to make the cluster assignments of self-supervised learning uniform; here it is used to find a transport plan between two distributions. The purposes are entirely different, yet the tool is the same, \textbf{because both are problems of finding `the maximum-entropy joint distribution with prescribed marginals.'}
+
+\subsection{By Hand on a 4$\times$4 Cost Matrix}\labsubsec{28.5.4}
+In one dimension, optimal transport is \textbf{sorting}. If the two samples are each sorted, sending the $i$th to the $i$th is optimal, and this holds whenever the cost function is convex.
+
+Let $x=(0,1,3,6)$, $y=(1,2,4,5)$, and $c(x,y)=(x-y)^2$. The cost of the sorted solution is
+\begin{equation*}
+	\frac14 ((0-1)^2+(1-2)^2+(3-4)^2+(6-5)^2 )=\frac14(1+1+1+1)=1
+\end{equation*}
+Every other assignment one tries costs more.
+
+\begin{exercise}
+	In the example above, compute the cost of the assignment that swaps the destinations of $x_3=6$ and $x_2=3$, and check that it is larger than that of the sorted solution. Then show, for the quadratic cost, that in general when $x_i<x_j$ and $y_k<y_l$ the ``non-crossing'' assignment is cheaper.
+\end{exercise}
+
+\subsection{Measuring the Price of Sinkhorn}\labsubsec{28.5.5}
+We measured together the blurring of the transport plan with regularization strength, the convergence speed, the dimension dependence of sample-based estimation, and the minibatch bias. The results are shown in \reffig{28.5.5-ot}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH28/28_5_5_sinkhorn.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_28_5_5.pdf}
+	\caption[{Measuring the Price of Sinkhorn}]{(a) The transport plan under strong regularization, (b) under weak regularization, (c) estimation bias versus sample size and dimension, (d) the bias of minibatch optimal transport.}
+	\labfig{28.5.5-ot}
+\end{figure*}
+
+\textbf{First, regularization blurs the plan.} With the exact optimal transport cost at $8.46731$, the cost was $8.83874$ ($1.044$ times) at $\varepsilon=1.0$, $8.50707$ ($1.005$ times) at $\varepsilon=0.1$, and $8.47170$ ($1.001$ times) at $\varepsilon=0.03$. The concentration of the plan (the share of the largest mass in each row) rose $0.101\to0.250\to0.372$.
+
+\textbf{Second, the lower the temperature, the slower.} The number of iterations for the residual to fall below $10^{-6}$ was $17$ at $\varepsilon=1.0$, $58$ at $0.3$, and $209$ at $0.1$, and for $\varepsilon\leq0.03$ it was not reached within $400$ iterations. At $\varepsilon=0.01$ the residual was $0.501$, effectively a failure, and the cost reported then, $4.53$, \textbf{is an unconverged value and must not be interpreted.} It is the same numerical problem we met in \refsubsec{21.6.4}.
+
+\textbf{Third, the curse of dimensionality appears as the theory says.} The estimated cost between two samples drawn from the same distribution (true value $0$) decreased slowly at $d=8$, from $8.62$ at $n=16$ to $5.28$ at $n=128$. The log--log slope at $d=8$ was $-0.239$, \textbf{almost matching the theoretical $-2/d=-0.25$}. In low dimensions, on the other hand, $n^{-2/d}$ itself is not the dominant rate. The $-0.844$ measured at $d=1$ is not a deviation from the theory but a confirmation of the correct rate for that regime, $n^{-1}$ (slope $-1$).
+
+\textbf{Fourth, minibatch optimal transport is biased.} With the full-data ($128$ points) transport cost at $2.0530$, the mean over batches of size $4$ was $4.6167$ (bias $+2.5638$), of size $16$ $2.3632$ ($+0.3103$), and of size $64$ $2.0863$ ($+0.0333$). \textbf{It always overestimates, and more so the smaller the batch.}
+
+\subsection{Sample-Based Estimation Suffers the Curse of Dimensionality}\labsubsec{28.5.6}
+The third result of \refsubsec{28.5.5} is the basis of this section\sidecite{fournier2015rate}. The known rate of convergence is
+\begin{equation*}
+	\bbE [W_1(\hat p_n,p) ]=O (n^{-1/d} )
+\end{equation*}
+and for the quadratic cost the cost itself shrinks as $O(n^{-2/d})$. These rates dominate, however, only when the dimension is large enough---$d>2$ for $W_1$ and $d>4$ for the quadratic cost. In lower dimensions the $n^{-1/2}$ term dominates, and the quadratic cost for $d=1$ is $O(n^{-1})$. That is why the slope for $d=1$ in the third result of \refsubsec{28.5.5} is not near $-2$.
+
+Let us get a feel for it with numbers. At $d=64$, halving the bias requires increasing the number of samples by a factor of $2^{32}$. \textbf{That is unreachable in practice.}
+
+So in high dimensions the statement ``we computed the Wasserstein distance'' is not accurate. What was computed is \emph{an estimate from finite samples}; that estimate is systematically larger than the true value, and the size of the bias depends on the number of samples and the dimension. It is a problem with exactly the same structure as the FID bias of \refsubsec{25.3.2}.
+
+\subsection{Minibatch OT Is a Biased Estimate}\labsubsec{28.5.7}
+The fourth result of \refsubsec{28.5.5} is the basis of this section.
+
+The mechanism is simple. Finding the optimal assignment within a batch is more constrained than finding it over the whole data. Over the whole data, the best partner for $x_i$ exists somewhere, but a batch of size $b$ is likely not to contain it. Then a second-best choice must be used, and the cost goes up.
+
+There are two places where this bias matters in practice.\sidecite{fatras2020learning} First, when a transport cost computed on minibatches is used as the loss in the WGAN family. Second, the minibatch OT-CFM of \refsec{31.4}: there the probability path is set by the optimal pairing within the batch, and if that pairing differs from the full optimal transport, the learned vector field differs too.
+
+\subsection{A Preview of Chapter~31}\labsubsec{28.5.8}
+The tools of this section reappear in Chapter~31, but in a different role.
+
+Here, optimal transport was a \textbf{distance}: it measured how different two distributions are, and the generator was trained to reduce that distance.
+
+In \refch{CH31}, optimal transport becomes a \textbf{design principle}. When setting the probability path from the noise distribution to the data distribution, choosing paths that follow the optimal transport plan makes the trajectories straight. Straight trajectories integrate with few NFE (\refsubsec{27.4.3}), so sampling becomes cheap.
+
+This is the third time in this book that we meet the structure of \textbf{the same mathematics for different purposes}: the cluster assignment of \refsubsec{21.6.2}, the distance of this section, and the path design of \refch{CH31}.
+
+\clearpage
+
+\section{Spectral Normalization, Two-Timescale Updates, and Other Stabilization Techniques}\labsec{28.6}
+That GAN training is unstable was confirmed in principle in \refsec{28.1}. Practice has suppressed that instability with a variety of techniques. This section summarizes three representative ones and measures what they actually improve---not the mean but the \textbf{variance}.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item What does spectral normalization guarantee, and how loose is that guarantee?
+	\item What is the logic of TTUR?
+	\item Does combining techniques make things better?
+	\item Why must the generator EMA be reported?
+\end{enumerate}
+
+\subsection{Spectral Normalization and a Loose Bound}\labsubsec{28.6.1}
+Dividing the weights $W_\ell$ of each layer by their largest singular value $\sigma(W_\ell)$ makes that layer's Lipschitz constant 1. If the activations are 1-Lipschitz, the Lipschitz constant of the whole network is bounded as
+\begin{equation}
+	\mathrm{Lip}(D)\leq\prod_\ell\mathrm{Lip}(W_\ell)=\prod_\ell 1=1
+	\labeq{28.6.1-bound}
+\end{equation}
+The tool used to treat signal propagation in \refsubsec{7.5.3} becomes, here, the implementation of a constraint.
+
+The problem is that \refeq{28.6.1-bound} is \textbf{a very loose bound}. The product of the layerwise bounds is attained only when every layer achieves its maximum stretch \emph{in the same direction}, but the top singular directions of real layers are not aligned. So the actual Lipschitz constant is much smaller than the bound.
+
+This looseness has two consequences. First, the constraint is stronger than necessary and cuts into expressiveness; the measurements of \refsubsec{28.6.5} show how much. Second, the duality of \refeq{28.4.2-kr} requires \emph{exactly} 1-Lipschitz, but in practice a much smaller constant is enforced, so what is estimated is not $W_1$ but a scaled-down version of it.
+
+\subsection{Two-Timescale Updates}\labsubsec{28.6.2}
+The discriminator and the generator are given different learning rates, usually with the discriminator faster.
+
+The logic is this. \refthm{28.1.1-opt} is about the case where the discriminator is optimal \emph{for the current generator}. If the discriminator cannot keep up with the generator, its density-ratio estimate becomes stale, and the generator receives a wrong signal. Making the discriminator faster reduces that lag.
+
+There is a known statement about convergence guarantees: with an appropriate ratio of the two learning rates, under the conditions of stochastic approximation theory, training converges to a local Nash equilibrium\sidecite{heusel2017gans}. Whether those conditions hold in real GANs, however, has not been confirmed, and \textbf{the existence of a guarantee must be distinguished from its applicability.}
+
+\subsection{Other Techniques}\labsubsec{28.6.3}
+\textbf{Generator EMA:} An exponential moving average of the generator parameters is kept separately during training and used \emph{only for evaluation}. Averaging damps the oscillation seen in \refsubsec{28.1.5}. But since in the bilinear game of \refprop{28.1.3-rot} even the cumulative average eventually diverges (the second result of \refsubsec{28.1.5}), EMA should be read not as a device that produces convergence but as one that reduces the amplitude.
+
+\textbf{R1 regularization:} The gradient norm of the discriminator is penalized \emph{only on real data}. It is a cheap variant of the gradient penalty (\refsubsec{28.4.3}) and flattens the discriminator near the data manifold.
+
+\textbf{Adaptive discriminator augmentation\sidecite{karras2020training}:} The degree to which the discriminator overfits is monitored, and the strength of data augmentation is adjusted automatically. It is especially effective when data are scarce.
+
+\subsection{Quantifying the Looseness of the Layerwise Bound}\labsubsec{28.6.4}
+There is a way to measure how loose \refeq{28.6.1-bound} is: estimate the maximum of the actual gradient norm from samples and compare it with the bound.
+
+Consider a two-layer linear network $W_2W_1$. The bound is $\sigma(W_2)\sigma(W_1)$, and the actual Lipschitz constant is $\sigma(W_2W_1)$. For the two to be equal, the top left singular vector of $W_1$ must be aligned with the top right singular vector of $W_2$. For random matrices this has probability essentially zero, and the larger the dimension, the smaller the ratio $\sigma(W_2W_1)/(\sigma(W_2)\sigma(W_1))$.
+
+\begin{exercise}
+	For two $d\times d$ random Gaussian matrices, estimate numerically the ratio of $\sigma(W_2W_1)$ to $\sigma(W_2)\sigma(W_1)$ for $d=2,8,32,128$. See how the ratio changes with $d$, and discuss what this says about how loose \refeq{28.6.1-bound} becomes in deep networks.
+\end{exercise}
+
+\subsection{Measuring the Variance While Turning Techniques On One by One}\labsubsec{28.6.5}
+On the eight-mode ring we turned the techniques on one at a time and ran five seeds, measuring not the mean but the variance across seeds. The results are shown in \reffig{28.6.5-stab}.\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH28/28_6_5_stabilisers.ipynb}.}
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_28_6_5.pdf}
+	\caption[{Measuring the Variance While Turning Techniques On One by One}]{(a) Learning curves and their range across seeds, (b) the mean and the standard deviation across seeds, (c) the across-seed variance of the curves, (d) samples from the raw generator and the EMA generator.}
+	\labfig{28.6.5-stab}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Ablation of the stabilization techniques, with five seeds and the same budget.}
+	\labtab{28.6.5-stab}
+	\begin{tabular}{lC{1.7cm}C{1.5cm}C{2.1cm}}
+		\toprule
+		\bfseries Setting & \bfseries Modes covered (mean) & \bfseries Seed std.\ dev. & \bfseries Across-seed std.\ dev.\ of curves \\
+		\midrule
+		Baseline & 8.00 & 0.00 & 1.117 \\
+		+ spectral normalization & \bfseries 2.80 & 1.17 & 0.759 \\
+		+ TTUR & 8.00 & 0.00 & 0.362 \\
+		+ R1 regularization & 8.00 & 0.00 & 0.585 \\
+		All & 8.00 & 0.00 & \bfseries 0.271 \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\textbf{First, stabilization is a matter of variance.} The final mode count was the same, $8/8$, in every setting except spectral normalization. The difference lies in \emph{the across-seed standard deviation of the learning curves}---from $1.117$ for the baseline it fell to $0.362$ with TTUR and $0.585$ with R1. \textbf{Looking only at the mean, there is no difference at all.}
+
+\textbf{Second, the most important result of this section.} \textbf{Turning on spectral normalization alone made performance collapse.} Over five seeds the covered modes were $2,2,3,5,2$, a mean of $2.80$. This is in the direction of the explanation of \refsubsec{28.6.1} (the layerwise bound is loose, so the actual Lipschitz constant becomes much smaller than $1$ and the discriminator loses the power to tell the two distributions apart). In the discriminator of \refsubsec{28.4.5}, however, the gradient norm reached the bound $1$, so what the constant actually was for the discriminator of this experiment has to be measured to be confirmed.
+
+\textbf{Third, in combination, however, it was fine.} The setting with all three techniques on kept $8/8$ modes while having \textbf{the lowest} across-seed standard deviation of the curves, $0.271$. A technique harmful on its own was beneficial in combination.
+
+\textbf{Fourth, EMA changes only the evaluation.} In the same training run, the perplexity of the raw generator was $7.78$ and that of the EMA generator $7.82$. In this experiment the difference is small, but they are \emph{different numbers}, and unless it is stated which one was reported, the result cannot be reproduced.
+
+\subsection{Combination Effects Have Not Been Well Controlled}\labsubsec{28.6.6}
+The second and third results of \refsubsec{28.6.5} are the basis of this section.
+
+A technique harmful when turned on alone was beneficial in combination. Then the question ``is spectral normalization good?'' has no answer. \textbf{The answer is ``it depends on what it is used with,'' and few studies have systematically explored that space of combinations.}
+
+This situation creates two practical problems. First, one cannot tell whether an improvement reported in a paper belongs to the new technique or to its interaction with the existing techniques used alongside it. Second, when moving to a different setting, the improvement does not come along.
+
+The minimum discipline is the same as that set up in \refsubsec{24.1.5} and \refsubsec{21.10.6}: \textbf{run ablations, run several seeds, and report the mean together with the variance.} The experiment of this section is the minimal form of that.
+
+\subsection{Without Reporting the EMA, Reproduction Is Impossible}\labsubsec{28.6.7}
+The generator EMA takes no part in training: it receives no gradients and does not interact with the discriminator. \textbf{It is used only for evaluation.}
+
+That is why it is easily left out of papers. The methods section records the objective and the architecture, while the EMA is classified as an ``implementation detail'' and sometimes does not even make it into the appendix. Yet it changes the reported FID.
+
+The same kind of omission has come up repeatedly in this book. The ActNorm initialization batch of \refsubsec{27.2.7}, the free-bits coefficient of \refsubsec{26.4.7}, and the fine-tuning learning rate of \refsubsec{24.2.7} are all items that ``change the result but are not written in the methods section.'' \textbf{The criterion for reproducibility information is not ``does it appear in the theory?'' but ``does it change the numbers?''}
+
+\clearpage
+
+\section{Why Is Evaluating GANs Hard?}\labsec{28.7}
+Without a likelihood there is no validation loss, and without a validation loss one cannot know when to stop. Starting from that fundamental problem, this section quantifies situations in which the variance across seeds swallows the differences between methods, and the bias of reporting the ``best checkpoint.''
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item Why is the absence of an early-stopping criterion a fundamental problem?
+	\item Can the variance across seeds exceed the differences between methods?
+	\item Why is the ``best-checkpoint FID'' optimistically biased?
+	\item How many seeds should be used?
+\end{enumerate}
+
+\subsection{The Absence of an Early-Stopping Criterion}\labsubsec{28.7.1}
+In supervised learning one stops when the validation loss starts to rise. In likelihood-based generative models the validation likelihood plays that role. GANs have neither.
+
+The discriminator's loss cannot be used. When the discriminator does well its loss is low, but one cannot tell whether that means the generator is bad or the discriminator is good. The same goes for the sum of the two losses: the value of the game is a constant at equilibrium, and before that it reflects only the relative strength of the two networks.
+
+So practice stops by an \emph{external metric}: FID is measured periodically, and the point where it is smallest is chosen. But this procedure creates the problem of \refsubsec{28.7.6}. \textbf{Measuring FID requires samples to compute it on, and the moment those are used for selection, the evaluation is no longer independent.}
+
+\subsection{Protocols for Human Evaluation}\labsubsec{28.7.2}
+Since automatic metrics cannot be trusted, we ask people. There are two standard protocols.
+
+\textbf{Pairwise comparison:} Samples from two models are shown side by side, and the rater picks the better one. No absolute scale is needed, so reliability is high.
+
+\textbf{2AFC real-versus-fake judgment:} Real and generated samples are shown mixed, and the rater picks which one is real. The closer the accuracy is to $50$\%, the better the model, and the interpretation is clear.
+
+The two protocols share common limits. They are expensive, sensitive to the raters and the instructions, and \textbf{cannot measure diversity}: samples are shown one at a time, so mode collapse is invisible. The problem of \refsubsec{28.3.7} remains intact in human evaluation.
+
+\subsection{Handling the Variance Across Seeds Statistically}\labsubsec{28.7.3}
+What is needed to compare methods $A$ and $B$ is not two numbers but two \emph{distributions}: the distributions of the values obtained by running each method with several seeds must be compared.
+
+The minimum procedure is this: run each method with $n$ seeds, report the mean and standard deviation, and judge the significance of the difference with a procedure such as Welch's $t$-test. Writing down the effect size $|\bar A-\bar B|/s_{\text{pooled}}$ as well exposes differences that are ``significant but small.''
+
+How large $n$ should be depends on the effect size; \refsubsec{28.7.5} measures that relation.
+
+\subsection{The Bias of Reporting the Best Checkpoint}\labsubsec{28.7.4}
+Consider the practice of picking the minimum of the learning curve and reporting it. If the metric is noisy, the minimum picks \emph{the low end of the noise}.
+
+Quantitatively: if the values measured at $K$ checkpoints are the true value $\mu$ plus independent noise with standard deviation $\sigma$, the expected minimum is roughly $\mu-\sigma\sqrt{2\log K}$. \textbf{The larger $K$, the more optimistic it becomes.}
+
+The problem is that this bias differs from method to method. The less stable a method's training, the larger its $\sigma$ and hence its bias. Then \textbf{unstable methods are favored by the best-checkpoint criterion.}
+
+\begin{exercise}
+	Derive the approximation above (the expected minimum of independent normals). Then compute the difference in bias between two methods with $\sigma_A=0.05$, $\sigma_B=0.15$, $K=20$, and decide whether the conclusion can flip when the true difference is $0.1$.
+\end{exercise}
+
+\subsection{Measuring the Seed Distribution and the Selection Bias Together}\labsubsec{28.7.5}
+We ran two settings with six seeds each, recorded the full learning curves, and computed the seed variance, the difference between methods, and the selection bias together. The results are shown in \reffig{28.7.5-eval}.\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH28/28_7_5_seed_variance.ipynb}.}
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_28_7_5.pdf}
+	\caption[{Measuring the Seed Distribution and the Selection Bias Together}]{(a) Learning curves per seed, (b) the distribution of the final metric, (c) last versus best checkpoint, (d) $p$-values versus the number of seeds.}
+	\labfig{28.7.5-eval}
+\end{figure*}
+
+\textbf{First, the variance across seeds is large.} Over six seeds the final metric of method A ranged from a minimum of $0.0280$ to a maximum of $0.4968$, \textbf{a factor of $18$} (mean $0.1090$, standard deviation $0.1735$). Had only one seed been run, which value one got would have been luck.
+
+\textbf{Second, even so, the difference was significant in this case.} With a difference between methods of $-0.7414$ and a pooled standard deviation of $0.3552$, the effect size was $2.09$, and Welch's $t$-test gave $t=-3.615$, $p=0.009$. \textbf{If the effect is large enough, a conclusion holds even under large variance.}
+
+\textbf{Third, with few seeds no conclusion holds.} Testing the same data while varying only the number of seeds gave $p$ of $0.341$ with $2$, $0.147$ with $3$, $0.042$ with $4$, and $0.009$ with $6$. \textbf{With three seeds, even an effect of this size ($2.09$) is not detected.}
+
+\textbf{Fourth.} Note this result. Picking the best checkpoint creates an optimistic bias, and \textbf{that bias differs from method to method.} The bias was $+0.0306$ ($28.1$\%) for method A and $+0.5405$ ($63.6$\%) for method B. As a result, the difference between methods \textbf{shrank by a factor of $3.2$}, from $-0.7414$ by the last checkpoint to $-0.2315$ by the best checkpoint. Changing only the selection rule changes the gap between the two methods a great deal.
+
+\subsection{Picking the Best Checkpoint Is Using the Test Set}\labsubsec{28.7.6}
+The fourth result of \refsubsec{28.7.5} is the basis of this section.
+
+There is a principle set up in \refsec{1.1}: \textbf{data used for selection can no longer be used for evaluation.} Picking the minimum FID on the learning curve selects the model with the very data on which the FID was computed, so that FID is a biased estimate.
+
+The remedy is the same as in supervised learning: separate the set used for checkpoint selection from the set used for the final report. In practice it is hard to split the data three ways, but at least \textbf{measuring the final value on samples different from those used for selection} is possible.
+
+And the rule used must be stated. ``FID $12.3$'' is a different number depending on whether it is the last or the best checkpoint, and, if the best, out of how many it was chosen.
+
+\subsection{In Large-Scale Reevaluations, the Differences Disappeared}\labsubsec{28.7.7}
+There have been studies that reevaluated GAN variants under hyperparameter searches with the same budget\sidecite{lucic2018gans,kurach2019large}, and their conclusions were consistent: \textbf{much of the difference between methods was explained by the search budget and the seed variance.}
+
+This is the \textbf{seventh} case with the same structure that we meet in this book: the explanation of batch normalization in \refsec{8.2}, the confusion of architecture and recipe in \refsubsec{11.9.5}, the graph neural network benchmarks of \refsubsec{15.7.7}, the analogy-task protocol of \refsubsec{20.6.5}, the debate over collapse prevention in \refsubsec{21.4.6}, the meta-learning of \refsubsec{24.5.6}, and here. \refapx{app-repro} collects the seven cases in one table.
+
+They share a structure: \textbf{the factor that produced the result lay not in the method itself but in the implementation, the evaluation procedure, or the search budget.} In the case of GANs it is the search budget. New methods received more search than existing ones, and that difference was reported as a difference between methods. The measurements of \refsubsec{28.7.5} show the mechanism---when the minimum and maximum over six seeds differ by a factor of $18$, it is only natural that the side that searched more reports a better number.
+
+The remedy is the one this book has repeated: the same budget, several seeds, reporting with the variance, and stating the selection rule.
+
+We gave up the density and gained a game. What we gained was architectural freedom and sampling in a single forward pass; what we lost was the likelihood, the validation loss, and convergence guarantees.
+
+The measurements of this chapter pointed again and again to one thing: \textbf{for GANs, the situation the theory talks about and the situation practice is in are different.}
+
+\refthm{28.1.2-js} derives the JS divergence, but practice uses the non-saturating loss, to which the derivation does not apply. \refprop{28.4.1-lines} says that JS loses its gradient when the supports do not overlap, but in \refsubsec{28.4.5} the non-saturating loss kept a gradient of $14.83$ even at $\theta=2.0$ and did better in actual optimization than the WGAN family. \refthm{28.1.1-opt} recommends the optimal discriminator, but in \refsubsec{28.1.5}, when the discriminator became perfect, the gradient of the saturating loss became $56{,}336$ times smaller. \refeq{28.6.1-bound} guarantees the Lipschitz bound of spectral normalization, but in \refsubsec{28.6.5}, turning it on alone left only $2.8$ of the eight modes.
+
+In none of the four cases is the theory wrong. \textbf{The conditions under which the theory holds are simply not the conditions of practice.} Stating that distinction is the discipline this chapter demands; without it, choosing methods because of `a theoretically better divergence' repeats the reevaluation of \refsubsec{28.7.7}.
+
+And the problem of evaluation enveloped the whole chapter. Over six seeds the final metric differed by a factor of $18$; picking the best checkpoint made the result $28$\% to $64$\% optimistic depending on the method; and that difference in bias alone shrank the gap between methods by a factor of $3.2$. \textbf{To say ``better'' about a generative model, one must report not one metric but the whole procedure.}
+
+\clearpage
+
+From the next chapter on we return to densities. We learn, however, not the density itself but its \emph{gradient} (the score function). Then the normalizing constant disappears, and a new axis of splitting appears: the noise level. \refch{CH29} gives the principle, and Chapters~\hyperref[ch:CH30]{30}--\hyperref[ch:CH31]{31} its extensions.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_28_neumann.png}
+	\caption{John von Neumann}
+\end{marginfigure}
+
+\begin{kaobox}[title=Is it the same if the order is swapped?]
+	Suppose two people play a game in which one tries to lower a value and the other tries to raise it. Does it change the outcome who moves first? Common sense suggests that the one who moves second has the advantage, since they can see the opponent's move and respond.
+	
+	In 1928, John von Neumann (1903--1957) proved that, under suitable conditions, the two are the same. This is called the minimax theorem, and game theory began here.
+	
+	That the generator and the discriminator push in opposite directions, and that at the equilibrium the generated distribution equals the data distribution, is the story of this chapter. But there are conditions. The minimax theorem requires properties such as convexity--concavity, and these fail once the players are parameterized by neural networks. There is no guarantee that an equilibrium exists, nor that gradient descent goes to it. All the instability of adversarial learning comes from here.
+		
+	The basic architecture of today's computers is called the von Neumann architecture after him, and its memory-bandwidth bottleneck is likewise called the von Neumann bottleneck. Together with Ulam, he created the first Monte Carlo methods.
+	
+	He was famous for the speed of his calculation. Asked how many kilometers in total a fly travels flying back and forth between two trains, he answered within seconds, and when the questioner said, ``So you knew the trick,'' he is said to have asked back, ``What trick? I summed the infinite series.''
+	
+	He took part in the Manhattan Project and took hard-line policy positions during the Cold War. He died in 1957, at fifty-three.
+\end{kaobox}

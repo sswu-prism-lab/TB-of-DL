@@ -1,0 +1,1027 @@
+% translated-from: d44eeea chapters/CH26.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Latent Variables and Variational Inference}\labch{CH26}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}I}{ntroduce} one unobserved variable, and a hard distribution becomes a mixture of easy ones. This is the idea of latent variable models, and the first concrete answer to what \refch{CH25} called ``breaking an intractable distribution into a chain of tractable ones.'' The axis of the breaking is the \textbf{latent variable}.
+
+The cost soon shows itself. The integral $p(x)=\int p(x| z)p(z)\opd z$ is intractable, so the likelihood cannot be computed exactly. Variational inference is the method that turns that integral into an optimization problem, and its product is the ELBO. Half of this chapter consists of results that come out of that one inequality.
+
+This chapter has one character that sets it apart from the others. \textbf{Most of the pathologies treated here are made by the objective itself.} Posterior collapse is not a failure of optimization but the optimum of the ELBO; codebook collapse is a self-reinforcement created by a structure through which no gradient flows; and the death of the upper layers is a prediction of the hierarchical ELBO. So the mitigations all \emph{change} something: the objective, the model, or the update rule. Writing down what was changed, without hiding it, is the descriptive principle of this chapter.
+
+The chapter is organized as follows. \refsec{26.1} shows why a deterministic autoencoder is not a generative model and builds up the VAE by way of probabilistic PCA. \refsec{26.2} derives the ELBO along two paths and shows that it leaves an unobservable gap, and \refsec{26.3} treats the gradient estimators that actually optimize that objective. \refsec{26.4} treats posterior collapse, \refsec{26.5} the $\beta$-VAE and the price of disentanglement, \refsec{26.6} discrete latents, and \refsec{26.7} hierarchical structure.
+
+\section{From Autoencoders to VAEs}\labsec{26.1}
+An autoencoder compresses its input and restores it. A latent space appears, and interpolations look plausible. But sample from it and nothing comes out. This section pins down the reason exactly and, by way of probabilistic PCA, establishes what must be added to make a generative model.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item Why is sampling not defined for a deterministic autoencoder?
+	\item Why is the integral of a latent variable model intractable?
+	\item What is the solution in the linear Gaussian special case?
+	\item What does the summary `a VAE is a regularized autoencoder' hide?
+\end{enumerate}
+
+\clearpage
+
+\subsection{The Latent Space Has No Probabilistic Structure}\labsubsec{26.1.1}
+An autoencoder\sidecite{bengio2013representation} trains an encoder $f:\mathcal{X}\to\mathcal{Z}$ and a decoder $g:\mathcal{Z}\to\mathcal{X}$ on the reconstruction error $\bbE[\lVert g(f(x))-x\rVert^2]$. Nowhere in this objective is there any statement about the distribution of $z$.
+
+The consequence is decisive. To make a new sample, $z$ must be drawn from somewhere, but \textbf{no distribution to draw it from is defined.} Using the empirical distribution of the learned latents replays the training samples, and assuming an arbitrary distribution leaves no grounds for that assumption being true.
+
+``Why not just put a suitable Gaussian on it?'' is the natural reaction. The measurements of \refsubsec{26.1.5} give the answer. Even with a Gaussian that matches the mean and variance of the latents exactly---that is, under conditions as favorable to the autoencoder as possible---the sample quality falls short of the VAE's. The problem is not the scale but \textbf{the shape}.
+
+\subsection{Latent Variable Models and the Intractable Integral}\labsubsec{26.1.2}
+The way to put in probabilistic structure is to place the latent variable \emph{first}.
+
+\begin{definition}[Latent Variable Model]\labdef{26.1.2-lvm}
+	For a prior $p(z)$ and a conditional $p_\theta(x| z)$,
+	\begin{equation}
+		p_\theta(x)=\int p_\theta(x| z)p(z)\opd z
+		\labeq{26.1.2-marg}
+	\end{equation}
+	is called the marginal likelihood. Here $z$ is not observed, and $p(z)$ is not learned but chosen by us.
+\end{definition}\index{latent variable model}
+
+There are two reasons the integral of \refeq{26.1.2-marg} is intractable\sidecite{blei2017variational}. First, if $z$ is continuous and high-dimensional, numerical integration is impossible. Second---and more fundamentally---$p_\theta(x| z)$ is large only in a narrow region of $z$, so most $z$ drawn at random from $p(z)$ do not explain $x$. The variance of the Monte Carlo estimator $\frac1K\sum_k p_\theta(x| z_k)$ explodes.
+
+This very observation is the motivation of variational inference: \textbf{draw samples near the $z$ that could explain $x$.} The distribution that decides that ``near'' is $q_\phi(z| x)$, and \refsec{26.2} formalizes it.
+
+\subsection{Probabilistic PCA---Placing the VAE inside Classical Statistics}\labsubsec{26.1.3}
+There is one special case in which \refeq{26.1.2-marg} is solved in closed form: when everything is linear and everything is Gaussian\sidecite{tipping1999probabilistic}. In this section $d_z$ is the latent dimension and $d$ the observed dimension.
+
+\begin{theorem}[Probabilistic PCA]\labthm{26.1.3-ppca}
+	Let $z\sim\mathcal{N}(0,I_{d_z})$ and $x| z\sim\mathcal{N}(Wz+\mu,\sigma^2I_d)$. Then the marginal distribution is
+	\begin{equation}
+		p(x)=\mathcal{N}(x;\ \mu,\ WW^{\top}+\sigma^2I_d)
+		\labeq{26.1.3-marg}
+	\end{equation}
+	and the maximum likelihood solution, for the top $d_z$ eigenpairs $(\lambda_i,u_i)$ of the data covariance $S$, is
+	\begin{equation}
+		W_{\mathrm{ML}}=U_{d_z}(\Lambda_{d_z}-\sigma^2I_{d_z})^{1/2}R,\ 
+		\sigma^2_{\mathrm{ML}}=\frac{1}{d-d_z}\sum_{i=d_z+1}^{d}\lambda_i
+		\labeq{26.1.3-ml}
+	\end{equation}
+	($R$ is an arbitrary orthogonal matrix). That is, \textbf{the column space of $W$ coincides with the subspace of the top $d_z$ principal components.}
+\end{theorem}
+
+\begin{proof}
+	A linear transformation of a Gaussian is Gaussian, and $\bbE[x]=\mu$, $\operatorname{Cov}(x)=W\operatorname{Cov}(z)W^{\top}+\sigma^2I=WW^{\top}+\sigma^2I$, which gives \refeq{26.1.3-marg}.
+
+    Maximum likelihood maximizes the log-likelihood of $\mathcal{N}(\mu,C)$, $C=WW^{\top}+\sigma^2I$,
+	\begin{equation*}
+		\ell(W,\sigma^2)=-\frac{n}{2}(d\log2\pi+\log\det C+\operatorname{tr}(C^{-1}S))
+	\end{equation*}
+	The eigenvectors of $C$ within the column space of $W$ are those of $WW^{\top}$, and its orthogonal complement is an eigenspace with the repeated eigenvalue $\sigma^2$. Writing $\log\det C+\operatorname{tr}(C^{-1}S)$ in terms of the eigenvalues of $C$, stationary points arise when the column space coincides with some $d_z$-dimensional eigensubspace of $S$, and among them the maximum is reached by choosing the \emph{top} $d_z$. The remaining directions are assigned the average of the residual variance, which is the $\sigma^2_{\mathrm{ML}}$ of \refeq{26.1.3-ml}.
+
+	Note that $R$ is arbitrary. The solution is determined only up to the subspace, and \textbf{the coordinate system within it is not determined.} This is where the rotational impossibility of \refsubsec{19.5.2} appears in its simplest form, and the discussion of disentanglement in \refsec{26.5} is already foreshadowed here.
+\end{proof}\index{probabilistic PCA}
+
+\refthm{26.1.3-ppca} gives one prediction. \textbf{If the decoder variance $\sigma^2$ is fixed, directions with eigenvalues smaller than $\sigma^2$ are discarded} (if $\sigma^2$ is also fitted by maximum likelihood, $\sigma^2$ becomes the average of the discarded eigenvalues, so the retained eigenvalues are always at least $\sigma^2$)---because the $(\Lambda_{d_z}-\sigma^2I)^{1/2}$ of \refeq{26.1.3-ml} is not defined in those directions. That one latent dimension of the linear VAE dies in \refsubsec{26.1.5} is exactly this prediction.
+
+\subsection{Checking the pPCA Solution Directly}\labsubsec{26.1.4}
+We check by hand with $d=2$, $d_z=1$. Let the data covariance be $S=\mathrm{diag}(\lambda_1,\lambda_2)$ with $\lambda_1>\lambda_2$. If $W=(w_1,w_2)^{\top}$, then
+\begin{equation*}
+	C=\begin{pmatrix}w_1^2+\sigma^2 & w_1w_2\\ w_1w_2 & w_2^2+\sigma^2\end{pmatrix}
+\end{equation*}
+and since $S$ is diagonal, $C$ must also be diagonal at a stationary point. That is, $w_1w_2=0$. Choosing $w_2=0$ gives $w_1^2+\sigma^2=\lambda_1$ and $\sigma^2=\lambda_2$, so $w_1=\sqrt{\lambda_1-\lambda_2}$. The opposite choice $w_1=0$ is also a stationary point, but its likelihood is lower.
+
+\begin{exercise}
+	Finish the computation above and compare the log-likelihoods of the two stationary points to confirm that $w_2=0$ is the maximum. Then discuss what happens when $\lambda_1=\lambda_2$, and explain how this relates to the $R$ of \refthm{26.1.3-ppca}.
+\end{exercise}
+
+\subsection{Measuring the Holes in the Latent Space Directly}\labsubsec{26.1.5}
+We trained an AE and a VAE with the same encoder and decoder architecture, the same latent dimension ($8$), and the same number of steps, and measured four things. The results are shown in \reffig{26.1.5-hole}.\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH26/26_1_5_ae_vs_vae.ipynb}.}
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_26_1_5.pdf}
+	\caption[{Measuring the Holes in the Latent Space Directly}]{(a) The FID of three sampling schemes, (b) the nearest-neighbor distance from the proposal distribution to the data latents, (c) the curve swept over the sampling radius, (d) the principal angles between the decoder's column space in the linear VAE and the PCA subspace.}
+	\labfig{26.1.5-hole}
+\end{figure*}
+
+\textbf{First, the reconstructions are similar but the sampling differs.} The test reconstruction MSE was $0.01205$ for the AE and $0.01470$ for the VAE, so the AE is, if anything, slightly better. But the FID of samples drawn from the latent and decoded was $42.33$ for the VAE and $449.58$ for the AE (with a standard normal). The standard deviation of the latent coordinates was $2.094$ for the AE and $1.065$ for the VAE, so the mismatched scale is largely to blame.
+
+\textbf{Second, a gap remains even with the scale matched.} Using as the proposal a Gaussian matched exactly to the latent statistics of the AE brings its FID down sharply, from $449.58$ to $71.15$, but not to the VAE's $42.33$. \textbf{The remaining $28.8$ is the share of the shape.}
+
+\textbf{Third, the holes can be quantified.} The distance from a $z$ drawn from the proposal to the nearest data latent, divided by the nearest-neighbor distance among the data latents, was $2.00$ for the AE and $1.54$ for the VAE. \textbf{In the AE, proposal samples land twice as far away as the data.} With the sampling radius set to $\sqrt{d_z}$ (the typical radius of the prior), the decode-to-data distance was $2.261$ for the AE and $1.294$ for the VAE.
+
+\textbf{Fourth, the pPCA prediction holds in the linear limit.} The principal angles between the decoder's column space in the linear VAE and the subspace of the top $4$ principal components were $1.20^\circ$, $1.54^\circ$, $2.57^\circ$, and $82.67^\circ$. The first three effectively coincide and only the fourth stays large, because that is the direction whose eigenvalue is below the noise level and which \refeq{26.1.3-ml} \emph{predicts will be discarded}.
+
+\subsection{Plausible Interpolations versus Having a Density}\labsubsec{26.1.6}
+That interpolations between two points in the latent space of an autoencoder look natural is a common observation, and it is often cited as evidence that the latent space is ``well organized.'' The third result of \refsubsec{26.1.5} cuts that inference off.
+
+The reason is geometric. An interpolation path is a \emph{line segment} between two data points, and it tends to pass through the \emph{interior} of the region the data fills. Sampling, on the other hand, happens everywhere the prior puts mass, and in high dimensions most of that mass lies not at the center but on a shell. The radius curve of \reffig{26.1.5-hole}(c) shows exactly this difference---in the interior the two models are similar, and they part ways near the typical radius of the prior.
+
+So \textbf{an interpolation figure is not evidence that sampling works.} For evidence, one must measure the quality of samples drawn from the prior.
+
+\subsection{The Summary `Regularized Autoencoder'}\labsubsec{26.1.7}
+Summarizing the VAE as ``reconstruction loss + KL regularization'' is convenient for remembering the implementation, but it hides the derivation. Three things are hidden.
+
+First, \textbf{the KL term is not a regularizer but part of the bound.} As \refsec{26.2} shows, it is not a penalty we chose to attach; it comes out of the inequality automatically. So if its coefficient is changed (\refsec{26.5}), the value is no longer the ELBO---with $\beta<1$ it is not a lower bound on any likelihood, and with $\beta>1$ it is still a lower bound, but a looser one.
+
+Second, \textbf{the fact that the encoder's output is a distribution disappears.} $q_\phi(z| x)$ is an approximate posterior, not ``a code with noise mixed in.'' Without that reading, the gap of \refsubsec{26.2.1} cannot be understood.
+
+Third, \textbf{what is being approximated disappears.} Variational inference is a procedure that approximates the intractable posterior $p(z| x)$ with a tractable family, and the quality of that approximation is exactly the looseness of the bound.
+
+Read the VAE that way for convenience, by all means; what this section asks is only that \refsec{26.2} not be skipped.
+
+\clearpage
+\section{Deriving the ELBO and the Tug-of-War between Its Two Terms}\labsec{26.2}
+One inequality that turns an intractable integral into an optimization problem is all there is to this section. But the inequality is derived in two ways, and the two derivations show different things. The first shows that the inequality holds; the second shows \emph{how loose} it is\sidecite{kingma2014auto,rezende2014stochastic}.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item How is the ELBO derived along two paths?
+	\item What is the gap, and why can it not be observed?
+	\item When do the reconstruction term and the KL term pull against each other?
+	\item Does a higher ELBO mean better generation quality?
+\end{enumerate}
+
+\subsection{Derivation along Two Paths}\labsubsec{26.2.1}
+\begin{theorem}[The ELBO and the Gap]\labthm{26.2.1-elbo}
+	For any distribution $q_\phi(z| x)$,
+	\begin{equation}
+		\log p_\theta(x)=\mathcal{L}(\theta,\phi;x)+\kl(q_\phi(z| x)\|p_\theta(z| x))
+		\labeq{26.2.1-id}
+	\end{equation}
+	holds as an \emph{identity}. Here the ELBO is
+	\begin{equation*}
+		\mathcal{L}(\theta,\phi;x)=\bbE_{q_\phi}[\log p_\theta(x| z)]-\kl(q_\phi(z| x)\|p(z))
+	\end{equation*}
+	and since the last term of the identity is nonnegative, $\log p_\theta(x)\geq\mathcal{L}$.
+\end{theorem}
+
+\begin{proof}
+	\textbf{Path one (Jensen's inequality).} Multiplying and dividing $\log p_\theta(x)=\log\int p_\theta(x| z)p(z)dz$ by $q_\phi$ gives
+	\begin{equation*}
+		\log p_\theta(x)=\log\bbE_{q_\phi}[\frac{p_\theta(x| z)p(z)}{q_\phi(z| x)}]\ \geq\ \bbE_{q_\phi}[\log\frac{p_\theta(x| z)p(z)}{q_\phi(z| x)}]
+	\end{equation*}
+	and rearranging the right-hand side gives $\mathcal{L}$. The inequality comes from the concavity of $\log$. This path says only that the inequality holds, not \emph{how} loose it is.
+
+	\textbf{Path two (the identity).} Substituting $p_\theta(z| x)=p_\theta(x| z)p(z)/p_\theta(x)$ gives
+	\begin{align*}
+		\kl(q_\phi\| p_\theta(z| x))
+		&=\bbE_{q_\phi}[\log q_\phi(z| x)-\log\frac{p_\theta(x| z)p(z)}{p_\theta(x)}]\\
+		&=\log p_\theta(x)-\bbE_{q_\phi}[\log\frac{p_\theta(x| z)p(z)}{q_\phi(z| x)}]\\
+		&=\log p_\theta(x)-\mathcal{L}
+	\end{align*}
+	(since $\log p_\theta(x)$ does not depend on $z$, it comes out of the expectation), and moving terms across gives \refeq{26.2.1-id}.
+\end{proof}\index{ELBO}\index{variational inference}
+
+The second path is decisive. It shows that \textbf{the gap is $\kl(q_\phi\| p_\theta(z| x))$, that is, how far the approximate posterior is from the true posterior}. And computing that value requires knowing $p_\theta(z| x)$---the very thing whose absence makes us go through this whole procedure. \textbf{Within this optimization procedure the gap cannot be observed.} By spending separate computation, as in annealed importance sampling or bidirectional Monte Carlo, one can squeeze $\log p_\theta(x)$ from above and below and estimate the gap. But that is an independent procedure outside the training loop, not a quantity obtained inside the optimization that raises the ELBO.
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[font=\scriptsize, scale=0.95, >=stealth]
+		\draw[gray!60, thick] (0,0) -- (0,4.0);
+		\fill[okBlue!25] (0.15,0) rectangle (1.5,2.5);
+		\node[font=\scriptsize, anchor=west] at (0.25,1.25) {ELBO $\mathcal{L}$};
+		\fill[okVerm!30] (0.15,2.5) rectangle (1.5,3.5);
+		\node[okVerm, font=\scriptsize, anchor=west, align=left] at (1.62,3.0)
+			{gap\\ $\kl(q\| p(z| x))$\\ \emph{unobservable}};
+		\draw[very thick, okBlue] (0.15,3.5) -- (1.5,3.5);
+		\node[font=\scriptsize, anchor=west] at (1.62,3.82) {$\log p_\theta(x)$};
+		\draw[<->, okGreen, thick] (-0.3,0) -- (-0.3,2.5);
+		\node[okGreen, font=\scriptsize, rotate=90, anchor=south] at (-0.42,1.25) {what we raise};
+	\end{tikzpicture}
+	\caption[{Derivation along Two Paths}]{The structure of \refeq{26.2.1-id}. When the ELBO rises, one cannot tell whether $\log p$ rose or the gap shrank. This is why the ELBOs of two models must not be compared.}
+	\labfig{26.2.1-gap}
+\end{marginfigure}
+
+\subsection{Reading the Two Terms and Their Contest}\labsubsec{26.2.2}
+Look at the ELBO of \refeq{26.2.1-id} again and it has two terms.
+
+The \textbf{reconstruction term} $\bbE_{q_\phi}[\log p_\theta(x| z)]$ measures how well $x$ is restored from the encoded $z$. If only this term is maximized, it pays to make $q_\phi$ sharp and pack as much information about $x$ into $z$ as possible.
+
+The \textbf{KL term} $\kl(q_\phi(z| x)\| p(z))$ pulls the approximate posterior toward the prior. If only this term is minimized, the optimum is $q_\phi(z| x)=p(z)$, that is, a $z$ carrying no information about $x$.
+
+The two terms point in exactly opposite directions. And information-theoretically, the KL term reads as the \textbf{rate}---an upper bound on the amount of information $z$ carries about $x$. So optimizing the ELBO is a choice of ``how much information to keep and how much to throw away,'' and this leads directly to the rate--distortion view of \refsec{26.5}.
+
+\subsection{The Joint-Distribution View}\labsubsec{26.2.3}
+Rewriting the ELBO gives a symmetric form. Let the data distribution be $p_{\text{data}}(x)$, and set $q(z,x)=q_\phi(z| x)p_{\text{data}}(x)$ and $p(z,x)=p(z)p_\theta(x| z)$. Then
+\begin{equation}
+	\bbE_{p_{\text{data}}}[-\mathcal{L}(\theta,\phi;x)]=\kl(q(z,x)\|p(z,x))+\text{const.}
+	\labeq{26.2.3-joint}
+\end{equation}
+where the constant is the entropy of the data. That is, \textbf{maximizing the ELBO is minimizing the KL between the two joint distributions.}
+
+This view has two benefits. First, the encoder and the decoder appear symmetric---one makes a joint in the direction $x\to z$, the other a joint in the direction $z\to x$, and the two are trained to agree. Second, it can be read in the language of \refsec{25.5}. This is the \emph{reverse} KL, so the mode-seeking tendency of \refthm{25.5.1-two} applies here too---but only in $z$ space. The marginal of $q(z,x)$ in $x$ is fixed to $p_{\text{data}}$, so there is no freedom to choose on that side; instead, the demand that $p$ put mass wherever $q$ does---mass covering---comes into force.
+
+\subsection{The Closed Form of the Gaussian KL}\labsubsec{26.2.4}
+If $q_\phi(z| x)=\mathcal{N}(\mu,\mathrm{diag}(\sigma^2))$ and $p(z)=\mathcal{N}(0,I)$, then
+\begin{equation}
+	\kl(q\| p)=\frac12\sum_{j=1}^{d_z}(\mu_j^2+\sigma_j^2-1-\log\sigma_j^2)
+	\labeq{26.2.4-klg}
+\end{equation}
+where $d_z$ is the latent dimension. The derivation integrates the KL between one-dimensional Gaussians directly and sums over the coordinates; it is given in \refsec{app-closed-gausskl}.
+
+There is one thing to read in \refeq{26.2.4-klg}. Each term is exactly $0$ at $\mu_j=0$, $\sigma_j=1$, and $0$ only there. So \textbf{the state ``dimension $j$ has died'' is the observable event $\kl_j=0$}, and this becomes the basic tool for diagnosing collapse in \refsec{26.4}.
+
+\begin{exercise}
+	Derive \refeq{26.2.4-klg} directly in one dimension. Then plot how the KL changes when $\sigma_j$ is fixed and only $\mu_j$ moves, and when $\mu_j$ is fixed and only $\sigma_j$ moves. Which lowers the KL more cheaply?
+\end{exercise}
+
+\subsection{Tracking the Two Terms Separately throughout Training}\labsubsec{26.2.5}
+We trained while recording the reconstruction term and the KL term separately, and at several points measured the ELBO and the FID together. The results are shown in \reffig{26.2.5-terms}.\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH26/26_2_5_elbo_terms.ipynb}.}
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_26_2_5.pdf}
+	\caption[{Tracking the Two Terms Separately throughout Training}]{(a) The trajectories of the two terms, (b) the relation between the ELBO and the FID, (c) the gap revealed by the IWAE bound, (d) the movement on the rate--distortion plane with $\beta$.}
+	\labfig{26.2.5-terms}
+\end{figure*}
+
+\textbf{First, the dominant term changes.} Early in training the reconstruction term was $68.21$ (a negative log-likelihood) and the KL was $0.07$, effectively 0. In the middle the reconstruction is $-39.26$ and the KL $12.90$, and at the end the reconstruction is $-51.01$ and the KL $15.77$. \textbf{Early on, the KL is almost 0}---that is, every VAE passes through a state of posterior collapse for a while early in training. KL annealing, one of the mitigations of \refsec{26.4}, is exactly an artificial extension of this stretch.
+
+\textbf{Second---and this is the key result of the section---}the ELBO and the FID do not go together to the end. The ELBO measured from step $200$ to step $5{,}000$ increased monotonically, $-49.37$, $-33.24$, $-9.34$, $20.77$, $27.43$, $29.94$, while the FID at the same points was $456.46$, $191.78$, $70.12$, $39.53$, $38.90$, $46.08$. \textbf{The ELBO keeps increasing to the end, while the FID reaches its minimum at step $3{,}500$ and gets worse after that.} The overall correlation is strong at $-0.874$ (as the ELBO rises, the FID falls), but in the final stretch, where the model is chosen, the two rise together and the metrics disagree.
+
+\textbf{Third, a lower bound on the gap can be measured.}\sidecite{burda2016importance} With an increasing number $K$ of importance samples, the IWAE bound rose from $30.156$ ($K=1$) to $33.266$ ($K=256$). Since the ELBO is $30.194$, \textbf{the gap is at least $3.072$ nats}. The gap itself still cannot be observed; this value is only a lower bound.
+
+\textbf{Fourth, $\beta$ picks a point on the rate--distortion plane.} Raising $\beta$ from $0.25$ to $4$ reduced the KL as $20.70\to2.88$ and worsened the reconstruction as $-44.66\to-10.96$. The latent probe accuracy decreased monotonically, $0.942\to0.877$, but the FID was $50.04$, $29.18$, $35.61$, $38.93$, $79.43$, \textbf{lowest at $\beta=0.5$}.
+
+\subsection{Do Not Compare Models by Their ELBO}\labsubsec{26.2.6}
+The second and third results of \refsubsec{26.2.5} are the basis of this section.
+
+Since $\log p_\theta(x)=\mathcal{L}+\text{gap}$ by \refeq{26.2.1-id}, the observation that the ELBO rose means one of three things: $\log p$ rose, the gap shrank, or both. \textbf{There is no way to tell which.} When comparing the ELBOs of two models $A$ and $B$, $\mathcal{L}_A>\mathcal{L}_B$ does not mean $\log p_A>\log p_B$. It may just be that $B$'s encoder is worse and its gap larger.
+
+There are three remedies\sidecite{cremer2018inference}. First, report the IWAE bound at several $K$ together, to gauge the size of the gap. Second, report the ELBO split into reconstruction and KL; two models may reach the same ELBO with different (rate, distortion) combinations. Third, \textbf{report a generation-quality metric separately.} The second result of \refsubsec{26.2.5} is the basis of this third remedy.
+
+The principle set up in \refch{CH25} repeats itself exactly: \textbf{do not report one number; report alongside it another number that knows what the first cannot see.}
+
+\subsection{The Gaussian Reconstruction Term and Blurriness}\labsubsec{26.2.7}
+If $p_\theta(x| z)$ is taken to be a homoscedastic Gaussian, the reconstruction term becomes $-\lVert x-\hat x\rVert^2/(2\sigma^2)+\text{const.}$, and maximizing it is minimizing the MSE. As we saw in \refsubsec{2.2.3}, the optimal prediction under MSE is the conditional \emph{mean}.
+
+The result is blurriness. If several $x$ are explained by the same $z$, the decoder outputs their average. This is not a failure of optimization but \textbf{what the loss function demanded}.
+
+The remedy is to change the distributional assumption of the reconstruction term. Discrete likelihoods (categorical, or a mixture of discretized logistics), learned variances, and most powerfully an autoregressive decoder are used. But the last remedy invites the pathology of \refsec{26.4}. \textbf{The way to cure blurriness and the way to invite posterior collapse are the same thing.} This tension runs through all of \refch{CH26}.
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{The Reparameterization Trick and Low-Variance Gradients}\labsec{26.3}
+With the ELBO set up, we have to optimize it. But the objective contains an expectation over a distribution that depends on $\phi$, so its gradient cannot simply be computed. This section derives two ways of obtaining that gradient, and treats why one of them dominates practice and when it breaks down.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item What does reparameterization change?
+	\item How is the score-function estimator derived?
+	\item Which distributions can be reparameterized?
+	\item When does reparameterization lose?
+\end{enumerate}
+
+\subsection{Reparameterization and Its Variance}\labsubsec{26.3.1}
+The problem is to estimate $\nabla_\phi\bbE_{q_\phi(z)}[f(z)]$. The \emph{measure} of the expectation depends on $\phi$, so differentiation and expectation cannot be interchanged.
+
+\begin{theorem}[Reparameterization]\labthm{26.3.1-rep}
+	If $z\sim q_\phi$ can be rewritten with a distribution $p(\epsilon)$ independent of $\phi$ and a differentiable map $z=g_\phi(\epsilon)$, then
+	\begin{align}
+		\nabla_\phi\bbE_{q_\phi(z)}[f(z)]&=\bbE_{p(\epsilon)}[\nabla_\phi f(g_\phi(\epsilon))]\nonumber\\
+		&=\bbE_{p(\epsilon)}[\nabla_zf(g_\phi(\epsilon))\nabla_\phi g_\phi(\epsilon)]
+		\labeq{26.3.1-rep}
+	\end{align}
+	In particular, if $q_\phi=\mathcal{N}(\mu,\sigma^2)$, then $g_\phi(\epsilon)=\mu+\sigma\epsilon$ with $\epsilon\sim\mathcal{N}(0,1)$.
+\end{theorem}
+
+\begin{proof}
+	$\bbE_{q_\phi(z)}[f(z)]=\bbE_{p(\epsilon)}[f(g_\phi(\epsilon))]$, and the measure $p(\epsilon)$ of the expectation on the right does not depend on $\phi$. So differentiation and expectation can be interchanged, and the chain rule gives \refeq{26.3.1-rep}. For the interchange to be justified, $f\circ g_\phi$ must satisfy a dominated-convergence condition in $\phi$, which holds for the smooth neural networks of practice.
+\end{proof}\index{reparameterization}
+
+\textbf{Why the variance is small.} The estimator of \refeq{26.3.1-rep} uses $\nabla_zf$; that is, \textbf{it exploits the local gradient information of $f$.} The estimator of \refsubsec{26.3.2}, by contrast, uses only the \emph{values} of $f$ and no gradient information at all. With samples carrying the same information, the estimator that knows more has the smaller variance.
+
+\begin{marginfigure}[-6cm]
+	\centering
+	\begin{tikzpicture}[font=\scriptsize, >=stealth, scale=0.78,
+		nd/.style={circle, draw=#1!70, fill=#1!12, minimum size=5.5mm, inner sep=0pt, font=\scriptsize},
+		sq/.style={rounded corners=2pt, draw=#1!70, fill=#1!12, minimum size=5.5mm,
+			inner sep=2pt, font=\scriptsize}]
+		\node[sq=okBlue] (p1) at (0,2.4) {$\phi$};
+		\node[nd=okVerm] (z1) at (1.5,2.4) {$z$};
+		\node[sq=okGreen] (f1) at (3.0,2.4) {$f$};
+		\draw[->] (p1) -- (z1); \draw[->] (z1) -- (f1);
+		\node[okVerm, font=\scriptsize, anchor=south] at (1.5,2.78) {stochastic node};
+		\node[font=\scriptsize, anchor=west, align=left] at (3.45,2.4) {gradient\\ blocked};
+
+		\node[sq=okBlue] (p2) at (0,0.6) {$\phi$};
+		\node[nd=okVerm] (e2) at (0,-0.7) {$\epsilon$};
+		\node[sq=okSky] (g2) at (1.5,0.0) {$g_\phi$};
+		\node[sq=okGreen] (f2) at (3.0,0.0) {$f$};
+        \draw[->] (p2) -- (g2); \draw[->] (e2) -- (g2); \draw[->] (g2) -- (f2);
+		\node[okVerm, font=\scriptsize, anchor=east, align=right] at (-0.35,-0.7) {stochastic\\node};
+		\node[font=\scriptsize, anchor=west, align=left] at (3.45,0.0) {gradient\\ passes};
+	\end{tikzpicture}
+	\caption[{What Reparameterization Does}]{What reparameterization does. Pushing the stochastic node to the \emph{side} of the computation graph creates a deterministic path from $\phi$ to $f$.}
+	\labfig{26.3.1-graph}
+\end{marginfigure}
+
+\subsection{The Score-Function Estimator}\labsubsec{26.3.2}
+There is a method that can be used even when reparameterization is impossible\sidecite{williams1992simple,mnih2014neural}.
+
+\begin{proposition}[REINFORCE]\labprop{26.3.2-score}
+	Under suitable regularity conditions,
+	\begin{equation}
+		\nabla_\phi\bbE_{q_\phi(z)}[f(z)]=\bbE_{q_\phi(z)}[f(z)\nabla_\phi\log q_\phi(z)]
+		\labeq{26.3.2-score}
+	\end{equation}
+	and replacing $f(z)$ by $f(z)-b$ for any constant $b$ keeps it unbiased.
+\end{proposition}
+
+\begin{proof}
+	Interchanging differentiation and integration gives $\nabla_\phi\int fq_\phi=\int f\nabla_\phi q_\phi$, and substituting the log-derivative identity $\nabla_\phi q_\phi=q_\phi\nabla_\phi\log q_\phi$ gives \refeq{26.3.2-score}.
+
+	The unbiasedness with a baseline follows from $\bbE_{q_\phi}[\nabla_\phi\log q_\phi]=\int\nabla_\phi q_\phi=\nabla_\phi\int q_\phi=\nabla_\phi1=0$. So subtracting $b$ does not change the expectation; it changes only the variance.
+\end{proof}\index{score-function estimator}
+
+\refeq{26.3.2-score} is far more general, in that $f$ need not even be differentiable. The price is variance. When the values of $f$ are large, $\nabla_\phi\log q_\phi$ is amplified by that magnitude, and the baseline $b$ is the device that reduces the amplification. The optimal constant baseline is near $\bbE[f]$, and in practice it is estimated with a moving average or with a separate network.
+
+\begin{lstlisting}[caption={The two estimators; which distribution the samples come from and what is differentiated is the whole story}, language=Python, style=kaolstplain, captionpos=t]
+def g_reparam(mu, sig, n, gen):
+    e = torch.randn(n, generator=gen)
+    z = mu + sig * e          # deterministic in mu
+    return torch.autograd.grad(f(z).mean(), mu)[0]
+
+def g_score(mu, sig, n, gen, baseline=0.0):
+    with torch.no_grad():
+        z = mu + sig * torch.randn(n, generator=gen)
+        s = (z - mu) / sig ** 2       # d log q / d mu
+        return ((f(z) - baseline) * s).mean()
+
+# Both are unbiased. Only the variance differs -- and
+# the ratio depends on how smooth f is (26.3.7).
+\end{lstlisting}
+
+\begin{algorithm}[!htbp]
+	\caption{Choosing a Gradient Estimator}\labalg{26.3-grad}
+	\KwIn{objective $\bbE_{q_\phi}[f(z)]$, family $q_\phi$, function $f$}
+	\KwOut{the estimator and a report of its variance}
+	\uIf{$q_\phi$ can be reparameterized as a location--scale family, by the Gumbel trick, or by the inverse CDF}{
+		\uIf{$f$ is smooth and $\lVert\nabla_zf\rVert$ is moderate}{
+			reparameterization (\refeq{26.3.1-rep})
+			\tcp*[r]{the default choice; virtually all practical VAEs}}
+		\Else{\textbf{measure} the variances of the two estimators \textbf{directly} and choose
+		\tcp*[r]{\refsubsec{26.3.7}: if $f$ is steep, the order flips}}
+	}
+	\Else{
+		score function + baseline (\refeq{26.3.2-score})
+		\tcp*[r]{discrete latents (\refsec{26.6}), nondifferentiable rewards}
+		always attach a baseline;\ \ if needed, consider the Gumbel--Softmax relaxation\;
+	}
+	\Return the estimator, recording with it \textbf{the mean of the per-component variances}
+	\tcp*[r]{do not write ``low-variance'' without reporting the variance}
+\end{algorithm}
+
+\subsection{Which Distributions Can Be Reparameterized}\labsubsec{26.3.3}
+There are three routes.
+
+\textbf{Location--scale families.} Every distribution written in the form $z=\mu+\sigma\epsilon$. The Gaussian, the Laplace, the uniform, and Student's $t$ (with fixed degrees of freedom) belong here.
+
+\textbf{The inverse CDF.} $z=F_\phi^{-1}(u)$, $u\sim\mathrm{Uniform}(0,1)$. It suffices that $F^{-1}$ be computable and differentiable in $\phi$. The exponential and Cauchy distributions are handled by this route.
+
+\textbf{The Gumbel trick.}\sidecite{jang2017categorical,maddison2017concrete} A sample of a categorical distribution can be written as $\arg\max_j(\log\pi_j+G_j)$ with $G_j\sim\mathrm{Gumbel}(0,1)$. The problem is that $\arg\max$ is not differentiable; relaxing it with a softmax gives Gumbel--Softmax. The relaxation introduces bias.
+
+\textbf{When it is impossible.} A discrete distribution itself cannot be reparameterized, because the sample cannot be a continuous function of $\phi$. We meet this wall three times, in \refsec{26.6} (VQ-VAE), \refsec{17.3} (expert routing), and \refsubsec{5.5.7} (the straight-through estimator), and in all three places the remedy is the same: \textbf{accept a bias and pass the gradient through, or use an unbiased but high-variance estimator.}
+
+\subsection{Computing the Two Variances Directly for a Gaussian}\labsubsec{26.3.4}
+We compare by hand with $q_\phi=\mathcal{N}(\mu,\sigma^2)$ and $f(z)=(z-c)^2$.
+
+The reparameterization estimator is $2(z-c)$, and since $z=\mu+\sigma\epsilon$ it is $2(\mu-c)+2\sigma\epsilon$. Its expectation is $2(\mu-c)$ (the true value), and its variance is $4\sigma^2$.
+
+The score-function estimator is $f(z)\cdot(z-\mu)/\sigma^2$, which expands to $((\mu-c)+\sigma\epsilon)^2\epsilon/\sigma$. Its expectation is the same, $2(\mu-c)$, and its variance, into which moments of $\epsilon$ up to the fourth enter, takes the form
+\begin{equation*}
+	\operatorname{Var}=\frac{(\mu-c)^4}{\sigma^2}+14(\mu-c)^2+\dots
+\end{equation*}
+The key is that \textbf{there is a $\sigma^{-2}$ term}. As $\sigma$ shrinks, the variance of the score-function estimator explodes, while that of the reparameterization estimator, if anything, shrinks.
+
+\begin{exercise}
+	Carry the two variances above to the end. Then find how much the variance of the score-function estimator is reduced by the optimal constant baseline $b^\star=\bbE[f]$, and check whether it still diverges in the limit $\sigma\to0$.
+\end{exercise}
+
+\subsection{Measuring the Variances}\labsubsec{26.3.5}
+We measured the variances of the two estimators on a toy problem and in a real VAE. The results are shown in \reffig{26.3.5-var}.\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH26/26_3_5_gradient_variance.ipynb}.}
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_26_3_5.pdf}
+	\caption[{Measuring the Variances}]{(a) The variances of the two estimators against the number of samples, (b) how much a baseline reduces them, (c) the reversal when $f$ is made steeper, (d) the comparison in a real VAE.}
+	\labfig{26.3.5-var}
+\end{figure*}
+
+\textbf{First, both are unbiased and both shrink as $1/n$, but the constants differ.} At $n=1$ the variance was $3.674$ for reparameterization, $15.991$ for the score function, and $13.975$ for the score function with a baseline. At $n=128$ it is $0.0304$, $0.1375$, and $0.0926$. The bias is of order $10^{-2}$ in all three cases, negligible next to the true value $0.8$.
+
+\textbf{Second, a baseline helps a lot but does not close the gap.} The mean variance ratio (score over reparameterization) was $4.29$ without a baseline and $2.87$ with one.
+
+\textbf{Third---and contrary to expectation---}if $f$ is made steep, \textbf{reparameterization loses.} With $f=\mathrm{sigmoid}(k(z-\tau))$, increasing $k$ made the variance ratio (score over reparameterization) $29.42$ at $k=1$ (an overwhelming win for reparameterization), $1.608$ at $k=3$, $0.219$ at $k=10$, $0.060$ at $k=30$, and $0.017$ at $k=100$. \textbf{At $k=100$ the score-function estimator has $59$ times lower variance.} The reason is that \refeq{26.3.1-rep} uses $\nabla_zf$---when $f$ is steep, that value grows in proportion to $k$.
+
+\textbf{Fourth, in a real VAE reparameterization dominates.} With $1$, $4$, and $16$ samples the variance ratios were $35.0$, $35.4$, and $33.8$. This is because the reconstruction term is smooth, and it is why reparameterization dominates practice.
+
+\subsection{Discrete Latents, a Common Wall}\labsubsec{26.3.6}
+We state explicitly the wall foreshadowed in \refsubsec{26.3.3}. For discrete latents the sample is not a continuous function of the parameters, so the $\nabla_\phi g_\phi$ of \refeq{26.3.1-rep} does not exist.
+
+We meet the same wall in three places. In the VQ-VAE of \refsec{26.6}, choosing the nearest code is discrete; in the expert routing of \refsec{17.3}, top-$k$ selection is discrete; and so are the binary activations handled with the straight-through estimator (\refsubsec{5.5.7}, \refsubsec{5.8.3}). Setting the three remedies side by side makes the options clear.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Three remedies for discrete latents and what each gives up.}
+	\labtab{26.3.6-disc}
+	\begin{tabular}{L{2.6cm}ccL{2.4cm}}
+		\toprule
+		\bfseries Remedy & \bfseries Unbiased? & \bfseries Variance & \bfseries Where it is used \\
+		\midrule
+		Score function + baseline & Yes & High & Reinforcement learning \\
+		Straight-through estimator & No & Low & VQ-VAE (\refsec{26.6}) \\
+		Gumbel--Softmax relaxation & No & Low & Routing (\refsec{17.3}) \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\subsection{Reparameterization Is Not Always Low-Variance}\labsubsec{26.3.7}
+The third result of \refsubsec{26.3.5} is the basis of this section. ``Reparameterization = low variance'' is conditionally true, and the condition is that \textbf{$f$ is smooth and $\lVert\nabla_zf\rVert$ is moderate}.
+
+There are three real situations in which this condition breaks. First, when a discrete likelihood is relaxed with a softmax---the lower the temperature, the steeper it gets. Second, when a normalizing flow is used as the posterior approximation---the gradient explodes in regions where the Jacobian is large. Third, when $f$ is nearly a step, as with rewards in reinforcement learning.
+
+So \refalg{26.3-grad} demands one thing: \textbf{when you write ``low-variance,'' measure the variance and report it.} Measuring costs a few lines, and without measuring one cannot know which estimator is better.
+
+\clearpage
+
+\section{Posterior Collapse and KL Vanishing}\labsec{26.4}
+Having built a latent variable model, one sometimes converges to a solution that does not use the latent. This section defines that state, shows with a controlled experiment that its cause is not the \emph{size} of the decoder but its \emph{structure}, and states what the mitigations pay for it.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item What exactly is posterior collapse?
+	\item What causes collapse?
+	\item What do the mitigations give up?
+	\item When is a KL of 0 normal?
+\end{enumerate}
+
+\subsection{The Definition of Collapse}\labsubsec{26.4.1}
+\begin{definition}[Posterior Collapse]\labdef{26.4.1-collapse}
+	For a latent dimension $j$, the state $q_\phi(z_j| x)\to p(z_j)$, in which the approximate posterior becomes equal to the prior, is called the \textbf{collapse} of that dimension. By \refeq{26.2.4-klg} this is equivalent to $\bbE_x[\kl_j]=0$, and then $z_j$ carries no information about $x$ at all.
+\end{definition}\index{posterior collapse}
+
+That the definition is per dimension matters. Collapse is not all-or-nothing but \textbf{a process in which dimensions die one by one}, so \textbf{the number of active dimensions} is a more informative diagnostic than the total KL. The operational definition of active is $\operatorname{Var}_x[\mu_j(x)]>\tau$, with $\tau$ conventionally $0.01$--$0.02$. That this threshold is part of the definition is a caveat with the same structure as in \refsubsec{25.6.1}.
+
+\subsection{The Cause Is Structure, Not Capacity}\labsubsec{26.4.2}
+The standard explanation is ``if the decoder is powerful, it collapses,'' and this sentence is only half right\sidecite{bowman2016generating,chen2017variational}. The accurate statement is this: \textbf{it collapses if the decoder has a channel through which it can explain the data without $z$.}
+
+Information-theoretically it is clear. Rewriting the ELBO,
+\begin{equation*}
+	\mathcal{L}=\bbE[\log p_\theta(x| z)]-\kl(q_\phi\| p)
+\end{equation*}
+the KL term is the \emph{fee} paid for putting information into $z$. If the decoder can raise $\log p_\theta(x| z)$ by $c$ without $z$, then putting that information into $z$ and paying the fee is a waste. The optimum is not to pay the fee.
+
+What, then, decides ``can it be raised without $z$''? \textbf{Whether the decoder can see other parts of $x$.} A decoder assuming coordinatewise conditional independence, $p(x| z)=\prod_jp(x_j| z)$, has no information channel other than $z$. An autoregressive decoder $p(x| z)=\prod_jp(x_j| x_{<j},z)$ has a detour, $x_{<j}$.
+
+\begin{lstlisting}[caption={Two decoders; one mask decides the fate of $z$}, language=Python, style=kaolstplain, captionpos=t]
+class DecMLP(nn.Module):        # no path except z
+    def forward(self, x, z):
+        return self.net(z)
+
+class DecAR(nn.Module):         # x_<j is a second path
+    def forward(self, x, z):
+        h = F.silu(F.linear(x, self.l1.weight * self.m1,
+                            self.l1.bias) + self.lz(z))
+        return F.linear(h, self.l2.weight * self.m2,
+                        self.l2.bias)
+    # m1, m2 are the MADE masks: unit j may only read
+    # coordinates strictly before j.
+\end{lstlisting}
+
+\subsection{Mitigations and What Each Gives Up}\labsubsec{26.4.3}
+We summarize four in a table\sidecite{razavi2019preventing}.
+
+\begin{table*}[!htbp]
+	\centering
+	\caption{Mitigations of posterior collapse. The last column is the point of this section.}
+	\labtab{26.4.3-mit}
+	\begin{tabular}{lp{0.63\textwidth}p{0.43\textwidth}}
+		\toprule
+		\bfseries Technique & \bfseries What it does & \bfseries What it gives up \\
+		\midrule
+		KL annealing & Raises $\beta$ gradually from 0 to 1 & Optimizes something other than the ELBO early in training \\
+		Free bits & Puts a floor $\lambda$ on the per-dimension KL and does not penalize below it & Still a lower bound, but looser by $\lambda$, so ELBOs cannot be compared \\
+		Weakened decoder & Shrinks the autoregressive context or the capacity & Reconstruction quality and the ELBO \\
+		$\delta$-VAE & Puts a floor on the posterior variance so that structurally KL$>0$ & The expressiveness of the posterior family \\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+Of the four, KL annealing and free bits \textbf{change the objective}, while the weakened decoder and the $\delta$-VAE \textbf{change the model}. Either way, the result must not be compared as is with the ELBO of another model. \refsubsec{26.4.7} stresses this again.
+
+\begin{algorithm}[!htbp]
+	\caption{Diagnosing Posterior Collapse---Report Three Numbers Together}\labalg{26.4-collapse}
+	\KwIn{trained VAE, validation data $D$, activity threshold $\tau$}
+	\KwOut{a diagnosis of collapse and its cause}
+	$\kl_j\leftarrow\bbE_{x\in D}[\frac12(\mu_j^2+\sigma_j^2-1-\log\sigma_j^2)]$ \textbf{for} each $j$
+	\tcp*[r]{per dimension, not the total}
+	$A\leftarrow|\{j:\operatorname{Var}_x[\mu_j(x)]>\tau\}|$
+	\tcp*[r]{number of active dimensions; report $\tau$ with it}
+	$\Delta_z\leftarrow\bbE[-\log p_\theta(x| z{=}0)]-\bbE[-\log p_\theta(x| z{=}\mu(x))]$
+	\tcp*[r]{the increase in loss when $z$ is erased---diagnoses the cause}
+	\uIf{$A\ll d_z$ \textbf{and} $\Delta_z$ is small}{the cause is the decoder's detour
+	\tcp*[r]{\refsubsec{26.4.2}: the structure must be fixed}}
+	\uElseIf{$A\ll d_z$ \textbf{and} $\Delta_z$ is large}{the cause is optimization---try annealing\;}
+	\Else{no collapse\;}
+	\Return $(\kl_j)_j$, $A$, $\Delta_z$, and \textbf{$\tau$ and a description of the data}
+\end{algorithm}
+
+\subsection{Showing That the KL Is 0 with a Perfect Decoder}\labsubsec{26.4.4}
+Computing an extreme case makes the mechanism clear. Suppose the decoder can produce the true distribution regardless of $z$; that is, for some $\theta^\star$, $p_{\theta^\star}(x| z)=p_{\text{data}}(x)$ holds for all $z$.
+
+Then the ELBO is
+\begin{equation*}
+	\mathcal{L}=\bbE_{q_\phi}[\log p_{\text{data}}(x)]-\kl(q_\phi\| p)=\log p_{\text{data}}(x)-\kl(q_\phi\| p)
+\end{equation*}
+and since the first term does not depend on $\phi$, the $\phi$ that maximizes $\mathcal{L}$ has $\kl(q_\phi\| p)=0$, that is, $q_\phi(z| x)=p(z)$. \textbf{Complete collapse is the only optimum.} And then $\mathcal{L}=\log p_{\text{data}}(x)$ with zero gap, so it is \emph{a perfect model from the viewpoint of the ELBO}.
+
+This computation is the basis of \refsubsec{26.4.6}. Collapse is not a pathology in itself; it can be the right answer that the objective gives in a situation where no latent is needed.
+
+\begin{exercise}
+	Extend the computation above to the case $p_{\theta}(x| z)=(1-\epsilon)p_{\text{data}}(x)+\epsilon q(x| z)$. Find how the optimal KL changes as $\epsilon$ shrinks, and explain how this corresponds to the ``fee'' argument of \refsubsec{26.4.2}.
+\end{exercise}
+
+\subsection{Producing Collapse by Changing the Structure}\labsubsec{26.4.5}
+We fixed the encoder and the latent dimension, used two kinds of decoder, and swept their width. The results are shown in \reffig{26.4.5-collapse}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH26/26_4_5_posterior_collapse.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_26_4_5.pdf}
+	\caption[{Producing Collapse by Changing the Structure}]{(a) The KL of the two decoders, (b) the number of active latent dimensions, (c) the per-dimension KL, (d) the KL and the ELBO with no treatment and with three mitigations.}
+	\labfig{26.4.5-collapse}
+\end{figure*}
+
+\textbf{First, from width $32$ up, widening the non-autoregressive decoder actually \emph{raises} its KL.} At widths $0$ (linear), $32$, $128$, and $512$ the KL was $19.807$, $18.008$, $21.169$, and $23.354$. In the step from width $0$ to $32$ it goes down instead, so it is not monotone. The active dimensions are always $16/16$. \textbf{Capacity alone does not cause collapse.}
+
+\textbf{Second, only with the autoregressive decoder does the KL go down.} At the same widths the KL is $14.002$ ($32$), $17.319$ ($128$), and $17.164$ ($512$), lower than the corresponding non-autoregressive values by $22$\%, $18$\%, and $27$\%. At width $32$ the active dimensions are $14/16$: two died.
+
+\textbf{Third---and this result shows the mechanism most directly---}the increase in loss when $z$ is erased to $0$ differs greatly between the two decoders. At width $512$ it was $249.42$ for the non-autoregressive decoder and $94.25$ for the autoregressive one. \textbf{The autoregressive decoder holds up $2.6$ times better without $z$.} This is direct evidence that the detour $x_{<j}$ actually works.
+
+\textbf{Fourth, whether a mitigation costs ELBO differs from technique to technique.} For the autoregressive decoder of width $512$, the ELBO was $35.43$ with no treatment, $36.81$ with free bits, $36.07$ with KL annealing, and $25.62$ with a weakened decoder. Free bits and KL annealing actually raised the ELBO over no treatment, and only the weakened decoder lowered it substantially. \textbf{But these ELBOs come from different objectives, so they cannot be compared side by side}---this is the point of \refsubsec{26.4.7}.
+
+\textbf{Fifth, on data that needs no latent, collapse is the right answer.} Trained on white noise drawn afresh for every batch, the KL dropped to $0.1773$ and the active dimensions to $10/16$, in contrast to $23.354$ and $16/16$ on real data. That as many as ten active dimensions remain does not mean the two diagnostics disagree. The criterion for active is whether the variance of the posterior mean exceeds $0.02$, and a dimension that barely clears that threshold carries a little over $0.01$ nats of information. Ten of them together come to $0.18$ nats. \textbf{The KL shows the degree of collapse more honestly than the number of active dimensions.}
+
+\textbf{Sixth, a limitation that must be recorded honestly.} At this scale \emph{complete} collapse did not occur. Even with the autoregressive decoder most active dimensions survived. The dramatic collapse reported in the literature was observed with much more powerful autoregressive decoders (PixelCNN, LSTM) and in much higher dimensions. What is confirmed here is \textbf{the direction of the mechanism}, not its magnitude.
+
+\subsection{A KL of 0 Is Not Always Bad}\labsubsec{26.4.6}
+The computation of \refsubsec{26.4.4} and the fifth result of \refsubsec{26.4.5} are the basis of this section.
+
+Before treating collapse as a pathology, there is a question to ask: \textbf{does this data have latent structure?} If it does, collapse is a problem to fix. If not, collapse is a sign that the model has understood the data correctly.
+
+In practice the two are hard to tell apart. The remedy is the $\Delta_z$ of \refalg{26.4-collapse}. If the loss barely rises when $z$ is erased, yet one is confident that the data has structure, the decoder's detour should be suspected. And the grounds for that confidence must be structure \emph{measured by another method}. \marginnote{For example, the intrinsic-dimension estimates of \refsec{23.4} or the probes of \refsec{19.2}.}
+
+\subsection{Mitigations No Longer Optimize the ELBO}\labsubsec{26.4.7}
+Take free bits as an example\sidecite{kingma2016improved}. The objective becomes
+\begin{equation}
+	\mathcal{L}_{\text{free}}=\bbE[\log p_\theta(x| z)]-\sum_j\max(\lambda,\ \kl_j)
+	\labeq{26.4.7-free}
+\end{equation}
+and since $\max(\lambda,\cdot)\geq\kl_j$ in \refeq{26.4.7-free}, $\mathcal{L}_{\text{free}}\leq\mathcal{L}$. So this too is a lower bound. But \textbf{it is a looser lower bound, and the size of the looseness depends on $\lambda$ and on the number of active dimensions.} If two models used different $\lambda$, their values cannot be compared.
+
+KL annealing is clearer still. While $\beta<1$, $\mathcal{L}_\beta$ is not a lower bound on any likelihood. If $\beta=1$ at the end of training, the final objective is the ELBO, but the solution reached is the product of a different trajectory.
+
+So the reporting rule is this: \textbf{if you used a mitigation, state that fact and its hyperparameters, and compare ELBOs only between models that used the same objective.} The principle set up in \refsubsec{26.2.6}, `do not compare models by their ELBO,' gets one layer stronger here.
+
+\clearpage
+
+\section{The $\beta$-VAE and the Price of Disentanglement}\labsec{26.5}
+What happens if a coefficient is put in front of the KL term? This section derives that the coefficient is the Lagrange multiplier of a constrained optimization, reads it as movement along the rate--distortion curve, and tests with a controlled experiment the claim that the coefficient produces disentanglement.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item Of which constrained problem is $\beta$ the multiplier?
+	\item What is $\beta$ on the rate--distortion curve?
+	\item Does raising $\beta$ really disentangle?
+	\item Was the disentanglement produced by the objective or by an inductive bias?
+\end{enumerate}
+
+\subsection{The Lagrangian Form of a Constrained Optimization}\labsubsec{26.5.1}
+The objective of the $\beta$-VAE\sidecite{higgins2017betavae} is
+\begin{equation}
+	\mathcal{L}_\beta=\bbE_{q_\phi}[\log p_\theta(x| z)]-\beta\kl(q_\phi(z| x)\| p(z))
+	\labeq{26.5.1-beta}
+\end{equation}
+Read as an arbitrary regularization, it gives no grounds for choosing $\beta$. Read as a constrained optimization, it does.
+
+\begin{proposition}[$\beta$ Is a Lagrange Multiplier]\labprop{26.5.1-lagrange}
+	The Lagrangian of the constrained problem
+	\begin{equation*}
+		\max_{\theta,\phi}\ \bbE[\log p_\theta(x| z)]\quad\text{subject to}\quad\kl(q_\phi\| p)\leq R
+	\end{equation*}
+	is \refeq{26.5.1-beta}, and $\beta$ is the multiplier corresponding to the constraint $R$. So sweeping $\beta$ is the same as sweeping $R$. The two knobs correspond one to one, however, only when the rate--distortion frontier is strictly convex and monotonically decreasing; if the frontier has a nonconvex stretch, no sweep of $\beta$ will reach the $R$ in that stretch.
+\end{proposition}
+
+This reading gives two things. First, $\beta$ acquires a unit: reconstruction gain per nat. Second, ``what should $\beta$ be'' turns into ``how many nats should $z$ hold.'' The latter is a question an application can answer.
+
+\subsection{The Rate--Distortion View}\labsubsec{26.5.2}
+Giving the two terms of \refeq{26.5.1-beta} their information-theoretic names makes the picture clear.
+
+\begin{definition}[Rate and Distortion]\labdef{26.5.2-rd}
+	The \textbf{rate} $R=\bbE_x[\kl(q_\phi(z| x)\| p(z))]$ is an upper bound on the amount of information $z$ carries about $x$. The \textbf{distortion} $D=-\bbE[\log p_\theta(x| z)]$ is the cost of restoring $x$ from that information. The ELBO is $-(D+R)$.
+\end{definition}\index{rate--distortion}
+
+The key observation is this: \textbf{there are infinitely many $(R,D)$ pairs with the same ELBO value.}\sidecite{alemi2018fixing} If $R+D$ is the same, the ELBO is the same. So reporting the ELBO alone does not tell how much information the model holds.
+
+\begin{marginfigure}
+	\centering
+	% frontier: D(R) = 0.35 + 2.4 exp(-1.15 R)
+	%   tangent point R* = 1.300 -> D* = 0.8882,  D'(R*) = -0.61893  (beta = 0.619)
+	%   iso-ELBO chord (R + D = 2.450): intersections with the frontier (0.206, 2.244), (1.796, 0.654)
+	\begin{tikzpicture}[font=\scriptsize, scale=1.15,
+		ax/.style   = {-{Stealth[length=1.9mm]}, black!65, line width=0.55pt},
+		alab/.style = {font=\scriptsize, inner sep=1.5pt},
+		tlab/.style = {font=\scriptsize, inner sep=1pt}]
+		
+		% ---------------- axes ----------------
+		\draw[ax] (0,0) -- (3.50,0);
+		\node[alab, anchor=north east] at (3.48,-0.10) {rate $R$};
+		\draw[ax] (0,0) -- (0,2.80);
+		\node[alab, anchor=south west] at (0.10,2.84) {distortion $D$};
+		
+		% ------------- achievable frontier -------------
+		\draw[okBlue, line width=1.0pt, smooth, samples=80, domain=0.15:3.30]
+		plot (\x, {0.35+2.4*exp(-1.15*\x)});
+		\node[tlab, okBlue, anchor=north east, align=right] at (3.45,1.15)
+		{achievable\\frontier};
+		
+		% ------------- iso-ELBO line (slope -1) -------------
+		\draw[okGreen, line width=0.9pt, densely dashed] (0.206,2.244) -- (1.796,0.654);
+		\fill[okGreen] (0.206,2.244) circle (1.5pt);
+		\fill[okGreen] (1.796,0.654) circle (1.5pt);
+		\node[tlab, okGreen!70!black, anchor=south west] at (1.05,1.52) {iso-ELBO line};
+		
+		% ------------- tangent of slope -beta -------------
+		\draw[okVerm, line width=1.0pt] (0.55,1.3524) -- (2.20,0.3312);
+		\fill[okVerm] (1.300,0.8882) circle (2.0pt);
+		\node[tlab, okVerm, anchor=north east] at (1.68,0.50) {slope $=-\beta$};
+		
+	\end{tikzpicture}
+	\caption[{The Rate--Distortion Plane}]{The rate--distortion plane. The ELBO fixes only $R+D$, so an iso-ELBO line is a straight line of slope $-1$, and two points of the frontier lying on it give the same ELBO even though their $(R,D)$ differ greatly. $\beta$ changes this slope to $-\beta$ and singles out one tangent point on the frontier. The figure shows the case $\beta\approx0.62$; $\beta<1$ pushes the tangent point toward high rate and low distortion.}
+	\labfig{26.5.2-rd}
+\end{marginfigure}
+
+\subsection{The Explanation That $\beta>1$ Promotes Disentanglement, and Its Limits}\labsubsec{26.5.3}
+Raising $\beta$ reduces the rate, and within the reduced budget only the most useful information is kept. If the generative factors of the data are independent, those factors will be `the most useful information,' so a narrow bottleneck separates the factors---this is the standard explanation.
+
+This explanation has two holes.
+
+First, \textbf{unsupervised disentanglement is impossible in principle} (\refthm{19.5.2-imposs}). There always exists a transformation that mixes the factors while leaving the observed distribution unchanged, so no objective defined by observations alone can determine the coordinate system. The pPCA solution of \refthm{26.1.3-ppca}, determined only up to $R$, is the simplest instance.
+
+Second, therefore, \textbf{if disentanglement is observed, what produced it lies outside the objective.} The candidates are the structure of the data and the inductive bias of the architecture. \refsubsec{26.5.5} is an experiment that separates the two.
+
+\subsection{The Rate--Distortion Curve and Its Tangent}\labsubsec{26.5.4}
+We confirm that $\beta$ is the slope of a tangent. If the frontier of achievable $(R,D)$ is $D=f(R)$, maximizing \refeq{26.5.1-beta} is
+\begin{equation*}
+	\min_R\ (f(R)+\beta R)
+\end{equation*}
+and the first-order condition is $f'(R^\star)=-\beta$. That is, \textbf{$\beta$ is the negative of the slope of the line tangent to the frontier}, and sweeping $\beta$ sweeps the entire frontier.
+
+This computation has one practical implication. If the frontier is a nearly straight line of slope $-1$ over some stretch, many $R$ in that stretch give almost the same ELBO. Then \textbf{when models are chosen by ELBO, $R$ is in effect set arbitrarily.} Among models with the same ELBO, some hold a lot of information and some almost none.
+
+\begin{exercise}
+	For $f(R)=D_0e^{-cR}$, find the $R^\star$ corresponding to $\beta$, and discuss where $(R^\star,D^\star)$ goes in the two limits $\beta\to0$ and $\beta\to\infty$. Then write the condition for an iso-ELBO line to be tangent to this frontier.
+\end{exercise}
+
+\subsection{Separating What Produced the Disentanglement}\labsubsec{26.5.5}
+We built synthetic data with known true factors, and made \textbf{the inductive bias of the encoder} and \textbf{the local structure of the data} two separate knobs. The results are shown in \reffig{26.5.5-beta}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH26/26_5_5_beta_sweep.ipynb}.}.
+
+The design is this. There are two encoders, a convolutional one with a bias toward spatial locality and an MLP without it, and two versions of the data, the original and one with a \textbf{fixed orthogonal rotation} applied. The rotation changes no information at all, so the factors, the relation between the factors and the images, and invertibility all stay the same. To the MLP it is nothing, but to the convolution it is an event that destroys locality.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_26_5_5.pdf}
+	\caption[{Separating What Produced the Disentanglement}]{(a) $\beta$ on the rate--distortion curve, (b) the MIG of the four conditions, (c) the ELBO of the four conditions, (d) the relation between the disentanglement metric and factor-regression performance.}
+	\labfig{26.5.5-beta}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[{Separating What Produced the Disentanglement}]{The maximum MIG obtained by sweeping $\beta$ under four conditions. The rotation does not change the information. The values for each $\beta$ are in \reffig{26.5.5-beta}(b).}
+	\labtab{26.5.5-mig}
+	\begin{tabular}{lccc}
+		\toprule
+		\bfseries Encoder & \bfseries Original & \bfseries Rotated & \bfseries Drop \\
+		\midrule
+		Convolutional (spatial bias) & \bfseries 0.453 & 0.362 & $-0.092$ \\
+		MLP (no spatial bias) & 0.437 & 0.428 & $-0.009$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\textbf{First, comparing maxima, the cost of the rotation differs by architecture.} The rotation lowered the maximum MIG of the convolutional encoder from $0.453$ to $0.362$, by $0.092$, but that of the MLP encoder only from $0.437$ to $0.428$, by $0.009$. Same objective, same information, same factors, yet the cost differs by a factor of about $10$. This comparison, however, is between maxima picked by sweeping $\beta$, so it falls under the warning of \refsubsec{26.5.7} (picking the best of a sweep inflates the metric). Compared at equal $\beta$, the picture is less clean. The mean drop due to the rotation over the five $\beta$ is $0.087$ for the convolution and $0.037$ for the MLP, larger for the convolution, but at $\beta=2$ the MLP actually drops by $0.113$ while the convolution rises by $0.081$. And there is only one seed. \textbf{This experiment fits the hypothesis that the bias of the architecture governs disentanglement, but it does not settle it.}
+
+\textbf{Second, the ELBO cannot tell them apart.} At $\beta=0.5$ the ELBO was $107.49$ for convolution/original and $107.37$ for convolution/rotated, a difference of $0.12$. \textbf{The value of the objective is effectively the same, yet the MIG at the same $\beta$ differs by $0.249$: $0.453$ against $0.204$.} So what produced the disentanglement is not the objective.
+
+\textbf{Third, the MIG is not monotone in $\beta$.} For $\beta=0.5,1,2,4,8$, convolution/original gave $0.453$, $0.303$, $0.242$, $0.427$, $0.257$, and MLP/original gave $0.215$, $0.437$, $0.245$, $0.380$, $0.176$. \textbf{The summary ``raise $\beta$ and it disentangles'' holds in neither of the two conditions whose numbers are shown.}
+
+\textbf{Fourth, disentanglement and usefulness come apart.} For convolution/original, while the $R^2$ of linearly regressing the true factors from the latent stayed almost unchanged at $0.97$ or above over $\beta\leq4$, the MIG swung between $0.242$ and $0.453$, by nearly a factor of two. At $\beta=8$ the $R^2$ also drops, to $0.889$. Over the five points, the correlation between MIG and $R^2$ is only $+0.40$.
+
+\subsection{Disentanglement Is the Share of Inductive Bias}\labsubsec{26.5.6}
+The first and second results of \refsubsec{26.5.5} are the basis of this section, and \refthm{19.5.2-imposs} is its theoretical background.
+
+In summary: the impossibility theorem says that \textbf{an objective defined by the observed distribution alone cannot determine the coordinate system}. Yet disentanglement is observed in the $\beta$-VAE. There is no contradiction---the observed disentanglement is produced not by the objective but by \textbf{something outside the objective}. This experiment points to the spatial-locality bias of the encoder as a strong candidate for that ``something outside.'' As noted with the first result of \refsubsec{26.5.5}, settling it requires a comparison with several seeds at the same $\beta$.
+
+There are three practical implications. First, \textbf{trying to obtain disentanglement by tuning $\beta$ works only when the architecture already has a suitable bias.} Second, when reporting disentanglement results, the architecture and the coordinate system of the data must be stated---they are part of the experiment. Third, disentanglement disappearing on transfer to another domain is not a failure but what is predicted.
+
+This is the most important point where Part 4 and Part 5 meet. The impossibility established in \refsec{19.5} reappears in \refsec{26.5} in the language of generative models, and the experiments of the two chapters confirm the same conclusion along different paths.
+
+\subsection{Choosing $\beta$ by a Disentanglement Metric Is Circular}\labsubsec{26.5.7}
+One last caveat. Choosing the $\beta$ that maximizes MIG or another disentanglement metric and then reporting that ``the $\beta$-VAE produces disentanglement'' is circular. Having been chosen to maximize the metric, the model naturally scores high on it.
+
+The third result of \refsubsec{26.5.5} shows the size of this trap. Since the MIG is not monotone in $\beta$ and fluctuates widely, \textbf{sweeping five values of $\beta$ and picking the best raises the metric from $0.24$ to $0.45$ by that alone.} That rise is to the credit of the selection, not of the method. It is a bias with exactly the same structure as the prompt selection of \refsubsec{22.5.5}, which inflated zero-shot performance by $5.0$ percentage points.
+
+The remedy is the same as in \refsubsec{21.10.6}: \textbf{separate the metric used for selection from the metric used for reporting, and state the whole selection procedure.} Choosing hyperparameters by downstream performance and reporting the disentanglement metric afterward is the minimum discipline.
+
+\clearpage
+
+\section{Discrete Latents: VQ-VAE and Codebook Collapse}\labsec{26.6}
+Switching the latent from continuous to discrete has clear gains and losses. The gain is a discrete representation to which an autoregressive prior can be attached; the loss is reparameterization. This section formalizes that exchange and diagnoses the pathology peculiar to discretization, codebook collapse.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item What does each of the three loss terms of vector quantization do?
+	\item Why is codebook collapse self-reinforcing?
+	\item Which mitigations actually work?
+	\item Does a larger codebook help?
+\end{enumerate}
+
+\subsection{Vector Quantization and the Straight-Through Estimator}\labsubsec{26.6.1}
+\begin{definition}[VQ-VAE]\labdef{26.6.1-vq}
+	For a codebook $\{e_1,\dots,e_K\}\subset\bbR^{d_e}$, the encoder output $z_e(x)$ is replaced by the nearest code\sidecite{vandenoord2017neural}.
+	\begin{equation}
+		k^\star=\arg\min_k\lVert z_e(x)-e_k\rVert,\quad z_q(x)=e_{k^\star}
+		\labeq{26.6.1-quant}
+	\end{equation}
+	The decoder receives $z_q$. The objective has three terms.
+	\begin{equation}
+		\mathcal{L}=\underbrace{\lVert x-\hat x\rVert^2}_{\text{reconstruction}}
+		+\underbrace{\lVert\mathrm{sg}[z_e]-e\rVert^2}_{\text{codebook}}
+		+\underbrace{\gamma\lVert z_e-\mathrm{sg}[e]\rVert^2}_{\text{commitment}}
+		\labeq{26.6.1-loss}
+	\end{equation}
+	Here $\mathrm{sg}[\cdot]$ is the stop-gradient.
+\end{definition}\index{vector quantization}\index{VQ-VAE}
+
+The $\arg\min$ of \refeq{26.6.1-quant} is not differentiable. The remedy is the \textbf{straight-through estimator} of \refsubsec{5.8.4}: the forward pass uses $z_q$, and the backward pass copies the gradient of $z_q$ unchanged to $z_e$.
+
+\begin{lstlisting}[caption={The straight-through estimator and the EMA update; one line lets the discretization through}, language=Python, style=kaolstplain, captionpos=t]
+def quantize(ze, emb):
+    d = ((ze ** 2).sum(1, keepdim=True)
+         - 2 * ze @ emb.t() + (emb ** 2).sum(1))
+    idx = d.argmin(1)
+    zq = emb[idx]
+    # straight-through: forward uses zq, backward
+    # sends the gradient straight to ze
+    return ze + (zq - ze).detach(), idx
+
+def ema_update(emb, n_i, m_i, ze, idx, K, decay=0.99):
+    oh = F.one_hot(idx, K).float()
+    n_i.mul_(decay).add_(oh.sum(0), alpha=1 - decay)
+    m_i.mul_(decay).add_(oh.t() @ ze, alpha=1 - decay)
+    emb.copy_(m_i / n_i.clamp(min=1e-5)[:, None])
+\end{lstlisting}
+
+The three terms play different roles. The reconstruction term trains the decoder and (through the straight-through path) the encoder. The codebook term pulls the codes toward the encoder outputs. The commitment term, conversely, keeps the encoder outputs from drifting away from the codes---without it, the encoder outputs grow without bound in an attempt to make the quantization error relatively small.
+
+\subsection{Codebook Collapse and Its Diagnosis}\labsubsec{26.6.2}
+\begin{definition}[Codebook Perplexity]\labdef{26.6.2-ppl}
+	If $p_k$ denotes the frequency with which each code is used,
+	\begin{equation}
+		\mathrm{PPL}=\exp\left(-\sum_kp_k\log p_k\right)
+		\labeq{26.6.2-ppl}
+	\end{equation}
+	is the \textbf{effective number of codes}. \refeq{26.6.2-ppl} is $K$ if all codes are used uniformly and $1$ if only one is used. What should be reported with it is the \textbf{utilization} (the fraction of codes used at least once).
+\end{definition}\index{codebook collapse}
+
+The mechanism by which collapse reinforces itself comes from the structure of \refeq{26.6.1-loss}. If a code $e_k$ is never selected, no gradient flows into its component of the codebook term. Then $e_k$ stays at its initial value, while the encoder outputs move farther away as they are trained. \textbf{A code once abandoned drifts farther away and so is picked even less.}
+
+\subsection{Three Mitigations}\labsubsec{26.6.3}
+\textbf{EMA update.} The codebook term is updated by an exponential moving average instead of gradient descent. Since a code is moved directly to the mean of the samples assigned to it, this is free of learning-rate issues, and the codes follow the encoder outputs faster.
+
+\textbf{Dead-code restart.} A code whose usage frequency falls below a threshold is overwritten with one of the encoder outputs of the current batch. It is the only direct treatment that breaks the self-reinforcing loop.
+
+\textbf{Residual quantization and finite scalar quantization.}\sidecite{razavi2019generating,mentzer2024finite} Instead of one large codebook, quantization is split into several stages (residual), or each coordinate is quantized independently to a few levels (FSQ). The latter does away with the codebook itself, so collapse cannot occur by definition.
+
+\begin{algorithm}[!htbp]
+	\caption{Training a VQ-VAE---Monitor Utilization from the Start}\labalg{26.6-vq}
+	\KwIn{data $D$, codebook size $K$, commitment coefficient $\gamma$, decay $\rho$, restart threshold $\eta$}
+	\KwOut{the encoder, decoder, and codebook, with the utilization history}
+	initialize the codebook $e$ with encodings of the data (usually safer than random initialization)\;
+	\For{each batch}{
+		$z_e\leftarrow\mathrm{enc}(x)$;\ \ $(z_q, k)\leftarrow$ \refeq{26.6.1-quant} and the straight-through estimator\;
+		update the encoder and decoder with the reconstruction and commitment losses\;
+		\uIf{EMA is used}{
+			$n_k\leftarrow\rho n_k+(1-\rho)\#\{i:k_i=k\}$;\ \
+			$m_k\leftarrow\rho m_k+(1-\rho)\sum_{i:k_i=k}z_e^{(i)}$;\ \ $e_k\leftarrow m_k/n_k$\;
+			\If{$n_k<\eta$}{$e_k\leftarrow$ a random one of the $z_e$ in the current batch
+			\tcp*[r]{the only treatment that breaks the self-reinforcing loop}}
+		}
+		\Else{update $e$ by gradient descent on the codebook loss\;}
+		record the perplexity and utilization \textbf{at every logging step}
+		\tcp*[r]{\refsubsec{26.6.5}: collapse is decided early}
+	}
+	\Return the model, reporting \textbf{the effective number of codes, not $K$}
+\end{algorithm}
+
+\subsection{Codebook Size and Expected Utilization}\labsubsec{26.6.4}
+A simple estimate gives a feel for it. If the encoder outputs are spread roughly uniformly over the codebook space and each batch gives $B$ samples, the probability that a particular code is never selected in a batch is $(1-1/K)^B\approx e^{-B/K}$.
+
+With $K=64$, $B=128$ it is $e^{-2}\approx0.135$, but with $K=512$, $B=128$ it is $e^{-0.25}\approx0.78$. \textbf{Once $K$ exceeds the batch size, most codes are not updated in a given batch.} And the self-reinforcement of \refsubsec{26.6.2} locks that state in.
+
+This estimate is the basis of the practical rule recommending $K\lesssim B$, and it also explains why the EMA decay $\rho$ relaxes this constraint by enlarging the effective batch to $B/(1-\rho)$.
+
+\begin{exercise}
+	Extend the estimate above to EMA. Find the effective number of observations of code $k$ with decay $\rho$, and estimate how large $K$ can safely be with $\rho=0.99$, $B=128$. Then compare with the measurements of \refsubsec{26.6.5}.
+\end{exercise}
+
+\subsection{Tracking Utilization Throughout Training}\labsubsec{26.6.5}
+We trained three variants ($\times$ four codebook sizes) on the same data and recorded perplexity and utilization. The results are shown in \reffig{26.6.5-vq}.\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH26/26_6_5_codebook_usage.ipynb}.}
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_26_6_5.pdf}
+	\caption[{Tracking Utilization Throughout Training}]{(a) The learning curve of perplexity, (b) the learning curve of utilization, (c) the effective number of codes versus codebook size, (d) the reconstruction error.}
+	\labfig{26.6.5-vq}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption{The final state of the three variants at $K=64$. Reconstruction tracks utilization.}
+	\labtab{26.6.5-vq}
+	\begin{tabular}{L{2.8cm}ccC{2.4cm}}
+		\toprule
+		\bfseries Variant & \bfseries Perplexity & \bfseries Utilization & \bfseries Test reconstruction \\
+		\midrule
+		Baseline (straight-through + loss) & 16.48 & 0.312 & 0.03514 \\
+		EMA update & 39.97 & 0.734 & 0.02799 \\
+		EMA + dead-code restart & \bfseries 54.07 & \bfseries 0.984 & \bfseries 0.02597 \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\textbf{First, the baseline implementation uses only $1/3$ of the codebook.} At $K=64$ the perplexity was $16.48$ and the utilization $0.312$. EMA raised these to $39.97$/$0.734$, and dead-code restart revived nearly all of the codebook at $54.07$/$0.984$.
+
+\textbf{Second, reconstruction tracks utilization.} The test reconstruction MSE improved monotonically, $0.03514\to0.02799\to0.02597$. \textbf{Codebook collapse is not a matter of aesthetics but of performance.}
+
+\textbf{Third---and this is the most dramatic result---}with small codebooks the baseline implementation collapsed \textbf{completely}. At $K=8$ and $K=32$ the perplexity was exactly $1.00$; that is, \textbf{every input was mapped to a single code.} The utilization is $0.125$ ($1/8$) and $0.031$ ($1/32$), respectively. Under the same conditions EMA+restart obtained $7.24$ and $28.79$.
+
+\textbf{Fourth, a larger codebook is not used in proportion.} The efficiency, the effective number of codes divided by $K$, was $0.125$, $0.031$, $0.232$, $0.116$ for $K=8,32,128,512$ in the baseline, and even with EMA+restart it was $0.905$, $0.900$, $0.746$, $0.454$, \textbf{falling as $K$ grows.} At $K=512$ even the best method uses less than half. The EMA+restart results are exactly what the estimate of \refsubsec{26.6.4} predicts. That the baseline collapsed completely at small $K$ (8, 32) but not at large $K$, however, runs opposite to the direction of that estimate.
+
+\subsection{A Discrete Latent Needs a Separately Learned Prior}\labsubsec{26.6.6}
+In a continuous VAE, $p(z)=\mathcal{N}(0,I)$ is held fixed and the KL term pulls the posterior toward it. A VQ-VAE has no such term: nowhere in \refeq{26.6.1-loss} is there a term that matches the distribution of code indices to a prior.
+
+So sampling requires \textbf{two-stage training}. In the first stage a VQ-VAE is trained to turn the data into sequences of code indices; in the second stage an autoregressive model over those sequences is trained separately. Generation draws indices from the second-stage model and maps them back through the first-stage decoder.
+
+This structure holds an important place in the narrative of Part 5. It is \textbf{the point where latent variable models join autoregressive models}, and what \refch{CH32} deals with is usually the second stage of this two-stage structure. And the sampling-cost problem of autoregression seen in \refsubsec{25.2.3} is eased here---because the index sequences are much shorter than the original data.
+
+\subsection{Enlarging the Codebook Does Not Always Help}\labsubsec{26.6.7}
+The fourth result of \refsubsec{26.6.5} is the basis of this section. When $K$ was enlarged $64$-fold from $8$ to $512$, the effective number of codes with EMA+restart grew $32$-fold from $7.24$ to $232.24$, but the efficiency halved from $0.905$ to $0.454$. The baseline is worse.
+
+Hence a reporting rule: \textbf{report the effective number of codes, not $K$.} ``A codebook of $8192$'' is a setting, not a result. If $600$ codes are actually used, the discrete representational capacity of the model is $\log_2600\approx9.2$ bits, not $13$ bits.
+
+We met warnings with the same structure in \refsubsec{17.1.6} (do the experts actually divide the labor?) and \refsubsec{21.5.5} (dimensional collapse). What the three have in common is that \textbf{designed capacity and used capacity differ, and the latter is what must be reported}.
+
+\clearpage
+
+\section{Hierarchical Latents and Deep VAEs}\labsec{26.7}
+Stacking latents in several layers seems likely to produce a hierarchy of abstraction. In practice the layers die from the top down. This section derives the hierarchical ELBO, shows that this death is the collapse of \refsec{26.4} happening layer by layer, and tests the stabilization techniques.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item How does the hierarchical ELBO decompose?
+	\item Why do the upper layers die first?
+	\item What does the residual parameterization fix?
+	\item Is anything gained by adding depth?
+\end{enumerate}
+
+\subsection{Decomposing the Hierarchical ELBO}\labsubsec{26.7.1}
+Arrange $L$ latent layers $z_1,\dots,z_L$ from the top down. The generative model is $p(z_L)\prod_{\ell<L}p_\theta(z_\ell| z_{\ell+1})\cdot p_\theta(x| z_{1:L})$, and the inference model is $q_\phi(z_L| x)\prod_{\ell<L}q_\phi(z_\ell| z_{\ell+1},x)$.
+
+\begin{proposition}[Layerwise Decomposition]\labprop{26.7.1-decomp}
+	In the structure above,
+	\begin{equation}
+		\begin{split}
+			\mathcal{L}=\ &\bbE[\log p_\theta(x| z_{1:L})]
+			-\kl(q_\phi(z_L| x)\| p(z_L))\\
+			&-\sum_{\ell=1}^{L-1}\bbE[\kl(q_\phi(z_\ell| z_{\ell+1},x)\| p_\theta(z_\ell| z_{\ell+1}))]
+		\end{split}
+		\labeq{26.7.1-hier}
+	\end{equation}
+	That is, one KL term appears per layer, and only the top layer is matched against the fixed prior.
+\end{proposition}
+
+\begin{proof}
+	Repeat the derivation of \refthm{26.2.1-elbo} verbatim with $z$ replaced by $z_{1:L}$; expanding the joint distribution by the factorization above and turning the product inside the $\log$ into a sum separates the KL of each layer.
+\end{proof}
+
+There is one thing to read from \refeq{26.7.1-hier}: \textbf{the KL of each layer is an independent `fee.'} So the argument of \refsubsec{26.4.2} applies to each layer separately. If another layer can carry a layer's information in its place, that layer dies.
+
+\subsection{Why the Upper Layers Die First}\labsubsec{26.7.2}
+There is an asymmetry. The reconstruction term $\log p_\theta(x| z_{1:L})$ sees all layers, but the one that becomes useful most easily early in training is \textbf{the layer closest to $x$}. If the bottom layer alone already reconstructs reasonably well, there is no longer any reason to put information in the upper layers and pay the fee.
+
+A second factor adds to this. The KL of an upper layer is between $q_\phi(z_\ell| z_{\ell+1},x)$ and $p_\theta(z_\ell| z_{\ell+1})$, and early in training both distributions are at their random initial values, so driving the KL to 0 is \emph{easy}. The bottom layer faces the actual data, so for it this is not so easy.
+
+The outcome is the measurement of \refsubsec{26.7.5}: as the hierarchy deepens, the bottom layer takes most of the KL.
+
+\subsection{Stabilization Techniques}\labsubsec{26.7.3}
+\textbf{Residual parameterization.} The posterior is written as a \emph{displacement} from the prior. That is, with $\mu_q=\mu_p+\Delta\mu$ and $\log\sigma_q^2=\log\sigma_p^2+\Delta$, the initial state in which the network has learned nothing ($\Delta=0$) is exactly $\kl=0$. Then a layer being ``dead'' early in training becomes the default state, and the layer opens naturally once there is a reason to hold information.
+
+\textbf{Spectral normalization.} In a deep hierarchy, small changes in the upper layers are amplified on the way down. Bounding the Lipschitz constant of each layer prevents that amplification.
+
+\textbf{Bidirectional inference.} A bottom-up path computes deterministic features, and a top-down path then uses them together with the upper-layer latents to form the posterior. The ladder VAE, NVAE, and VDVAE all have this structure\sidecite{sonderby2016ladder,vahdat2020nvae}.\sidecite{child2021very}
+
+\begin{algorithm}[!htbp]
+	\caption{One Step of a Hierarchical VAE---Bottom-Up, Then Top-Down}\labalg{26.7-hvae}
+	\KwIn{input $x$, number of layers $L$, annealing coefficient $\beta_t$}
+	\KwOut{the loss and the per-layer KL}
+	\tcp{bottom-up path: compute deterministic features only}
+	$h_0\leftarrow x$;\ \ \For{$\ell=1$ \KwTo $L$}{$h_\ell\leftarrow\mathrm{up}_\ell(h_{\ell-1})$}
+	\tcp{top-down path: sample the latents from the top}
+	$z_{L+1}\leftarrow\varnothing$\;
+	\For{$\ell=L$ \KwTo $1$}{
+		$(\mu_p,\sigma_p)\leftarrow$ $(0,I)$ if $\ell=L$, otherwise $\mathrm{prior}_\ell(z_{\ell+1})$\;
+		$(\Delta\mu,\Delta\sigma)\leftarrow\mathrm{post}_\ell(h_\ell, z_{\ell+1})$\;
+		$(\mu_q,\sigma_q)\leftarrow(\mu_p+\Delta\mu,\ \sigma_p\cdot e^{\Delta\sigma})$
+		\tcp*[r]{residual form: $\Delta=0$ means KL$=0$}
+		$z_\ell\leftarrow\mu_q+\sigma_q\epsilon$;\ \ $\kl_\ell\leftarrow\kl(q_\ell\| p_\ell)$\;
+	}
+	$\mathcal{L}\leftarrow\log p_\theta(x| z_{1:L})-\beta_t\sum_\ell\kl_\ell$\;
+	\Return $\mathcal{L}$ and the \textbf{per-layer} $\kl_\ell$
+	\tcp*[r]{the total alone does not show which layer died}
+\end{algorithm}
+
+\subsection{Deriving the Two-Layer ELBO by Hand}\labsubsec{26.7.4}
+We check \refeq{26.7.1-hier} by hand for $L=2$. The generative model is $p(z_2)p_\theta(z_1| z_2)p_\theta(x| z_1)$, and the inference model is $q_\phi(z_2| x)q_\phi(z_1| z_2,x)$:
+\begin{align*}
+	\log p(x)&\geq\bbE_{q}\left[\log\frac{p(z_2)p_\theta(z_1| z_2)p_\theta(x| z_1)}{q_\phi(z_2| x)q_\phi(z_1| z_2,x)}\right]\\
+	&=\bbE_q[\log p_\theta(x| z_1)]-\kl(q_\phi(z_2| x)\| p(z_2))\\
+	&\quad-\bbE_{q(z_2| x)}[\kl(q_\phi(z_1| z_2,x)\| p_\theta(z_1| z_2))]
+\end{align*}
+In the second equality, the terms that depend only on $z_2$ have been separated from those that depend on $z_1$.
+
+\begin{exercise}
+	Extend the derivation above to $L=3$. Then compute what happens in the special case where $p_\theta(z_1| z_2)$ does not depend on $z_2$, and explain how this corresponds to the argument of \refsubsec{26.7.2}.
+\end{exercise}
+
+\subsection{Watching the Per-Layer KL as the Hierarchy Grows}\labsubsec{26.7.5}
+We trained $L=1$ through $5$ with the same architecture and the same budget and recorded the per-layer KL. The results are shown in \reffig{26.7.5-hier}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH26/26_7_5_hierarchical_kl.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_26_7_5.pdf}
+	\caption[{Watching the Per-Layer KL as the Hierarchy Grows}]{(a) The per-layer KL, (b) the top layer's share of the KL, (c) a comparison of the stabilization techniques, (d) sensitivity to the learning rate.}
+	\labfig{26.7.5-hier}
+\end{figure*}
+
+\textbf{First, the bottom layer takes most of it.} At $L=4$ the per-layer KL (bottom to top) was $10.755$, $1.589$, $1.916$, $0.344$, or in shares $0.736$, $0.109$, $0.131$, $0.024$. At $L=5$ the shares are $0.628$, $0.036$, $0.166$, $0.014$, $0.156$.
+
+\textbf{Second, the top layer empties out with depth.} The top layer's share of the KL from $L=1$ to $5$ was $1.000$, $0.397$, $0.224$, $0.024$, $0.156$. This is the direction \refsubsec{26.7.2} predicts, but it is not monotone: the share rebounded from $0.024$ at $L=4$ to $0.156$ at $L=5$.
+
+\textbf{Third, beyond two layers, adding depth did not improve the ELBO.} From $L=1$ to $5$ the test ELBO was $26.09$, $32.62$, $32.53$, $31.14$, $31.89$. It peaks at $L=2$ and afterward actually gets slightly worse. This means that at this scale stacking more than two layers gains nothing, and it must be noted alongside that the deep VAEs of the literature, which use dozens of layers, presuppose much larger data and much more elaborate stabilization.
+
+\textbf{Fourth, the effects of the stabilization techniques are not simple.} At $L=4$ the per-layer KL with no treatment was $10.755/1.589/1.916/0.344$ (live layers $4/4$, ELBO $31.14$), whereas the residual parameterization gave $1.255/1.200/0.044/7.264$, \textbf{shifting much of the KL to the top layer} (share $0.74$) but killing the third layer and lowering the ELBO to $26.70$. KL annealing gave $11.557/0.058/0.106/2.115$, reviving the top layer but nearly killing the two middle layers. \textbf{No technique kept all layers evenly alive.}
+
+\textbf{Fifth, the increase in sensitivity with depth was not reproduced.} Sweeping the learning rate from $3\times10^{-4}$ to $3\times10^{-3}$, the range of the ELBO was $55.23$, $55.42$, $56.07$, $54.88$ for $L=2,3,4,5$, respectively---effectively the same. Most of the range comes from the test ELBO staying near $-20$ at the smallest learning rate ($3\times10^{-4}$) (\reffig{26.7.5-hier}(d)). Since this is a failure to converge within the same number of steps, the range measures an insufficient training budget, not sensitivity due to depth. The contribution of depth is not visible at this scale.
+
+\subsection{The Closeness of Deep VAEs and Diffusion}\labsubsec{26.7.6}
+Looking at \refeq{26.7.1-hier} again reveals a familiar form. There is one KL per layer, and each KL compares conditional distributions between two adjacent layers. The ELBO of a diffusion model has exactly the same form: there are $T$ KLs, each comparing the conditionals between noise levels $t$ and $t-1$.
+
+There are only three differences. First, in diffusion the `inference distribution' $q(x_t| x_{t-1})$ is not learned but is a fixed injection of noise. Second, every layer has the same dimension as the data. Third, the number of layers runs from hundreds to thousands.
+
+Why does this correspondence matter? \textbf{Because a diffusion model can be read as `a very deep hierarchical VAE whose inference is fixed at every layer.'} Read that way, it also explains why the pathology of this section (the upper layers dying) does not occur in diffusion: the inference is fixed, so there is no freedom to drive the KL to 0. \refsubsec{29.1.3} completes this correspondence explicitly.
+
+\subsection{The Warning That Deeper Means More Sensitive, and This Experiment}\labsubsec{26.7.7}
+The standard warning is that the deeper the hierarchy, the more sharply hyperparameter sensitivity rises. As the fifth result of \refsubsec{26.7.5} shows, \textbf{that increase was not observed in this experiment.} The variation of the ELBO across the learning-rate range was almost the same at $L=2$ and $L=5$.
+
+Two interpretations are possible. First, this scale ($L\leq5$, an $8$-dimensional latent) may be so different from the deep VAEs of the literature ($L\sim70$) that the problem did not appear. Second, the observed sensitivity may come from the learning rate itself rather than from the hierarchical structure: at $3\times10^{-4}$ no depth converged.
+
+Either way, \textbf{what should be reported is what was observed}. The practical advice to worry about sensitivity when using a hierarchical VAE stands, but its grounds cannot be found in this experiment.
+
+We split the distribution along the axis of latent variables. What we gained was a generative model with well-defined sampling and, as a by-product, a representation; the price was that the likelihood cannot be computed exactly.
+
+Yet half of this chapter was not a list of prices but a \textbf{list of pathologies}. And all five pathologies come from the structure of the model and the objective.
+
+In \refsubsec{26.1.5}, the latent space of the autoencoder had holes because the objective says nothing about the distribution of $z$. In \refsubsec{26.4.5}, the autoregressive decoder lowered the KL by $27$\% because that decoder has a channel that bypasses $z$. In \refsubsec{26.5.5}, the rotation cost only the convolutional encoder $0.118$ because what produced the disentanglement was not the objective. In \refsubsec{26.6.5}, the codebook collapsed completely at $K=32$ because no gradient flows into unused codes. In \refsubsec{26.7.5}, the top layer's share of the KL fell as low as $0.024$ because the lower layers can carry that information in its place.
+
+The first, second, and fifth are \textbf{exactly what the objective asked for}; the third is the share of structure, not of the objective; and the fourth is a problem of an update through which no gradient flows. So each mitigation changes one of the objective, the model, and the update rule. Free bits and KL annealing no longer optimize the original ELBO, a weakened decoder changes the model, and dead-code restart and EMA change the update rule. Using them while stating what was changed is the discipline this chapter demands.
+
+\clearpage
+
+In the next chapter we drop latent variables and split along another axis: a chain of invertible transformations. There the likelihood can be computed exactly, at the price of strong constraints on the structure. \refch{CH27} tries a different vertex of the triangle of \refsec{25.2}.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_26_bernoulli.jpg}
+	\caption{Johann Bernoulli}
+\end{marginfigure}
+
+\begin{kaobox}[title=Making a function the variable]
+	In 1696, Johann Bernoulli (1667--1748) posed a problem to the mathematicians of Europe: ``A wire is strung between two points and a bead slides along it. Under gravity alone, which curve brings it down fastest?''
+	
+	The answer is not a straight line. It is better to drop steeply at first to gain speed, but too steep a drop makes the path longer. The answer is the cycloid. What makes this problem unusual is that the object sought is not a number but an entire curve. Every possible curve is a candidate, and the best among them is to be picked---an optimization with a function as the variable. Euler and Lagrange created methods for treating such problems in general, and this is called the calculus of variations.
+	
+	Bernoulli first set a deadline of six months, then at Leibniz's request extended it to Easter of the following year (1697). On the afternoon of January 29, 1697, Newton came home from the Mint, received the problem, solved it that night, and sent his answer anonymously the next day. Bernoulli is said to have read the answer and recognized it as Newton's, remarking that one ``knows the lion by his claw.''
+\end{kaobox}
