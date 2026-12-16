@@ -47,7 +47,11 @@ seed_aux () {    # $1 = comma list of units typeset in this run
       continue                       # translated and built before: keep its own aux
     fi
     if [ -f "$KO_AUX_DIR/$unit.aux" ]; then
-      cp "$KO_AUX_DIR/$unit.aux" "chapters/$unit.aux"
+      # \newmarginnote lines record where the Korean layout put its margin notes, keyed
+      # by absolute page number. Those keys collide with the English pages, and as these
+      # aux files are read after the English chapters' own, a collision moves an English
+      # margin note (a listing caption, a margin figure) to the Korean position. Drop them.
+      grep -v '^\\newmarginnote{' "$KO_AUX_DIR/$unit.aux" > "chapters/$unit.aux"
     else
       echo "  !! no aux for $unit in $KO_AUX_DIR (references to it will print ??)"
     fi
