@@ -1,0 +1,1626 @@
+% translated-from: d44eeea chapters/CH42.tex
+\providecommand{\gsame}{\textcolor{okBlue}{\textbf{[Identical]}}}
+\providecommand{\gderiv}{\textcolor{okGreen!65!black}{\textbf{[Derived]}}}
+\providecommand{\ganal}{\textcolor{okVerm}{\textbf{[Analogy]}}}
+
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{The Ising Model and Spin Glasses}\labch{CH42}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}T}{he} previous two chapters dealt with distributions. Given an energy, the Boltzmann distribution comes out (\refch{CH40}); given constraints, the exponential family comes out (\refch{CH41}). Neither chapter asked \emph{which} energy.
+
+This chapter fixes one energy, the simplest form, in which discrete variables interact in pairs. From that one energy, several chapters of this book reappear: the Boltzmann machine, the Hopfield network, combinatorial optimization, and, surprisingly, softmax attention all derive from here.
+
+This is the longest chapter in Part~7, and for good reason. The \textbf{first quantitative result} that statistical physics gave to learning theory is here (\refsec{42.5}); the \ganal{} correspondence cited most often in this part is here (\refsec{42.4}); and a \gsame{} correspondence that is one of the five computations of this part is here as well (\refsec{42.6}). \textbf{Having all three grades in one chapter makes this chapter the training ground of Part~7.}
+
+The order is as follows. We define the model and prove that the dimension decides the phase transition (\refsec{42.1}). We set up the quantities near the critical point and the procedure for extracting them from finite computations (\refsec{42.2}). We solve the inverse problem of recovering the couplings from observed correlations and confirm that it is the same thing as training an energy-based model (\refsec{42.3}). We see how the landscape changes when the couplings are made random, and dissect, one by one, the attempts to carry that picture over to deep learning (\refsec{42.4}). We introduce Gardner's computation, which measures storage capacity as a volume (\refsec{42.5}), and the last two sections deal with the Hopfield network and its modern descendants (\refsec{42.6}, \refsec{42.7}).
+
+\section{The Ising Model and Phase Transitions}\labsec{42.1}
+The model itself is written in one line. Yet a phase transition comes out of that one line, and changing the dimension makes the phase transition disappear. This section establishes these two facts in provable form and shows why this model appears again and again in machine learning.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What is the Ising model, and how is its free energy computed?
+	\item Why is there no finite-temperature phase transition in one dimension?
+	\item Which models of machine learning does this model connect to?
+\end{enumerate}
+
+\subsection{Definition of the Model and the One-Dimensional Transfer Matrix}\labsubsec{42.1.1}
+\begin{definition}[Ising Model]\labdef{42.1.1-ising}
+	On a lattice $\Lambda$, place a spin $s_i\in\{-1,+1\}$ at each site $i$, and define the energy of a configuration $s\in\{-1,1\}^{|\Lambda|}$ by\sidecite{ising1925beitrag}
+	\begin{equation}
+		E(s)=-J\sum_{\langle ij\rangle}s_is_j-h\sum_i s_i
+		\labeq{42.1.1-energy}
+	\end{equation}
+	Here $\langle ij\rangle$ runs over nearest-neighbor pairs; the model is \emph{ferromagnetic} if $J>0$ and \emph{antiferromagnetic} if $J<0$. The Boltzmann distribution $p(s)\propto e^{-\beta E(s)}$ at temperature $T=1/\beta$ determines the state of the model.
+\end{definition}\index{Ising model}
+
+Looking at the definition alone, \refeq{42.1.1-energy} is nothing more than one energy function substituted into the Boltzmann distribution of \refsec{40.1}. But this particular energy has a property found nowhere else. \textbf{Global order arises from local interactions alone.} Each spin is asked only to agree with its neighbors, yet the whole lattice aligns in one direction. And this does not \emph{always} happen.
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[scale=0.78]
+		\foreach \i in {0,1,2,3,4} {
+			\node[circle, draw=okSky!70!black, fill=okSky!18, minimum size=5.5mm,
+			      inner sep=0pt, font=\scriptsize] (s\i) at (\i*0.85, 0) {$s_{\i}$};
+		}
+		\foreach \i/\j in {0/1,1/2,2/3,3/4} {
+			\draw[okVerm, thick] (s\i) -- (s\j);
+		}
+		\draw[okVerm, thick, dashed] (s4) -- ++(0.6,0);
+		\draw[okVerm, thick, dashed] (s0) -- ++(-0.6,0);
+		\node[font=\scriptsize, okVerm, anchor=south] at (0.42,0.2) {$T_{s_0s_1}$};
+		\node[font=\scriptsize, anchor=north, align=center] at (1.7,-0.5)
+			{$Z=\operatorname{tr}T^{L}=\lambda_+^{L}+\lambda_-^{L}$};
+		\node[font=\scriptsize, anchor=north, align=center] at (1.7,-1.05)
+			{$\lambda_\pm=e^{\beta J}\pm e^{-\beta J}$\ \ ($h=0$)};
+		\draw[->, okGreen!65!black, thick] (1.7,-1.55) -- (1.7,-2.0);
+		\node[font=\scriptsize, anchor=north, align=center, okGreen!65!black]
+			at (1.7,-2.0) {since $\lambda_+>\lambda_->0$,\\$f$ is analytic for all $\beta$};
+	\end{tikzpicture}
+	\caption[{Transfer Matrix of the One-Dimensional Chain}]{Transfer matrix of the one-dimensional chain. The partition function becomes the trace of a matrix power, and since the two eigenvalues never meet, the free energy has no singularity.}
+	\labfig{42.1.1-transfer}
+\end{marginfigure}
+
+In one dimension, this never happens at a finite temperature. The \emph{transfer matrix} proves it.\index{transfer matrix}
+
+\begin{theorem}[No Finite-Temperature Phase Transition in the One-Dimensional Ising Model]\labthm{42.1.1-1d}
+	For the one-dimensional Ising chain with periodic boundary conditions ($L$ sites, coupling $J$, external field $h$), the free energy per site is
+	\begin{align}
+		f(\beta,h)&=-\frac{1}{\beta}\log\lambda_+(\beta,h),\notag\\
+		\lambda_\pm&=e^{\beta J}\cosh\beta h
+		\pm\sqrt{e^{2\beta J}\sinh^2\beta h+e^{-2\beta J}}
+		\labeq{42.1.1-f1d}
+	\end{align}
+	and $f$ is analytic for all $\beta\in(0,\infty)$ and all $h\in\bbR$. Hence there is no phase transition at $T>0$, and in particular the spontaneous magnetization is 0 as $h\to0^+$.
+\end{theorem}
+
+\begin{proof}
+	\textbf{Step 1 (the partition function as a matrix power).} Splitting the energy symmetrically over neighboring pairs gives
+	\begin{equation*}
+		e^{-\beta E(s)}=\prod_{i=1}^{L}T_{s_is_{i+1}},\quad
+		T_{ss'}=\exp\Big[\beta Jss'+\tfrac{\beta h}{2}(s+s')\Big]
+	\end{equation*}
+	($s_{L+1}=s_1$), and therefore
+	\begin{equation}
+		Z_L=\sum_{s}\prod_{i=1}^{L}T_{s_is_{i+1}}=\operatorname{tr}T^L
+		=\lambda_+^L+\lambda_-^L
+		\labeq{42.1.1-trace}
+	\end{equation}
+	Since $T$ is a symmetric $2\times2$ matrix, it has real eigenvalues $\lambda_\pm$, and computing them gives the expression in \refeq{42.1.1-f1d}.
+
+	\textbf{Step 2 (the thermodynamic limit).} All entries of $T$ are positive, so by the Perron--Frobenius theorem $\lambda_+>|\lambda_-|>0$. Then
+	\begin{align*}
+		f&=-\lim_{L\to\infty}\frac{1}{\beta L}\log Z_L\\
+		 &=-\lim_{L\to\infty}\frac{1}{\beta L}
+		   \Big[L\log\lambda_++\log\big(1+(\lambda_-/\lambda_+)^L\big)\Big]
+		 =-\frac{1}{\beta}\log\lambda_+
+	\end{align*}
+	The second term vanishes because $(\lambda_-/\lambda_+)^L\to0$.
+
+	\textbf{Step 3 (analyticity).} $\lambda_+$ is built from sums and a square root of analytic functions of $\beta$ and $h$, and the quantity under the square root,
+	\begin{equation*}
+		e^{2\beta J}\sinh^2\beta h+e^{-2\beta J}\ \geq\ e^{-2\beta J}>0
+	\end{equation*}
+	is always positive, so the square root is analytic. Also, $\lambda_+>0$, so $\log\lambda_+$ is analytic too. A phase transition is by definition a singularity of the free energy, so without a singularity there is no phase transition.
+
+	That the spontaneous magnetization is 0 follows by checking directly that $\partial f/\partial h=0$ at $h=0$. Since $\lambda_+$ is invariant under $h\to-h$, $f$ is an even function of $h$, and the derivative of an analytic even function at the origin is 0.
+\end{proof}
+
+No step of the proof seems to use the fact that the chain is one-dimensional, but \refeq{42.1.1-trace} already did. \textbf{The transfer matrix is $2\times2$ because cutting the chain at one site leaves a boundary of only one spin.} Doing the same on a two-dimensional $L\times L$ lattice gives a boundary of $L$ spins and a $2^L\times2^L$ transfer matrix. The two largest eigenvalues of that matrix can meet as $L\to\infty$, and the point where the gap begins to close is the critical temperature.
+
+
+\subsection{The Two-Dimensional Onsager Solution and the Critical Temperature}\labsubsec{42.1.2}
+For the two-dimensional square lattice with $h=0$, Onsager found the free energy in closed form in 1944\sidecite{onsager1944crystal}. The derivation is beyond the scope of this book, so we state only the result.\index{Onsager solution}
+
+\begin{equation}
+	\beta f=-\log 2-\frac{1}{2\pi^2}\int_0^{\pi}\int_0^{\pi}
+	\log\big[A-B(\cos\theta_1+\cos\theta_2)\big]\,d\theta_1 d\theta_2
+	\labeq{42.1.2-onsager}
+\end{equation}
+Here $A=\cosh^2 2\beta J$ and $B=\sinh 2\beta J$.
+
+At the point where $\sinh 2\beta J=1$, the logarithm in this integral diverges and creates a singularity. Solving that condition gives
+\begin{equation}
+	T_c=\frac{2J}{\log(1+\sqrt2)}\approx 2.269185\,J
+	\labeq{42.1.2-tc}
+\end{equation}
+The spontaneous magnetization is also known in closed form: for $T<T_c$,
+\begin{equation}
+	m(T)=\Big[1-\sinh^{-4}(2\beta J)\Big]^{1/8}
+	\labeq{42.1.2-m}
+\end{equation}
+where the exponent $1/8$ is the critical exponent $\beta_{\mathrm{c}}$ (it is used again in \refsec{42.2}). Interacting models whose exponents are known this \emph{exactly} are extremely rare, which is why the two-dimensional Ising model is the standard test bed for validating numerical methods. That is exactly what the notebook in \refsubsec{42.2.5} does.
+
+\begin{kaobox}[title=Why this value is worth memorizing]
+	$T_c=2.269185$ is used three times in this chapter: in \refsubsec{42.1.5} to check whether a simulation is right, in \refsubsec{42.2.5} as the standard for grading finite-size extrapolation, and in \refsubsec{42.2.7} to show that the fitting window changes the answer. \textbf{Grading a procedure on a problem whose true value is known} is the methodology of this chapter, and the fact that deep learning has almost no such test beds is the content of \refsubsec{42.2.6}.
+\end{kaobox}
+
+
+\subsection{Why This Model Matters for Machine Learning}\labsubsec{42.1.3}
+The Ising model is \textbf{the minimal model of interacting binary variables}. The word ``minimal'' matters. If the variables are binary (with three or more values it becomes the Potts model), the interactions are at most pairwise, and each term is symmetric, then under these three conditions the only energy that can be written has the form of \refeq{42.1.1-energy}. Therefore every model that satisfies these conditions is either another name for the Ising model or an extension of it.
+
+\begin{figure*}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95,
+		box/.style={draw=#1, fill=#1!12, rounded corners=2pt, font=\scriptsize,
+		            align=center, inner sep=3pt, minimum height=8mm},
+		ar/.style={->, >=stealth, thick, gray!70}]
+		\node[box=okPurple, minimum width=34mm] (ising) at (0,0)
+			{\textbf{Ising model}\\$E=-\sum J_{ij}s_is_j-\sum h_is_i$};
+
+		\node[box=okBlue, minimum width=27mm] (bm) at (-5.35,-2.2)
+			{\textbf{Boltzmann machine}\\$J$ learned from data};
+		\node[box=okBlue, minimum width=27mm] (mrf) at (-1.85,-2.2)
+			{\textbf{Markov random field}\\pair potential = $J_{ij}s_is_j$};
+		\node[box=okGreen!65!black, minimum width=27mm] (hop) at (1.85,-2.2)
+			{\textbf{Hopfield network}\\$J=$ Hebb rule (fixed)};
+		\node[box=okGreen!65!black, minimum width=27mm] (comb) at (5.35,-2.2)
+			{\textbf{Combinatorial}\\\textbf{optimization}\\ground state at $T\to0$};
+
+		\node[box=okBlue, minimum width=27mm, text width=30mm] (ebm) at (-5.35,-4.3)
+			{energy-based\\model\\(\refsec{42.3})};
+		\node[box=okBlue, minimum width=27mm, text width=30mm] (bp) at (-1.85,-4.3)
+			{belief\\propagation\\(\refch{CH43})};
+		\node[box=okBlue, minimum width=27mm, text width=30mm] (attn) at (1.85,-4.3)
+			{modern Hopfield\\$=$ attention\\(\refsec{42.6})};
+		\node[box=okVerm, minimum width=27mm, text width=30mm] (glass) at (5.35,-4.3)
+			{loss landscape\\$\approx$ spin glass\\(\refsec{42.4})};
+
+		\foreach \t in {bm, mrf, hop, comb} { \draw[ar] (ising) -- (\t); }
+		\draw[ar] (bm) -- (ebm);
+		\draw[ar] (mrf) -- (bp);
+		\draw[ar] (hop) -- (attn);
+		\draw[ar] (comb) -- (glass);
+
+		\node[font=\scriptsize, anchor=west, okBlue] at (-8.75,-2.2) {\gsame};
+		\node[font=\scriptsize, anchor=west, okGreen!65!black] at (-8.75,-3.25) {\gderiv};
+		\node[font=\scriptsize, anchor=west, okVerm] at (-8.75,-4.3) {\ganal};
+		\node[font=\scriptsize, anchor=west, gray!70, align=left] at (-7.95,-5.35)
+			{the two branches on the left write \emph{the same formula under different names};\\
+			 the two branches on the right connect only once assumptions are added.};
+	\end{tikzpicture}
+	\caption[{Why This Model Matters for Machine Learning}]{Machine learning models branching out of the Ising model. The color is the grade of the correspondence. The Boltzmann machine and the Markov random field are \gsame{} --- only the variable names differ. The Hopfield network and combinatorial optimization are \gderiv{}, since one must also specify how the couplings are set, but below them the modern Hopfield network and attention are \gsame{}, since specialization alone makes them the same formula; the correspondence with the loss landscape is \ganal{}, since it requires several assumptions that do not hold.}
+	\labfig{42.1.3-tree}
+\end{figure*}
+
+\reffig{42.1.3-tree} is the map of this entire chapter. Each of the four branches takes up at least one section, and the point of the figure is that the grade of the correspondence differs from branch to branch.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Correspondence between the Ising model and machine learning models. The basis for each grade is checked in the corresponding section.}
+	\labtab{42.1.3-corr}
+	\small
+	\begin{tabular}{@{}L{0.25\linewidth}@{\hspace{8pt}}L{0.27\linewidth}@{\hspace{8pt}}l@{\hspace{8pt}}L{0.22\linewidth}@{}}
+		\toprule
+		\bfseries Physics side & \bfseries Machine learning side & \bfseries Grade & \bfseries Basis \\
+		\midrule
+		coupling $J_{ij}$ & weights of a Boltzmann machine & \gsame & \refsubsec{42.3.2} \\
+		external field $h_i$ & bias term & \gsame & \refsubsec{42.3.2} \\
+		$-\log Z$ & log normalization constant & \gsame & \refsubsec{40.4.1} \\
+		Boltzmann distribution & softmax & \gsame & \refsubsec{40.1.3} \\
+		modern Hopfield update & softmax attention & \gsame & \refthm{42.6.3-attn} \\
+		ground-state search & combinatorial optimization & \gderiv & annealing schedule needed \\
+		Hebb-rule storage & associative memory & \gderiv & random-pattern assumption \\
+		Gardner capacity & perceptron storage limit & \gderiv & replica method \\
+		spin glass landscape & loss landscape & \ganal & \refsubsec{42.4.6} \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\clearpage
+
+\subsection{Exercise: Computing the One-Dimensional Transfer Matrix by Hand}\labsubsec{42.1.4}
+\begin{exercise}\labexercise{42.1.4}
+	Solve the one-dimensional Ising chain with $h=0$ by hand.
+	\begin{enumerate}
+		\item Show that the eigenvalues of the transfer matrix $T=\begin{pmatrix}e^{\beta J}&e^{-\beta J}\\ e^{-\beta J}&e^{\beta J}\end{pmatrix}$ are $\lambda_\pm=e^{\beta J}\pm e^{-\beta J}$, that is, $2\cosh\beta J$ and $2\sinh\beta J$.
+		\item Obtain $f=-\beta^{-1}\log(2\cosh\beta J)$, and derive the energy per site $e=\partial(\beta f)/\partial\beta=-J\tanh\beta J$.
+		\item Check that $e\to-J$ as $\beta\to\infty$ and $e\to0$ as $\beta\to0$, and write in one sentence what each of the two limits means.
+		\item Using the fact that the ratio of the two eigenvalues, $\lambda_-/\lambda_+=\tanh\beta J$, is the decay rate of the correlation function, obtain the correlation length $\xi=-1/\log\tanh\beta J$, and check that $\xi\to\infty$ as $T\to0$ but that it is always finite at \emph{finite} $T$. \textbf{This is the physical content of \refthm{42.1.1-1d}.}
+	\end{enumerate}
+\end{exercise}
+
+\begin{kaobox}[title=Key points of the solution]
+	For (1), it is enough to observe that $T=e^{\beta J}I+e^{-\beta J}\sigma_x$, so the eigenvectors $(1,1)/\sqrt2$ and $(1,-1)/\sqrt2$ of $\sigma_x$ are also the eigenvectors of $T$. In (4), a finite $\xi$ means that \emph{two distant spins do not know about each other}, and if they do not know about each other, global order cannot arise. This says the same thing as the conclusion of \refthm{42.1.1-1d}, that there is no phase transition.
+\end{kaobox}
+
+
+\subsection{Simulating the Two-Dimensional Ising Model to Observe the Critical Temperature}\labsubsec{42.1.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH42/42_1_5_2d_ising_transition.ipynb}.}
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_42_1_5.pdf}
+	\caption[One Dimension versus Two]{(a) The two eigenvalues of the one-dimensional transfer matrix do not meet at any finite temperature --- a numerical check of \refthm{42.1.1-1d}. (b) In two dimensions, the magnetization vanishes near the Onsager temperature. (c) On a finite lattice the susceptibility peak is neither sharp nor in the right place, so reading the critical temperature from it alone gives the wrong answer. (d) The Binder cumulant, a dimensionless quantity, crosses at one point regardless of lattice size, and that point is the critical temperature.}
+	\labfig{42.1.5-fig}
+\end{figure*}
+
+The notebook does three things. First, it checks the one-dimensional transfer matrix numerically to verify \refthm{42.1.1-1d}: the minimum gap between the two eigenvalues is 0.0996, so they meet nowhere, and $|m|<10^{-16}$ at every temperature. Next, it computes the cost of a domain wall dimension by dimension, turning the argument of \refsubsec{42.1.6} into numbers. Finally, it simulates two-dimensional lattices of several sizes and reads off the critical temperature.
+
+The third yields a methodological result. \textbf{How the same data are read determines the accuracy.} Estimating $T_c$ by averaging the positions of the susceptibility peaks misses the true value by about 0.12, but using the crossing point of the Binder cumulant $U=1-\langle m^4\rangle/(3\langle m^2\rangle^2)$ shrinks the error to 0.0143. \textbf{That is an estimate 8.3 times more accurate from the same simulation.} Why the crossing of a dimensionless quantity is better than a peak is explained in \refsubsec{42.2.3}.
+
+Sampling is done not with single-spin flips but with Wolff cluster updates\sidecite{wolff1989collective}. The reason becomes clear only after we measure it in \refsubsec{42.2.3}.
+
+
+\subsection{Dimension Decides Whether a Phase Transition Exists}\labsubsec{42.1.6}
+\refthm{42.1.1-1d} says that there is no phase transition in one dimension, and \refeq{42.1.2-tc} says that there is one in two. Why does the dimension change the answer? The reason can be seen by counting alone, without any computation. This is the \emph{domain wall argument}\sidecite{peierls1936ising}.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.9]
+		% 1D
+		\node[font=\scriptsize\bfseries, anchor=south] at (-3.4,1.15) {One dimension};
+		\foreach \i in {0,...,7} {
+			\pgfmathtruncatemacro{\up}{\i<4 ? 1 : 0}
+			\ifnum\up=1
+				\node[circle, fill=okBlue!60, draw=okBlue!80!black, minimum size=3.4mm,
+				      inner sep=0pt] at (-5.6+\i*0.62, 0.45) {};
+			\else
+				\node[circle, fill=okOrange!60, draw=okOrange!80!black, minimum size=3.4mm,
+				      inner sep=0pt] at (-5.6+\i*0.62, 0.45) {};
+			\fi
+		}
+		\draw[okVerm, very thick] (-3.43,0.05) -- (-3.43,0.9);
+		\node[font=\scriptsize, okVerm, anchor=north, align=center] at (-3.43,0.0)
+			{one wall\\cost $2J$};
+		\node[font=\scriptsize, anchor=north, align=center] at (-3.4,-0.75)
+			{$\Delta F=2J-T\log L$};
+		\node[font=\scriptsize, anchor=north, align=center, okVerm] at (-3.4,-1.35)
+			{for large $L$, necessarily $\Delta F<0$\\$\Rightarrow$ order is not maintained};
+
+		\draw[gray!40] (-0.35,-2.3) -- (-0.35,1.4);
+
+		% 2D
+		\node[font=\scriptsize\bfseries, anchor=south] at (3.1,1.15) {Two dimensions};
+		\foreach \i in {0,...,5} {
+			\foreach \j in {0,...,3} {
+				\pgfmathtruncatemacro{\up}{\i<3 ? 1 : 0}
+				\ifnum\up=1
+					\node[circle, fill=okBlue!60, draw=okBlue!80!black,
+					      minimum size=2.8mm, inner sep=0pt]
+					      at (1.15+\i*0.52, -0.45+\j*0.42) {};
+				\else
+					\node[circle, fill=okOrange!60, draw=okOrange!80!black,
+					      minimum size=2.8mm, inner sep=0pt]
+					      at (1.15+\i*0.52, -0.45+\j*0.42) {};
+				\fi
+			}
+		}
+		\draw[okVerm, very thick] (2.45,-0.72) -- (2.45,1.0);
+		\node[font=\scriptsize, okVerm, anchor=north, align=center] at (2.45,-0.78)
+			{one wall of length $L$, cost $2JL$};
+		\node[font=\scriptsize, anchor=north, align=center] at (3.1,-1.35)
+			{$\Delta F=2JL-T\,c\,L$};
+		\node[font=\scriptsize, anchor=north, align=center, okGreen!65!black]
+			at (3.1,-1.95)
+			{for small $T$, $\Delta F>0$\\$\Rightarrow$ order survives};
+	\end{tikzpicture}
+	\caption[{Dimension Decides Whether a Phase Transition Exists}]{The domain wall argument. In one dimension the cost of one wall is $2J$, independent of $L$, but there are $L$ places to put the wall, so the entropic gain $T\log L$ always wins. In two dimensions the cost of the wall grows in proportion to $L$, so at low temperatures the entropy cannot win.}
+	\labfig{42.1.6-wall}
+\end{figure}
+
+The argument goes as follows. Start from a fully aligned configuration and insert one wall that cuts the system in half. On a $d$-dimensional lattice of $L^d$ sites, the area of the wall is $L^{d-1}$, and each bond crossing the wall changes sign, so the energy cost is
+\begin{equation}
+	\Delta E = 2J\,L^{d-1}
+	\labeq{42.1.6-wall}
+\end{equation}
+On the other hand, there are many places where the wall can go, so the entropy increases. In one dimension there are $L$ places, so $\Delta S\approx\log L$, and
+\begin{equation*}
+	\Delta F=2J-T\log L
+\end{equation*}
+so \textbf{for large enough $L$, $\Delta F<0$ at any $T>0$}. Creating a wall lowers the free energy, so order cannot be maintained. In two dimensions $\Delta E=2JL$ grows in proportion to $L$; the entropic gain comes from the number of shapes the wall can take, so it is also proportional to $L$, but with a finite coefficient, and at low temperatures the energy term wins.
+
+The notebook in \refsubsec{42.1.5} confirms this computation numerically. At $T=0.5$, the one-dimensional $\Delta F$ changes sign: it is $+0.96$ at $L=8$, $-0.08$ at $L=64$, and $-4.91$ at $L=10^6$.
+
+\begin{kaobox}[title=A bridge to \refch{CH43}]
+	As the dimension grows, each spin has more neighbors, and with more neighbors the field each spin feels comes closer to the average. \textbf{This is where the premise of ``the mean-field approximation is exact in high dimensions'' (\refsubsec{43.1.3}) is established.} The same reason makes mean field worst in one dimension: with only two neighbors, fluctuations dominate.
+\end{kaobox}
+
+
+\subsection{Phase Transitions Are Not Sharp in Finite-Size Simulations}\labsubsec{42.1.7}
+A phase transition is defined in the \emph{thermodynamic limit}. A singularity of the free energy arises only as $L\to\infty$; at finite $L$, $Z_L$ is a positive sum of finitely many terms and so is an analytic function of $\beta$. Therefore, \textbf{a finite simulation has no phase transition in the strict sense.}
+
+In practice, this means three things.
+
+First, the peaks of the susceptibility and the heat capacity are rounded rather than sharp. The height of a peak grows with $L$, and its width shrinks.
+
+Second, \textbf{the position of the peak is not $T_c$.} In the measurements of \refsubsec{42.1.5}, the susceptibility peak moved from $T=2.40$ at $L=8$ to $T=2.30$ at $L=24$. It approaches the true value 2.2692 but does not reach it at any finite $L$.
+
+Third, \textbf{each observable has its peak in a different place.} In the same simulation, the susceptibility peak and the heat capacity peak lie at different temperatures. Therefore the sentence ``we measured the critical temperature to be $2.4$'' cannot be reproduced unless it says which observable was measured at which size.
+
+The way to handle these three is finite-size scaling, the subject of \refsec{42.2}. \textbf{Do not read off a critical temperature without finite-size scaling.} This discipline will recur throughout this chapter.
+
+\clearpage
+
+\section{Critical Temperature and Critical Exponents}\labsec{42.2}
+Near the critical point, several quantities diverge. They diverge as power laws, and the exponents are remarkably insensitive to microscopic details. This section organizes that fact and turns \textbf{how to extract the exponents of an infinite system from finite computations} into a procedure. That procedure is repeated three times in this chapter (\refsubsec{42.2.5}, \refsubsec{42.5.6}, \refsubsec{42.7.5}).
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Which quantities diverge at the critical point, and how?
+	\item What is universality, and what does it claim?
+	\item How are the exponents of an infinite system estimated on a finite lattice?
+\end{enumerate}
+
+\subsection{Order Parameter, Susceptibility, and Correlation Length}\labsubsec{42.2.1}
+\begin{definition}[Critical Exponents]\labdef{42.2.1-exp}
+	For the reduced temperature $t=(T-T_c)/T_c$, the exponents in
+	\begin{equation}
+		m\sim|t|^{\beta_{\mathrm{c}}}\ (t<0),\quad
+		\chi\sim|t|^{-\gamma},\quad
+		\xi\sim|t|^{-\nu},\quad
+		c\sim|t|^{-\alpha}
+		\labeq{42.2.1-exp}
+	\end{equation}
+	namely $\beta_{\mathrm{c}},\gamma,\nu,\alpha$, are called the \emph{critical exponents}. Here $m$ is the order parameter (the magnetization), $\chi=\partial m/\partial h$ is the susceptibility, $\xi$ is the correlation length, and $c$ is the specific heat.
+\end{definition}
+
+It matters that the three quantities measure different things: $m$ measures \emph{how much the spins have aligned}, $\chi$ \emph{how strongly the system responds when it is nudged}, and $\xi$ \emph{how far apart spins can be and still know about each other}. At the critical point all three become singular at once, but the fundamental one is $\xi$. When the correlation length diverges, the system loses its characteristic length scale, and without a scale the only functional form left is a power law.
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[scale=0.8]
+		\draw[->, gray!70] (-0.2,0) -- (3.5,0) node[right, font=\scriptsize] {$T$};
+		\draw[->, gray!70] (0,-0.2) -- (0,2.6);
+		\draw[okVerm, dashed, thick] (1.75,-0.15) -- (1.75,2.5);
+		\node[font=\scriptsize, okVerm, anchor=south] at (1.75,2.5) {$T_c$};
+		% m
+		\draw[okBlue, very thick] plot[domain=0.15:1.74, samples=60]
+			(\x, {1.9*pow((1.75-\x)/1.75, 0.125)});
+		\draw[okBlue, very thick] (1.75,0) -- (3.3,0);
+		\node[font=\scriptsize, okBlue, anchor=west] at (0.01,2.15) {$m\sim|t|^{1/8}$};
+		% chi
+		\draw[okGreen!65!black, very thick] plot[domain=0.25:1.66, samples=60]
+			(\x, {0.10/pow((1.75-\x)/1.75, 0.75)});
+		\draw[okGreen!65!black, very thick] plot[domain=1.84:3.3, samples=60]
+			(\x, {0.10/pow((\x-1.75)/1.75, 0.75)});
+		\node[font=\scriptsize, okGreen!65!black, anchor=west] at (2.35,1.55)
+			{$\chi\sim|t|^{-7/4}$};
+		% xi
+		\draw[okOrange, very thick, dotted] plot[domain=0.3:1.62, samples=60]
+			(\x, {0.055/pow((1.75-\x)/1.75, 1.0)});
+		\draw[okOrange, very thick, dotted] plot[domain=1.88:3.3, samples=60]
+			(\x, {0.055/pow((\x-1.75)/1.75, 1.0)});
+		\node[font=\scriptsize, okOrange, anchor=east] at (1.42,1.28) {$\xi\sim|t|^{-1}$};
+	\end{tikzpicture}
+	\caption[{Critical Behavior of the Two-Dimensional Ising Model}]{Critical behavior of the two-dimensional Ising model. The order parameter is nonzero only below $T_c$, and the susceptibility and correlation length diverge on both sides. On a finite lattice all three curves are cut off at $\xi\lesssim L$ and rounded.}
+	\labfig{42.2.1-diverge}
+\end{marginfigure}
+
+The exponents of the two-dimensional Ising model are known exactly:
+\begin{equation}
+	\beta_{\mathrm{c}}=\tfrac18,\quad \gamma=\tfrac74,\quad \nu=1,\quad \alpha=0
+	\labeq{42.2.1-2d}
+\end{equation}
+$\alpha=0$ does not mean that the specific heat does not diverge; it means that it diverges logarithmically. The four exponents are not independent: they satisfy the \emph{scaling relations} $\alpha+2\beta_{\mathrm{c}}+\gamma=2$ and $\gamma=\nu(2-\eta)$. Here $\eta$ is the exponent that sets how the correlation function decays at the critical point, $G(r)\sim r^{-(d-2+\eta)}$, and for the two-dimensional Ising model it is $1/4$. Indeed, $0+\tfrac14+\tfrac74=2$.
+
+
+\subsection{Universality}\labsubsec{42.2.2}
+\begin{definition}[Universality Class]\labdef{42.2.2-univ}
+	A collection of systems that share the same set of critical exponents is called a \emph{universality class}. The class is determined only by (i) the spatial dimension $d$, (ii) the number of components of the order parameter, and (iii) the range of the interactions; microscopic details such as the shape of the lattice or the exact values of the couplings do not change the class.
+\end{definition}
+
+The strength of the claim must be read precisely. Universality holds \emph{only at the critical point}. The value of $T_c$ is sensitive to microscopic details: the square lattice and the triangular lattice have different values of $T_c$. But the \emph{way things diverge} near $T_c$ is the same.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[{Universality}]{Some universality classes. ``Exact'' in the mean-field row refers to $d>4$; at the borderline dimension $d=4$, only the values of the exponents equal the mean-field values, and logarithmic corrections are attached. The last row shows what is missing when one tries to carry this concept over to deep learning.}
+	\labtab{42.2.2-univ}
+	\begin{tabular}{@{}L{0.28\linewidth}cccL{0.27\linewidth}@{}}
+		\toprule
+		\bfseries Class & \bfseries $\beta_{\mathrm{c}}$ & \bfseries $\gamma$ & \bfseries $\nu$ & \bfseries Remark \\
+		\midrule
+		two-dimensional Ising & $1/8$ & $7/4$ & $1$ & Onsager (exact) \\
+		three-dimensional Ising & $0.3265$ & $1.2372$ & $0.6300$ & conformal bootstrap \\
+		mean field & $1/2$ & $1$ & $1/2$ & exact for $d>4$ \\
+		two-dimensional percolation & $5/36$ & $43/18$ & $4/3$ & a different class \\
+		\midrule
+		``phase transitions'' in deep learning & --- & --- & --- & \ganal{} \refsubsec{42.2.6} \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Universality is powerful because it is \textbf{a license to simplify the model at will}. To know how water behaves at its critical point in three dimensions, one need not simulate water molecules; it is enough to solve the three-dimensional Ising model. This license made statistical physics a predictive science.
+
+And that license has not yet been issued in deep learning. We take this up in \refsubsec{42.2.6}.
+
+
+\subsection{Finite-Size Scaling and Critical Slowing Down}\labsubsec{42.2.3}
+On a finite lattice, $\xi$ cannot exceed $L$. So once $|t|$ is small enough that $\xi$ reaches $L$, $L$ becomes the only length scale, and every quantity is expressed as a power of $L$. This is the starting point of \emph{finite-size scaling}.
+
+\begin{proposition}[Finite-Size Scaling Form]\labprop{42.2.3-fss}
+	If an observable $A$ diverges as $A\sim|t|^{-\rho}$ near the critical point, then at finite $L$ it takes the form
+	\begin{equation}
+		A(t,L)=L^{\rho/\nu}\,\Phi_A\big(tL^{1/\nu}\big)
+		\labeq{42.2.3-fss}
+	\end{equation}
+	Here $\Phi_A$ is a \emph{universal} scaling function. In particular, $A(0,L)\sim L^{\rho/\nu}$ at $t=0$, and the position of the peak follows $T_{\max}(L)=T_c+aL^{-1/\nu}$.
+\end{proposition}
+
+\refeq{42.2.3-fss} gives rise to procedures. There are three methods, and their accuracies differ.
+
+\begin{algorithm}[!htbp]
+	\caption{Procedure for Estimating Critical Exponents by Finite-Size Scaling}
+	\labalg{42.2.3-fss}
+	\KwIn{list of lattice sizes $\{L_k\}$, temperature grid $\{T_j\}$}
+	\KwOut{estimate of $T_c$ and the exponents $\gamma/\nu$, $\beta_{\mathrm{c}}/\nu$, $1/\nu$}
+	\textbf{Choose the sampler first}: near the critical point, the correlation time of single-spin updates grows as $\tau\sim L^{z}$ ($z\approx2.17$), so use cluster updates\;
+	\ForEach{$L_k$}{
+		\ForEach{$T_j$}{
+			after equilibration, measure $\langle|m|\rangle$, $\langle m^2\rangle$, $\langle m^4\rangle$, $\langle e\rangle$, $\langle e^2\rangle$\;
+			compute $\chi$, $c$, and the Binder cumulant $U=1-\langle m^4\rangle/(3\langle m^2\rangle^2)$\;
+		}
+	}
+	\textbf{Method A (crossing point)}: read as $T_c$ the temperature where the $U(T)$ curves for different $L$ meet; since $U$ is dimensionless, its dependence on $L$ is the weakest\;
+	\textbf{Method B (peak extrapolation)}: regress $T_{\max}(L)$ on $L^{-1/\nu}$ and read the intercept as $T_c$\;
+	\textbf{Method C (slope at the critical point)}: at the true $T_c$ if it is known, or else at the value estimated above, measure the slope of $\log A$ against $\log L$\;
+	\textbf{Validate by data collapse}: plot $AL^{-\rho/\nu}$ against $tL^{1/\nu}$ and see whether all $L$ overlap\;
+	\textbf{Report}: always state the range of lattices used and the fitting window together (\refsubsec{42.2.7})\;
+\end{algorithm}
+
+The first line matters. The divergence of the correlation time at the critical point is called \emph{critical slowing down}, and ignoring it makes the error bars of large lattices bigger than the exponents, so the whole procedure becomes meaningless. In the measurements of \refsubsec{42.2.5}, the slope was $z=+1.64$ for single-spin updates and $z=+0.34$ for Wolff cluster updates. However, one cluster update touches about half the lattice, so \textbf{comparing only the number of updates exaggerates the gain}. The real question is whether the gain remains after converting to the number of spins touched, and the notebook measures that.
+
+The problem of slow chains comes back in this chapter: in \refsubsec{42.3.5} we measure the mixing time of the Gibbs chain that produces the negative phase of Boltzmann learning. That is not a phenomenon of the critical point, but \textbf{it is the same kind of problem, in that the mixing time of the sampler determines the result.}
+
+
+\subsection{Exercise: Deriving the Mean-Field Exponents from the Self-Consistency Equation}\labsubsec{42.2.4}
+\begin{exercise}\labexercise{42.2.4}
+	In the mean-field approximation, each spin feels the effective field $h_{\mathrm{eff}}=Jzm$ produced by the mean $m$ of its neighbors ($z$ is the coordination number). The self-consistency condition is then
+	\begin{equation}
+		m=\tanh(\beta Jzm)
+		\labeq{42.2.4-mf}
+	\end{equation}
+	We will derive this equation again in \refch{CH43}, so here we only extract the exponents.
+	\begin{enumerate}
+		\item Check that $m=0$ is always a solution, and show that a solution with $m\neq0$ appears when $\beta Jz>1$, that is, $T_c=Jz$.
+		\item As $T\to T_c^-$, $m$ is small, so use $\tanh x\approx x-x^3/3$. Substitute it into \refeq{42.2.4-mf} and rearrange to obtain $m^2\approx3(1-T/T_c)$, hence $m\sim|t|^{1/2}$, that is, $\boxed{\beta_{\mathrm{c}}=1/2}$.
+		\item With an external field $h$, $m=\tanh(\beta Jzm+\beta h)$. For $T>T_c$, find the susceptibility $\chi=\partial m/\partial h$ as $h\to0$, and obtain $\chi=1/(T-T_c)$, that is, $\boxed{\gamma=1}$.
+		\item Compare the $(\beta_{\mathrm{c}},\gamma)=(1/2,1)$ you obtained with the two-dimensional Ising values $(1/8,7/4)$ in \reftab{42.2.2-univ}. \textbf{Explain why mean field is wrong, using the argument of \refsubsec{42.1.6}.}
+	\end{enumerate}
+\end{exercise}
+
+\begin{kaobox}[title=Answer to (4)]
+	Mean field assumes that each spin feels only the \emph{average}, and so throws away the fluctuations wholesale. But what dominates at the critical point is precisely the fluctuations. The larger the number of neighbors $z$, the closer the average comes to the actual sum over the neighbors (the relative fluctuation shrinks as $1/\sqrt z$), so mean field becomes exact in high dimensions. \textbf{It is exactly right for $d>4$, and that borderline dimension is called the upper critical dimension.} At the borderline $d=4$, the values of the exponents themselves are those of mean field, but logarithmic corrections are attached. We return to this in \refsubsec{43.1.3}.
+\end{kaobox}
+
+
+\subsection{Estimating Critical Exponents While Varying the Lattice Size}\labsubsec{42.2.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH42/42_2_5_finite_size_scaling.ipynb}.}
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_42_2_5.pdf}
+	\caption[Finite-Size Scaling]{(a) The autocorrelation times of Metropolis and Wolff grow differently with lattice size --- critical slowing down nearly disappears with cluster updates. (b) Combinations of exponents come out of how the magnetization and susceptibility at the critical point depend on size. (c) Data collapse with the theoretical exponents $\beta_{\mathrm{c}}=1/8$, $\gamma=7/4$, $\nu=1$. (d) The scatter of the collapse, scanned over the plane of exponents. The minimum is off the true exponents ($1/\nu\approx1.35$).}
+	\labfig{42.2.5-fig}
+\end{figure*}
+
+The notebook carries out \refalg{42.2.3-fss} as is, and \textbf{since it knows the true values, it grades the procedure}. The result is that the procedure works. For $L\in\{8,\dots,48\}$, the log--log slopes at $T_c$ are $-0.1205$ and $+1.7473$, matching the theoretical values $-1/8$ and $7/4$ with errors of $0.0045$ and $0.0027$, respectively. The $T_c$ obtained by peak extrapolation is $2.2726$, which differs from the true value by $0.0034$ and is \textbf{14.2 times more accurate than taking the peak of the largest lattice as it is}.
+
+The limitation of the procedure comes out as well. Scanning the scatter of the data collapse over the two exponents $(\gamma/\nu,\,1/\nu)$ puts the minimum at $(1.75,\,1.35)$. $\gamma/\nu$ is exactly right, but $1/\nu$ is 1.35 instead of 1. The valley of the scatter landscape stretches out along a diagonal, which means that \textbf{the quality of the collapse alone cannot pin down the two exponents separately}.
+
+It is important not to hide this result. Data collapse plots are used as strong evidence in papers, but \textbf{``they overlap'' and ``the exponents are determined'' are different claims.} In \refsubsec{36.5.5} we saw that a collapse whose time axis is aligned by definition says nothing, and here we see that even a collapse that is not aligned by definition determines at most one exponent.
+
+\begin{kaobox}[title=Where the measurement overturned the narrative]
+	The initial expectation was that ``the minimum of the collapse quality picks out the true values.'' When measured, it did not. So the conclusion was written to branch on the measured result. This book's rule that \textbf{a conclusion must not be fixed before measuring} applies here as well.
+\end{kaobox}
+
+
+\subsection{There Are Virtually No Established Universality Classes in Deep Learning}\labsubsec{42.2.6}
+The grade is \ganal. There are many attempts to carry universality over to deep learning, and their appeal is clear. If learning curves or emergent phenomena had universality classes, exponents measured on small models could predict large models.
+
+But a universality claim needs three things.
+
+\textbf{First, a thermodynamic limit.} Universality holds only as $\xi\to\infty$. In deep learning it is not clear what corresponds to $L\to\infty$. Is it the width, the depth, the amount of data, or the compute? The four are different limits and do not give the same answer.
+
+\textbf{Second, reproducible exponents.} Only if \emph{the same} exponents come out of different architectures is there a class. The exponents of scaling laws vary with the kind of data and the architecture (\refsec{38.1}), and no study has settled whether those differences are statistical fluctuations or different classes.
+
+\textbf{Third, the scaling function.} To establish a class, not only the exponents but also the $\Phi_A$ of \refeq{42.2.3-fss} must be the same. As far as we know, no one has carried out this test.
+
+Therefore, the sentence ``X in deep learning is in the same universality class as Y in the Ising model'' is currently \ganal, and raising it to \gderiv{} requires showing at least two of the three above. It is the same kind of caution as in \refsubsec{36.5.6}, and in \refsubsec{45.5.8} it is promoted to a methodology of this part.
+
+
+\subsection{Fits of Power-Law Exponents Are Sensitive to the Choice of Window}\labsubsec{42.2.7}
+The notebook in \refsubsec{42.2.5} re-extracts the exponents from the same data, changing only the lattices used. The result is that $\gamma/\nu$ moves by more than 0.1 through the choice of window alone: the true value is 1.75, but depending on the subset it comes out anywhere from 1.69 to 1.81.
+
+Physics solves this problem by \textbf{growing the system size by orders of magnitude}. Growing $L$ sixfold, from 8 to 48, is a different story from growing it a hundredfold, from 8 to 800. Doing that in deep learning multiplies the compute by orders of magnitude, which is why most scaling studies fit their exponents within one or two orders of magnitude.
+
+There are three practical rules. \textbf{Always state the fitting window.} \textbf{Report, along with the exponent, how much it moves when the window is changed.} \textbf{If the sensitivity to the window is larger than the difference you want to claim, that exponent supports no claim at all.} Always apply the validation procedure of \refsubsec{45.4.2}; the same rules apply to fitting the scaling laws of \refsec{38.1}.
+
+\clearpage
+\section{The Inverse Ising Problem and Boltzmann Learning}\labsec{42.3}
+So far we have given the couplings $J$ and asked about the distribution. This section reverses the direction. \textbf{Can the couplings be recovered from observed correlations?} Physics calls this the \emph{inverse Ising problem}, and machine learning calls it \emph{Boltzmann machine learning}. The two names are attached to the same problem, and that fact is the first conclusion of this section.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Why is the maximum likelihood gradient a difference of two moments?
+	\item How is that structure the same as training an energy-based model?
+	\item When the negative phase is approximated, what breaks down, and when?
+\end{enumerate}
+
+\subsection{Formulating the Inverse Problem and Its Gradient}\labsubsec{42.3.1}
+Given data $\mathcal{D}=\{s^{(1)},\dots,s^{(n)}\}$, we estimate $J$ and $h$ by maximum likelihood. The starting point of this section is that the gradient of this problem has a surprisingly simple form.
+
+\begin{theorem}[Boltzmann Learning Rule]\labthm{42.3.1-grad}
+	For the model $p_\theta(s)=Z(\theta)^{-1}\exp\big[\tfrac12\sum_{ij}J_{ij}s_is_j+\sum_i h_is_i\big]$ and its average log-likelihood
+	$\ell(\theta)=\frac1n\sum_{a}\log p_\theta(s^{(a)})$, we have
+	\begin{equation}
+		\frac{\partial\ell}{\partial J_{ij}}
+		=\langle s_is_j\rangle_{\mathrm{data}}-\langle s_is_j\rangle_{\mathrm{model}},
+		\quad
+		\frac{\partial\ell}{\partial h_i}
+		=\langle s_i\rangle_{\mathrm{data}}-\langle s_i\rangle_{\mathrm{model}}
+		\labeq{42.3.1-grad}
+	\end{equation}
+	Here $\langle\cdot\rangle_{\mathrm{data}}$ is the empirical average, and $\langle\cdot\rangle_{\mathrm{model}}$ is the expectation under $p_\theta$. Moreover, $\ell$ is a concave function of $\theta$.
+\end{theorem}\index{Boltzmann machine learning}
+
+\begin{proof}
+	\textbf{Step 1 (decomposing the log-likelihood).} Writing the energy as $-E_\theta(s)=\tfrac12 s^\top Js+h^\top s$, we have
+	\begin{equation*}
+		\ell(\theta)=\frac1n\sum_a\big[-E_\theta(s^{(a)})\big]-\log Z(\theta)
+		=\big\langle -E_\theta\big\rangle_{\mathrm{data}}-\log Z(\theta)
+	\end{equation*}
+	The first term is linear in $\theta$, so its derivative follows at once:
+	\begin{equation*}
+		\frac{\partial}{\partial J_{ij}}\big\langle -E_\theta\big\rangle_{\mathrm{data}}
+		=\langle s_is_j\rangle_{\mathrm{data}}
+	\end{equation*}
+
+	\textbf{Step 2 (the derivative of $\log Z$ is the model expectation).} We use \refprop{40.1.2-obs} as is:
+	\begin{equation*}
+		\frac{\partial\log Z}{\partial J_{ij}}
+		=\frac1Z\sum_s s_is_j\,e^{-E_\theta(s)}
+		=\langle s_is_j\rangle_{\mathrm{model}}
+	\end{equation*}
+	Subtracting the two terms gives \refeq{42.3.1-grad}. The same holds for $h_i$.
+
+	\textbf{Step 3 (concavity).} The second derivative is
+	\begin{equation}
+		\frac{\partial^2\ell}{\partial\theta_\alpha\partial\theta_\beta}
+		=-\frac{\partial^2\log Z}{\partial\theta_\alpha\partial\theta_\beta}
+		=-\operatorname{Cov}_{p_\theta}\big(\phi_\alpha,\phi_\beta\big)
+		\labeq{42.3.1-hess}
+	\end{equation}
+	($\phi$ collects the sufficient statistics $s_is_j$ and $s_i$). A covariance matrix is positive semidefinite, so the Hessian is negative semidefinite and $\ell$ is concave.
+\end{proof}
+
+There are three ways to read \refeq{42.3.1-grad}, and all three are useful.
+
+\textbf{Reading one: moment matching.} At a stationary point the two moments are equal; that is, the maximum likelihood solution is the model that \emph{exactly reproduces the first and second moments of the data}. This is exactly what the duality of \refthm{41.3.1-dual} says: the constraints of the maximum entropy problem appear as the stationarity conditions of maximum likelihood.
+
+\textbf{Reading two: two phases.} The first term pushes up the data, and the second pushes down what the model itself produces. They are called the \emph{positive phase} and the \emph{negative phase}, respectively.
+
+\textbf{Reading three: the asymmetry of cost.} The positive phase is cheap, because it can be counted from the data. The negative phase is expensive, because it requires sampling from $p_\theta$. \textbf{This asymmetry is the cause of everything in the rest of this section.}
+
+
+\subsection{This Is the Same Structure as Training an Energy-Based Model}\labsubsec{42.3.2}
+The grade is \gsame. Let us set the training rule for energy-based models from \refsec{29.5} side by side with it.
+\begin{equation}
+	\nabla_\theta\big[-\log p_\theta(x)\big]
+	=\nabla_\theta E_\theta(x)-\bbE_{p_\theta}\big[\nabla_\theta E_\theta\big]
+	\labeq{42.3.2-ebm}
+\end{equation}
+\refeq{42.3.1-grad} is nothing more than \refeq{42.3.2-ebm} with $E_\theta(s)=-\tfrac12 s^\top Js-h^\top s$ substituted and $\nabla_\theta E$ computed. \textbf{The two are the same formula; only the notation and the vocabulary have hardened differently in the two fields.} It is not that the two fields did not know each other: the Boltzmann machine came over from statistical physics, starting with its name.
+
+The value of this observation is that the vocabulary carries over.
+\begin{itemize}
+	\item \emph{Equilibrium sampling} in physics is \emph{negative-phase sampling} (generating model samples) in machine learning.
+	\item \emph{Critical slowing down} in physics (\refsubsec{42.2.3}) is \emph{the problem of chains that do not mix} in machine learning.
+	\item \emph{Annealing} in physics is \emph{annealed importance sampling} in machine learning.
+\end{itemize}
+Therefore, just as cluster updates solved critical slowing down in \refsubsec{42.2.3}, in energy-based models too, changing the sampler is a more fundamental remedy than tuning the learning rate. \refsubsec{42.3.5} does not change the sampler; it measures how the learning outcome changes when the mixing of the chain gets worse.
+
+\begin{kaobox}[title=Why the correspondence is \gsame]
+	To earn the grade \gsame, one formula must turn into the other \emph{without additional assumptions}. Here it is enough to specialize the energy function to a quadratic, and specialization is a choice of model, not an assumption. In \refsubsec{42.4.6}, by contrast, the correspondence holds only when several assumptions are \emph{added}, so it is \ganal. \textbf{Being able to judge the difference between the two cases for yourself is the learning goal of Part~7.}
+\end{kaobox}
+
+
+\subsection{Methods for Approximating the Negative Phase}\labsubsec{42.3.3}
+The negative phase $\langle s_is_j\rangle_{\mathrm{model}}$ is a sum over $2^n$ states, so it cannot be computed exactly once $n$ is even moderately large. Practical methods fall into four, and \textbf{two use sampling while two do not.} This distinction foreshadows the conclusion of \refsubsec{42.3.5}.
+
+\begin{algorithm}[!htbp]
+	\caption{Boltzmann Learning --- What Differs Is How the Negative Phase Is Obtained; the Last Two Methods Obtain $J$ Directly without It}
+	\labalg{42.3.3-bm}
+	\KwIn{data $\mathcal{D}$, step size $\eta$, method $\mathsf{M}$}
+	$J\leftarrow 0$, $h\leftarrow 0$\;
+	$m^{\mathrm{d}},C^{\mathrm{d}}\leftarrow$ first and second moments of the data\;
+	\Repeat{convergence}{
+		\Switch{$\mathsf{M}$}{
+			\Case{exact}{enumerate all states to compute $m^{\mathrm{m}},C^{\mathrm{m}}$ ($n\lesssim20$)\;}
+			\Case{\textup{CD-}$k$}{start chains from the data, run $k$ Gibbs sweeps, and take the sample moments\;}
+			\Case{\textup{PCD}}{continue the chains from the previous iteration, run $k$ sweeps, and take the sample moments\;}
+			\Case{mean-field inversion}{read off $J\leftarrow -(C-mm^\top)^{-1}$ directly from $C^{-1}$ (no iteration)\;}
+			\Case{pseudolikelihood}{fit the conditional logistic regressions of all spins at once to get $J,h$ directly (no iteration)\;}
+		}
+		\If{$\mathsf{M}$ is a method that produces the model moments $m^{\mathrm{m}},C^{\mathrm{m}}$}{
+			$J\leftarrow J+\eta\,(C^{\mathrm{d}}-C^{\mathrm{m}})$, set the diagonal to 0, $J\leftarrow\tfrac12(J+J^\top)$\;
+			$h\leftarrow h+\eta\,(m^{\mathrm{d}}-m^{\mathrm{m}})$\;
+		}
+	}
+\end{algorithm}
+
+\textbf{CD-$k$} starts the chains from the data and runs only $k$ sweeps\sidecite{hinton2002training}. Since the chains do not reach equilibrium, the gradient is biased, and that bias is a \emph{systematic error} that does not go away with more samples\sidecite{carreira2005contrastive}. \textbf{PCD} reduces the bias by carrying the chains over from one iteration to the next\sidecite{tieleman2008training}.
+
+\textbf{Mean-field inversion} inverts the linear response relation $\chi_{ij}=\partial m_i/\partial h_j$ and uses $J\approx-(C-mm^\top)^{-1}$\sidecite{kappen1998efficient}. With no iterations it is overwhelmingly cheap, but because it is an \emph{expansion in weak couplings}, it breaks down when the couplings become strong. \textbf{Pseudolikelihood} maximizes the product of the conditional distributions of each spin instead of the joint distribution\sidecite{besag1975statistical}. It is a consistent estimator, but less efficient than maximum likelihood.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[{Methods for Approximating the Negative Phase}]{Comparison of the four approximations. The numbers are the measurements of \refsubsec{42.3.5} ($n=12$, $6000$ samples, coupling strength $s=1.5$), and the \textbf{approximation error} is the RMS difference from the exact-negative-phase solution trained on the same data --- the sampling noise cancels, so only the sin of the approximation itself remains.}
+	\labtab{42.3.3-approx}
+	\begin{tabular}{@{}L{0.22\linewidth}C{0.15\linewidth}C{0.24\linewidth}C{0.10\linewidth}C{0.12\linewidth}@{}}
+		\toprule
+		\bfseries Method & \bfseries Uses sampling & \bfseries Approximation error & \bfseries Scale & \bfseries Time (s) \\
+		\midrule
+		exact negative phase & --- & $0$ (reference) & $0.975$ & $3.45$ \\
+		CD-1 & yes & $0.0033$ & $0.974$ & $3.94$ \\
+		CD-10 & yes & $0.0030$ & $0.976$ & $28.07$ \\
+		PCD-1 & yes & $0.0032$ & $0.976$ & $3.87$ \\
+		mean-field inversion & no & $0.1080$ & $1.107$ & $0.00$ \\
+		pseudo\-likelihood & no & $0.0051$ & $0.971$ & $1.46$ \\
+		\midrule
+		\multicolumn{2}{@{}l}{sampling noise (same data)} & $0.0255$ & & \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The last row of \reftab{42.3.3-approx} is the key to reading the table. \textbf{The sampling noise is $0.0255$, yet the approximation errors of CD and pseudolikelihood are smaller than that.} That is, in this setting less is lost to the approximation than to the data. Only mean-field inversion crosses that line.
+
+
+\subsection{Exercise: Solving the Inverse Problem in Closed Form for a Two-Spin System}\labsubsec{42.3.4}
+\begin{exercise}\labexercise{42.3.4}
+	Consider a system of two spins ($s_1,s_2$) with $E=-Js_1s_2$ ($h=0$).
+	\begin{enumerate}
+		\item Write down the probabilities of the four states and show that $Z=2(e^{\beta J}+e^{-\beta J})=4\cosh\beta J$.
+		\item Show that $\langle s_1s_2\rangle=\tanh\beta J$.
+		\item If $\langle s_1s_2\rangle_{\mathrm{data}}=c$ is observed in the data, derive from \refthm{42.3.1-grad} that the maximum likelihood estimate is $\hat J=\beta^{-1}\operatorname{artanh}(c)$.
+		\item Check that $\hat J\to\pm\infty$ as $c\to\pm1$, and explain why this is the same phenomenon as ``the empirical constraint sticks to the boundary of the convex hull,'' seen in \refsubsec{41.4.3}.
+		\item With $n$ samples, the variance of $s_1s_2$ is $1-c^2$, so the standard error of $c$ is $\sqrt{(1-c^2)/n}$; show that the error of $\hat J$ is therefore $O\big(1/\sqrt{n(1-c^2)}\big)$. This gives the conclusion that \textbf{the stronger the correlation, the less stable the estimate of the coupling}.
+	\end{enumerate}
+\end{exercise}
+
+\begin{kaobox}[title=What (5) says]
+	That the estimate of the coupling becomes unstable at strong coupling is not the fault of the algorithm but \textbf{a property of the problem itself}, because the derivative of $\operatorname{artanh}$ diverges as $1/(1-c^2)$. In \refsubsec{42.3.5} we will see the errors of all methods grow as the coupling gets stronger, and part of that comes from this term. \textbf{Separating the sin of the approximation from the property of the problem} is how that notebook is designed.
+\end{kaobox}
+
+
+\subsection{Training a Boltzmann Machine to Recover the Coupling Constants}\labsubsec{42.3.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH42/42_3_5_inverse_ising.ipynb}.} With $n=12$ spins there are only $4096$ states, so the partition function can be counted exactly. That gives a reference point, the ``exact negative phase,'' against which every approximation can be measured.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_42_3_5.pdf}
+	\caption[Inverse Ising Problem]{(a) Learning recovers the coupling constants. (b) The distribution is matched quickly and the parameters slowly --- the reason the two must not be taken to be the same. (c) The errors of the four approximations part ways when the coupling is strong. The dotted line is the level of the sampling noise. (d) The slope against the mixing time separates two kinds of failure (the sampling approximation and the approximating formula itself).}
+	\labfig{42.3.5-fig}
+\end{figure*}
+
+\textbf{One: the rule is right.} If the data moments are taken exactly from the true distribution and the negative phase is also computed exactly, then after $3000$ steps the gradient falls below $10^{-7}$ ($5.9\times10^{-8}$ for the couplings), the maximum error of the recovered couplings is $1.4\times10^{-6}$, and the KL divergence is of order $10^{-13}$. This is a numerical check of \refthm{42.3.1-grad}, and \textbf{it guarantees that every failure from here on is due to the approximations, not to the rule.}
+
+\textbf{Two: the distribution is matched quickly and the parameters slowly.} When the samples are increased from $200$ to $20000$, the KL divergence from the true distribution falls with a log--log slope of $-1.03$, but the maximum error of the individual couplings falls with a slope of only $-0.44$. \textbf{The two slopes differ by more than a factor of two.} ``The distribution is right'' and ``the parameters are right'' are different claims, and what the inverse Ising problem usually wants is the latter. This is why studies that try to interpret the couplings one by one cannot be read unless they state the number of samples.
+
+\textbf{Three: the sin of the approximation must be separated from the sin of the samples.} This is the result of \reftab{42.3.3-approx}. If only the error against the true values is reported, CD-1 and mean-field inversion give $0.0253$ and $0.1096$, a fourfold difference, but once the sampling noise cancels they give $0.0033$ and $0.1080$, a \textbf{33-fold} difference. And the scale (the regression slope against the true couplings) is far from 1 only for mean field, at $1.107$. The \emph{shape} of the couplings is right but the \emph{size} is wrong, and with such an estimate neither the critical temperature nor the phase transition can be predicted.
+
+\textbf{Four: the difference shows up only at strong coupling.} Sweeping the coupling strength $s$ from $0.25$ to $2.5$, the approximation error of CD-1 hardly changes, while that of mean-field inversion grows by orders of magnitude. \textbf{Do not choose a method by benchmarks measured at weak coupling.}
+
+\textbf{Five: why.} At each coupling strength we measure the mixing time of the Gibbs chain and set it beside the approximation error. Since the strength was swept monotonically, \emph{all} the quantities are correlated with one another, so correlation coefficients distinguish nothing. What distinguishes them is the slope. The slope of $\log(\text{error})$ against $\log(\text{mixing time})$ is at most $0.12$ for the two methods that use sampling, but $1.5$ or more ($1.54$, $1.70$) for the two that do not. \textbf{This means there are two kinds of failure}: failure because the chain is slow, and failure because the approximating formula itself does not hold.
+
+
+\subsection{Computing the Negative Phase Is Expensive}\labsubsec{42.3.6}
+The fifth result of \refsubsec{42.3.5} gives a cautious answer about the bias of contrastive divergence in \refsubsec{29.5.2}. At this size ($12$ spins), the approximation error of CD-1 grew only $1.6$-fold while the mixing time grew $42$-fold. \textbf{The bias of CD does grow with the mixing time, but this experiment gives no grounds for saying that it inherits the mixing time as is.} The mechanism itself is clear. When the distribution becomes multimodal, the chain cannot cross between the modes, and if it cannot cross, the negative phase reflects a local distribution near the data rather than the actual model distribution. For that effect to show up strongly, a larger system and stronger couplings than in this experiment are needed.
+
+There are three remedies: \textbf{make the chain faster} (cluster updates, parallel tempering, simulated tempering), \textbf{carry the chain over} (PCD), or switch to a method that \textbf{does not sample at all} (pseudolikelihood, score matching). The third path is the one the score-based models of \refch{CH29} took, and the reason for that choice is here.
+
+\textbf{Lowering the learning rate is not a remedy.} The bias is not noise, so smaller steps do not reduce it. This adds one row to the diagnostic order table of \refsubsec{4.5.3}: \emph{if an energy-based model does not converge, measure the mixing time of the chain before touching the optimization.}
+
+
+\subsection{The Historical Significance and Current Standing of RBMs}\labsubsec{42.3.7}
+Something must be written down honestly. \textbf{Restricted Boltzmann machines are hardly used in practice today.}
+
+Their historical significance is clear. Around 2006, the layer-wise pretraining of deep belief networks was the first case of training deep networks, and that experience created the conviction that ``depth is possible.'' At that time, contrastive divergence was the only practical way to handle the negative phase.
+
+Their current standing is also clear. Pretraining has been replaced by better initialization, normalization, and residual connections, and generative modeling has moved to diffusion and autoregression. What RBMs left behind is not a model but \textbf{concepts}: the positive and negative phases, the cost of the negative phase, and the bias that cost creates. These three live on intact in diffusion models and energy-based models.
+
+Keeping this distinction sharp matters for teaching. The sentence ``RBMs are the foundation of deep learning'' is historically true and practically false, and \textbf{mixing the two makes readers spend time learning a tool that is not used.}
+
+\clearpage
+
+\section{Spin Glasses and Multi-Valley Landscapes}\labsec{42.4}
+What happens when the signs of the couplings are made random? The answer is \emph{frustration}, and frustration creates exponentially many valleys. This section establishes that fact and dissects the attempt to carry that picture over to the loss landscape of deep learning \textbf{down to each individual assumption.} The \ganal{} correspondence cited most often in this part is here.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What is frustration, and why does it create valleys?
+	\item What does replica symmetry breaking claim?
+	\item On what assumptions does ``the loss landscape is like a spin glass'' rest?
+\end{enumerate}
+
+\subsection{The SK Model and Frustration}\labsubsec{42.4.1}
+\begin{definition}[Sherrington--Kirkpatrick Model]\labdef{42.4.1-sk}
+	The model in which all $n$ spins are connected to one another and each coupling is an independent Gaussian,
+	\begin{equation}
+		J_{ij}\sim\mathcal{N}\Big(0,\ \frac{J^2}{n}\Big),\quad J_{ij}=J_{ji},\quad J_{ii}=0
+		\labeq{42.4.1-sk}
+	\end{equation}
+	is called the \emph{SK model}\sidecite{sherrington1975solvable}. Scaling the variance as $1/n$ is a normalization that makes the field $\sum_j J_{ij}s_j$ felt by each spin have a size independent of $n$. Once drawn, the couplings stay fixed (\emph{quenched}), and thermal averages are taken at fixed $J$.
+\end{definition}\index{Sherrington--Kirkpatrick model}
+
+\begin{marginfigure}[2cm]
+	\centering
+	\begin{tikzpicture}[scale=0.9]
+		\begin{scope}[shift={(0,0)}]
+			\node[circle, draw=okBlue!80!black, fill=okBlue!25, minimum size=6mm,
+			      inner sep=0pt, font=\scriptsize] (a) at (90:1.0) {$+$};
+			\node[circle, draw=okBlue!80!black, fill=okBlue!25, minimum size=6mm,
+			      inner sep=0pt, font=\scriptsize] (b) at (210:1.0) {$+$};
+			\node[circle, draw=okBlue!80!black, fill=okBlue!25, minimum size=6mm,
+			      inner sep=0pt, font=\scriptsize] (c) at (330:1.0) {$+$};
+			\draw[okGreen!65!black, very thick] (a) -- node[font=\scriptsize, above left, inner sep=1pt] {$+$} (b);
+			\draw[okGreen!65!black, very thick] (b) -- node[font=\scriptsize, below, inner sep=1pt] {$+$} (c);
+			\draw[okGreen!65!black, very thick] (c) -- node[font=\scriptsize, above right, inner sep=1pt] {$+$} (a);
+			\node[font=\scriptsize, anchor=north, align=center] at (0,-1.45)
+				{no frustration\\2 ground states};
+		\end{scope}
+		\begin{scope}[shift={(3.0,0)}]
+			\node[circle, draw=okOrange!80!black, fill=okOrange!25, minimum size=6mm,
+			      inner sep=0pt, font=\scriptsize] (a2) at (90:1.0) {$+$};
+			\node[circle, draw=okOrange!80!black, fill=okOrange!25, minimum size=6mm,
+			      inner sep=0pt, font=\scriptsize] (b2) at (210:1.0) {$+$};
+			\node[circle, draw=okOrange!80!black, fill=okOrange!25, minimum size=6mm,
+			      inner sep=0pt, font=\scriptsize] (c2) at (330:1.0) {$?$};
+			\draw[okGreen!65!black, very thick] (a2) -- node[font=\scriptsize, above left, inner sep=1pt] {$+$} (b2);
+			\draw[okVerm, very thick, dashed] (b2) -- node[font=\scriptsize, below, inner sep=1pt] {$-$} (c2);
+			\draw[okGreen!65!black, very thick] (c2) -- node[font=\scriptsize, above right, inner sep=1pt] {$+$} (a2);
+			\node[font=\scriptsize, anchor=north, align=center] at (0,-1.45)
+				{$J_{12}J_{23}J_{13}<0$\\6 ground states};
+		\end{scope}
+	\end{tikzpicture}
+	\caption[{The Smallest Frustration}]{The smallest frustration. If the product of the three couplings is negative, the three conditions cannot be satisfied at once, and in return the number of ground states grows from two to six.}
+	\labfig{42.4.1-frust}
+\end{marginfigure}
+
+\begin{definition}[Frustration]\labdef{42.4.1-frust}
+	A closed loop $C$ is said to be \emph{frustrated} if $\prod_{(ij)\in C}\operatorname{sgn}J_{ij}<0$\sidecite{toulouse1977theory}. In a frustrated loop, no spin configuration satisfies all the couplings at once.
+\end{definition}\index{frustration}
+
+Whether frustration is common or rare can be settled by counting. If the signs of the couplings are symmetric, the probability that the product of the three signs of a triangle is negative is exactly $1/2$, so \textbf{half of all triangles are frustrated.} In the measurements of \refsubsec{42.4.5}, at $n=32$, a fraction $0.5032$ of the $4960$ triangles were frustrated. Frustration is not an exception but the default state of random couplings.
+
+And frustration changes the landscape. In \refsubsec{42.4.5} we compare against a ferromagnetic control in which only the \emph{signs} of the same couplings are all made positive: the number of local minima of the SK model grows exponentially in $n$ ($\approx1.14^n$), while the control has only one at every size (the two ground states paired by a global flip are counted as one). \textbf{What creates the valleys is not the size of the couplings but the contradictions among them.}
+
+
+\subsection{Replica Symmetry Breaking and Ultrametric Structure}\labsubsec{42.4.2}
+That there are many valleys is not enough yet. What Parisi's solution says is a much stronger claim\sidecite{parisi1980sequence}.
+
+\begin{definition}[Overlap and Its Distribution]\labdef{42.4.2-overlap}
+	The \emph{overlap} of two configurations $s^a,s^b$ sampled independently at the same couplings $J$ is
+	\begin{equation}
+		q_{ab}=\frac1n\sum_i s_i^a s_i^b
+		\labeq{42.4.2-q}
+	\end{equation}
+	and its distribution $P(q)$ is called the \emph{overlap distribution}. If there is only one pure state, $P(q)$ is a delta function concentrated at one point; if there are several, it has several peaks.
+\end{definition}\index{overlap distribution}
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95,
+		lf/.style={circle, fill=okBlue!55, draw=okBlue!80!black, minimum size=3.2mm,
+		           inner sep=0pt}]
+		\draw[gray!70, thick] (0,2.4) -- (-2.4,1.5) -- (-2.4,0.9);
+		\draw[gray!70, thick] (0,2.4) -- (2.4,1.5) -- (2.4,0.9);
+		\foreach \x/\s in {-2.4/1, 2.4/1} {
+			\draw[gray!70, thick] (\x,0.9) -- (\x-1.1,0.2);
+			\draw[gray!70, thick] (\x,0.9) -- (\x+1.1,0.2);
+		}
+		\foreach \x in {-3.5,-1.3,1.3,3.5} {
+			\draw[gray!70, thick] (\x,0.2) -- (\x-0.45,-0.5);
+			\draw[gray!70, thick] (\x,0.2) -- (\x+0.45,-0.5);
+			\node[lf] at (\x-0.45,-0.7) {};
+			\node[lf] at (\x+0.45,-0.7) {};
+		}
+		\node[font=\scriptsize, anchor=east, okVerm] at (-3.92,2.0) {$q_0$ (small overlap)};
+		\node[font=\scriptsize, anchor=east, okVerm] at (-3.92,0.55) {$q_1$};
+		\node[font=\scriptsize, anchor=east, okVerm] at (-3.92,-0.25) {$q_2$ (large overlap)};
+		\draw[okVerm, dashed] (-3.6,1.5) -- (4.2,1.5);
+		\draw[okVerm, dashed] (-3.6,0.2) -- (4.2,0.2);
+		\draw[okVerm, dashed] (-3.6,-0.5) -- (4.2,-0.5);
+		\node[font=\scriptsize, anchor=north, align=center] at (0,-1.25)
+			{Ordering the distances among three states,\\\textbf{the two largest are equal}:
+			 $d_{ac}\leq\max(d_{ab},d_{bc})$};
+		\node[font=\scriptsize, anchor=north, align=center, gray!65] at (0,-2.05)
+			{This does not hold for ordinary distances, so it is a prediction \emph{worth testing}};
+	\end{tikzpicture}
+	\caption[{Replica Symmetry Breaking and Ultrametric Structure}]{The state space drawn by replica symmetry breaking. The pure states sit at the leaves of a tree, and the overlap of two states is set by the height at which they branch apart. Such a distance is called \emph{ultrametric}.}
+	\labfig{42.4.2-ultra}
+\end{figure}
+
+Parisi's solution says that at low temperatures $P(q)$ has a continuous support and that the pure states are organized hierarchically as in \reffig{42.4.2-ultra}. This is called \emph{replica symmetry breaking}. ``Replica symmetry'' is the assumption that the $n$ replicas to be introduced in \refsubsec{42.5.2} are indistinguishable from one another, and the name says that this assumption fails at low temperatures.\index{replica symmetry breaking}
+
+One thing must be read carefully. \textbf{All of these claims belong to the thermodynamic limit.} In a finite system one cannot see the peaks of $P(q)$ split; all one can see is the width of the spread. In \refsubsec{42.4.5} we measure that width and confirm that \textbf{it appears and disappears with the temperature}.
+
+
+\subsection{The Claimed Correspondence with the Loss Landscape, and the Assumptions It Rests On}\labsubsec{42.4.3}
+The claim itself is attractive. It is the picture in which the loss landscape of a deep network also has exponentially many critical points, arranged in layers by energy, with the lower critical points being minima rather than saddle points\sidecite{choromanska2015loss}.
+
+Looking at how this claim is derived reveals what it assumed.
+
+\begin{figure*}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95,
+		as/.style={draw=#1, fill=#1!10, rounded corners=2pt, font=\scriptsize,
+		           align=left, inner sep=4pt, text width=52mm, minimum height=9mm},
+		vd/.style={font=\scriptsize, align=center, text width=50mm}]
+		\node[font=\scriptsize\bfseries] at (-3.6,1.0) {Assumptions behind the correspondence};
+		\node[font=\scriptsize\bfseries] at (3.9,1.0) {Do they hold in real networks?};
+
+		\node[as=okVerm] (a1) at (-3.6,0.0)
+			{\textbf{(A1)} inputs and weights are independent, and each is isotropic};
+		\node[as=okVerm] (a2) at (-3.6,-1.4)
+			{\textbf{(A2)} the activation pattern of each path is Bernoulli, independent of the weights};
+		\node[as=okVerm] (a3) at (-3.6,-2.8)
+			{\textbf{(A3)} the terms of different paths are statistically independent};
+		\node[as=okVerm] (a4) at (-3.6,-4.2)
+			{\textbf{(A4)} the weights are constrained to a sphere ($\|w\|^2=$ constant)};
+		\node[as=okVerm] (a5) at (-3.6,-5.6)
+			{\textbf{(A5)} the activation is ReLU and the layer width is infinite};
+
+		\node[vd, okVerm] (b1) at (3.9,0.0)
+			{\textbf{No.} As training proceeds, the weights align with the data};
+		\node[vd, okVerm] (b2) at (3.9,-1.4)
+			{\textbf{No.} The activation pattern is a deterministic function of the weights};
+		\node[vd, okVerm] (b3) at (3.9,-2.8)
+			{\textbf{No.} The paths share weights};
+		\node[vd, okGreen!65!black] (b4) at (3.9,-4.2)
+			{\textbf{Partly.} It holds approximately when there are normalization layers};
+		\node[vd, okVerm] (b5) at (3.9,-5.6)
+			{\textbf{No.} The width is finite, and width $\to\infty$ is a different story (\refch{CH35})};
+
+		\foreach \i in {1,...,5} {
+			\draw[->, >=stealth, gray!60] (a\i) -- (b\i);
+		}
+		\node[font=\scriptsize, anchor=north west, align=left, gray!70]
+			at (-7.0,-6.6)
+			{\textbf{Four of the five do not hold.}
+			 A conclusion derived from assumptions that do not hold is graded \ganal,\\
+			 and raising it to \gderiv{} requires a new derivation with relaxed assumptions ---
+			 which no one has done yet.};
+	\end{tikzpicture}
+	\caption[{The Claimed Correspondence with the Loss Landscape, and the Assumptions It Rests On}]{The assumptions on which the correspondence between the loss landscape and spin glasses rests, and whether each holds. This table is the basis for the grade given in \refsubsec{42.4.6}.}
+	\labfig{42.4.3-assume}
+\end{figure*}
+
+Learning to build \reffig{42.4.3-assume} is the heart of this section. \textbf{Whatever correspondence claim you meet, (i) find the paper that derived it, (ii) write down every assumption used in the derivation, and (iii) judge separately whether each assumption holds for the actual object.} Once these three are done, the grade decides itself.
+
+There is empirical refutation as well. A study that directly compared the training dynamics of deep networks with the dynamics of glassy systems reports that \textbf{the two behave differently}\sidecite{baity2018comparing}. Glasses show aging and break time-translation invariance, but those signatures do not appear in the learning curves of the overparameterized regime (the same study reports glass-like behavior in the underparameterized regime).
+
+
+\subsection{Exercise: Checking Frustration Directly on a Triangular Lattice}\labsubsec{42.4.4}
+\begin{exercise}\labexercise{42.4.4}
+	Consider three spins on a triangle with all couplings antiferromagnetic ($J<0$).
+	\begin{enumerate}
+		\item Write down the energies of all eight configurations. Check that the ground-state energy is $-|J|$ and that six configurations attain it.
+		\item Check that with ferromagnetic couplings ($J>0$) on the same triangle, the ground-state energy is $-3J$ and there are two such configurations. \textbf{Frustration raises the ground-state energy and increases the number of ground states.}
+		\item On the whole triangular lattice (with periodic boundaries), the number of ground states of the antiferromagnetic Ising model is known to grow exponentially in $n$. This means that the residual entropy per site is not $0$. Write in one sentence what this means as $T\to0$.
+		\item On the square lattice there is no frustration even with antiferromagnetic couplings. Explain why in terms of the length of closed loops. \textbf{Whether there are loops of odd length is the dividing line.}
+	\end{enumerate}
+\end{exercise}
+
+
+\subsection{Measuring the Number of Local Minima and the Overlap Distribution in Random-Coupling Systems}\labsubsec{42.4.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH42/42_4_5_spin_glass.ipynb}.} The notebook is designed as a controlled experiment that turns frustration on and off: a ferromagnetic system with the same coupling strengths and only the signs changed always comes along as a pair.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_42_4_5.pdf}
+	\caption[Spin Glass Landscape]{(a) The number of valleys grows exponentially in $n$. (b) The temperature window in which the peaks of the overlap distribution split is narrow --- cool too much and all the replicas gather in one ground state. (c) The ultrametricity gap differs between the SK system and the random control. (d) When the symmetry of the couplings $J_{ij}=J_{ji}$ breaks, the energy function itself disappears.}
+	\labfig{42.4.5-fig}
+\end{figure*}
+
+\textbf{One: frustration creates valleys.} Growing $n$ from 10 to 30, the number of local minima reached by greedy descent in the SK model rises from 3 to 56, with a log--linear slope of $+0.135$ per spin ($\approx1.14^n$). The ferromagnetic control has one at every size. Note, however, that this number counts the minima \emph{reachable by greedy descent}, not all that exist. \textbf{The way of counting decides the answer.}
+
+\textbf{Two: the window in which the peaks split is narrow.} Measuring the overlap distribution as a function of temperature, at a high temperature ($T=1.4$) $|q|$ stays at the random level, and at a low temperature ($T=0.15$) annealing finds the same ground state every time, so it piles up at 1. \textbf{Both have a single peak.} The spread is visible only in a narrow interval near $T=0.5$, where the 10--90\% width is $0.625$, while that of the ferromagnetic control is $0$. \textbf{A $P(q)$ measured at a single chosen temperature proves nothing.}
+
+\textbf{Three: ultrametricity is not confirmed at this size.} Measuring the relative difference between the two largest of the three distances among three replicas, SK gives a median of $0.1429$, but \textbf{the random-state control, at $0.0435$, is actually more ultrametric}. In the ferromagnetic control all the replicas are in the same state, so there is not a single triangle to measure. This is not ``passed the test'' but \textbf{``cannot be tested,''} and failing to tell the two apart reverses the conclusion.
+
+There is a reason to print this result as it is. Ultrametricity is a property of the thermodynamic limit and cannot be confirmed with a few dozen spins. \textbf{Not having seen something is different from its not being there.} And when deep learning papers speak of a ``hierarchical structure'' of the loss landscape, this control is usually what they leave out.
+
+\textbf{Four: when the symmetry breaks, the vocabulary disappears.} Raising the degree of asymmetry $\epsilon$ of the couplings from 0 to 1, every random start reaches a fixed point up to $\epsilon=0.3$, but from $\epsilon=0.5$ on that rate drops to 0 and half of the updates raise the energy. At $\epsilon=1$ (purely antisymmetric), the standard deviation of the energy is $10^{-17}$. \textbf{The quadratic form of an antisymmetric matrix is identically 0, so the energy is constant and carries no information.} This means there are two ways for things to break down.
+
+
+\subsection{``The Loss Landscape Is a Spin Glass'' Is Graded \texorpdfstring{\ganal}{[Analogy]}}\labsubsec{42.4.6}
+\reffig{42.4.3-assume} is the basis for the verdict.
+
+\textbf{First, the assumptions of the derivation do not hold.} Four of the five are false in real networks.
+
+\textbf{Second, the symmetry argument does not apply to this correspondence.} There is a common objection: the vocabulary of spin glasses (valleys, landscapes, ground states, barriers) presupposes an energy function, an energy function exists only if the couplings are symmetric, and the weight matrices of networks trained by backpropagation are not symmetric. This objection is right for correspondences that read the dynamics of the \emph{activations} as an energy (the Hopfield network and attention of \refsec{42.6}, and the fourth result of \refsubsec{42.4.5}). But in the correspondence of this section, what sits in the place of the spins is the weights, and the loss, as a function of the weights, plays the role of an energy as it stands. \textbf{The asymmetry of the weight matrices is not a defect of this correspondence.} The weaknesses of the correspondence lie in the first and third points.
+
+\textbf{Third, the empirical comparison does not match.} Aging, the hallmark of glassy dynamics, is not observed in training.
+
+Therefore this correspondence is \ganal. The form is similar and it gives intuition, but \textbf{there is no case of it making a testable prediction that was then confirmed.} The way to raise this grade to \gderiv{} is clear: carry out a new derivation that relaxes the assumptions that do not hold, and check the predictions of that derivation on real networks.
+
+\begin{kaobox}[title=\ganal{} does not mean useless]
+	The grade \ganal{} means not ``wrong'' but ``so far the only grounds are a resemblance of form.'' Analogies are useful for generating hypotheses, and in fact this analogy gave rise to many questions in the study of loss landscapes. \textbf{What is forbidden is using an analogy as grounds, not drawing an analogy.}
+\end{kaobox}
+
+
+\subsection{Not Glossing Over the Conflict with \texorpdfstring{\refsubsec{4.4.5}}{4.4.5}}\labsubsec{42.4.7}
+Two statements collide head-on.
+
+\textbf{Statement A (\refsubsec{4.4.5}).} In high dimensions, bad local minima are practically not a problem. Most critical points are saddle points, and stochastic gradient methods escape saddle points. In practice, networks trained from different initializations reach similar losses.
+
+\textbf{Statement B (the general picture of spin glasses).} A spin glass landscape has exponentially many valleys, separated from one another by high barriers. Therefore the dynamics is trapped according to where it started.
+
+One thing should be pointed out. The correspondence paper of \refsubsec{42.4.3} itself actually drew a conclusion on the side of statement A from this picture: since the low-energy minima are concentrated in a narrow band near the global minimum, the loss is similar whichever minimum one gets trapped in\sidecite{choromanska2015loss}. The conflict arises when the general picture of spin glasses is carried over to the loss landscape as it is.
+
+Both cannot be true. There are three paths to reconciliation, and \textbf{which one is right has not yet been settled.}
+
+\textbf{Reconciliation attempt 1: what gets trapped is different.} In a spin glass, being trapped means that the dynamics is bound to the states of a particular valley, whereas in training what matters is the value of the loss where one is trapped. If, as the correspondence paper showed, the losses of the low valleys are similar, then being trapped and staying at a bad solution are different things.
+
+\textbf{Reconciliation attempt 2: the valleys are connected.} What statement B counts is \emph{the number of local minima}, while what statement A says is that \emph{there are low paths connecting them}. In fact, it has been observed that different solutions are connected by low-loss paths (\refsubsec{40.5.5}), and if so, having many valleys and not being trapped can both be true. \textbf{This reconciliation is currently the most promising.}
+
+\textbf{Reconciliation attempt 3: the sizes are different.} In the SK model the valleys multiply exponentially when $n$ is large, but in real networks the number of parameters far exceeds the number of data points, so the solutions form a continuum. The overparameterized regime is not a regime the SK model deals with.
+
+This book does not pick one; it sets the three side by side. \textbf{Leaving it unresolved without blurring it} is the way of this book, and this item goes on the list of open problems in the Part~7 closing.
+
+\clearpage
+\section{Gardner Capacity and the Replica Method}\labsec{42.5}
+The sections so far asked about the state of a model. This section asks a different question. \textbf{Can an $N$-dimensional perceptron store $P$ random patterns?} Gardner solved this question by turning it into \emph{the volume of the solution space}, and the answer is the first quantitative result that statistical physics gave to learning theory\sidecite{gardner1988space}.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Why is storability measured by a volume?
+	\item What does the replica trick do, and where is it unjustified?
+	\item What is $\alpha_c=2$ a claim about?
+\end{enumerate}
+
+\subsection{Formulating Storage as the Volume of the Solution Space}\labsubsec{42.5.1}
+We state the problem precisely. Patterns $\xi^\mu\in\{-1,1\}^N$ and labels $y^\mu\in\{-1,1\}$ are given for $\mu=1,\dots,P$, all independent and each equal to $\pm1$ with equal probability. For weights $w\in\bbR^N$ on the sphere $\|w\|^2=N$, define the \emph{stability} as
+\begin{equation}
+	\Delta_\mu(w)=\frac{y^\mu\,(w\cdot\xi^\mu)}{\sqrt N}
+	\labeq{42.5.1-stab}
+\end{equation}
+If $\Delta_\mu\geq\kappa$ for all $\mu$, we say that $w$ stores the patterns with margin $\kappa$.
+
+\begin{definition}[Gardner Volume]\labdef{42.5.1-vol}
+	\begin{equation}
+		V(\kappa)=\int_{\|w\|^2=N}dw\ \prod_{\mu=1}^{P}\Theta\big(\Delta_\mu(w)-\kappa\big)
+		\labeq{42.5.1-vol}
+	\end{equation}
+	is called the \emph{volume of the solution space}. If $V>0$, storage is possible; if $V=0$, it is impossible.
+\end{definition}
+
+\begin{marginfigure}[-5.5cm]
+	\centering
+	\begin{tikzpicture}[scale=0.9]
+		\foreach \i/\r/\lb in {0/1.15/{$\alpha=0.5$}, 1/0.72/{$\alpha=1.5$}, 2/0.34/{$\alpha\to2$}} {
+			\begin{scope}[shift={(0,-\i*1.75)}]
+				\draw[gray!45] (0,0) circle (1.35);
+				\fill[okBlue!30, draw=okBlue!70!black] (0,0) circle (\r);
+				\foreach \a in {30,95,160,225,290} {
+					\draw[okVerm!70, thin] (\a:1.35) -- (\a+180:1.35);
+				}
+				\node[font=\scriptsize, anchor=west, align=left] at (1.5,0)
+					{\lb\\[-1pt]$\log V\propto N$};
+			\end{scope}
+		}
+		\node[font=\scriptsize, anchor=north, align=center, okVerm] at (0,-5.3)
+			{at $\alpha=2$ the volume\\shrinks to a point};
+	\end{tikzpicture}
+	\caption[{Formulating Storage as the Volume of the Solution Space}]{Each time a pattern is added, a hyperplane cuts the sphere and the surviving volume shrinks. The point where the volume becomes 0 is the capacity.}
+	\labfig{42.5.1-volume}
+\end{marginfigure}
+
+Why is measuring by volume natural? Each pattern imposes one condition, and one condition cuts the sphere in half. As patterns are added, the remaining region shrinks, and \textbf{at some point it becomes empty.} The $\alpha=P/N$ at that moment is the capacity. And since $\log V$ is a quantity proportional to $N$, the per-site value $\frac1N\log V$ plays the role of a free energy. \textbf{The storage problem has become a problem of statistical mechanics.}
+
+
+\subsection{The Replica Trick}\labsubsec{42.5.2}
+There is one problem. What we want is $\langle\log V\rangle_{\xi}$ (the value for a typical set of patterns), but what we can compute is $\langle V^n\rangle_\xi$ (because the integral factorizes). The two quantities are not the same.
+
+The \emph{replica trick} uses the identity
+\begin{equation}
+	\log V=\lim_{n\to0}\frac{V^n-1}{n}
+	\quad\Longrightarrow\quad
+	\langle\log V\rangle=\lim_{n\to0}\frac{\langle V^n\rangle-1}{n}
+	\labeq{42.5.2-replica}
+\end{equation}
+The procedure is as follows. \textbf{(i)} Take $n$ to be a positive integer and compute $\langle V^n\rangle$. Then $V^n$ becomes an integral over $n$ independent replicas $w^1,\dots,w^n$, and the average over the patterns is expressed only through the overlaps between replicas, $q_{ab}=w^a\cdot w^b/N$. \textbf{(ii)} Write the result as an analytic expression in $n$. \textbf{(iii)} Take the limit $n\to0$.\index{replica trick}
+
+\begin{kaobox}[title=What is not justified here]
+	There are three places. First, $\langle V^n\rangle$ was computed only for \emph{integer} $n$, yet (ii) extends it to all real $n$. There is no guarantee that the extension is unique (Carlson's theorem gives one under conditions, but checking the conditions is usually skipped). Second, the order of $n\to0$ and $N\to\infty$ is exchanged. Third, when the saddle-point method is used, maxima and minima swap places for $n<1$. \textbf{All three are mathematically unjustified manipulations, and not hiding this fact is the discipline of this section.}
+\end{kaobox}
+
+Unjustified as it is, the method gets the answers right. Parisi's replica solution for the free energy of the SK model was proved rigorously by Talagrand 26 years later\sidecite{talagrand2011mean}, and the Gardner capacity $\alpha_c=2$ in fact agrees with a result that Cover obtained combinatorially before the replica method existed\sidecite{cover1965geometrical}. \textbf{But ``why it works'' is still not fully understood.} \refsubsec{42.5.7} sums up this status again.
+
+
+\subsection{The Gardner Capacity \texorpdfstring{$\alpha_c=2$}{alpha c = 2}}\labsubsec{42.5.3}
+We state only the result of the replica computation. Under the assumption of replica symmetry, the capacity when a margin $\kappa$ is required is\sidecite{gardner1988optimal}
+\begin{equation}
+	\frac{1}{\alpha_c(\kappa)}
+	=\int_{-\kappa}^{\infty}\frac{dt}{\sqrt{2\pi}}\,e^{-t^2/2}\,(t+\kappa)^2
+	=(1+\kappa^2)\Phi(\kappa)+\kappa\,\phi(\kappa)
+	\labeq{42.5.3-gardner}
+\end{equation}
+Here $\Phi$ and $\phi$ are the distribution function and the density of the standard normal. Putting in $\kappa=0$, $\Phi(0)=1/2$ and the coefficient of the $\phi(0)$ term is 0, so the right-hand side is exactly $1/2$ and
+\begin{equation}
+	\boxed{\ \alpha_c(0)=2\ }
+	\labeq{42.5.3-two}
+\end{equation}
+That is, \textbf{an $N$-dimensional perceptron can store up to $2N$ random binary labels.}\index{Gardner capacity}
+
+Why does this result matter? Until then, what learning theory could offer were \emph{upper bounds} such as the VC dimension, and upper bounds are usually loose. Gardner's computation gave \textbf{an exact threshold for the typical case}. It is the first quantitative result that statistical physics gave to learning theory, and the starting point of a line of research that went on to learning curves of the generalization error, phase transitions, and algorithmic thresholds\sidecite{engel2001statistical,zdeborova2016statistical}.
+
+There are two reasons why \reftab{42.1.3-corr} grades this correspondence \gderiv: the result is about \emph{random} patterns, and the derivation relies on the replica method. With the two conditions stated it is a derived result, and so ranks above \ganal, but it must not be cited without the conditions.
+
+
+\subsection{Requiring a Margin Reduces the Capacity}\labsubsec{42.5.4}
+Reading \refeq{42.5.3-gardner} as a function of $\kappa$ gives an immediate conclusion: $\alpha_c$ is a decreasing function of $\kappa$.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{The trade-off between margin and capacity. The last column gives the values measured in \refsubsec{42.5.6}.}
+	\labtab{42.5.4-margin}
+	\begin{tabular}{@{}C{0.15\linewidth}C{0.22\linewidth}C{0.22\linewidth}C{0.25\linewidth}@{}}
+		\toprule
+		\bfseries Margin $\kappa$ & \bfseries Capacity $\alpha_c(\kappa)$ & \bfseries Relative to $\kappa=0$ & \bfseries Measured \\
+		\midrule
+		$0.0$ & $2.0000$ & $1.000$ & $1.981$ (extrapolated) \\
+		$0.25$ & $1.3646$ & $0.682$ & --- \\
+		$0.5$ & $0.9612$ & $0.481$ & --- \\
+		$1.0$ & $0.5196$ & $0.260$ & --- \\
+		$1.5$ & $0.3099$ & $0.155$ & --- \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+At $\kappa=1$ the capacity has already dropped to a quarter. Therefore \textbf{the question ``how many can be stored?'' has no definite answer unless it also says ``with how much room to spare.''}
+
+This trade-off connects to the margin maximization of \refsec{34.6}. The support vector machine maximizes the margin, and in return the number of labels it can fit goes down; the two statements are the two ends of the same curve. And the inverse function $\kappa_{\max}(\alpha)$ of \refeq{42.5.3-gardner} is \textbf{the largest margin achievable at a given load}, which is the value that the optimal-stability algorithm of Krauth and M\'ezard looks for\sidecite{krauth1987learning}. \refsubsec{42.5.6} validates this whole curve.
+
+
+\subsection{Exercise: Formulating the Storage Problem as a Volume Computation}\labsubsec{42.5.5}
+\begin{exercise}\labexercise{42.5.5}
+	Starting from \refeq{42.5.1-vol}, carry out the first step of the replica computation by hand.
+	\begin{enumerate}
+		\item Show by the central limit theorem that for fixed $w$ and random $\xi^\mu$, $\Delta_\mu=y^\mu(w\cdot\xi^\mu)/\sqrt N$ converges as $N\to\infty$ to a Gaussian with mean 0 and variance 1 (use $\|w\|^2=N$).
+		\item Check, therefore, that the probability that one pattern satisfies the margin $\kappa$ is $\Phi(-\kappa)=1-\Phi(\kappa)$, and write down that \emph{if} the $P$ patterns were independent, the ratio of volumes would be $[1-\Phi(\kappa)]^P$.
+		\item The answer to (2) is wrong. Explain in one sentence why. \textbf{Hint: the same $w$ appears in every condition.}
+		\item Writing out $\langle V^n\rangle$ gives an integral over $n$ replicas; check that the average over the patterns becomes a function of the overlaps $q_{ab}=w^a\cdot w^b/N$ alone. \textbf{This is the whole reason the replica method is useful}: a problem in $N$ variables becomes a problem in $n(n-1)/2$ overlaps.
+		\item Putting in the replica-symmetric assumption $q_{ab}=q$ ($a\neq b$) leaves a single unknown. Connecting to \refsubsec{42.4.2}, write in one sentence when this assumption fails.
+	\end{enumerate}
+\end{exercise}
+
+
+\subsection{Measuring the Capacity at Finite \texorpdfstring{$N$}{N} and Confirming Convergence to \texorpdfstring{$\alpha_c=2$}{2}}\labsubsec{42.5.6}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH42/42_5_6_gardner_capacity.ipynb}.} This is the representative exercise of this part. It is a rare chance to \textbf{see a theory actually come true}, and at the same time a model of the procedure for confirming a limit theorem with finite computations.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_42_5_6.pdf}
+	\caption[Gardner Capacity]{(a) The fraction of separable instances changes like a step near $\alpha=2$. (b) Extrapolating the transition points at finite $N$ approaches $\alpha_c=2$. (c) The \emph{whole} curve of the maximum stability margin $\kappa_{\max}(\alpha)$ matches the theory --- that a curve rather than a single point matches is a strong confirmation. (d) How fast the transition approaches a step as $N$ grows.}
+	\labfig{42.5.6-fig}
+\end{figure*}
+
+\textbf{One: validate the tool first.} Storability is decided by linear programming. The spherical constraint $\|w\|^2=N$ is relaxed to the box constraint $|w_i|\leq1$; since the inequalities are homogeneous, a solution, if one exists, can be scaled down to fit inside the box, so the verdict does not change. Agreement with perceptron learning is checked as well.
+
+\textbf{Two: out comes 2.} For $N\in\{20,40,80,160\}$, measuring the $\alpha$ at which the storable fraction is one half and extrapolating in $1/N$ gives $\alpha_c=1.9811$, $0.019$ away from the true value. This is \emph{the same} procedure as \refalg{42.2.3-fss}, and here too a finite-size correction is needed.
+
+\textbf{Three: how fast it becomes a step.} The transition width (the distance in $\alpha$ from 80\% to 20\%) shrinks as a power of $N$, with a log--log slope of $-0.65$. \textbf{But even in the largest system we measured, the width is not 0.} The sentence ``the capacity is 2'' is neither true nor false for a finite network; it means that near 2, storability can be stated only in terms of probability.
+
+\textbf{Four: the whole curve matches.} Sweeping the load, measuring the maximum stability $\kappa_{\max}(\alpha)$ with a hard-margin SVM, and overlaying the inverse of \refeq{42.5.3-gardner}, the RMS deviation at $N=120$ is $0.0275$ and the correlation is $0.99936$. \textbf{With not a single free parameter, thirteen points sit on the closed form.} That carries a different weight of evidence from hitting a single point.
+
+\textbf{Five: capacity is not a property of the network.} Putting correlations into the patterns (with random labels) lowers the effective rank, and the capacity \emph{drops} from $2.03$ to $0.60$, because two nearly identical patterns cannot be given opposite labels. Conversely, if the labels are instead produced by some teacher perceptron, the data are separable at every load swept ($\alpha\leq6$). \textbf{The two assumptions act in opposite directions, and Gardner's 2 is the value for a near-worst-case setting, ``random patterns + random labels.''}
+
+
+\subsection{The Replica Method Is a Nonrigorous Calculus}\labsubsec{42.5.7}
+We write down the three manipulations of \refsubsec{42.5.2} again and sum up their status.
+
+\textbf{What is known now.} The Parisi formula for the free energy of the SK model is a theorem, proved through Guerra's upper bound and Talagrand's lower bound. The Gardner capacity $\alpha_c=2$ is obtained independently by Cover's combinatorial argument, so it is true regardless of the replica method. The replica predictions for several inference problems were later confirmed rigorously\sidecite{zdeborova2016statistical}.
+
+\textbf{What is not known now.} There is no general theory of \emph{why} the replica method gives the right answers. Nor is there a way to know in advance in which problems the replica-symmetric assumption holds and in which problems some number of steps of breaking is needed. And there are cases in which replica predictions turned out to be wrong; the SK model itself is the first. Sherrington and Kirkpatrick's replica-symmetric solution led to the contradiction of a negative entropy at low temperatures\sidecite{sherrington1975solvable}, and it was later shown that replica symmetry must be broken below the boundary where this solution becomes unstable\sidecite{mezard1987spin}.
+
+Therefore, when citing a result obtained by the replica method, one must also state \textbf{(i) whether the replica-symmetric assumption was used, and (ii) whether the result has been confirmed independently}. This book treats results that do not state these as \ganal.
+
+
+\subsection{The Random-Pattern Assumption Decides the Result}\labsubsec{42.5.8}
+We promote the fifth result of \refsubsec{42.5.6} to a principle. \textbf{Capacity is a property not of the network but of the (pattern, label) pairs.}
+
+Real data are never random. In images, neighboring pixels are strongly correlated, and text is even more so. Therefore applying $\alpha_c=2$ as is to a real problem goes wrong in two directions: if the labels are realizable, far more can be stored, and if the patterns are correlated while the labels are random, far fewer can be stored.
+
+This observation connects to the random-label experiments of \refsec{33.3}. The result that deep networks completely memorize random labels is the statement that \emph{the capacity exceeds the number of data points}, which is the same as saying that the Gardner volume has not yet become empty. \textbf{The two experiments measure the same quantity; one knows the theoretical value and the other does not.}
+
+\clearpage
+\section{The Hopfield Network and Associative Memory --- The Modern Hopfield Network Is Attention}\labsec{42.6}
+Gardner asked \emph{whether} patterns can be stored. Hopfield answered \emph{how to store them and how to retrieve them}\sidecite{hopfield1982neural}. And the modern form of that answer is \emph{the same formula} as softmax attention. This section contains one of the five computations of this part.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Why does an asynchronous update always lower the energy?
+	\item How does the modern Hopfield update become softmax attention?
+	\item What does that agreement say, and what does it not say?
+\end{enumerate}
+
+\subsection{Definition, Energy, and the Hebb Rule}\labsubsec{42.6.1}
+\begin{definition}[Hopfield Network]\labdef{42.6.1-hop}
+	For a system with states $s\in\{-1,1\}^N$ and symmetric couplings $W=W^\top$ with $W_{ii}=0$, set the energy to
+	\begin{equation}
+		E(s)=-\tfrac12\,s^\top W s
+		\labeq{42.6.1-energy}
+	\end{equation}
+	and call the application of the \emph{asynchronous update}
+	\begin{equation}
+		s_i\leftarrow\operatorname{sgn}\Big(\sum_j W_{ij}s_j\Big)
+		\labeq{42.6.1-update}
+	\end{equation}
+	one site at a time in random order the \emph{Hopfield network}. In case of a tie, that is, $\sum_jW_{ij}s_j=0$, we agree to leave $s_i$ unchanged. The \emph{Hebb rule}, which stores the patterns $\xi^1,\dots,\xi^K$, takes
+	\begin{equation}
+		W_{ij}=\frac1N\sum_{\mu=1}^{K}\xi_i^\mu\xi_j^\mu\quad(i\neq j),\quad W_{ii}=0
+		\labeq{42.6.1-hebb}
+	\end{equation}
+	as the couplings.
+\end{definition}\index{Hopfield network}\index{Hebb rule}
+
+\refeq{42.6.1-energy} is the Ising model of \refeq{42.1.1-energy} with $h=0$ and couplings on every pair. The only difference is \emph{where the couplings come from}: in the Ising model physics supplies them, in Boltzmann learning they are learned from data (\refsec{42.3}), and in the Hopfield network they are computed directly from the patterns to be stored.
+
+\begin{marginfigure}[-4cm]
+	\centering
+	\begin{tikzpicture}[scale=0.88]
+		\draw[gray!35, thick] plot[domain=-2.2:2.2, samples=160]
+			(\x, {0.48*cos(2.027*\x r) - 0.36*cos(4.054*\x r)});
+		\fill[okBlue!75!black] (-1.55,-0.84) circle (2.2pt);
+		\fill[okBlue!75!black] (1.55,-0.84) circle (2.2pt);
+		\node[font=\scriptsize, okBlue!75!black, anchor=north] at (-1.55,-0.97)
+			{$\xi^1$};
+		\node[font=\scriptsize, okBlue!75!black, anchor=north] at (1.55,-0.97)
+			{$\xi^2$};
+		\fill[okVerm] (0,0.12) circle (2.2pt);
+		\node[font=\scriptsize, okVerm, anchor=south] at (0,0.55)
+			{mixture state};
+		\fill[okOrange] (-2.0,-0.203) circle (2.0pt);
+		\draw[->, okOrange, thick]
+			(-1.95,-0.18) .. controls (-1.75,-0.45) .. (-1.62,-0.72);
+		\node[font=\scriptsize, okOrange, anchor=south west, align=left] at (-2.28,0.22)
+			{noisy\\input};
+		\node[font=\scriptsize, anchor=north, align=center] at (0,-1.45)
+			{the update lowers the energy,\\so the state flows into a valley};
+	\end{tikzpicture}
+	\caption[{Hopfield Energy Landscape}]{The Hopfield energy landscape. The stored patterns sit at the bottoms of valleys, and a noisy input flows toward them. The middle valley was not stored but appeared anyway; it is the subject of \refsec{42.7}.}
+	\labfig{42.6.1-landscape}
+\end{marginfigure}
+
+Why the Hebb rule works can be seen in one line. When the state is $\xi^\nu$, the field received by site $i$ is
+\begin{equation}
+	h_i=\sum_j W_{ij}\xi_j^\nu
+	=\underbrace{\frac{N-1}{N}\,\xi_i^\nu}_{\text{signal}}
+	+\underbrace{\frac1N\sum_{\mu\neq\nu}\xi_i^\mu\sum_{j\neq i}\xi_j^\mu\xi_j^\nu}_{\text{noise}}
+	\labeq{42.6.1-signal}
+\end{equation}
+The signal term has the same sign as $\xi_i^\nu$, so \refeq{42.6.1-update} does not change the state; that is, a stored pattern is a fixed point. \textbf{This holds as long as the noise term does not exceed the signal}, and that condition is the capacity of \refsubsec{42.7.1}.
+
+
+\subsection{Asynchronous Updates Decrease the Energy Monotonically}\labsubsec{42.6.2}
+\begin{theorem}[Energy Descent]\labthm{42.6.2-desc}
+	If $W=W^\top$ and $W_{ii}=0$, the asynchronous update \refeq{42.6.1-update} never increases the energy. Since the state space is finite, a fixed point is reached in finitely many steps.
+\end{theorem}
+
+\begin{proof}
+	Suppose only site $i$ is updated, so that $s_i\to s_i'$ (if $s_i'\neq s_i$, then $s_i'=-s_i$). We compute the energy difference. Since $W$ is symmetric, the terms containing $s_i$ are $-\tfrac12(s_i\sum_j W_{ij}s_j+\sum_j s_jW_{ji}s_i)=-s_i\sum_j W_{ij}s_j$, and since $W_{ii}=0$, $s_i$ itself does not enter this sum. Hence $h_i=\sum_j W_{ij}s_j$ is unaffected by the update, and
+	\begin{equation}
+		\Delta E=E(s')-E(s)=-(s_i'-s_i)\,h_i
+		\labeq{42.6.2-de}
+	\end{equation}
+	By the update rule $s_i'=\operatorname{sgn}(h_i)$, we have $s_i'h_i=|h_i|\geq0$ and $s_ih_i\leq|h_i|$, so
+	\begin{equation*}
+		\Delta E=-s_i'h_i+s_ih_i=-|h_i|+s_ih_i\ \leq\ 0
+	\end{equation*}
+	Equality holds only when the state does not change; that is, if the state changes, the energy decreases \emph{strictly}.
+
+	Since there are finitely many states ($2^N$) and the energy strictly decreases at every effective update, no state can be visited twice, and hence a state that no longer changes is reached in finitely many steps.
+\end{proof}
+
+The proof is short, but it uses each of the two assumptions in exactly one place: \textbf{symmetry} in the derivation of \refeq{42.6.2-de}, and the \textbf{zero diagonal} in the fact that $h_i$ does not depend on $s_i$. If either one breaks, the conclusion collapses.
+
+The measurements of \refsubsec{42.6.5} show this. With symmetric couplings the energy did not rise even once in 50 updates, whereas when asymmetric noise of the same strength was mixed in, 895 of 1783 updates (50.2\%) raised it. \textbf{The assumptions of the theorem really do hold up the conclusion.}
+
+
+\subsection{The Modern Hopfield Update Is Softmax Attention}\labsubsec{42.6.3}
+The problem of the classical Hopfield network is its capacity ($0.138N$, \refsubsec{42.7.1}). It was known that raising the order of the interactions increases the capacity\sidecite{krotov2016dense}, and pushing the exponent to the limit yields the continuous-state \emph{modern Hopfield network}\sidecite{ramsauer2021hopfield,demircigil2017model}.
+
+\begin{definition}[Modern Hopfield Network]\labdef{42.6.3-modern}
+	For patterns stacked as the rows of $\Xi\in\bbR^{K\times d}$ and a state $x\in\bbR^d$, the system with energy
+	\begin{equation}
+		E(x)=-\frac1\beta\operatorname{lse}\big(\beta\,\Xi x\big)+\tfrac12\|x\|^2+\text{const},
+		\quad \operatorname{lse}(z)=\log\sum_\mu e^{z_\mu}
+		\labeq{42.6.3-energy}
+	\end{equation}
+	is called the \emph{modern Hopfield network}.
+\end{definition}\index{modern Hopfield network}
+
+\begin{theorem}[Modern Hopfield Update = Softmax Attention]\labthm{42.6.3-attn}
+	The concave-convex procedure update of \refeq{42.6.3-energy} is
+	\begin{equation}
+		x^{\text{new}}=\Xi^\top\operatorname{softmax}\big(\beta\,\Xi x\big)
+		\labeq{42.6.3-update}
+	\end{equation}
+	and this is \textbf{the same formula} as softmax attention,
+	$\operatorname{Attn}(Q,K,V)=\operatorname{softmax}(QK^\top/\sqrt d)\,V$, with query $Q=x^\top$, key $K=\Xi$, value $V=\Xi$, and inverse temperature $\beta=1/\sqrt d$.
+\end{theorem}
+
+\begin{proof}
+	\textbf{Step 1 (splitting the energy in two).} Write \refeq{42.6.3-energy} as $E=E_{\text{convex}}+E_{\text{concave}}$, where $E_{\text{convex}}=\tfrac12\|x\|^2$ and $E_{\text{concave}}=-\tfrac1\beta\operatorname{lse}(\beta\Xi x)$. The latter is concave because $\operatorname{lse}$ is convex.
+
+	\textbf{Step 2 (the CCCP update).} The concave-convex procedure solves
+	$\nabla E_{\text{convex}}(x^{\text{new}})=-\nabla E_{\text{concave}}(x^{\text{old}})$.
+	The left side is $x^{\text{new}}$, and by the chain rule the right side is
+	\begin{equation*}
+		-\nabla_x\Big[-\tfrac1\beta\operatorname{lse}(\beta\Xi x)\Big]
+		=\tfrac1\beta\,\Xi^\top\big[\beta\operatorname{softmax}(\beta\Xi x)\big]
+		=\Xi^\top\operatorname{softmax}(\beta\Xi x)
+	\end{equation*}
+	(using $\nabla\operatorname{lse}(z)=\operatorname{softmax}(z)$). Setting the two equal gives \refeq{42.6.3-update}.
+
+	\textbf{Step 3 (identical to attention).} The $\mu$th component of $\Xi x$ is $\xi^\mu\cdot x$, so the $\mu$th component of $\beta\Xi x$ is $\beta\,\xi^\mu\cdot x$, while the logits of attention are the components of $QK^\top/\sqrt d=x^\top\Xi^\top/\sqrt d$, that is, $(\xi^\mu\cdot x)/\sqrt d$. So with $\beta=1/\sqrt d$ the two sets of logits agree component by component. Taking the softmax and then multiplying by $V=\Xi$ is, up to a transpose, the same operation as $\Xi^\top\operatorname{softmax}(\cdot)$. \textbf{The two formulas differ only in notation.}
+\end{proof}
+
+\begin{figure*}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.9,
+		bx/.style={draw=#1, fill=#1!12, rounded corners=2pt, font=\scriptsize,
+		           align=center, inner sep=3.5pt, minimum height=8mm},
+		ar/.style={->, >=stealth, thick, gray!65}]
+		\node[font=\scriptsize\bfseries, anchor=west] at (-7.0,1.45) {Modern Hopfield};
+		\node[font=\scriptsize\bfseries, anchor=west] at (-7.0,-1.55) {Softmax attention};
+
+		\node[bx=okGreen!65!black, minimum width=20mm] (st) at (-6.0,0.6)
+			{state $x$};
+		\node[bx=okGreen!65!black, minimum width=20mm] (pat) at (-6.0,-0.6)
+			{stored patterns $\Xi$};
+		\node[bx=okBlue, minimum width=22mm] (log) at (-2.4,0)
+			{logits $\beta\,\Xi x$};
+		\node[bx=okBlue, minimum width=24mm] (sm) at (1.0,0)
+			{$\operatorname{softmax}(\cdot)$};
+		\node[bx=okBlue, minimum width=26mm] (out) at (4.7,0)
+			{$x^{\text{new}}=\Xi^\top\operatorname{softmax}$};
+		\node[bx=okPurple, minimum width=22mm] (en) at (7.9,0)
+			{energy \refeq{42.6.3-energy}\\decreases};
+
+		\draw[ar] (st) -- (log);
+		\draw[ar] (pat) -- (log);
+		\draw[ar] (log) -- (sm);
+		\draw[ar] (sm) -- (out);
+		\draw[ar, dashed] (out) -- (en);
+
+		\node[bx=okVerm, minimum width=20mm] (q) at (-6.0,-2.3) {query $Q$};
+		\node[bx=okVerm, minimum width=20mm] (kv) at (-6.0,-3.5)
+			{key $K$ $=$ value $V$};
+		\node[bx=okVerm, minimum width=22mm] (log2) at (-2.4,-2.9)
+			{$QK^\top/\sqrt d$};
+		\node[bx=okVerm, minimum width=24mm] (sm2) at (1.0,-2.9)
+			{$\operatorname{softmax}(\cdot)$};
+		\node[bx=okVerm, minimum width=26mm] (out2) at (4.7,-2.9)
+			{$\operatorname{softmax}\cdot V$};
+
+		\draw[ar] (q) -- (log2);
+		\draw[ar] (kv) -- (log2);
+		\draw[ar] (log2) -- (sm2);
+		\draw[ar] (sm2) -- (out2);
+
+		\foreach \a/\b in {st/q, pat/kv, log/log2, sm/sm2, out/out2} {
+			\draw[okBlue!70, thick, dotted] (\a) -- (\b);
+		}
+		\node[font=\scriptsize, okBlue, anchor=west] at (5.9,-1.45) {\gsame};
+		\node[font=\scriptsize, anchor=north, gray!70, align=left, text width=52mm] at (4.7,-3.55)
+			{only when $W_Q=W_K=W_V=I$ and there is a single head (\refsubsec{42.6.6}).};
+	\end{tikzpicture}
+	\caption[{The Modern Hopfield Update Is Softmax Attention}]{The correspondence of \refthm{42.6.3-attn}. The five slots pair up one to one, and no approximation enters anywhere. The proviso at the bottom is the content of \refsubsec{42.6.6}.}
+	\labfig{42.6.3-attn}
+\end{figure*}
+
+Measured in \refsubsec{42.6.5}, the difference between the outputs of the two formulas is $5.6\times10^{-16}$. That is at the level of double-precision rounding: \textbf{this is neither an approximation nor an analogy but a change of notation}. That is why this correspondence receives \gsame{} in \reftab{42.1.3-corr}.
+
+
+\subsection{Exercise: Tracing Energy and Convergence by Hand in a Three-Pattern Hopfield Network}\labsubsec{42.6.4}
+\begin{exercise}\labexercise{42.6.4}
+	With $N=5$, store the patterns $\xi^1=(+{+}{+}{+}{+})$, $\xi^2=(+{+}{-}{-}{-})$, $\xi^3=(+{-}{+}{-}{+})$ by the Hebb rule.
+	\begin{enumerate}
+		\item Compute all the off-diagonal entries of $W=\frac15\sum_\mu\xi^\mu(\xi^\mu)^\top$ (the diagonal is 0).
+		\item Check whether each $\xi^\mu$ is a fixed point of \refeq{42.6.1-update}; that is, is $\operatorname{sgn}(W\xi^\mu)=\xi^\mu$?
+		\item From the initial state $s^{(0)}=(+{+}{+}{+}{-})$ ($\xi^1$ with one site flipped), update asynchronously in the site order $5,3,1,4,2$, and write down the energy at every step. \textbf{Does the energy decrease monotonically?}
+		\item Repeat from the same initial state with the site order changed to $2,4,1,3,5$. Is the fixed point reached the same?
+		\item Redo (3) with the diagonal of $W$ set to $W_{ii}=3/5$ instead of 0, and see what happens. \textbf{Which assumption of \refthm{42.6.2-desc} is broken?}
+	\end{enumerate}
+\end{exercise}
+
+\begin{kaobox}[title=What shows up in (5)]
+	If $W_{ii}>0$, $h_i$ includes $s_i$ itself, so the derivation of \refeq{42.6.2-de} breaks down. In practice the update is biased toward reinforcing the current state, which makes \emph{any state look like a fixed point}. Feeding a spin back to itself looks like creating memory, but in fact it stores nothing.
+\end{kaobox}
+
+
+\subsection{Storing Patterns, Restoring Them from Noise, and Checking the Identity with Attention}\labsubsec{42.6.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH42/42_6_5_hopfield_attention.ipynb}.}
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_42_6_5.pdf}
+	\caption[Hopfield and Attention]{(a) Under asynchronous updates the energy never rises --- a numerical check of \refthm{42.6.2-desc}. (b) The width of the basins of attraction. (c) The temperature parameter connects retrieving a single memory with averaging several. (d) With projections added, it is no longer an associative memory --- the boundary that fixes how far the identity with attention extends.}
+	\labfig{42.6.5-fig}
+\end{figure*}
+
+\textbf{One: the assumptions of the theorem hold up the conclusion.} With symmetric couplings the energy never rises in 50 updates, and with asymmetric noise mixed in, 895 of 1783 updates (50.2\%) raise it. Breaking just one of the two assumptions of \refthm{42.6.2-desc} makes the conclusion disappear.
+
+\textbf{Two: the width of the basins of attraction.} At $N=300$, sweeping the fraction of input sites flipped, the noise at which the success rate is one half is $0.50$ for $K=3$, $0.46$ for $K=10$, and $0.38$ for $K=25$. \textbf{If the capacity says ``how many it holds,'' this says ``how rough an input it withstands.''} The two are not the same, and both must be reported when an associative memory is evaluated.
+
+\textbf{Three: the two formulas are the same.} The difference between the outputs of \refeq{42.6.3-update} and softmax attention is $5.6\times10^{-16}$, the difference between the softmax weights is $3.5\times10^{-18}$, and the cosine similarity is 1 to the fifteenth decimal place. Since the double-precision epsilon is $2.2\times10^{-16}$, \textbf{the difference is nothing but rounding.}
+
+\textbf{Four: what the exponential capacity really is.} Even with thousands of stored patterns, the effective number of terms in the softmax (the exponential of the entropy) stays near 1. \textbf{The capacity grew because the way of reading changed}, not because a new storage device appeared. The patterns sit in the matrix as they are, and the softmax picks out one of them.
+
+\textbf{Five: $\beta$ decides what is retrieved.} Sweeping $\beta$ from $0.05$ to $8$, the effective number of terms shrinks from a sizable fraction of the number of stored patterns to 1. When it is large, the update retrieves one pattern, and when it is small, it averages several. \textbf{Averaging is useful too}: attention mixing several tokens to build context is exactly that operation. Sharpness is good only when the update is used as an associative memory.
+
+\textbf{Six: adding projections breaks it.} The prototype without projections has a restoration rate of $1.000$, but adding $W_V$ alone gives $0.000$, and adding $W_Q,W_K$ also gives $0.000$. Multiple heads (without projections) keep $1.000$. \textbf{What breaks the retrieval is not the number of heads but the projections.}
+
+
+\subsection{Agreement in Form Is Not Identity in Function}\labsubsec{42.6.6}
+This is the fourth of this part's misconceptions. The sentence ``attention is a Hopfield network'' is \textbf{only half true}, and which half must be separated precisely.
+
+\textbf{The true half.} \refthm{42.6.3-attn} is a theorem: single-head attention with $W_Q=W_K=W_V=I$ is \emph{the same formula} as the modern Hopfield update. This statement is \gsame{} and adds no assumptions.
+
+\textbf{The false half.} The claim that what that formula \emph{does} in a transformer is associative memory does not follow. Four things differ.
+
+First, \textbf{there are projections.} Since $W_Q,W_K,W_V$ are learned, the values are no longer the stored patterns. In \refsubsec{42.6.5}, the restoration rate dropped from 1 to 0 the moment projections were added.
+
+Second, \textbf{$\Xi$ is not a fixed memory.} In self-attention, the keys and values are activations \emph{just produced by the same computation}. Hopfield's $\Xi$ is stored in advance, and storage and recall are separated in time.
+
+Third, \textbf{only one step is used.} The Hopfield network iterates until it reaches a fixed point, but a transformer layer is applied only once. And after it come residual connections, layer normalization, and a feedforward network, which do not preserve the energy of \refeq{42.6.3-energy}.
+
+Fourth, \textbf{the convention for $\beta$ differs.} Attention uses $\beta=1/\sqrt d$, while the Hopfield literature treats $\beta$ as a free variable. As \refsubsec{42.7.3} shows, this difference changes how fast the capacity grows.
+
+So the grades split as follows. \textbf{The agreement of the update formulas is \gsame; the interpretation that a transformer is an associative memory is \ganal.} That ``modern Hopfield $\leftrightarrow$ attention'' is listed as \gsame{} in this part's correspondence grading table means that it holds \emph{assuming symmetric couplings and no projections}; cited without the assumptions, its grade drops by one step.
+
+
+\subsection{Without Symmetric Couplings There Is No Energy Function}\labsubsec{42.6.7}
+Here we pick up the fourth result of \refsubsec{42.4.5}. As the asymmetry of the couplings is raised, things break down in two stages.
+
+\textbf{Intermediate asymmetry.} The energy function is still defined (in $E=-\tfrac12 s^\top Ws$ only the symmetric part of $W$ contributes), but the update does not decrease it monotonically. The dynamics fails to reach a fixed point and cycles or wanders.
+
+\textbf{Complete asymmetry.} If $W^\top=-W$, then $s^\top Ws=0$ holds \emph{identically}. The energy is constant and carries no information.
+
+Yet real attention is asymmetric. Since $W_Q\neq W_K$, the attention $x_i$ pays to $x_j$ differs from the reverse, and all the more so with causal masking. \textbf{Therefore the correspondence of \refthm{42.6.3-attn} permits an energy interpretation only in the special case of attention with $W_Q=W_K$.}
+
+Turned into a practical rule, this says: \textbf{before describing any neural network component as ``minimizing an energy,'' first state its Lyapunov function explicitly.} If you cannot, the description is a metaphor. This is the same kind of caution as the dynamical-systems analogy of \refsubsec{9.7.6}, and in \refsubsec{45.5.8} it is promoted to a methodology of this part.
+
+\clearpage
+
+\section{Capacity and Spurious Memories}\labsec{42.7}
+How many patterns can a Hopfield network remember? And does it mistake what it never stored for a memory? The answers to both questions are in this section, and both are \textbf{answers that can be counted}.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Where does $0.138N$ come from?
+	\item Why are spurious memories inevitable?
+	\item At what price does the modern Hopfield network get its exponential capacity?
+\end{enumerate}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[{Capacity and Spurious Memories}]{Every discussion of capacity in this book. They use the same word but measure different things. The bottom two rows are used in \refsubsec{42.7.7}.}
+	\labtab{42.7.6-three}
+	\small
+	\begin{tabular}{@{}L{0.21\linewidth}L{0.17\linewidth}L{0.25\linewidth}L{0.24\linewidth}@{}}
+		\toprule
+		\bfseries Setting & \bfseries Value & \bfseries What it asks & \bfseries Assumptions \\
+		\midrule
+		\multicolumn{4}{@{}l}{\emph{The three capacities of this chapter}}\\
+		Gardner & $2N$ & whether some $w$ exists & random patterns, random labels \\
+		Hopfield (Hebb) & $0.138N$ & whether the Hebb rule works & random patterns, asynchronous updates \\
+		modern Hopfield & $\sim2^{cN}$ & whether the softmax picks the pattern out & pattern separation, fixed $\beta$ \\
+		\midrule
+		\multicolumn{4}{@{}l}{\emph{Two other places in this book}}\\
+		\refsubsec{13.10.2} & empirical & whether a neural network holds facts & learning sets the storage rule \\
+		\refsubsec{14.7.4} & information upper bound & whether the state holds the context & depends on the query distribution \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_42_7_5.pdf}
+	\caption[Capacity and Spurious Memories]{(a) Extrapolated, the capacity of the classical Hopfield network comes close to $0.138N$. (b) Where it collapses to once the capacity is exceeded. (c) Mixture states that were never stored appear as stable points --- a confirmation of \refthm{42.7.2-mix}. (d) The exponential capacity of the modern Hopfield network depends on the convention for success.}
+	\labfig{42.7.5-fig}
+\end{figure*}
+
+\subsection{The Capacity of the Classical Hopfield Network, \texorpdfstring{$\approx0.138N$}{0.138N}}\labsubsec{42.7.1}
+We return to \refeq{42.6.1-signal}. When the state is $\xi^\nu$, the field received by site $i$ was the sum of a signal and noise:
+\begin{equation}
+	h_i=\xi_i^\nu+\underbrace{\frac1N\sum_{\mu\neq\nu}\xi_i^\mu\sum_{j\neq i}\xi_j^\mu\xi_j^\nu}_{\equiv\,\eta_i}
+	\labeq{42.7.1-noise}
+\end{equation}
+
+\begin{proposition}[Signal-to-Noise Argument]\labprop{42.7.1-cap}
+	When $K$ independent random patterns are stored by the Hebb rule, $\eta_i$ is approximately Gaussian with mean 0 and variance $\alpha=K/N$. Hence the probability that a single site flips is
+	\begin{equation}
+		P_{\mathrm{err}}=\Pr[\eta_i\xi_i^\nu<-1]=\Phi\Big(-\frac{1}{\sqrt\alpha}\Big)
+		\labeq{42.7.1-perr}
+	\end{equation}
+	and it grows sharply as $\alpha$ increases.
+\end{proposition}
+
+\begin{proof}[Proof (sketch)]
+	$\eta_i$ is a sum of $(K-1)(N-1)$ terms $\xi_i^\mu\xi_j^\mu\xi_j^\nu/N$. If the patterns are independent, each term has mean 0 and variance $1/N^2$, and the terms are (nearly) uncorrelated with one another, so the variance of the sum is $(K-1)(N-1)/N^2\approx K/N=\alpha$. The central limit theorem justifies the Gaussian approximation.
+\end{proof}
+
+\refeq{42.7.1-perr} alone does not yet give the capacity. Even if $P_{\mathrm{err}}$ is small, there are $N$ sites, so a few of them flip, and the flipped sites can raise the noise further and set off an \emph{avalanche}. Treating this feedback self-consistently leads to
+\begin{equation}
+	m=2\Phi\Big(\frac{m\,(1-C)}{\sqrt{\alpha}}\Big)-1\ \text{(an equation of this form)}
+	\labeq{42.7.1-sc}
+\end{equation}
+Here $C$ is the share of the field a site produces that comes back to it around its neighbors, that is, the \emph{Onsager reaction} term. With the feedback included, the effective noise has size $\sqrt{\alpha}/(1-C)$ rather than $\sqrt{\alpha}$, and since $0<C<1$, dividing by $1-C$ makes the noise larger. The point where the solution disappears is\sidecite{amit1985storing,amit1987statistical}
+\begin{equation}
+	\boxed{\ \alpha_c\approx0.138\ }
+	\labeq{42.7.1-138}
+\end{equation}
+The complete derivation uses the replica method, and the cautions of \refsubsec{42.5.2} apply as they are.
+
+\begin{kaobox}[title=Do not confuse the two capacities]
+	The $\alpha_c=2$ of \refsubsec{42.5.3} and the $\alpha_c=0.138$ here \textbf{measure different things.} The former asks ``does some weight exist?'' (optimal storage), and the latter asks ``does the \emph{particular} weight given by the Hebb rule work?'' The Hebb rule is not optimal, which is why it is fourteen times lower. Better storage rules raise it to somewhere in between\sidecite{storkey1997increasing}.
+\end{kaobox}
+
+
+\subsection{Spurious Memories Are Inevitable}\labsubsec{42.7.2}
+Even below capacity, the stored patterns are not the only fixed points. \textbf{States that were never stored can be stable.}
+
+\begin{theorem}[Stability of Mixture States]\labthm{42.7.2-mix}
+	When $K$ patterns are stored by the Hebb rule, the majority vote of an odd number $\ell$ of patterns,
+	\begin{equation}
+		\sigma=\operatorname{sgn}\big(\xi^{\mu_1}+\xi^{\mu_2}+\cdots+\xi^{\mu_\ell}\big)
+		\labeq{42.7.2-mix}
+	\end{equation}
+	is a fixed point of \refeq{42.6.1-update} in the limit $K/N\to0$.
+\end{theorem}\index{mixture state}\index{spurious memories}
+
+\begin{proof}
+	We write out the case $\ell=3$ (general $\ell$ is the same). Ignoring the storage noise as $K/N\to0$, the field felt by $\sigma$ is
+	\begin{equation*}
+		h_i=\frac1N\sum_{\mu=1}^{K}\xi_i^\mu(\xi^\mu\cdot \sigma)
+		\ \approx\ \sum_{k=1}^{3}\xi_i^{\mu_k}\,\frac{\xi^{\mu_k}\cdot \sigma}{N}
+	\end{equation*}
+	(the terms of the sum with $\mu\notin\{\mu_1,\mu_2,\mu_3\}$ are uncorrelated with $\sigma$ and so are $O(\sqrt{K}/\sqrt N)$).
+
+	Count the overlaps $m_k=\xi^{\mu_k}\cdot \sigma/N$. At each site there are $2^3=8$ sign combinations of the three patterns, each with probability $1/8$. Since it is a majority vote, $\sigma_i$ agrees with at least two of the three. By symmetry $m_1=m_2=m_3=m$, and
+	\begin{equation*}
+		m=\Pr[\xi_i^{\mu_1}=\sigma_i]-\Pr[\xi_i^{\mu_1}\neq\sigma_i]
+		=\frac{3}{4}-\frac{1}{4}=\frac12
+	\end{equation*}
+	(the probability that a particular one of the three agrees with the majority is $3/4$). Then
+	\begin{equation*}
+		h_i\approx\tfrac12\big(\xi_i^{\mu_1}+\xi_i^{\mu_2}+\xi_i^{\mu_3}\big)
+	\end{equation*}
+	and the sign of the right-hand side equals $\sigma_i$ by definition, because the sum of the three terms is $\pm3$ or $\pm1$, which in either case agrees with the sign of the majority. Hence $\operatorname{sgn}(h_i)=\sigma_i$, and $\sigma$ is a fixed point.
+\end{proof}
+
+What the proof says is that \textbf{spurious memories are not accidents but a structural consequence of the Hebb rule}. \refeq{42.6.1-hebb} adds up the outer products of the patterns, and the addition digs valleys not only for the individual patterns but also for their combinations. \textbf{These are memories that were never wanted and cannot be erased.}
+
+In the measurements of \refsubsec{42.7.5}, with $N=300$ and $K=9$, $88.3$\% of the three-pattern mixtures were stable, whereas \textbf{none of 200 random states was stable}. Since the control gives 0, this is not chance.
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[scale=0.80]
+		\draw[gray!35, thick] plot[domain=-2.95:2.95, samples=200]
+			(\x, {-0.48*cos(2.32*\x r) - 0.36*cos(4.64*\x r)});
+		\foreach \x in {-2.708, 0.0, 2.708} {
+			\fill[okBlue!75!black] (\x, -0.84) circle (2.3pt);
+		}
+		\foreach \x in {-1.354, 1.354} {
+			\fill[okVerm] (\x, 0.12) circle (2.3pt);
+		}
+		\node[font=\scriptsize, okBlue!75!black, anchor=north] at (-2.708,-0.97)
+			{$\xi^1$};
+		\node[font=\scriptsize, okBlue!75!black, anchor=north] at (0,-0.97) {$\xi^2$};
+		\node[font=\scriptsize, okBlue!75!black, anchor=north] at (2.708,-0.97)
+			{$\xi^3$};
+		\node[font=\scriptsize, okVerm, anchor=south] at (-1.354,0.50) {mixture};
+		\node[font=\scriptsize, okVerm, anchor=south] at (1.354,0.50) {mixture};
+		\node[font=\scriptsize, anchor=north, align=center] at (0,-1.5)
+			{between every pair of stored patterns,\\one more shallow valley appears};
+	\end{tikzpicture}
+	\caption[{Spurious Memories Are Inevitable}]{Spurious memories. Between the valleys of the stored patterns (blue), shallow valleys of majority-vote mixture states (orange) appear. They were never stored, yet they are stable.}
+	\labfig{42.7.2-mix}
+\end{marginfigure}
+
+
+\subsection{The Exponential Capacity of the Modern Hopfield Network and Its Price}\labsubsec{42.7.3}
+The capacity of the modern Hopfield network is known to be \emph{exponential} in the dimension\sidecite{demircigil2017model,ramsauer2021hopfield}. As seen in \refsubsec{42.6.5}, the reason is that the softmax effectively selects the maximum.
+
+The claim must be stated precisely. \textbf{That the capacity is exponential is a statement for fixed $\beta$.} In \refsubsec{42.7.5}, growing $N$ from 10 to 30 and finding by bisection the largest $K$ at which the restoration rate stays at one half, we get the following.
+\begin{itemize}
+	\item with $\beta$ fixed, $\log_2K_{\max}$ is a straight line in $N$ with slope $+0.54$, that is, $K_{\max}\approx2^{0.54N}$;
+	\item if it is shrunk along with the size as $\beta=1/\sqrt N$ (the convention of attention), the slope drops markedly.
+\end{itemize}
+\textbf{It is the same model, yet a single convention splits the conclusion.} Therefore, citing ``the modern Hopfield network stores exponentially many patterns'' without saying which convention is meant leaves the sentence incomplete, and the convention that transformers use is the latter.
+
+The price is twofold.
+
+\textbf{First, pattern separation.} For the softmax to pick out one pattern, the inner product of the query with the correct pattern must be clearly larger than with the rest. If the patterns are correlated, that margin shrinks; the exponential capacity rests on the assumption of random patterns. This is \emph{the same} weakness through which correlations destroyed the capacity of the classical Hopfield network.
+
+\textbf{Second, the storage cost.} The classical Hopfield network squeezes $K$ patterns into a single $N\times N$ matrix, so its storage does not depend on $K$. The modern Hopfield network must hold all of $\Xi$, so its storage is $KN$. \textbf{The exponential capacity is bought with exponential storage, and in that sense it is not compression.} That is what was meant in \refsubsec{42.6.5} by ``only the way of reading changed.''
+
+
+\subsection{Exercise: Checking by Hand That a Three-Pattern Mixture State Is Stable}\labsubsec{42.7.4}
+\begin{exercise}\labexercise{42.7.4}
+	Let $N=9$, and let the three patterns be as follows.
+	\begin{align*}
+		\xi^1&=(+,+,+,+,+,+,+,+,+)\\
+		\xi^2&=(+,+,+,-,-,-,+,+,+)\\
+		\xi^3&=(+,-,+,-,+,-,+,-,+)
+	\end{align*}
+	\begin{enumerate}
+		\item Compute the majority-vote mixture $\sigma=\operatorname{sgn}(\xi^1+\xi^2+\xi^3)$.
+		\item Compute the overlap $m_k=\xi^k\cdot \sigma/9$ of $\sigma$ with each of the three patterns, and compare it with the $1/2$ predicted by the proof of \refthm{42.7.2-mix}. \textbf{It does not match exactly; why?} (Compute the inner products between the patterns.)
+		\item Build $W$ by the Hebb rule and check directly whether $\operatorname{sgn}(W\sigma)=\sigma$.
+		\item Compute the energy of $\sigma$ and compare it with the energy of $\xi^1$. \textbf{Which valley is deeper?}
+		\item Explain why the majority vote of an even number (two) of patterns is not defined.
+	\end{enumerate}
+\end{exercise}
+
+\begin{kaobox}[title=Why (4) matters]
+	When there are many patterns and they are nearly orthogonal to one another, the valleys of the mixture states are \emph{shallower} than those of the stored patterns. The three patterns of the exercise overlap one another (inner products $3$, $1$, $3$), so they do not satisfy this condition, and the answer to (4) actually comes out the other way. Confirming that difference is the point of (4). When the condition is satisfied, raising the temperature slightly makes the mixture states unstable first, leaving only the stored patterns. This is the practical reason for running Hopfield networks at a finite temperature. The observation that \textbf{adding noise erases spurious memories} tells the same story as what temperature does in \refsubsec{40.2.6}.
+\end{kaobox}
+
+
+\subsection{Measuring Restoration Success and the Frequency of Spurious Memories as the Number of Stored Patterns Grows}\labsubsec{42.7.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH42/42_7_5_capacity_spurious.ipynb}.} This is an experiment that lets us see the capacity threshold with our own eyes.
+
+\textbf{One: 0.138 comes out.} For $N\in\{200,400,800\}$, measuring the $\alpha$ at which the restoration success rate is one half and extrapolating in $1/N$ gives $0.1597$, $0.022$ away from the theoretical value. This is \emph{the same} procedure as in \refsubsec{42.5.6} and \refsubsec{42.2.5}, and the third appearance of finite-size extrapolation in this chapter.
+
+\textbf{Two: the kind of failure depends on the load.} Sweeping $\alpha$ at $N=400$, near capacity ($\alpha\approx0.16$) failures in which the state is pulled to another pattern dominate, while far beyond it ($\alpha=0.30$) failures in which the state goes somewhere that overlaps with no pattern account for 87.5\%. \textbf{The two failures are different, and reporting only the success rate does not tell them apart.}
+
+\textbf{Three: mixture states are stable though never stored.} At $N=300$, three-pattern mixtures are 100\% stable for $K=3$, 88.3\% for $K=9$, 30\% for $K=15$, and 0\% for $K=25$. At the same $K=9$, none of 200 random states is stable. \textbf{Since the control gives 0, this is not chance.} And as $K$ grows, the stability of the stored patterns themselves falls as well, reaching 47.5\% at $K=40$. The point where the two curves meet is effectively the capacity.
+
+\textbf{Four: correlated patterns are not stored by the Hebb rule.} At $N=300$ and $K=20$ ($\alpha=0.067$, well below capacity), raising the fraction of components shared between patterns from $0$ to $0.8$ drops the restoration rate from $1.000$ to $0.000$. The collapse happens around $\rho=0.4$, where the mean overlap between patterns is $0.16$. \textbf{The capacity $0.138N$ is a number for random patterns, and it falls far short for patterns that overlap the way real memories do.}
+
+\textbf{Five: side by side with the modern Hopfield network.} At the same $N=100$ and the same noise, the largest $K$ that keeps the restoration rate at 50\% is 14 for the classical network and 10000 for the modern one. And the dependence on convention described in \refsubsec{42.7.3} is measured here.
+
+
+\subsection{Capacity Figures Depend on Assumptions}\labsubsec{42.7.6}
+Three capacities appeared in this chapter, and the three numbers all differ. Let us sum them up.
+
+
+
+The differences among the three numbers all come from \textbf{differences in assumptions}. Fixing the storage rule lowers the capacity ($2\to0.138$), and changing the way of reading raises it ($0.138\to$ exponential). None of them is a single number called ``the capacity of the network.''
+
+Therefore, three things must be stated whenever a capacity figure is cited: \textbf{(i) which storage rule, (ii) which recall dynamics, and (iii) what distribution the patterns and labels follow.} If even one of the three is missing, the number cannot be reproduced.
+
+
+\subsection{The Same Discussion of Capacity Recurs in Three Places}\labsubsec{42.7.7}
+In this book, the question ``how much can a representation of fixed size hold?'' comes up in three places, in three different languages. The bottom two rows of \reftab{42.7.6-three} are the other two.
+
+%% (the table was merged into \reftab{42.7.6-three})
+
+Setting the three side by side reveals something. \textbf{Only the Hopfield network has an analytical answer, because it nails down both the storage rule and the recall dynamics.} In the key--value memory of a feedforward network, learning decides what is stored, and recall in a state space model depends on which context is queried. As long as degrees of freedom remain, no analytical capacity comes out.
+
+This has a practical implication. A study that sets out to measure ``the memory capacity of this architecture'' must first \textbf{nail down the storage rule and the recall rule}; otherwise the number it measures varies with the experimental design. The demand of \refsubsec{42.7.6} to state the three things applies here as it is.
+
+%  The two empty \marginpar below flush the margin queue.
+%  In kaobook, \clearpage discards margin items that have not yet been placed,
+%  so two empty items must be sent through first for the margin citation just above to survive. Do not delete.
+\marginpar{}\marginpar{}%
+\clearpage
+
+\begin{kaobox}[title=What this chapter leaves behind]
+	In this chapter the same procedure was repeated three times (\refsubsec{42.2.5}, \refsubsec{42.5.6}, \refsubsec{42.7.5}): \emph{measure on finite systems, extrapolate while changing the size, grade against the true value if there is one, and set up a control if there is not.} And the grades split three ways: \gsame{} (\refthm{42.6.3-attn}), \gderiv{} (the Gardner capacity), and \ganal{} (the loss landscape). \textbf{These two habits are everything Part~7 sets out to teach, and \refsubsec{45.5.8} promotes them to the methodology of this book.}
+\end{kaobox}
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_42_edwards.jpg}
+	\caption{Sam Edwards}
+\end{marginfigure}
+
+\begin{kaobox}[title=Frozen disorder]
+	In 1975 Sam Edwards (1928--2015), together with Philip W. Anderson, published a paper titled ``Theory of spin glasses.'' Its setting takes the model that Ernst Ising (1900--1998) had treated in his doctoral thesis half a century earlier, draws its coupling constants at random, and freezes them once drawn. Couplings that contradict one another cannot settle on a single ground state, and the landscape becomes riddled with valleys. This paper is also where the replica trick, which replicates the system $n$ times to average over the disorder and then sends $n\to0$, was first used for spin glasses, and the fully connected version that Sherrington and Kirkpatrick put out a few months later in the same year is this chapter's SK model.
+	
+	Ising himself, for his part, concluded in 1925 that the model could not explain ferromagnetism and left that research behind. Stripped of his teaching post by the Nazis because he was Jewish, he was teaching physics at a small college in the United States after the war, and it is said that only in 1949 did he learn from the literature that his model had become famous.
+	
+	Gardner's capacity computation, which we called the first quantitative result that statistical physics gave to learning theory, is carried out with that very replica method, and this paper also stands at the head of the lineage that led to Parisi's replica symmetry breaking and the Nobel Prize (2021).
+	
+	Edwards was born in Wales and studied quantum electrodynamics at Harvard under Julian Schwinger. But what he chose as his lifelong subject was not elementary particles but messy matter. He devised a way of treating polymer chains with path integrals, laying the foundation of modern polymer theory, and, by way of glasses and rubber, in his later years he tried to build a statistical mechanics of sand piles. He was a man who turned the machinery of field theory on everyday matter.
+	
+	Around the time the spin glass paper came out, he was chairman of the UK Science Research Council, in charge of the nation's administration of research funding (1973--1977). A paper written in the thick of administration changed the direction of statistical physics. He received the Boltzmann Medal in 1995 and died in Cambridge in 2015.
+\end{kaobox}

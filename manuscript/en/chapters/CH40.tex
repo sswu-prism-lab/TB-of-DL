@@ -1,0 +1,1062 @@
+% translated-from: d44eeea chapters/CH40.tex
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%  Common to Part 7 --- correspondence grade markers
+%  [Identical] mathematically the same / [Derived] derived under stated assumptions / [Analogy] alike in form only
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\providecommand{\gsame}{\textcolor{okBlue}{\textbf{[Identical]}}}
+\providecommand{\gderiv}{\textcolor{okGreen!65!black}{\textbf{[Derived]}}}
+\providecommand{\ganal}{\textcolor{okVerm}{\textbf{[Analogy]}}}
+
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Ensembles and Free Energy}\labch{CH40}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}P}{hysics} used almost every word that deep learning uses before deep learning did: energy, temperature, state, entropy, phase transition, landscape. It is not by chance that the words are the same. Some of them are literally the same mathematics, some can be derived once assumptions are added, and some merely look alike.
+
+Part 7 has one discipline: \textbf{every correspondence gets a grade.} \gsame{} marks what is mathematically the same, \gderiv{} what is derived under stated assumptions, and \ganal{} what is alike in form but unverified. A sentence written without a grade cannot appear in this part. Without this discipline, the language of physics turns into metaphor that sounds like explanation, and metaphor cannot be tested.
+
+This chapter builds the dictionary of that language. The order is as follows. We derive the Boltzmann distribution and the partition function from maximum entropy (\refsec{40.1}) and see how temperature changes the distribution (\refsec{40.2}). We then define the free energy and confirm that its variational principle is the same thing as the ELBO (\refsec{40.3}), and derive the most valuable correspondence in this part, between the free energy and the Bayesian evidence (\refsec{40.4}). The last section settles how far it is legitimate to read a loss landscape as an energy landscape (\refsec{40.5}).
+
+\begin{dlconvention}
+	This part assumes a reader with no background in physics. All that is needed is conditional expectation and the law of large numbers, Gaussian integrals (\refsec{app-closed-gaussint}), eigendecomposition (\refapx{app-linalg}), and Lagrange multipliers and the Laplace approximation (\refapx{app-opt}). \textbf{No knowledge of physics is required; every concept needed is defined within this part.} For units, we set the Boltzmann constant to $1$, so that temperature and energy are measured in the same units.
+\end{dlconvention}
+
+\section{The Boltzmann Distribution and the Partition Function}\labsec{40.1}
+The starting point is a single question. If each state of a system carries an energy and all we know is the average energy, how should the probabilities of the states be assigned? The answer is unique, and that uniqueness is the backbone of this entire chapter.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item From what constraints is the canonical ensemble derived?
+	\item What do the derivatives of the partition function give?
+	\item Is a temperature given in deep learning?
+\end{enumerate}
+
+\subsection{The Canonical Ensemble Derived from Maximum Entropy under an Energy Constraint}\labsubsec{40.1.1}
+Let $x\in\mathcal{X}$ be the state of a system, and suppose each state carries an energy $E(x)$. All we know is the average energy, $\langle E\rangle=U$.
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[scale=0.80]
+		% simplex triangle
+		\coordinate (A) at (90:1.75);
+		\coordinate (B) at (215:1.75);
+		\coordinate (C) at (325:1.75);
+		\draw[gray!55, thick] (A) -- (B) -- (C) -- cycle;
+		\node[font=\scriptsize, gray!60, anchor=south] at (A) {$p_1=1$};
+		\node[font=\scriptsize, gray!60, anchor=east] at (B) {$p_2=1$};
+		\node[font=\scriptsize, gray!60, anchor=west] at (C) {$p_3=1$};
+		% entropy contours (nested, centred at barycentre)
+		\coordinate (O) at (0,0);
+		\draw[okSky!60, thin] (O) circle (0.42);
+		\draw[okSky!50, thin] (O) circle (0.78);
+		\draw[okSky!40, thin] (O) circle (1.10);
+		\fill[okSky!70!black] (O) circle (1.6pt);
+		\node[font=\scriptsize, okSky!70!black, anchor=south east,
+			fill=white, inner sep=1pt] at (-0.05,0.07) {uniform};
+		% constraint line
+		\draw[okVerm, very thick] (-1.15,-1.10) -- (1.30,0.225);
+		\node[font=\scriptsize, okVerm, anchor=west] at (1.38,0.24)
+			{$\langle E\rangle=U$};
+		% tangency point
+		\fill[okOrange] (0.20,-0.37) circle (2.4pt);
+		\draw[->, okOrange, thick] (0.20,-0.37) -- (0.60,-0.78);
+		\node[font=\scriptsize, okOrange, anchor=north] at (0.62,-1.06) {solution};
+	\end{tikzpicture}
+	\caption[The Geometry of the Multiplier]{Probabilities live on the simplex. The contours of the entropy (sky blue) are convex sets centered on the uniform distribution, and the constraint is a hyperplane (orange line). The solution is the point where a contour is \emph{tangent} to the hyperplane, and that tangency condition is exactly the Lagrange multiplier.}
+	\labfig{40.1.1-simplex}
+\end{marginfigure}
+
+\begin{theorem}[Canonical Ensemble]\labthm{40.1.1-canon}
+	Under the constraints $\sum_xp(x)=1$ and $\sum_xp(x)E(x)=U$, the distribution that maximizes the Shannon entropy $H(p)=-\sum_xp(x)\log p(x)$ is
+	\begin{equation}
+		p_\beta(x)=\frac{e^{-\beta E(x)}}{Z(\beta)},
+		\quad
+		Z(\beta)=\sum_{x}e^{-\beta E(x)}
+		\labeq{40.1.1-boltz}
+	\end{equation}
+	and it is unique. Here $\beta$ is the value determined so that $\langle E\rangle_{p_\beta}=U$, and $T=1/\beta$ is called the \emph{temperature}.
+\end{theorem}\index{canonical ensemble}\index{Boltzmann distribution}
+
+\begin{proof}
+	There are three steps.
+
+	\emph{First, find the stationary point.} Setting the Lagrangian to
+	\begin{equation}
+		\mathcal{L}(p,\lambda,\beta)
+		=-\sum_xp(x)\log p(x)-\lambda\Bigl(\sum_xp(x)-1\Bigr)-\beta\Bigl(\sum_xp(x)E(x)-U\Bigr)
+		\labeq{40.1.1-lag}
+	\end{equation}
+	and differentiating with respect to $p(x)$ gives
+	\begin{equation}
+		\frac{\partial\mathcal{L}}{\partial p(x)}=-\log p(x)-1-\lambda-\beta E(x)=0
+		\labeq{40.1.1-foc}
+	\end{equation}
+	so $p(x)=e^{-1-\lambda}e^{-\beta E(x)}$. The normalization condition forces $e^{-1-\lambda}=1/Z(\beta)$, which yields \refeq{40.1.1-boltz}.
+
+	\emph{Second, show that the stationary point is a maximum.} The Hessian of the entropy is the diagonal matrix
+	\begin{equation}
+		\frac{\partial^2}{\partial p(x)\partial p(x')}\Bigl(-\sum_yp(y)\log p(y)\Bigr)
+		=-\frac{\delta_{xx'}}{p(x)}
+		\labeq{40.1.1-hess}
+	\end{equation}
+	which is negative definite, so the objective is strongly concave and the constraints are linear. The stationary point of a strongly concave function is its unique global maximum.
+
+	\emph{Third, confirm maximality again with an inequality.} For any $q$ satisfying the constraints,
+	\begin{align}
+		H(q)&=-\sum_xq(x)\log q(x)\notag\\
+		&=-\sum_xq(x)\log p_\beta(x)-\kl(q\,\|\,p_\beta)\notag\\
+		&=\beta\sum_xq(x)E(x)+\log Z(\beta)-\kl(q\,\|\,p_\beta)\notag\\
+		&=\beta U+\log Z(\beta)-\kl(q\,\|\,p_\beta)
+		\labeq{40.1.1-kl}
+	\end{align}
+	where the last line used the constraint $\langle E\rangle_q=U$. Since the first two terms do not depend on $q$, $H(q)$ is maximal only when $\kl(q\,\|\,p_\beta)=0$, that is, when $q=p_\beta$.
+\end{proof}
+
+The third step shows structure rather than computation. \textbf{The gap between the entropy and that of the Boltzmann distribution is exactly a KL divergence.} The same identity reappears as a variational principle in \refsubsec{40.3.2} and as the ELBO in \refsubsec{40.4.2}. It is one equation appearing three times, and \refch{CH41} extends it to general constraints.
+
+\begin{dlconvention}
+	\refthm{40.1.1-canon} is the case in which the constraint is \emph{a single energy}. The generalization to an arbitrary set of statistics is made in \refsec{41.1}, where the temperature becomes one of several multipliers. We derive here and generalize in \refch{CH41}.
+\end{dlconvention}
+
+
+\subsection{The Partition Function and the Observables Its Derivatives Give}\labsubsec{40.1.2}
+\begin{definition}[Partition Function]\labdef{40.1.2-Z}
+	$Z(\beta)=\sum_xe^{-\beta E(x)}$ is called the \emph{partition function}. For continuous states the sum becomes an integral, and then the measure on the state space must be stated as well (\refsubsec{40.3.7}).
+\end{definition}
+
+$Z$ sits at the center not for computational convenience.
+
+\begin{proposition}[Derivatives Give Observables]\labprop{40.1.2-obs}
+	If $Z$ is finite and differentiable in a neighborhood of $\beta$, then
+	\begin{equation}
+		-\frac{\partial\log Z}{\partial\beta}=\langle E\rangle,
+		\quad
+		\frac{\partial^2\log Z}{\partial\beta^2}=\langle E^2\rangle-\langle E\rangle^2=\operatorname{Var}(E)
+		\labeq{40.1.2-obs}
+	\end{equation}
+	hold.
+\end{proposition}
+
+\begin{proof}
+	We have $\partial_\beta\log Z=Z^{-1}\partial_\beta Z=Z^{-1}\sum_x(-E(x))e^{-\beta E(x)}=-\langle E\rangle$, and differentiating once more, the product rule leaves $\langle E^2\rangle-\langle E\rangle^2$.
+\end{proof}
+
+This is a special case of a general fact. \textbf{Since $\log Z$ is a cumulant generating function, its $n$th derivative gives the $n$th cumulant.} In \refch{CH41} this structure reappears as the log-partition function of an exponential family, where the Hessian becomes the covariance of the sufficient statistics (\refsubsec{41.3.3}).
+
+
+\subsection{Declaring the Correspondence Table for Deep Learning, with the Temperature Left Undetermined}\labsubsec{40.1.3}
+Here we open the dictionary. \reftab{40.1.3-corr} gives the correspondences used throughout this part, with a grade on every row.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Correspondence Table]{The basic correspondence table of Part 7. No row is without a grade. The last row is the item left undetermined in this chapter; it is settled in \refsec{45.3}.}
+	\labtab{40.1.3-corr}
+	\begin{tabular}{@{}L{0.19\linewidth}L{0.26\linewidth}L{0.17\linewidth}L{0.24\linewidth}@{}}
+		\toprule
+		\bfseries Physics & \bfseries Deep learning & \bfseries Grade & \bfseries Basis \\
+		\midrule
+		state $x$ & parameters $\theta$ & \gsame & definition \\
+		energy $E(x)$ & loss $L(\theta)$ or negative log joint probability & \gsame & \refsubsec{40.4.1} \\
+		partition function $Z$ & evidence $p(D)$ & \gsame & \refthm{40.4.1-evid} \\
+		free energy $F$ & $-\log p(D)$ & \gsame & \refthm{40.4.1-evid} \\
+		variational free energy & $-\mathrm{ELBO}$ & \gsame & \refthm{40.3.2-gb} \\
+		temperature $T$ & softmax temperature & \gsame & \refsubsec{40.2.1} \\
+		temperature $T$ & $T=1$ of the posterior & \gsame & \refsubsec{40.4.1} \\
+		temperature $T$ & $\eta/B$ of SGD & \ganal & \refsubsec{40.5.7}, \refsec{45.3} \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\begin{figure*}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=1.0,
+		bx/.style={draw, rounded corners=3pt, minimum width=2.5cm,
+			minimum height=0.62cm, font=\small, align=center},
+		ar/.style={-{Stealth[length=2.2mm]}, thick}]
+		\node[font=\bfseries] at (-3.2, 3.0) {Physics};
+		\node[font=\bfseries] at (3.2, 3.0) {Deep learning};
+		\node[bx, fill=okSky!18] (s1) at (-3.2, 2.3) {state $x$};
+		\node[bx, fill=okSky!18] (s2) at (-3.2, 1.4) {energy $E(x)$};
+		\node[bx, fill=okSky!18] (s3) at (-3.2, 0.5) {partition function $Z$};
+		\node[bx, fill=okSky!18] (s4) at (-3.2, -0.4) {free energy $F$};
+		\node[bx, fill=okSky!18] (s5) at (-3.2, -1.3) {temperature $T$};
+
+		\node[bx, fill=okGreen!16] (d1) at (3.2, 2.3) {parameters $\theta$};
+		\node[bx, fill=okGreen!16] (d2) at (3.2, 1.4) {loss $L(\theta)$};
+		\node[bx, fill=okGreen!16] (d3) at (3.2, 0.5) {evidence $p(D)$};
+		\node[bx, fill=okGreen!16] (d4) at (3.2, -0.4) {$-\log p(D)$};
+		\node[bx, fill=okVerm!14] (d5a) at (3.2, -1.1) {softmax $T$};
+		\node[bx, fill=okVerm!14] (d5b) at (3.2, -1.9) {$\eta/B$ of SGD};
+
+		\draw[ar, okBlue] (s1) -- node[above, font=\scriptsize]{identical} (d1);
+		\draw[ar, okBlue] (s2) -- node[above, font=\scriptsize]{identical} (d2);
+		\draw[ar, okBlue] (s3) -- node[above, font=\scriptsize]{identical} (d3);
+		\draw[ar, okBlue] (s4) -- node[above, font=\scriptsize]{identical} (d4);
+		\draw[ar, okBlue] (s5) -- node[above, font=\scriptsize, pos=0.55]{identical} (d5a);
+		\draw[ar, okVerm, dashed] (s5) -- node[below, font=\scriptsize, pos=0.55]{analogy?} (d5b);
+		\node[font=\Large, okVerm] at (0, -2.6) {?};
+		\node[font=\scriptsize, okVerm, align=center] at (0, -3.05)
+			{no temperature is defined unless the\\stationary distribution is of Gibbs form};
+
+		\draw[gray!40] (-4.95, 3.35) -- (4.95, 3.35);
+		\draw[gray!40] (-4.95, -3.45) -- (4.95, -3.45);
+	\end{tikzpicture}
+	\caption[Correspondence Map]{\reftab{40.1.3-corr} reduced to five rows. Four of the rows merely transcribe definitions, so they are beyond dispute. Only the fifth row splits---the softmax temperature is literally the same formula, while the $\eta/B$ of SGD is still an analogy.}
+	\labfig{40.1.3-map}
+\end{figure*}
+
+The first seven rows are all \gsame. \textbf{They merely transcribe definitions, so they are beyond dispute.} Only the last row differs, and it is the one most often misused in Part 7.
+
+
+\subsection{Computing the Partition Function and the Mean Energy by Hand for a Two-State System}\labsubsec{40.1.4}
+Consider a system with only two states, with energies $0$ and $\Delta$. Then
+\begin{equation}
+	Z(\beta)=1+e^{-\beta\Delta},
+	\quad
+	p_1=\frac{e^{-\beta\Delta}}{1+e^{-\beta\Delta}}=\sigma(-\beta\Delta)
+	\labeq{40.1.4-two}
+\end{equation}
+where $\sigma$ is the logistic function. \textbf{The $2$-state Boltzmann distribution is logistic regression.} The binary classification of \refsec{2.3} is the case in which $\Delta$ is taken as the logit, with $\beta=1$ fixed.
+
+The mean energy follows from \refprop{40.1.2-obs}:
+\begin{equation}
+	\langle E\rangle=-\frac{\partial}{\partial\beta}\log\bigl(1+e^{-\beta\Delta}\bigr)
+	=\frac{\Delta e^{-\beta\Delta}}{1+e^{-\beta\Delta}}=\Delta\,\sigma(-\beta\Delta).
+	\labeq{40.1.4-mean}
+\end{equation}
+
+\begin{exercise}\labexercise{40.1.4}
+	From \refeq{40.1.4-two}, find the heat capacity $C=\partial\langle E\rangle/\partial T$, and find numerically the $x^\star$ such that it is maximal at $T=\Delta/x^\star$ (a transcendental equation appears). Then show that $C\to0$ as $T\to0$ and as $T\to\infty$, and explain in one sentence \textbf{why the peak of the heat capacity exists only between the two limits}.
+\end{exercise}
+
+\clearpage
+
+\subsection{Visualizing How the Boltzmann Distribution Changes with Temperature}\labsubsec{40.1.5}
+We build a system with five levels, each with a different degeneracy (the number of states with the same energy). The level energies are $0.0,1.0,1.6,2.4,3.2$ and the degeneracies are $1,3,6,10,14$. The ground level has a single state, while $14$ states crowd into the highest level. \textbf{A low temperature should select by energy, and a high temperature by the number of states}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH40/40_1_5_boltzmann_temperature.ipynb}.}.
+
+\textbf{One: derivatives give observables.} The maximum difference between the central difference of $\log Z$ and the direct sum is $3.6\times10^{-11}$, and the difference between the second derivative and $\operatorname{Var}(E)$ is of the same order. \refprop{40.1.2-obs} leaves no room for numerical doubt.
+
+\textbf{Two: the two definitions of the free energy agree.} The maximum difference between $-T\log Z$ and $\langle E\rangle-TS$ is $1.8\times10^{-15}$. This confirms \refthm{40.3.1-free}.
+
+\textbf{Three: the maximum entropy solution is Boltzmann.} Solving numerically the problem of maximizing the entropy under the energy constraint, \emph{without assuming} the Boltzmann form, gives a solution that agrees with the Boltzmann distribution to within $10^{-11}$, and the magnitude of the multiplier is exactly $1/T$ (its sign comes out as $-1/T$ under the convention used to set up the Lagrangian). Taking the target $\langle E\rangle$ from $T=0.3,0.8,2.0,6.0$, the recovered temperatures are $0.300000$, $0.800000$, $2.000000$, and $6.000000$.
+
+\textbf{Four: the turning point is the peak of the heat capacity.} The occupation of the ground level falls from $0.9999$ at $T=0.1$ to $0.0344$ at $T=15$, while that of the highest level rises from $0.0000$ to $0.3896$. The heat capacity peaks at $T=0.459$, where the ground-level occupation is $0.6293$. \textbf{This is the boundary between the regime where energy wins and the regime where degeneracy wins.}
+
+\textbf{Five: three temperatures with the same name.} The difference between the softmax distribution and the Boltzmann distribution is exactly $0$ at all three temperatures. Being the same formula, this is to be expected \gsame. The temperature of the posterior is likewise \gsame, fixed at $T=1$ by definition. Only the $\eta/B$ of SGD cannot be checked in this notebook. \textbf{A temperature is defined only when the stationary distribution has the form $e^{-E/T}$, and that form does not hold} \ganal.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_40_1_5.pdf}
+	\caption[The Boltzmann Distribution and Temperature]{(a) A low temperature selects by energy, a high temperature by the number of states. (b) The peak of the heat capacity marks that switch. (c) The temperature at which the level occupations trade places. (d) Differentiating $\log Z$ once gives the mean energy.}
+	\labfig{40.1.5-boltz}
+\end{figure*}
+
+
+\subsection{The Asymmetry That Temperature Is Not Given from Outside}\labsubsec{40.1.6}
+This is the point in Part 7 that calls for the most care.
+
+\textbf{In physics, temperature is an external condition.} When a system is immersed in a heat bath, the bath sets the temperature, and the system goes to the Boltzmann distribution at that temperature. The experimenter can turn a knob to change its value.
+
+\textbf{Deep learning has no such heat bath.} We merely call something that the training algorithm produces a ``temperature'' after the fact. Two things must then be asked separately. First, does a stationary distribution exist? Second, does that distribution have the form $e^{-E/T}$? Only when both are true is $T$ defined.
+
+For the softmax temperature of \refsubsec{40.2.1} and the posterior temperature of \refsubsec{40.4.1}, both are true, because they were \emph{defined} in that form to begin with. The $\eta/B$ of SGD fails at the second condition, as \refsubsec{34.8.2} showed: the covariance of the gradient noise is anisotropic, so the stationary distribution is not of Gibbs form.
+
+\begin{dlcaution}
+	Whenever the phrase ``effective temperature'' is used, one must also state \textbf{which $T$ it is, in which exponent of which distribution}. Otherwise the five quantities of \reftab{40.2.6-temp} get mixed up.
+\end{dlcaution}
+
+
+\subsection{Computing the Partition Function Is the Same Problem as in Energy-Based Models}\labsubsec{40.1.7}
+If \refprop{40.1.2-obs} was the good news, this is the bad news. The cost of the sum $Z(\beta)=\sum_xe^{-\beta E(x)}$ is proportional to the number of states, and the state space is usually exponentially large: $2^n$ states for $n$ spins, and a high-dimensional integral when the parameters are continuous.
+
+This is \textbf{the same problem} as that of the energy-based models treated in \refsec{29.4} \gsame. There, the normalization constant could not be computed, so the negative phase of the maximum likelihood gradient was approximated by MCMC; here, $\log Z$ cannot be computed, so the free energy is replaced by a variational upper bound. Only the vocabularies of the two literatures differ; it is the same wall.
+
+The three ways around this wall make up the rest of Part 7: replacing it with a variational upper bound (\refsec{40.3}, \refch{CH41}), approximating it by sampling (\refsec{40.2}, \refch{CH42}), and approximating it by mean field (\refch{CH43}).
+
+\clearpage
+
+\section{How Temperature Changes the Distribution}\labsec{40.2}
+Temperature is a single knob, but it does a great deal. On the same energy landscape it changes the answer, changes the difficulty of sampling, and tells us where the phase transitions are. This section looks at these three in turn.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What does the distribution become in each of the two limits?
+	\item Why does the heat capacity serve as a tool for detecting phase transitions?
+	\item Why does sampling become hard at low temperature?
+\end{enumerate}
+
+\subsection{The Two Limits, the Change in Between, and the Identity with the Softmax Temperature}\labsubsec{40.2.1}
+In \refeq{40.1.1-boltz}, as $T\to0$ the ratios of $e^{-E/T}$ grow without bound, so all the mass gathers on the lowest-energy state. As $T\to\infty$ all the exponents go to $0$, so the distribution becomes uniform.
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[scale=0.80]
+		% row 1 : T -> 0
+		\draw[gray!55] (-0.1,2.55) -- (3.4,2.55);
+		\fill[okSky!75!black] (0.15,2.55) rectangle (0.62,3.85);
+		\foreach \x in {0.90, 1.65, 2.40} {
+			\fill[okSky!35] (\x,2.55) rectangle (\x+0.47,2.585);
+		}
+		\node[font=\scriptsize, anchor=west] at (1.05,3.30) {$T\to0$};
+		\node[font=\scriptsize, anchor=west] at (1.05,3.02) {all mass on the lowest state};
+		% row 2 : middle
+		\draw[gray!55] (-0.1,1.30) -- (3.4,1.30);
+		\foreach \x/\h in {0.15/0.59, 0.90/0.40, 1.65/0.26, 2.40/0.15} {
+			\fill[okOrange!85] (\x,1.30) rectangle (\x+0.47,1.30+\h);
+		}
+		\node[font=\scriptsize, anchor=west] at (1.05,2.15) {Boltzmann};
+		% row 3 : T -> inf
+		\draw[gray!55] (-0.1,0.05) -- (3.4,0.05);
+		\foreach \x in {0.15, 0.90, 1.65, 2.40} {
+			\fill[okGreen!65!black] (\x,0.05) rectangle (\x+0.47,0.40);
+		}
+		\node[font=\scriptsize, anchor=west] at (1.05,0.92) {$T\to\infty$: uniform};
+		\node[font=\scriptsize, anchor=north] at (1.65,-0.02) {energy levels};
+	\end{tikzpicture}
+	\caption[The Two Limits]{The same four energy levels seen at three temperatures. Nothing in the landscape has changed; only $T$ has.}
+	\labfig{40.2.1-limits}
+\end{marginfigure}
+
+The relation to the softmax is not an analogy. For scores $s_k$,
+\begin{equation}
+	\mathrm{softmax}_k(s/T)=\frac{e^{s_k/T}}{\sum_je^{s_j/T}}
+	\quad\Longleftrightarrow\quad
+	p_k=\frac{e^{-E_k/T}}{\sum_je^{-E_j/T}}
+	\ \text{with}\ E_k=-s_k
+	\labeq{40.2.1-soft}
+\end{equation}
+so \textbf{the negative of the score is the energy.} What \refsubsec{2.4.3} called a temperature and what we call a temperature here are literally the same symbol \gsame.
+
+
+\subsection{The Definition of the Heat Capacity, and Detecting Phase Transitions from Energy Fluctuations}\labsubsec{40.2.2}
+\begin{definition}[Heat Capacity]\labdef{40.2.2-cv}
+	$C(T)=\dfrac{\partial\langle E\rangle}{\partial T}$ is called the \emph{heat capacity}. From \refprop{40.1.2-obs},
+	\begin{equation}
+		C(T)=\frac{\operatorname{Var}(E)}{T^2}
+		\labeq{40.2.2-cv}
+	\end{equation}
+	so the heat capacity is \textbf{the size of the energy fluctuations}.
+\end{definition}\index{heat capacity}
+
+This equality makes the heat capacity a diagnostic tool. At a temperature where what the system selects changes, two classes of states have similar probabilities, so the energy fluctuations grow, and by \refeq{40.2.2-cv} a peak appears in $C$. In an infinite system the peak diverges and becomes a phase transition; in a finite system it remains a blunt peak.
+
+\begin{dlcaution}
+	In a finite system the peak is not sharp. \textbf{The position of the peak must not be read directly as the critical temperature}; one has to do finite-size scaling, varying the system size (\refsubsec{42.1.7}). It is the same problem about which \refch{CH36} gave the same caution regarding ``emergence'' in deep learning.
+\end{dlcaution}
+
+
+\subsection{Computing Occupation Probabilities as a Function of Temperature in a Double Well}\labsubsec{40.2.3}
+This is the smallest nontrivial example. Suppose there are two valleys with bottom energies $E_L<E_R$ and curvatures $\kappa_L,\kappa_R$ near their bottoms. Integrating the partition function of each valley with the Laplace approximation gives
+\begin{equation}
+	Z_L(T)\approx e^{-E_L/T}\sqrt{\frac{2\pi T}{\kappa_L}},
+	\quad
+	Z_R(T)\approx e^{-E_R/T}\sqrt{\frac{2\pi T}{\kappa_R}}
+	\labeq{40.2.3-lap}
+\end{equation}
+and therefore the ratio of the occupation probabilities is
+\begin{equation}
+	\frac{P_R}{P_L}=\frac{Z_R}{Z_L}
+	=\exp\!\left(-\frac{E_R-E_L}{T}\right)\sqrt{\frac{\kappa_L}{\kappa_R}}
+	\labeq{40.2.3-ratio}
+\end{equation}
+\textbf{The two factors act in opposite directions.} The exponential favors the deep valley and the square root favors the wide valley. When $T$ is small the exponential wins; when it is large, the square root wins.
+
+\begin{exercise}\labexercise{40.2.3}
+	From \refeq{40.2.3-ratio}, find the temperature $T^\star$ at which $P_R=P_L$. Then compute $T^\star$ for $E_R-E_L=0.2$ and a width ratio of $\sqrt{\kappa_L/\kappa_R}=3.3$, and state which valley wins at $T=0.1$ and at $T=0.5$. This computation reappears in the language of free energy in \refsubsec{40.3.4}.
+\end{exercise}
+
+
+\subsection{Concentration as the Temperature Is Lowered, and the Principle of Annealing}\labsubsec{40.2.4}
+Lowering the temperature gathers the distribution onto the lowest-energy states. So if we want to optimize, it seems we need only lower the temperature. \textbf{But at low temperature we cannot draw samples from that distribution.} This tension gives rise to simulated annealing\sidecite{kirkpatrick1983optimization}.\index{simulated annealing}
+
+\begin{algorithm}[!htbp]
+	\caption{Simulated Annealing}
+	\labalg{40.2-anneal}
+	\KwIn{energy $E$, cooling schedule $T(t)$, total steps $M$, proposal width $w$}
+	\KwOut{final state $x_M$}
+	$x_0\leftarrow$ initial state\;
+	\For{$t=1$ \KwTo $M$}{
+		$T\leftarrow T(t/M)$\;
+		$x'\leftarrow x_{t-1}+w\varepsilon$, $\varepsilon\sim\mathcal{N}(0,I)$\;
+		$\Delta\leftarrow E(x')-E(x_{t-1})$\;
+		\uIf{$\Delta\leq0$ \textbf{or} $u<e^{-\Delta/T}$, $u\sim U(0,1)$}{
+			$x_t\leftarrow x'$\;
+		}\Else{
+			$x_t\leftarrow x_{t-1}$\;
+		}
+	}
+	\Return{$x_M$}
+\end{algorithm}
+
+The success of \refalg{40.2-anneal} depends on the cooling schedule alone. \textbf{The chain must stay long enough at temperatures at which the barrier can be crossed, and the scale of that temperature is the barrier height.} Going to a low temperature from the start (quenching) traps it in the valley where it started. The proposal width is written $w$ rather than $\sigma$ because of this chapter's circumstances: in \refeq{40.1.4-two} $\sigma$ is already the logistic function, and the convention of \refapx{app-nomen} also reserves $\sigma(\cdot)$ for the sigmoid. Nor do we use $s$, since it is already the symbol for the score vector in \refeq{40.2.1-soft}. Other literature may write the same quantity as $\sigma$ or $s$; the meaning is the same.
+
+The annealed Langevin dynamics of \refsubsec{29.6.3} is exactly the same prescription \gsame. Diffusion models sweep the noise level from high to low for the same reason: without that sweep, they could not move between modes at low noise levels\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH40/40_2_4_annealing.ipynb}.}.
+
+We measure on a landscape with a well of depth $1.0$ and width $0.30$, a well of depth $0.7$ and width $0.95$, and a barrier between them of height $0.954$ as seen from the left.
+
+\textbf{One: the temperature chooses the answer.} The probability of the left well is $0.9758$ at $T=0.06$ and $0.4847$ at $T=3.0$, and the temperature at which the two wells become equal is $T^\star=0.2453$.
+
+\textbf{Two: the peak of the heat capacity and the turning point are not in the same place.} The peak is at $T=0.111$ and the turning point at $T=0.245$, a ratio of $0.45$. \textbf{The two temperatures are more than a factor of two apart.} The peak of a finite system is not sharp, so its position must not be read directly as the critical temperature.
+
+\textbf{Three: the better the distribution, the worse the sampling.} The number of barrier crossings of a Metropolis chain is $2087$ at $T=1.5$, $387$ at $T=0.2$, and $2$ at $T=0.1$. Over the same range, the error with respect to the true value grows, $0.0083\to0.0823\to0.1581$.
+
+\textbf{Four: a shorter autocorrelation time does not mean good mixing.} The autocorrelation time is $542.5$ at $T=0.2$ but actually shorter, $8.1$, at $T=0.1$, because the chain is trapped in one well and quickly loses correlation within it. \textbf{Unless moves between valleys are counted separately, the diagnosis is turned exactly upside down.}
+
+\textbf{Five: the cooling schedule decides the result.} With the same budget of $40{,}000$ steps, the rate of reaching the deep well is $0.050$ for quenching, $0.375$ for a fixed high temperature, $0.500$ for linear cooling, and $0.800$ for exponential cooling. \textbf{The same budget, yet a factor of $16$ apart.}
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_40_2_4.pdf}
+	\caption[Temperature and Annealing]{(a) The temperature decides which well is selected. (b) The switch in occupation and the peak of the heat capacity are not in the same place. (c) The better the distribution, the worse the sampling. (d) The results of changing only the cooling schedule under the same budget.}
+	\labfig{40.2.4-anneal}
+\end{figure*}
+
+
+\subsection{Sampling Becomes Hard at Low Temperature}\labsubsec{40.2.5}
+Stated precisely, the tension of the previous subsection is this. The probability that a Metropolis chain crosses the barrier is roughly $e^{-\Delta E/T}$, so the number of steps needed for one round trip between the two valleys is proportional to $e^{\Delta E/T}$. \textbf{Halving the temperature squares the number of steps needed.}
+
+As a result, a sample mean obtained at low temperature becomes \emph{a record of the starting point}, not a property of the distribution. The failure of the Langevin chain in \refsubsec{34.3.5} to confirm the free energy argument, trapped as it was in a double well, is the same phenomenon.
+
+This explains the methodological pitfall seen in item four of \refsubsec{40.2.4}. When a chain is trapped in one valley, it quickly loses correlation within it, so the autocorrelation time actually becomes smaller. Unless moves between valleys are counted separately, the diagnosis is reversed.
+
+
+\subsection{A Unified Notation for the Temperatures Used in Several Places, and a Comparison Table}\labsubsec{40.2.6}
+``Temperature'' appears five times in this book. \reftab{40.2.6-temp} puts the five in one place.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Comparison Table of Temperatures]{Five quantities called by the same name. Four sit inside an exponent by definition; one does not yet.}
+	\labtab{40.2.6-temp}
+	\begin{tabular}{@{}L{0.15\linewidth}L{0.125\linewidth}L{0.18\linewidth}L{0.17\linewidth}L{0.215\linewidth}@{}}
+		\toprule
+		\bfseries Where used & \bfseries Symbol & \bfseries Exponent it divides & \bfseries Grade & \bfseries Reference \\
+		\midrule
+		softmax & $T$ & score $s_k$ & \gsame & \refsubsec{2.4.3} \\
+		canonical ensemble & $T=1/\beta$ & energy $E(x)$ & \gsame & \refsubsec{40.1.1} \\
+		posterior & $T=1$ fixed & negative log joint probability & \gsame & \refsubsec{40.4.1} \\
+		cold posterior & $T\ne1$ & the same, but outside Bayes & \gderiv & \refsubsec{40.4.8} \\
+		SGD & $\eta/B$ & none (the stationary distribution is not Gibbs) & \ganal & \refsubsec{34.8.2}, \refsec{45.3} \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+We fix a single notational convention. \textbf{When this book writes a temperature as $T$, it is always ``the $T$ of the exponent $-E/T$,'' and what that $E$ is is stated every time.} (Places where $T$ is not a temperature, such as the number of steps in Chapters~\hyperref[ch:CH29]{29}--\hyperref[ch:CH34]{34} and the number of inference tokens in \refch{CH38}, lie outside this convention.) A $T$ whose $E$ is not stated has no meaning.
+
+\clearpage
+
+\section{Free Energy $=$ Energy $-$ Temperature$\cdot$Entropy}\labsec{40.3}
+$Z$ is hard to compute, but a lower bound on $\log Z$ is easy to obtain. That bound is the starting point of the variational method, and it is the same thing that Part 5 called the ELBO. This section reveals what it is.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How is the free energy defined, and into what does it decompose?
+	\item How is the variational principle related to the ELBO?
+	\item Why does the entropy term favor wide valleys?
+\end{enumerate}
+
+\subsection{The Definition of the Free Energy and Its Decomposition into Two Terms}\labsubsec{40.3.1}
+\begin{definition}[Free Energy]\labdef{40.3.1-F}
+	$F(T)=-T\log Z(1/T)$ is called the \emph{Helmholtz free energy}.
+\end{definition}\index{Helmholtz free energy}
+
+\begin{theorem}[Decomposition into Two Terms]\labthm{40.3.1-free}
+	For the Boltzmann distribution $p_\beta$,
+	\begin{equation}
+		F=\langle E\rangle-T\,H(p_\beta)
+		\labeq{40.3.1-decomp}
+	\end{equation}
+	holds.
+\end{theorem}
+
+\begin{proof}
+	Since $\log p_\beta(x)=-\beta E(x)-\log Z$,
+	\begin{align}
+		H(p_\beta)&=-\sum_xp_\beta(x)\log p_\beta(x)
+		=\sum_xp_\beta(x)\bigl(\beta E(x)+\log Z\bigr)\notag\\
+		&=\beta\langle E\rangle+\log Z .
+		\labeq{40.3.1-h}
+	\end{align}
+	Multiplying both sides by $T=1/\beta$ gives $T H=\langle E\rangle+T\log Z=\langle E\rangle-F$, which rearranges to \refeq{40.3.1-decomp}.
+\end{proof}
+
+\begin{marginfigure}[-3cm]
+	\centering
+	\begin{tikzpicture}[scale=0.80]
+		\draw[->, gray!70] (-0.1,0) -- (4.6,0);
+		\draw[->, gray!70] (0,-1.95) -- (0,1.15);
+		\node[font=\scriptsize, anchor=north east, align=right] at (4.6,-0.05) {temperature\\$T$};
+		\node[font=\scriptsize, rotate=90, anchor=south] at (-0.30,-0.5)
+			{$F$ per valley};
+		\draw[okSky!70!black, very thick] (0.25,-0.95) -- (4.35,-1.32);
+		\draw[okOrange, very thick] (0.25,-0.55) -- (4.35,-1.70);
+		\node[font=\scriptsize, okSky!70!black, anchor=center] at (1.10,-1.45)
+			{deep, narrow};
+		\node[font=\scriptsize, okOrange, anchor=center] at (1.175,-0.28)
+			{shallow, wide};
+		\fill[okVerm] (2.35,-1.14) circle (2.4pt);
+		\draw[okVerm, dashed] (2.35,-1.14) -- (2.35,0.02);
+		\node[font=\scriptsize, okVerm, anchor=south] at (2.35,0.02) {$T^\star$};
+		\node[font=\scriptsize, anchor=north west, align=left] at (0.05,-1.80)
+			{$T<T^\star$: energy wins\\$T>T^\star$: entropy wins};
+	\end{tikzpicture}
+	\caption[Crossover Temperature]{The two terms of $F=\langle E\rangle-TS$ compete. The deep valley has the lower intercept, and the wide valley the steeper slope. Where the two lines cross is the temperature at which the answer changes.}
+	\labfig{40.3.1-cross}
+\end{marginfigure}
+
+How to read it matters. \textbf{Minimizing $F$ is a compromise between lowering the energy and raising the entropy, and $T$ is the exchange rate.} As $T\to0$ only the energy remains, and as $T\to\infty$ only the entropy.
+
+
+\subsection{The Variational Principle and the ELBO as the Same Thing}\labsubsec{40.3.2}
+Computing $F$ requires $Z$, and $Z$ cannot be computed (\refsubsec{40.1.7}). But an upper bound comes for free.
+
+\begin{theorem}[Gibbs--Bogoliubov Variational Principle]\labthm{40.3.2-gb}
+	For any distribution $q$, define the \emph{variational free energy} as
+	\begin{equation}
+		F[q]\triangleq \langle E\rangle_q-T\,H(q)
+		\labeq{40.3.2-fvar}
+	\end{equation}
+	Then
+	\begin{equation}
+		F[q]=F+T\,\kl(q\,\|\,p_\beta)\ \geq\ F
+		\labeq{40.3.2-gb}
+	\end{equation}
+	with equality only when $q=p_\beta$.
+\end{theorem}\index{Gibbs--Bogoliubov variational principle}\index{variational free energy}
+
+\begin{proof}
+	Substitute $\log p_\beta(x)=-\beta E(x)-\log Z$ into the definition of the KL divergence:
+	\begin{align}
+		\kl(q\,\|\,p_\beta)
+		&=\sum_xq(x)\log\frac{q(x)}{p_\beta(x)}\notag\\
+		&=-H(q)+\sum_xq(x)\bigl(\beta E(x)+\log Z\bigr)\notag\\
+		&=-H(q)+\beta\langle E\rangle_q+\log Z .
+		\labeq{40.3.2-proof}
+	\end{align}
+	Multiplying both sides by $T$ gives $T\,\kl=\langle E\rangle_q-TH(q)+T\log Z=F[q]-F$. Since the KL divergence is nonnegative and $0$ only when $q=p_\beta$, \refeq{40.3.2-gb} follows.
+\end{proof}
+
+Now set $T=1$ and take the energy to be $E(z)=-\log p(x,z)$. Then $Z=\sum_zp(x,z)=p(x)$ and $F=-\log p(x)$, so
+\begin{equation}
+	-\log p(x)\ \leq\ \underbrace{\bbE_q\bigl[-\log p(x,z)\bigr]-H(q)}_{F[q]}
+	=-\mathrm{ELBO}
+	\labeq{40.3.2-elbo}
+\end{equation}
+\textbf{The variational free energy is the negative ELBO} \gsame. What \refsec{26.2} obtained from Jensen's inequality and what we obtained here from the nonnegativity of the KL divergence are the same inequality, and the gap is the same KL divergence.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95]
+		\draw[->, gray!70] (0,-0.25) -- (0,3.5);
+		\node[font=\scriptsize, rotate=90, anchor=south] at (-0.42,1.6) {value};
+		% F line
+		\draw[okBlue, very thick] (-0.18,0.55) -- (6.3,0.55);
+		\node[font=\small, okBlue, anchor=west] at (6.4,0.55)
+			{$F=-T\log Z$};
+		\node[font=\scriptsize, okBlue, anchor=north west] at (0.05,0.48)
+			{not computable};
+		% F[q] levels
+		\foreach \x/\h/\c in {1.1/2.85/okVerm, 2.6/2.05/okOrange,
+			4.1/1.35/okGreen, 5.6/0.72/okSky} {
+			\draw[\c!80!black, very thick] (\x-0.42,\h) -- (\x+0.42,\h);
+			\draw[<->, \c!80!black, thin] (\x,\h) -- (\x,0.55);
+		}
+		\node[font=\scriptsize, anchor=west] at (1.18,2.40) {$T\,\kl(q\|p)$};
+		\node[font=\small, anchor=west] at (6.4,2.85) {$F[q]$};
+		\draw[->, thick, gray!65] (1.1,3.22) .. controls (3.4,3.55) .. (5.6,1.06);
+		\node[font=\scriptsize, anchor=south] at (3.4,3.42)
+			{optimizing $q$ brings the upper bound down};
+		\node[font=\scriptsize, anchor=north, align=center] at (3.4,0.12)
+			{the amount it comes down is exactly\\the amount by which $q$ gets closer to $p$};
+	\end{tikzpicture}
+	\caption[The Variational Principle]{Above the value $F$, which cannot be computed, lies a computable upper bound $F[q]$. The gap between the two is exactly $T\,\kl(q\,\|\,p)$, so \textbf{tightening the upper bound and getting closer to the posterior are the same thing}.}
+	\labfig{40.3.2-gb}
+\end{figure}
+
+
+\subsection{The Mechanism by Which the Entropy Term Favors Wide Valleys}\labsubsec{40.3.3}
+The precise content of the sentence written in \refsubsec{34.3.3}, ``a wide valley gives an entropic gain,'' is \refeq{40.2.3-ratio}. Integrating a single valley with the Laplace approximation gives the free energy of that valley as
+\begin{equation}
+	F_{\mathrm{basin}}\approx E_{\mathrm{min}}-\frac{T}{2}\log\frac{2\pi T}{\kappa}
+	\labeq{40.3.3-basin}
+\end{equation}
+(in several dimensions $\kappa$ becomes the determinant of the Hessian and the numerator inside the logarithm becomes $(2\pi T)^d$), and the second term is the entropic gain. \textbf{The smaller the curvature, that is, the flatter the valley, the larger the gain.}
+
+Two things must be seen together here. First, the gain along one direction is \emph{small}, since its size is a $\log$: even a factor of $100$ in curvature gives only $T\log(100)/2\approx2.3T$. In $d$ dimensions, however, this share is added for every direction, so the total gain cannot be called small (\refexercise{40.3.4}). Second, the gain is proportional to $T$, so \textbf{at low temperature flatness is nearly meaningless.}
+
+
+\subsection{The Temperature Condition under Which the Wider of Two Wells Is Selected}\labsubsec{40.3.4}
+Applying \refeq{40.3.3-basin} to the two valleys and subtracting gives the answer at once.
+
+\begin{proposition}[Crossover Temperature]\labprop{40.3.4-cross}
+	In one dimension, if the bottom energies of two valleys are $E_L<E_R$ and their curvatures are $\kappa_L>\kappa_R$, then under the Laplace approximation the temperature at which the free energies of the two valleys become equal is
+	\begin{equation}
+		T^\star=\frac{E_R-E_L}{\tfrac12\log(\kappa_L/\kappa_R)}
+		\labeq{40.3.4-tstar}
+	\end{equation}
+	and for $T<T^\star$ the deep valley, for $T>T^\star$ the wide valley, has the lower free energy.
+\end{proposition}\index{crossover temperature}
+
+\begin{proof}
+	From \refeq{40.3.3-basin}, $F_L-F_R=(E_L-E_R)+\tfrac{T}{2}\log(\kappa_L/\kappa_R)$, and solving for the $T$ at which this is $0$ gives \refeq{40.3.4-tstar}. Since this expression is increasing in $T$, the direction of the sign is as stated.
+\end{proof}
+
+There is one more thing to read. \textbf{The numerator is the depth difference and the denominator is the logarithm of the width ratio.} Doubling the depth difference doubles $T^\star$, but doubling the width ratio moves $T^\star$ only logarithmically. In the language of practice: \emph{for flatness to beat depth, the temperature must be high enough, and that threshold is very insensitive to the width ratio.}
+
+\begin{exercise}\labexercise{40.3.4}
+	Extend \refeq{40.3.4-tstar} to $d$ dimensions. Since the Laplace approximation gives $|H|^{-1/2}$, how does the denominator change? Then answer \textbf{in which direction $T^\star$ moves as the dimension grows}, and write one paragraph on how that fact connects with ``the flatness--generalization correlation is an observation, not a theorem'' of \refsubsec{34.3.6}.
+\end{exercise}
+
+
+\subsection{Comparing the Minima of the Free Energy Landscape and the Energy Landscape}\labsubsec{40.3.5}
+We compute exactly on a grid a valley of depth $2.2$ and width $0.30$ and a valley of depth $2.0$ and width $0.95$. Making the depth difference small and the width difference large is the design: only then is the crossover temperature much lower than the barrier height, which the last experiment needs\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH40/40_3_5_free_energy_landscape.ipynb}.}.
+
+\textbf{One: the closed form of the crossover temperature holds.} The curvatures are $\kappa_L=24.44$ and $\kappa_R=2.22$, a ratio of $11.03$, and the depth difference is $0.200$. \refeq{40.3.4-tstar} predicts $T^\star=0.1667$, and the value measured on the grid is $0.1720$, a ratio of $1.032$. \textbf{The Laplace approximation holds to within $3$\%.}
+
+\textbf{Two: the answer really does change.} The probability of the left valley is $0.9427$ at $T=0.05$ and $0.3268$ at $T=0.50$. The side with the lower energy and the side with the lower free energy are different.
+
+\textbf{Three: the gap of the variational upper bound is exactly the KL divergence.} At $T=0.35$ the exact value is $F=-1.912254$, and over six trial distributions the maximum difference between $F[q]-F$ and $T\,\kl(q\,\|\,p)$ is $6\times10^{-16}$. Putting in the true distribution makes the gap exactly $0$. \textbf{That \refthm{40.3.2-gb} and the ELBO are the same formula is confirmed in numbers.}
+
+\textbf{Four: but the chain does not know that answer.} On a landscape whose barrier is $12.7$ times the crossover temperature, we run $20$ chains for $60{,}000$ steps. At $T=1.0$ the difference between estimates from different starting points is $0.0048$ ($1071$ crossings), but at $T=0.22$ it is $0.5962$ ($2.1$ crossings). There, equilibrium gives the right valley $0.5734$, but \textbf{chains started on the left give $0.2194$.} A property of the ensemble must not be read as a property of a trajectory (the grade of this correspondence is \ganal{} in \reftab{40.5.1-scope}).
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_40_3_5.pdf}
+	\caption[The Free Energy Landscape]{(a) Judged by energy alone, the left side wins. (b) Measured by free energy, the answer changes above the crossover temperature. (c) The gap of the variational upper bound is exactly $T\,\kl$. (d) Equilibrium knows the answer, but the chain does not.}
+	\labfig{40.3.5-free}
+\end{figure*}
+
+
+\subsection{Distinguishing Properties of the Ensemble from Properties of a Single Training Trajectory}\labsubsec{40.3.6}
+\refprop{40.3.4-cross} is a statement about the \textbf{equilibrium distribution}. The sentence ``the free energy selects the wide valley'' is about running the ensemble for infinitely long, not about a single training run going there.
+
+Without distinguishing the two sentences, one arrives at the following faulty inference: \emph{SGD finds flat solutions $\to$ the free energy favors flat solutions $\to$ therefore SGD minimizes the free energy.} For the last arrow to hold, the stationary distribution of SGD would have to be a Gibbs distribution, and \refsubsec{34.8.2} showed that it is not. This correspondence is \ganal.
+
+The last experiment of \refsubsec{40.3.5} shows this in numbers. On a landscape whose barrier is $12$ times the crossover temperature, equilibrium favors the wide valley, but the chain cannot leave the valley where it started.
+
+
+\subsection{The Measure on Parameter Space Needed to Compute the Entropy}\labsubsec{40.3.7}
+For continuous states, $H(p)=-\int p\log p\,dx$ depends on the coordinates. Changing coordinates by $x\to u(x)$ brings in the Jacobian and changes the value. \textbf{So whenever one writes ``entropy,'' one must state with respect to which measure.}
+
+In parameter space this becomes a real problem. As \refsec{34.4} showed, ReLU networks have rescaling transformations that preserve the function, and these transformations change volumes in parameter space. The entropy term of \refeq{40.3.3-basin} then changes too. \textbf{The reparameterization problem of flatness measures and the measure problem of the free energy share the same root.}
+
+There are two ways out: choose the measure explicitly (for example, an information-geometric measure using the Fisher information matrix), or report only quantities that do not depend on the measure. An example of the latter is the evidence of \refsubsec{40.4.1}: the prior fixes the measure, so the problem disappears.
+
+\clearpage
+
+\section{The Correspondence between the Free Energy and the Bayesian Evidence}\labsec{40.4}
+This is the most valuable place in this part. If the previous three sections looked like analogies, the correspondence of this section \emph{transcribes definitions}. And that correspondence quantifies Occam's razor and completes the flatness argument of \refch{CH34}.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item The posterior is the Boltzmann distribution at what temperature?
+	\item How does the evidence automatically penalize complex models?
+	\item Is this an analogy or an exact correspondence?
+\end{enumerate}
+
+\subsection{Deriving the Explicit Correspondence by Taking the Posterior as a Boltzmann Distribution}\labsubsec{40.4.1}
+\begin{theorem}[Free Energy $=$ Negative Log Evidence]\labthm{40.4.1-evid}
+	For data $D$ and parameters $\theta$, define the energy as
+	\begin{equation}
+		E(\theta)\triangleq -\log p(D\mid\theta)-\log p(\theta)
+		\labeq{40.4.1-energy}
+	\end{equation}
+	and set the temperature to $T=1$. Then the Boltzmann distribution is the posterior and the partition function is the evidence:
+	\begin{equation}
+		p_{T=1}(\theta)=\frac{e^{-E(\theta)}}{Z}=p(\theta\mid D),
+		\quad
+		Z=\int e^{-E(\theta)}\,d\theta=p(D)
+		\labeq{40.4.1-corr}
+	\end{equation}
+	Therefore
+	\begin{equation}
+		F=-T\log Z=-\log p(D)
+		\labeq{40.4.1-F}
+	\end{equation}
+	holds.
+\end{theorem}\index{Bayesian evidence}
+
+\begin{proof}
+	By \refeq{40.4.1-energy}, $e^{-E(\theta)}=p(D\mid\theta)p(\theta)=p(D,\theta)$. Integrating over $\theta$ gives $Z=\int p(D,\theta)\,d\theta=p(D)$ by the definition of marginalization, and normalizing gives, by Bayes' theorem,
+	\begin{equation}
+		\frac{p(D,\theta)}{p(D)}=p(\theta\mid D)
+	\end{equation}
+	Substituting $T=1$ into \refdef{40.3.1-F} gives \refeq{40.4.1-F}.
+\end{proof}
+
+That the proof is three lines long is the point. \textbf{There is neither approximation nor assumption here.} It is not that a concept from physics has been ``applied'' to statistics; the two fields have simply given different names to the same object\sidecite{mackay2003information,jaynes2003probability}.
+
+
+\subsection{Confirming That the ELBO Is the Negative Variational Free Energy}\labsubsec{40.4.2}
+We substitute \refthm{40.3.2-gb} directly into the setting of \refthm{40.4.1-evid}. Since $T=1$ and $E=-\log p(D,\theta)$, for any $q(\theta)$
+\begin{equation}
+	-\log p(D)\ \leq\ \bbE_q\bigl[-\log p(D,\theta)\bigr]-H(q)
+	\labeq{40.4.2-elbo}
+\end{equation}
+holds, and the gap is $\kl\bigl(q\,\|\,p(\theta\mid D)\bigr)$. The negative of the right-hand side is the ELBO.
+
+Let us note that three literatures have given three names to the same inequality. Physics calls it the \emph{Gibbs--Bogoliubov variational principle}, variational inference the \emph{evidence lower bound}, and information theory the \emph{bits-back coding cost}\sidecite{hinton1993keeping}. All three are \gsame.
+
+
+\subsection{Quantifying Occam's Razor with Two Terms}\labsubsec{40.4.3}
+That the evidence penalizes complex models is not a metaphor but a computation. Under the Laplace approximation,
+\begin{equation}
+	\log p(D)\approx\underbrace{\log p(D\mid\hat\theta)}_{\text{fit}}
+	+\underbrace{\log p(\hat\theta)+\frac{k}{2}\log2\pi-\frac12\log|H|}_{\text{Occam factor}}
+	\labeq{40.4.3-occam}
+\end{equation}
+where $k$ is the number of parameters and $H$ is the Hessian of $E$.
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[scale=0.80]
+		\draw[->, gray!70] (-0.1,0) -- (4.62,0);
+		\draw[->, gray!70] (0,-0.1) -- (0,2.3);
+		\node[font=\scriptsize, anchor=north] at (4.28,-0.05) {data $D$};
+		\node[font=\scriptsize, rotate=90, anchor=south] at (-0.32,1.1) {$p(D\mid M)$};
+		% simple model: narrow, tall
+		\draw[okSky!70!black, very thick]
+			(0.55,0.02) .. controls (1.15,2.30) and (1.35,2.30) .. (1.95,0.02);
+		% medium
+		\draw[okGreen!65!black, very thick]
+			(0.35,0.02) .. controls (1.65,1.45) and (2.15,1.45) .. (3.45,0.02);
+		% complex: wide, low
+		\draw[okVerm, very thick]
+			(0.15,0.02) .. controls (1.95,0.72) and (2.75,0.72) .. (4.55,0.02);
+		\draw[gray!70, dashed] (2.35,0) -- (2.35,2.1);
+		\fill[black] (2.35,0) circle (1.8pt);
+		\node[font=\scriptsize, anchor=north] at (2.35,-0.06) {observed $D$};
+		\node[font=\scriptsize, okSky!70!black, anchor=south] at (1.25,1.82) {simple};
+		\node[font=\scriptsize, okGreen!65!black, anchor=south west] at (2.7,0.80) {moderate};
+		\node[font=\scriptsize, okVerm, anchor=south] at (4.0,0.36) {complex};
+	\end{tikzpicture}
+	\caption[Occam's Hill]{A model distributes a total probability of $1$ over the data space. A complex model spreads it more widely, so it gives less to any one dataset. \textbf{This normalization alone is why a penalty arises even though none is put in.}}
+	\labfig{40.4.3-occam}
+\end{marginfigure}
+
+The Occam factor is, in fact, \textbf{a volume ratio}: the logarithm of the volume the posterior occupies within the prior, which, split by direction, takes the form $\tfrac12\log(\alpha/\lambda_k)$. An important fact follows. \emph{In directions the data did not constrain, $\lambda_k\approx\alpha$, so the penalty is $0$.}\index{Occam factor}
+
+Therefore \textbf{counting parameters is different from counting penalties.} That code length and the number of parameters gave opposite orderings in \refsubsec{37.5.5} is the same story, and here its reason comes out in closed form.
+
+
+\subsection{Completing the Posterior Mass Argument for Flat Solutions with the Free Energy}\labsubsec{40.4.4}
+We rewrite the argument of \refsubsec{34.3.2} and the crossover temperature computation of \refsubsec{34.3.3} in the language of free energy. Under the Laplace approximation, the posterior mass of a single valley is
+\begin{equation}
+	m_{\mathrm{basin}}\approx e^{-E_{\mathrm{min}}}\,(2\pi)^{k/2}\,|H|^{-1/2}
+	\labeq{40.4.4-mass}
+\end{equation}
+so the mass ratio of two valleys is determined by just two things: \textbf{the exponential of the depth difference and the square root of the ratio of Hessian determinants}. The flat side gains a factor of $\sqrt{|H_{\mathrm{sharp}}|/|H_{\mathrm{flat}}|}$.
+
+The point is that \refeq{40.4.4-mass} is the same formula as \refeq{40.3.3-basin}. The flatness discussion of \refch{CH34}, the free energy of \refch{CH40}, and the Bayesian evidence of Section 40.4 were one computation. The warning of \refsubsec{40.3.7} applies here too, however: $|H|$ depends on the reparameterization, and what removes that dependence is the choice of the prior $p(\theta)$.
+
+
+\subsection{Computing the Evidence in Closed Form for Linear Regression, and Choosing the Degree}\labsubsec{40.4.5}
+With a Gaussian prior $p(\theta)=\mathcal{N}(0,\alpha^{-1}I)$ and Gaussian noise (with precision $\beta$, a symbol local to this subsection and different from the inverse temperature $\beta$ of \refsubsec{40.1.1}), the integral of \refeq{40.4.1-corr} can be done exactly:
+\begin{equation}
+	\log p(D)=\frac{M}{2}\log\alpha+\frac{n}{2}\log\beta-E(\hat\theta)
+	-\frac12\log|S^{-1}|-\frac{n}{2}\log2\pi
+	\labeq{40.4.5-evid}
+\end{equation}
+where $S^{-1}=\alpha I+\beta A^{\!\top}A$ and $E(\hat\theta)=\tfrac{\beta}{2}\lVert y-A\hat\theta\rVert^2+\tfrac{\alpha}{2}\lVert\hat\theta\rVert^2$\sidecite[-2.5cm]{mackay1992practical,bishop2006pattern}.
+
+\begin{lstlisting}[language=Python,caption={Closed-form log evidence for conjugate linear regression.},label={lst:40-4-evid}]
+n, M  = A.shape
+S_inv = alpha * np.eye(M) + beta * (A.T @ A)
+L     = np.linalg.cholesky(S_inv)
+m     = np.linalg.solve(S_inv, beta * (A.T @ y))
+r     = y - A @ m
+Em    = 0.5 * beta * (r @ r) + 0.5 * alpha * (m @ m)
+logZ  = (0.5 * M * np.log(alpha) + 0.5 * n * np.log(beta) - Em
+         - np.log(np.diag(L)).sum() - 0.5 * n * np.log(2 * np.pi))
+\end{lstlisting}
+
+\begin{exercise}\labexercise{40.4.5}
+	Derive \refeq{40.4.5-evid} directly from the integral of \refeq{40.4.1-corr}, using the Gaussian integral $\int e^{-\frac12\theta^{\!\top}S^{-1}\theta+b^{\!\top}\theta}d\theta=(2\pi)^{M/2}|S|^{1/2}e^{\frac12b^{\!\top}Sb}$. Then show what happens in the limit $\alpha\to0$, and write in one sentence \textbf{why model selection cannot be done with an improper prior}.
+\end{exercise}
+
+
+\subsection{Where the Evidence Peaks as Model Complexity Varies}\labsubsec{40.4.6}
+We sweep the degree from $0$ to $12$ in a polynomial regression whose true degree is $3$. Starting from a known true degree is the design of this experiment, and the control is that, judged by residuals alone, a higher degree always wins\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH40/40_4_6_evidence.ipynb}.}.
+
+\textbf{One: the correspondence is exact.} The difference between $-\log Z$, obtained by integrating the two parameters of the degree-$1$ model on a grid, and the closed-form $-\log p(D)$ is $7\times10^{-15}$. That \refthm{40.4.1-evid} contains no approximation is confirmed in numbers.
+
+\textbf{Two: the evidence has a maximum.} The residual sum of squares decreases monotonically to its minimum at degree $12$, but the log evidence is maximal at degree $3$ ($-9.538$). \textbf{A maximum has appeared although no penalty was put in, and it coincides with the true degree.}
+
+\textbf{Three: the two terms move in opposite directions.} While the fit term rises from $-41.31$ (degree $0$) to $+4.06$ (degree $12$), the Occam term falls from $-3.28$ to $-16.43$. The maximum difference between the sum of the two terms and the log evidence is $7\times10^{-15}$.
+
+\textbf{Four: counting parameters is different from counting penalties.} The degree-$12$ model has $13$ parameters, but the data constrained only $6$ directions, and the average penalty per direction falls from $4.29$ bits at degree $1$ to $1.49$ bits at degree $12$. \textbf{Directions the data did not determine remain as the prior left them and are not penalized.}
+
+\textbf{Five: the Laplace mass ratio holds.} The actual mass ratio of the two valleys and the prediction of \refeq{40.4.4-mass} agree at $T=0.05$, $0.0608$ versus $0.0608$. The flatness discussion of \refch{CH34} and the free energy of \refch{CH40} were the same computation.
+
+\textbf{Six: freeing the temperature moves the uncertainty far more than the prediction.} In the version that raises only the likelihood to the power $1/T$ (``as if the same data had been seen many times''), lowering $T$ from $1.0$ to $0.1$ more than halves the posterior standard deviation, $0.377\to0.171$, while the test RMSE falls only by $20$\%, $0.0786\to0.0631$. \textbf{This is where the cold posterior lives}: the prediction improves a little, while the confidence more than doubles.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_40_4_6.pdf}
+	\caption[Evidence and Occam's Hill]{(a) The data and three models. (b) The evidence has a maximum. (c) The rising term and the falling term. (d) Moving the posterior temperature away from $1$ moves the uncertainty more than the prediction.}
+	\labfig{40.4.6-evid}
+\end{figure*}
+
+
+\subsection{A Place Where the Correspondence Is Exact, Not an Analogy}\labsubsec{40.4.7}
+The grade of \refthm{40.4.1-evid} is \gsame. Few correspondences in this part receive that grade, so we state it explicitly.
+
+\textbf{What makes this correspondence exact?} In physics $Z$ is a sum over the entire state space, and in Bayes $p(D)$ is an integral over the entire parameter space. Both are the same operation, ``adding up everything possible,'' and the logarithms of the results are the free energy and the log evidence, respectively. It is not that things were picked to correspond and then matched; they were the same formula from the start.
+
+This place is also a passage to Parts 6 and 8. That the PAC-Bayes bound of \refsec{33.6} has a KL term, that the minimum description length of \refsec{37.5} reads $-\log p(D)$ as a code length, and that the compression-based bound of \refsubsec{39.5.1} penalizes memorization are all other faces of \refeq{40.4.1-F}.
+
+
+\subsection{Where a Tempered Posterior Departs from Bayes' Theorem}\labsubsec{40.4.8}
+In practice, $p(\theta\mid D)^{1/T}$ is sometimes used. For $T<1$ it is a \emph{cold posterior}, and there are reports that it gives better performance in Bayesian inference for deep networks\sidecite{wenzel2020how}.
+
+Written out, what is being done is exactly this:
+\begin{equation}
+	p_T(\theta\mid D)\propto p(D\mid\theta)^{1/T}p(\theta)^{1/T}
+	\labeq{40.4.8-cold}
+\end{equation}
+and for $T=1/m$ this \textbf{raises not only the likelihood but also the prior to the $m$th power}. The common explanation ``as if the same data had been seen $m$ times'' describes $p(D\mid\theta)^{m}p(\theta)$, which tempers only the likelihood; \refeq{40.4.8-cold} adds to that the narrowing of the prior by raising it to the $m$th power. Therefore $T\ne1$ is not the answer of Bayes' theorem.
+
+Three things must be stated separately. First, that $T$ improves performance is an \emph{observation}. Second, there are several candidate reasons for it: the prior may be bad, the likelihood may ignore correlations in the data, or augmentation may have inflated the effective number of samples. Third, which candidate is right has not been settled. \textbf{A ``Bayesian deep learning'' result that does not state its $T$ cannot be reproduced.}
+
+\clearpage
+
+\section{Reading the Loss Landscape as an Energy Landscape}\labsec{40.5}
+The last section fills in the rest of the dictionary and at the same time nails down its limits. Valley, barrier, saddle, metastable state: when these words may and may not be used is the content of this section.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item In this correspondence, what corresponds and what does not?
+	\item How are the barrier height and the escape time related?
+	\item What does a low-dimensional projection hide?
+\end{enumerate}
+
+\subsection{Item by Item: What Corresponds and What Does Not}\labsubsec{40.5.1}
+\reftab{40.5.1-scope} sets the scope.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[The Scope of the Correspondence]{What carries over, and what does not, when a loss landscape is read as an energy landscape.}
+	\labtab{40.5.1-scope}
+	\begin{tabular}{@{}L{0.24\linewidth}L{0.18\linewidth}L{0.44\linewidth}@{}}
+		\toprule
+		\bfseries Item & \bfseries Grade & \bfseries Conditions and limits \\
+		\midrule
+		loss $\leftrightarrow$ energy & \gsame & by definition; any loss can be called an energy \\
+		geometry of valleys and saddles & \gsame & a property of the function, so only the name changes \\
+		barrier height $\leftrightarrow$ escape time & \gderiv & when the noise is isotropic Gaussian and the dynamics overdamped \\
+		equilibrium distribution $\leftrightarrow$ stationary distribution of training & \ganal & the noise covariance is anisotropic, so not Gibbs \\
+		free energy minimization $\leftrightarrow$ training & \ganal & a property of the ensemble, not of a trajectory \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+One criterion separates them. \textbf{The geometry of the landscape carries over; the dynamics does not.} The valleys and saddles of a loss function are properties of the function, so they remain true under a change of name. What moves over it, and how, is decided by the algorithm, and that algorithm differs from the Langevin equation of physics.
+
+
+\subsection{A Dictionary of Landscape Descriptors and Their Counterparts in Training}\labsubsec{40.5.2}
+\reftab{40.5.2-dict} is the dictionary.
+
+\begin{figure*}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=1.0]
+		% landscape curve
+		\draw[gray!35, thick] (-0.3,0) -- (11.4,0);
+		\draw[okBlue, very thick]
+			(0.2,1.85)
+			.. controls (0.9,0.35) and (1.5,0.35) .. (2.2,1.15)
+			.. controls (2.7,1.72) and (3.2,1.72) .. (3.8,0.62)
+			.. controls (4.3,-0.28) and (5.0,-0.28) .. (5.6,0.95)
+			.. controls (6.0,1.78) and (6.4,1.05) .. (6.9,1.05)
+			.. controls (7.5,1.05) and (7.9,1.72) .. (8.6,0.98)
+			.. controls (9.05,0.50) and (10.7,0.42) .. (11.1,1.95);
+		% labels
+		\fill[okGreen!65!black] (1.30,0.62) circle (2.6pt);
+		\node[font=\scriptsize, okGreen!65!black, anchor=north, align=center]
+			at (1.30,-0.14) {metastable valley\\(local minimum)};
+		\fill[okVerm] (2.96,1.51) circle (2.6pt);
+		\node[font=\scriptsize, okVerm, anchor=south] at (2.96,1.62) {barrier};
+		\draw[<->, okVerm, thick] (2.96,1.44) -- (2.96,0.65);
+		\node[font=\scriptsize, okVerm, anchor=east] at (2.89,1.05)
+			{$\Delta E$};
+		\fill[okOrange] (4.60,-0.02) circle (2.6pt);
+		\node[font=\scriptsize, okOrange, anchor=north, align=center]
+			at (4.60,-0.14) {global minimum};
+		\fill[okPurple] (6.9,1.05) circle (2.6pt);
+		\node[font=\scriptsize, okPurple, anchor=south, align=center]
+			at (6.9,1.16) {saddle / plateau};
+		\draw[okPurple, dashed] (6.4,1.05) -- (7.5,1.05);
+		\fill[okGreen!65!black] (9.47,0.67) circle (2.6pt);
+		\node[font=\scriptsize, okGreen!65!black, anchor=north, align=center]
+			at (9.47,-0.14) {wide valley\\(entropic gain)};
+		% arrows for entropy width
+		\draw[<->, okGreen!65!black, thin] (8.74,0.87) -- (10.30,0.87);
+		\draw[<->, okGreen!65!black, thin] (1.09,0.72) -- (1.68,0.72);
+		\node[font=\scriptsize, anchor=south] at (11.0,-0.55) {parameters};
+	\end{tikzpicture}
+	\caption[Landscape Descriptors]{Five descriptors on one landscape. The left and right valleys have similar depths but different widths---\refprop{40.3.4-cross} decides between the two by temperature.}
+	\labfig{40.5.2-dict}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Dictionary of Descriptors]{Landscape descriptors, their counterparts in training, and how they are measured.}
+	\labtab{40.5.2-dict}
+	\begin{tabular}{@{}L{0.18\linewidth}L{0.31\linewidth}L{0.37\linewidth}@{}}
+		\toprule
+		\bfseries Descriptor & \bfseries Meaning in training & \bfseries How it is measured \\
+		\midrule
+		valley & basin of a local minimum & clusters of the convergence points from many initializations \\
+		barrier & highest loss on a path joining two solutions & maximum of the interpolation loss---\textbf{after permutation alignment} \\
+		saddle & point where the eigenvalues of the Hessian have mixed signs & fraction of negative values in the spectrum \\
+		plateau & directions with eigenvalues nearly $0$ & dimension of the null space in the spectrum \\
+		metastable state & a solution where one stays long but that is not optimal & escape time (\refsubsec{40.5.3}) \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The bold proviso in the second row is the most important part of this table. \textbf{A barrier measured without permutation alignment is mostly made by the coordinates} (\refsubsec{40.5.6}).
+
+
+\subsection{The Arrhenius Relation between Barrier Height and Escape Time}\labsubsec{40.5.3}
+In overdamped Langevin dynamics, the mean time taken to cross a barrier $\Delta E$ is
+\begin{equation}
+	\tau\ \approx\ \tau_0\,e^{\Delta E/T}
+	\labeq{40.5.3-arr}
+\end{equation}
+where the prefactor $\tau_0$ is set by the curvatures of the valley and the barrier\sidecite{kramers1940brownian,hanggi1990reaction}. This is called the \emph{Arrhenius relation}.\index{Arrhenius relation}
+
+Three things must be read. First, \textbf{only $\Delta E/T$ sits in the exponent}, so doubling the barrier is the same as halving the temperature. Second, the formula is the asymptotic form for $\Delta E\gg T$, so if the barrier is not high enough relative to the temperature, the slope of $\log\tau$ against $\Delta E/T$ is not exactly $1$. Third, for this relation to hold, the noise must be isotropic and the dynamics overdamped. SGD does not satisfy those conditions (\refsubsec{40.5.7}). The grade is \gderiv.
+
+
+\subsection{Estimating the Escape Time in a One-Dimensional Double Well}\labsubsec{40.5.4}
+We put \refeq{40.5.3-arr} in a form that can be used by hand. If the curvature at the bottom of the valley is $\kappa_a$ and that at the top of the barrier is $-\kappa_b$, Kramers's result is
+\begin{equation}
+	\tau=\frac{2\pi\gamma}{\sqrt{\kappa_a\kappa_b}}\,e^{\Delta E/T}
+	\labeq{40.5.4-kramers}
+\end{equation}
+where $\gamma$ is the damping coefficient.
+
+\begin{exercise}\labexercise{40.5.4}
+	For $\Delta E=2.0$, $\kappa_a=8$, $\kappa_b=2$, and $\gamma=1$, compute $\tau$ at $T=0.5$ and at $T=0.25$, and find their ratio. Then answer \textbf{by what factor the number of steps needed grows when the temperature is halved}, and confirm that this is the same statement as the low-temperature sampling problem of \refsubsec{40.2.5}. Finally, compute at each of the two temperatures the percentage error made by ignoring the prefactor.
+\end{exercise}
+
+
+\subsection{Visualizing the Loss Landscape and the Illusions Its Projections Create}\labsubsec{40.5.5}
+The standard procedure for drawing a loss landscape is to take two random directions with norms matched filter by filter and to measure the loss on that plane\sidecite{li2018visualizing}. The original paper showed that matching layer by layer is insufficient and proposed matching per filter. \refalg{40.5-proj} is the procedure, and its last two lines are the additional items this book requires.
+
+\begin{algorithm}[!htbp]
+	\caption{Two-Dimensional Projection of the Loss Landscape and Its Validation}
+	\labalg{40.5-proj}
+	\KwIn{trained solution $\theta_0$, data $D$, grid size $n$, radius $r$}
+	\KwOut{loss surface $\{L_{ij}\}$ and validation items}
+	\ForEach{filter (neuron) $j$ of layer $\ell$}{
+		$d^{(1)}_{\ell j},d^{(2)}_{\ell j}\sim\mathcal{N}(0,I)$\;
+		$d^{(k)}_{\ell j}\leftarrow d^{(k)}_{\ell j}\cdot\lVert\theta_{0,\ell j}\rVert/\lVert d^{(k)}_{\ell j}\rVert$ \tcp*{per-filter norm normalization}
+	}
+	\For{$i,j=1$ \KwTo $n$}{
+		$L_{ij}\leftarrow L\bigl(\theta_0+a_id^{(1)}+a_jd^{(2)};D\bigr)$\;
+	}
+	\tcp{validation starts here}
+	repeat with several direction seeds and report \textbf{how much the picture depends on the directions}\;
+	for a picture comparing two solutions, present \textbf{both before and after permutation alignment}\;
+	\Return{$\{L_{ij}\}$ and the two items above}
+\end{algorithm}
+
+With the same data and the same architecture, we change only the seed to make two solutions, and measure the loss on the straight line joining them before and after alignment. There are $800$ data points, $24$ hidden units, and $316$ parameters\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH40/40_5_5_landscape_projection.ipynb}.}.
+
+\textbf{One: $98$\% of the barrier was the coordinates.} The losses of the two solutions are $0.00706$ and $0.00727$, but the maximum loss on the line is $0.1415$, so the barrier is $0.1343$. Matching the permutation of the units in the first hidden layer brings the maximum loss to $0.00958$ and the barrier down to $0.00242$, \textbf{a $98.2$\% reduction}. We also record the check that the alignment did not change the function (loss $0.007265\to0.007265$, identical to six decimal places). The distance between the two solutions also halves, $10.631\to5.336$.
+
+\textbf{Two: the same solution looks different depending on the directions.} Drawing it three times, changing only the direction seed, the loss range of the same solution scatters from $4.395$ to $7.514$, a factor of $1.71$. The central loss is the same in all three cases, $0.00706$. \textbf{``This solution is flat'' cannot be said from a single picture.}
+
+\textbf{Three: the same two solutions, different planes.} On the plane whose first axis is the direction joining A and B, the maximum loss is $9.828$ before alignment and $1.094$ after. Along the center line alone it is $0.1415$ versus $0.00955$. \textbf{One picture has a ridge and the other does not.}
+
+\textbf{Four: in a system where coordinates do not matter, the Arrhenius relation appears as a straight line.} In a one-dimensional double well, lowering the temperature from $0.55$ to $0.22$ multiplies the mean escape time in steps by $19.6$, $271\to5303$. Regressing $\log\tau$ on $\Delta E/T$ gives a slope of $0.712$ with $R^2=0.9967$. The slope is not $1$ because the measured temperature range has not yet entered the $\Delta E\gg T$ regime that \refeq{40.5.4-kramers} presupposes. The prefactor $2\pi\gamma/\sqrt{\kappa_a\kappa_b}$ of \refeq{40.5.4-kramers} does not depend on the temperature, so it only shifts the intercept of the regression and cannot change the slope. \textbf{The conclusion that the exponential part dominates stands.} Showing where a correspondence holds together with where it does not is the reporting rule of Part 7.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_40_5_5.pdf}
+	\caption[Projection and Arrhenius]{(a) Most of the barrier is made by the coordinates. (b) The plane before alignment has a ridge. (c) The same two solutions on the same color scale, but after alignment there is none. (d) In a system where coordinates do not matter, the Arrhenius relation appears as a straight line (the slope still falls short of $1$).}
+	\labfig{40.5.5-proj}
+\end{figure*}
+
+
+\subsection{The High-Dimensional Structure That Two-Dimensional Projections Hide}\labsubsec{40.5.6}
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[scale=0.80]
+		% high-dim: two basins connected by a curved low path
+		\draw[gray!45, rounded corners=4pt] (-0.15,-0.15) rectangle (4.75,2.05);
+		\node[font=\scriptsize, gray!60, anchor=north west] at (-0.1,2.07)
+			{high-dimensional reality};
+		\fill[okGreen!22] (0.55,0.95) circle (0.42);
+		\fill[okGreen!22] (4.05,0.95) circle (0.42);
+		\fill[okGreen!65!black] (0.55,0.95) circle (2.2pt);
+		\fill[okGreen!65!black] (4.05,0.95) circle (2.2pt);
+		\draw[okGreen!65!black, very thick]
+			(0.55,0.95) .. controls (1.6,1.80) and (3.0,1.80) .. (4.05,0.95);
+		\node[font=\scriptsize, okGreen!65!black, anchor=north] at (2.3,0.42)
+			{curved path of low loss};
+		\draw[okVerm, very thick, dashed] (0.55,0.95) -- (4.05,0.95);
+		\node[font=\scriptsize, okVerm, anchor=north] at (2.3,0.88) {straight line};
+		% projection
+		\draw[->, gray!70, thick] (2.3,-0.32) -- (2.3,-0.85);
+		\node[font=\scriptsize, gray!65, anchor=west] at (2.38,-0.58) {2D projection};
+		\draw[gray!45, rounded corners=4pt] (-0.15,-3.0) rectangle (4.75,-1.05);
+		\draw[okVerm, very thick]
+			(0.55,-2.45) .. controls (1.6,-1.25) and (3.0,-1.25) .. (4.05,-2.45);
+		\fill[okGreen!65!black] (0.55,-2.45) circle (2.2pt);
+		\fill[okGreen!65!black] (4.05,-2.45) circle (2.2pt);
+		\node[font=\scriptsize, okVerm, anchor=north] at (2.3,-1.68) {``barrier''};
+		\node[font=\scriptsize, gray!60, anchor=north west] at (-0.1,-1.08)
+			{what the picture shows};
+	\end{tikzpicture}
+	\caption[The Illusion of Projection]{Even when two solutions are joined by a curved path of low loss, a peak appears when the loss is measured along the straight line. \textbf{A two-dimensional picture is not the landscape but the product of the landscape and the coordinates.}}
+	\labfig{40.5.6-proj}
+\end{marginfigure}
+
+Rewritten in the language of energy landscapes, what \refsec{34.7} showed is this. \textbf{What we called ``two metastable states'' were in fact two names for the same state.} A single layer of width $m$ alone has $m!$ permutations, and all $m!$ of those parameter settings represent the same function. Joining two solutions without matching the permutation is bound to produce a peak.
+
+Hence there are three rules for loss landscape pictures.
+
+\textbf{One: a picture comparing two solutions shows both before and after alignment.} It also records the check that alignment does not change the function (the losses agree to six decimal places).
+
+\textbf{Two: a picture showing the flatness of one solution includes several direction seeds.} How differently the same solution looks across directions is the uncertainty of that picture.
+
+\textbf{Three: the color scale is the same in both pictures.} Two landscapes drawn on different scales cannot be compared.
+
+
+\subsection{The Limit: The Stationary Distribution of SGD Is Not a Gibbs Distribution}\labsubsec{40.5.7}
+This is the nail that closes the chapter. In the SDE approximation of \refsubsec{34.8.1}, the stationary distribution of SGD is the stationary distribution of
+\begin{equation}
+	\opd\theta=-\nabla L(\theta)\,\opd t+\sqrt{\frac{\eta}{B}}\,\Sigma(\theta)^{1/2}\,\opd W
+	\labeq{40.5.7-sde}
+\end{equation}
+For this to be $\propto e^{-2BL/(c\eta)}$, $\Sigma$ would have to be a constant multiple of the identity ($\Sigma=cI$), and the measurements of \refsubsec{34.8.5} showed that it is not: the top $10$ eigenvalues accounted for $86.8$\% of the energy, and the noise variance along the top Hessian direction was $943$ times that along the average direction.
+
+Three sentences must therefore be distinguished.
+
+\textbf{True.} SGD has noise, and its strength is controlled by $\eta/B$. \refsec{34.8} confirmed this by measurement.
+
+\textbf{True.} Dynamics with noise stays long in wide valleys. This too is observed.
+
+\textbf{Unsettled.} That stationary distribution has the form $e^{-L/T}$ with $T=\eta/B$. \textbf{This is \ganal, and \refsec{45.3} tackles it head-on.}
+
+What the table of grades in \refsubsec{34.8.7} did in Part 6, the correspondence grading table (\reftab{40.1.3-corr}) does in Part 7. This chapter has filled seven rows of that table, and the remaining row (the temperature of SGD) is settled by \refsec{45.3}. \refch{CH41} through \refch{CH45} attach the same grades to the correspondences of each chapter.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_40_gibbs.jpg}
+	\caption{Josiah Willard Gibbs}
+\end{marginfigure}
+
+\begin{kaobox}[title=Nine years as an unpaid professor]
+	In 1871 Yale appointed Josiah Willard Gibbs (1839--1903) as the first professor of mathematical physics in the United States. There was no salary. Gibbs lived on inherited wealth and held the post without pay for nine years. Only in 1880, when Johns Hopkins tried to lure him away with a salary of 3,000 dollars, did Yale keep him by paying him 2,000.
+	
+	The language of this chapter is his. In ``Elementary Principles in Statistical Mechanics,'' his 1902 book published a year before his death, Gibbs proposed taking the whole collection of imaginary copies of a system placed under the same conditions and treating a probability distribution over it, and he named that collection an ensemble. The term canonical ensemble used in this chapter and the variational properties of the free energy are both in that book.
+	
+	Europe noticed first. James Clerk Maxwell, impressed by Gibbs's papers on thermodynamics, modeled Gibbs's surface in clay, made a plaster cast of it, and sent the cast to New Haven. That cast is still at Yale. In America itself few people read his work, and only after German and French translations appeared did his fame cross back over the Atlantic.
+	
+	Gibbs was also, in 1863, the recipient of the first doctorate in engineering awarded in the United States. Apart from three years of study in Europe, he lived all his life in the house where he was born in New Haven, with his sister's family. When a Yale faculty meeting was debating how much language study the curriculum should require, the usually silent Gibbs is said to have stood up and said just one thing: ``Mathematics is a language.''
+	
+	Einstein called him the greatest mind in American history.
+\end{kaobox}
