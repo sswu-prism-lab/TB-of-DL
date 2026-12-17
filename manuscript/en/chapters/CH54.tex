@@ -1,0 +1,1250 @@
+% translated-from: d44eeea chapters/CH54.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Efficiency}\labch{CH54}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}I}{f} Chapter~53 was the engineering of \emph{finishing} training, this chapter is the engineering of what comes after training. The model already exists; now it must be run smaller, cheaper, and faster. There are four tools: \textbf{lowering the precision} (\refsec{54.1}), \textbf{deleting connections} (\refsec{54.2}, \refsec{54.3}), \textbf{transferring into a smaller model} (\refsec{54.4}), and \textbf{retraining only a part} (\refsec{54.5}). The next three sections move on to inference systems: caching (\refsec{54.6}), speculative decoding (\refsec{54.7}), and the balance between batching and latency (\refsec{54.8}).
+
+Two disciplines that have run through this whole book are applied here for the last time. One is that \emph{the FLOPs ledger and the wall-clock ledger are different}. We said it four times in Part~3 and once in \refch{CH53}, and we measure it for the last time in \refsubsec{54.3.5}. The other is that \emph{we do not trust speed claims that do not state their conditions}. \refsubsec{54.7.6} is the last case, and there we settle which conditions must accompany the sentence ``it became $n$ times faster.''
+
+One thing should be said in advance. The compression techniques of this chapter all \textbf{throw something away}. Principle 4 of the Part~3 closing (choosing an architecture is choosing what to give up) returns here as post hoc compression. So every section of this chapter repeats the same question: \emph{what was thrown away, and by what metric can one notice that it is gone?} The experiment of the first section shows the answer to that question most sharply.
+
+\section{Quantization: Post-Training Quantization and Quantization-Aware Training}\labsec{54.1}
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Why are outlier channels a problem, and where do they come from?
+	\item What tool does quantization-aware training rely on?
+	\item Is perplexity alone enough to evaluate the damage done by compression?
+\end{enumerate}
+
+\subsection{The Definition of Integer Quantization and the Trade-off in Choosing the Granularity}\labsubsec{54.1.1}
+Integer quantization\index{quantization} places a real-valued tensor on an integer grid\sidecite{jacob2018quantization}. The symmetric form is determined by a single scale.
+\begin{equation}
+	s=\frac{\max|w|}{2^{b-1}-1},
+	\qquad
+	\hat w=s\cdot\mathrm{clip}\bigl(\mathrm{round}(w/s),\,-2^{b-1},\,2^{b-1}-1\bigr).
+	\labeq{54.1.1-quant}
+\end{equation}
+The asymmetric form adds a zero point $z$ and writes $\hat w=s(q-z)$, which uses the grid more economically when the distribution is skewed to one side.
+
+The design choice is the \textbf{granularity}: over what range to place one scale.
+
+\emph{Per-tensor} covers the whole tensor with a single scale. Its storage is the cheapest, and as \refeq{54.1.1-quant} shows, \emph{a single maximum} sets the grid spacing of the whole tensor.
+
+\emph{Per-channel} places a scale for each output channel. Even if one channel is unusually large, the rest are not dragged along. The storage grows by the number of channels, but that is negligible compared with $b$-bit weights.
+
+\emph{Per-group} further bundles the inside of a channel into groups of a few dozen and gives each group a scale. Its precision is the best and its storage overhead the largest. It has become the standard at 4 bits and below.
+
+In the measurement of \refsubsec{54.1.6}, the answer accuracy under 3-bit quantization was $0.998$ per-channel and $0.883$ per-tensor. \textbf{Just storing a few more scales earned one bit.}
+
+Combining the three choices and outlier handling into one procedure gives \refalg{54.1-ptq}.
+
+\begin{algorithm}[!htbp]
+	\caption{Post-training quantization --- calibration, granularity, outlier separation}\labalg{54.1-ptq}
+	\KwIn{weights $W$, number of bits $b$, granularity (tensor/channel/group), number of outlier columns $\kappa$}
+	\KwOut{quantized weights and scales}
+	\uIf{granularity $=$ tensor}{
+		$\mathcal G\leftarrow\{W\}$ \tcp*[r]{one scale --- a single maximum decides it}
+	}
+	\uElseIf{granularity $=$ channel}{
+		$\mathcal G\leftarrow$ the rows of $W$ \tcp*[r]{one scale per row}
+	}
+	\Else{
+		$\mathcal G\leftarrow$ the rows cut again into groups of $g$\;
+	}
+	\If{$\kappa>0$}{
+		$\mathcal O\leftarrow$ the top $\kappa$ columns by maximum absolute value \tcp*[r]{these columns stay in floating point}
+	}
+	\ForEach{$G\in\mathcal G$}{
+		$s_G\leftarrow\max|G\setminus\mathcal O|/(2^{b-1}-1)$ \tcp*[r]{\refeq{54.1.1-quant}}
+		$\hat G\leftarrow s_G\cdot\mathrm{clip}\bigl(\mathrm{round}(G/s_G)\bigr)$\;
+	}
+	\Return $\hat W$, $\{s_G\}$, and the retained $\mathcal O$\;
+\end{algorithm}
+
+In \refalg{54.1-ptq}, the line that sets the scale is the whole of this section. What $G$ is taken to be in $\max|G|$ is the granularity, and whether the outliers are removed from it is the separation of \refsubsec{54.1.3}.
+
+\subsection{The Outlier-Channel Problem and Its Causes}\labsubsec{54.1.2}
+
+\begin{marginfigure}
+	\begin{tikzpicture}[scale=0.78]
+		\node[slab] at ({1.9},{3.3}) {\scriptsize per-channel absmax};
+		\foreach \i/\h in {0/0.35, 1/0.40, 2/0.32, 3/0.38, 4/1.75, 5/0.36, 6/0.34, 7/0.39} {
+			\draw[fill=okSky!35, draw=okBlue, line width=0.5pt]
+				({\i*0.44+0.15},{0.55}) rectangle ({\i*0.44+0.5},{0.55+\h});
+		}
+		\draw[axis] ({0.05},{0.55}) -- ({3.75},{0.55});
+		\node[slab, okVerm] at ({2.15},{2.68}) {\scriptsize one outlier channel};
+		\draw[gap, okVerm] ({2.15},{2.4}) -- ({1.98},{2.35});
+		\draw[faint, densely dashed, okVerm] ({0.05},{2.3}) -- ({3.75},{2.3});
+		\node[slab, okVerm, align=center] at ({3.2},{1.75}) {\scriptsize per-tensor\\ \scriptsize scale};
+		\draw[faint, densely dashed, okGreen] ({0.05},{0.98}) -- ({1.9},{0.98});
+		\node[slab, okGreen] at ({0.95},{1.3}) {\scriptsize per-channel};
+		\node[slab, align=center] at ({1.9},{-0.05})
+			{\scriptsize per-tensor: the outlier\\ \scriptsize sets the grid spacing};
+	\end{tikzpicture}
+	\caption[{A per-tensor scale is dragged along by \emph{a single} maximum}]{A per-tensor scale is dragged along by \emph{a single} maximum. The values of the other channels then sit only in a narrow part of the grid, and the effective bits shrink. Per-channel scales break this coupling.}
+	\labfig{54.1.2-outlier}
+\end{marginfigure}
+\reffig{54.1.2-outlier} shows the reason in a figure. Per-tensor scales are at a disadvantage because of the shape of the distribution. Measuring the per-channel maximum absolute value of the activations shows a few channels larger than the rest by orders of magnitude\sidecite{dettmers2022llmint8}. The $\max|w|$ of \refeq{54.1.1-quant} is then dragged along by those few, and the values of the remaining channels sit only in a very narrow part of the grid. The effective number of bits shrinks.\index{outlier channels}
+
+Where do these outliers come from? Part of the answer is in Part~3. The \textbf{attention sink} seen in \refsubsec{13.9.6} is one source. Because the softmax forces the weights to sum to 1, there is no way to express ``attend to nothing,'' and the model uses a particular token as a drain. The value vector of that token and the channels that produce it become unusually large. Other reported causes are the gain parameters of normalization layers growing large in particular channels and positional encodings concentrating on particular coordinates.
+
+In the measurement of \refsubsec{54.1.6}, the max/median ratio of this toy model was a modest $1.9$ to $3.0$. That is small compared with the 100-fold scale reported for large language models. \textbf{The mechanism points the same way, but its strength is a function of scale}, which is why the techniques of the next subsection matter especially for large models.
+
+\subsection{Three Techniques for Handling Outliers}\labsubsec{54.1.3}
+All three have the same goal: \emph{lowering the maximum that sets the scale}.
+
+\emph{Separation.} Pick out the outlier channels, compute only those in floating point and the rest in integers, and combine the results\sidecite{dettmers2022llmint8}. The implementation is complex and the kernel splits into two paths, but the recovery of accuracy is certain. In \refsubsec{54.1.6}, removing just eight columns reduced the relative error by orders of magnitude.
+
+\emph{Smoothing.} Move the large channels of the activations over to the weight side\sidecite{xiao2023smoothquant}. For a diagonal matrix $\mathrm{diag}(t)$,
+\begin{equation}
+	XW=\bigl(X\,\mathrm{diag}(t)^{-1}\bigr)\bigl(\mathrm{diag}(t)\,W\bigr)
+	\labeq{54.1.3-smooth}
+\end{equation}
+is an identity (\refeq{54.1.3-smooth}), so $t$ can be chosen to shrink the range of the activations and widen the range of the weights. \textbf{It redistributes the difficulty of quantization between the two tensors}, and its grounds is the observation that activations are harder to quantize than weights.
+
+\emph{Rotation.} Multiplying by an orthogonal matrix $H$ such as a Hadamard transform and writing $XW=(XH)(H^\top W)$, the rotation spreads the energy of the outliers over many coordinates. The function stays the same; only the distribution flattens. As with the scale invariance of \refch{CH08}, it is the same story: \textbf{a reparameterization that does not change the function changes its numerical properties}.
+
+\subsection{Quantization-Aware Training and the Fourth Appearance of the Straight-Through Estimator}\labsubsec{54.1.4}
+If post-training quantization is not enough, quantization is brought \emph{inside training}. The forward pass applies \refeq{54.1.1-quant}, and the backward pass treats it as the identity. The problem is that the derivative of $\mathrm{round}$ is 0 almost everywhere, and the answer is the \textbf{straight-through estimator}\sidecite{bengio2013estimating}.\index{quantization-aware training}
+
+This tool appears in this book for the fourth time. We defined it in \refsubsec{5.5.7} as a detour around operations that cut off gradients, used it in \refsubsec{17.3.2} for the discrete choice of expert routing and in \refsubsec{26.6.1} for the codebook choice of VQ-VAE, and use it here for quantization. The four places share one structure: \emph{a discrete forward pass and a continuous surrogate in the backward pass.} And all four pay the same price: \textbf{what backpropagation computes is not the gradient of the objective we wrote down} (\refsubsec{5.8.1}).
+
+\begin{lstlisting}[caption={A fake-quantization node built with the straight-through estimator. One line is all it takes.}, language=Python, style=kaolstplain, captionpos=t]
+import torch
+
+def fake_quant(w, bits, per_channel=True):
+    qmax = 2 ** (bits - 1) - 1
+    dim = 1 if (per_channel and w.dim() == 2) else None
+    s = (w.abs().amax(dim=dim, keepdim=True) if dim is not None
+         else w.abs().amax())
+    s = torch.clamp(s / qmax, min=1e-12)
+    q = torch.round(w / s).clamp(-qmax - 1, qmax) * s
+    return w + (q - w).detach()      # forward: q,  backward: identity
+
+# The trick is the last line. The value equals q, but the graph sees w,
+# so d/dw is 1 instead of 0. What backward computes is NOT the gradient
+# of the quantized objective: it is a surrogate we chose (5.5.7, 17.3.2).
+\end{lstlisting}
+
+\subsection{Computing the Theoretical Uniform-Quantization Error for a Given Number of Bits}\labsubsec{54.1.5}
+\begin{example}
+	Values are uniformly distributed on $[-A,A]$, and $b$-bit symmetric uniform quantization is used. Find the variance of the quantization error and the signal-to-noise ratio.
+\end{example}
+
+The grid spacing is $\Delta=2A/2^{b}$. This grid differs slightly from the $s=A/(2^{b-1}-1)$ of \refeq{54.1.1-quant}, which uses $\Delta=2A/(2^{b}-2)$ in order to place $+A$ exactly on the last level. The ratio is $2^{b}/(2^{b}-2)$, a $0.8\%$ difference at $b=8$, and the $6.02b$ rule below is practically the same with either grid. The rounding error is roughly uniform on $[-\Delta/2,\Delta/2]$, so its variance is
+\begin{equation*}
+	\sigma_q^2=\frac{\Delta^2}{12}=\frac{A^2}{3\cdot4^{b}}
+\end{equation*}
+The variance of the signal is $A^2/3$, so the signal-to-noise ratio is $4^{b}$, or $6.02b$ in decibels. The signal-processing rule \textbf{one bit is 6dB} comes out as it is.
+
+Let us read two things here. First, the error shrinks \emph{exponentially} in $b$: going from 8 bits to 4 bits multiplies the error variance by 256. Second, this calculation assumes that the distribution fills the grid. If a single outlier makes $A$ ten times larger, the effective bits of the remaining values shrink by $\log_2 10\approx3.3$ bits. This one line is the problem of \refsubsec{54.1.2}.
+
+\subsection{Measuring Perplexity and Downstream Ability Together across Bit Widths}\labsubsec{54.1.6}
+The experiment in this subsection is the most important in this section. We train a small transformer that solves a key--value recall task perfectly, quantize only its weights, and measure \textbf{the overall perplexity and the accuracy at the answer positions together}. The results are shown in \reffig{54.1.6-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_54_1_6.pdf}
+	\caption[{Measuring Perplexity and Downstream Ability Together across Bit Widths}]{(a) How two perplexities respond to the same damage, (b) answer accuracy, (c) per-channel activation maxima, (d) quantization error with the outliers excluded}
+	\labfig{54.1.6-fig1}
+\end{figure*}
+
+(a) is the conclusion. \textbf{The same damage to the same model makes the two metrics diverge by orders of magnitude.} Under 2-bit per-channel quantization the overall perplexity rises $2.8$-fold, while the perplexity at the answer positions rises $47$-fold ($1.01\to47.2$). The 3-bit per-tensor case shows a more dangerous shape. The overall perplexity rises only \textbf{11\%}, from $4.61$ to $5.12$, which a report would describe as ``a slight loss,'' yet the answer accuracy has fallen from $1.000$ to $\mathbf{0.883}$.
+
+In (b), per-channel and per-tensor quantization part ways at 3 bits. The outlier ratio in (c) was a modest $1.9$--$3.0$ at this scale, and (d) confirms that leaving just eight columns in floating point reduces the error greatly\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH54/54_1_6_quantization.ipynb}.}.
+
+\subsection{Perplexity Is Insensitive to Quantization Damage}\labsubsec{54.1.7}
+The reason for \reffig{54.1.6-fig1}(a) is structural. Perplexity averages over \emph{every} position in the sequence, but an ability usually hinges on a few positions: the decisive step of a chain of reasoning, one fact to be cited, one variable name in code. The average dilutes the failure at those few places.
+
+Quantified, it is this. If $m$ positions in a sequence of length $n_{\mathrm{ctx}}$ correspond to the ability and the loss at those positions rises by $\delta$, the overall loss rises by $m\delta/n_{\mathrm{ctx}}$. With $n_{\mathrm{ctx}}=1000$ and $m=5$, the dilution factor is 200. \textbf{Even if an ability disappears completely, the perplexity moves in the third decimal place.}
+
+Hence the discipline of this section.
+
+\begin{quote}
+	\textbf{The damage of compression must be measured with metrics that the compression did not target.} A compression result reported with perplexity alone guarantees nothing. At a minimum, three must be reported together: (i) ability-specific tasks, (ii) long-context tasks, and (iii) out-of-distribution inputs.
+\end{quote}
+
+This is the most common evaluation flaw in compression papers, and the evaluation methodology of \refch{CH56} takes it up again. The same trap appears once more in \refsubsec{54.6.7}, in the form of cache eviction.
+
+\subsection{Quantization Gains Depend on Hardware Support}\labsubsec{54.1.8}
+Finally, one cheap misconception. Does quantizing to 4 bits make the computation four times faster? \textbf{No.}
+
+The gain has two paths, and they differ in character. The \emph{memory gain} is almost always realized. If the weights are a quarter the size, the bytes read are a quarter, and since the decode phase is bandwidth-bound, as seen in \refsec{53.3}, the time shrinks accordingly. The \emph{compute gain} arises only when the hardware supports multiply-accumulate at that bit width. Without that support, the integers must be unpacked into floating point for the computation, so it becomes \emph{slower instead}, because the cost of unpacking is added.
+
+So the practical rule is this. \textbf{The bit width is chosen by the hardware, not by the algorithm.} 8 and 4 bits are widely used because there are instructions for those widths, and 5 or 6 bits are rare not because their accuracy is poor but because there is no way to execute them. \refsubsec{54.3.7} repeats the same story with sparsity patterns.
+
+\subsection{Computing the Storage Overhead and Noise Budget of Each Quantization Granularity}\labsubsec{54.1.9}
+\begin{exercise}\labexercise{54.1.9}
+	A $4096\times4096$ weight matrix is quantized to $4$ bits. The scales are stored in fp16 ($2$ bytes), and the group size is $g=128$.
+	\begin{enumerate}
+		\item Count the number of scales under each of the three granularities of \refalg{54.1-ptq}. First find the bytes the values take, then compute what percentage of that the scale storage is for each granularity and what the effective number of bits per parameter becomes.
+		\item Retrace the derivation of \refsubsec{54.1.5}, write $\sigma_q^2$ as an expression in $A$ for $b\in\{2,3,4,8\}$, and compute the signal-to-noise ratio in dB. Also write by what factor the error variance grows when going from $8$ bits to $4$ bits.
+		\item Suppose the maximum absolute value of one channel is $10$ times that of the rest. Compute the number of effective bits the remaining values lose when the $\max|w|$ of \refeq{54.1.1-quant} is dragged along by that channel, and convert it to the dB scale of item 2. Substitute the multiple of the toy model and the multiple of large models reported in \refsubsec{54.1.2}, and compare.
+		\item Check that \refeq{54.1.3-smooth} is an identity, and write how the maximum on the activation side and the maximum on the weight side each change when $t$ is chosen per channel. Write in one sentence why the $t$ that minimizes the sum of the quantization errors of the two tensors is not at either extreme, $t\to0$ or $t\to\infty$.
+		\item Place the per-group storage overhead of item 1 next to the outlier loss of item 3, and rewrite in numbers the sentence of \refsubsec{54.1.1}, ``storing a few more scales earns one bit.'' Decide whether this gain is realized under the hardware conditions of \refsubsec{54.1.8}, and in what case it is not.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Pruning and the Lottery Ticket Hypothesis}\labsec{54.2}
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What did the lottery ticket hypothesis claim?
+	\item Why did rewinding become necessary?
+	\item How does the pruning ratio differ from the actual savings?
+\end{enumerate}
+
+\subsection{The Definitions and Criteria of Two Kinds of Pruning}\labsubsec{54.2.1}
+\emph{Unstructured pruning} sets individual weights to 0. Its degrees of freedom are maximal, so at the same sparsity its accuracy loss is the smallest.
+
+\emph{Structured pruning} deletes whole \emph{units of computation}, such as channels, heads, and blocks. Its degrees of freedom are fewer and its accuracy loss larger, but what remains is still dense computation, so the actual speed improves.
+
+There are three criteria for deciding what to delete. \emph{Magnitude}, $|w|$, is the most common and the cheapest. \emph{Gradient}-based criteria use the first-order approximation of the change in loss, $|w\cdot\partial L/\partial w|$. \emph{Hessian}-based criteria go to second order and use quantities such as $w^2 H_{ii}/2$; the curvature tools built in \refch{CH04} (\refsubsec{4.1.2}) are reused here. In theory the later criteria are better, but at large scale the magnitude criterion rarely loses on performance per cost.
+
+\subsection{The Statement of the Lottery Ticket Hypothesis and the Iterative Magnitude Pruning Procedure}\labsubsec{54.2.2}
+The \textbf{lottery ticket hypothesis}\index{lottery ticket hypothesis} is stated as follows\sidecite{frankle2019lottery}.
+
+\begin{quote}
+	A randomly initialized dense network contains a subnetwork that, when trained in isolation \emph{from those same initial values}, reaches performance similar to the original network's within a similar number of steps.
+\end{quote}
+
+The heart of the claim is the last condition. That a subnetwork exists is not new by itself. What is decisive is that \emph{the initial values win along with it}, and that fixes the control: the subnetwork must do better than runs that put different initial values into the same mask.
+
+\begin{algorithm}[!htbp]
+	\caption{Iterative magnitude pruning --- the rewind point is the only knob}\labalg{54.2-imp}
+	\KwIn{initial values $\theta_0$, rewind point $k$, keep rate per round $\rho$, number of rounds $R$}
+	\KwOut{mask $m$}
+	$m\leftarrow\mathbf{1}$, \quad $\mathrm{keep}\leftarrow1$\;
+	\For{$r\leftarrow1$ \KwTo $R$}{
+		$\theta\leftarrow$ train under mask $m$ \tcp*[r]{reapply $m$ at every step}
+		$\mathrm{keep}\leftarrow\mathrm{keep}\cdot\rho$\;
+		$m\leftarrow$ the top $\mathrm{keep}$ fraction of $|\theta|$ \tcp*[r]{global criterion}
+		$\theta\leftarrow\theta_k$ \tcp*[r]{$k=0$ is the original paper; $k>0$ is rewinding}
+	}
+	\Return $m$\;
+\end{algorithm}
+
+In \refalg{54.2-imp} the last line is everything. Replacing $\theta_k$ with a random reinitialization gives the control, and moving $k$ from 0 to a few hundred steps later gives the rewinding of the next subsection. And omitting the comment on the training line (\emph{reapply the mask at every step}) lets momentum and weight decay revive the slots that were set to zero.
+
+\begin{lstlisting}[caption={A pruning training loop. Without the one line that reapplies the mask at every step, the results change.}, language=Python, style=kaolstplain, captionpos=t]
+import torch
+
+def train_masked(net, masks, batches, opt, loss_fn):
+    for x, y in batches:
+        opt.zero_grad()
+        loss_fn(net(x), y).backward()
+        opt.step()
+        with torch.no_grad():
+            for m, mk in zip(prunable(net), masks):
+                m.weight.mul_(mk)      # re-apply AFTER the step
+    return net
+
+# Why after the step, every step:
+#   momentum carries a nonzero velocity into pruned slots
+#   weight decay and Adam's epsilon also move exact zeros
+#   one missing line turns "90 percent sparse" into "dense with small weights"
+# Check it: assert (m.weight[mk == 0] == 0).all() at the end of training.
+\end{lstlisting}
+
+\subsection{The Later Finding That Rewinding Is Necessary}\labsubsec{54.2.3}
+The original form was reproduced on small networks and small data, but \emph{as the scale grew, it did not hold as it was.} The fix that later work found was to move the rewind point from the initial values to a few hundred steps into training\sidecite{frankle2020linear}.
+
+One explanation of why has been proposed. If the noise of SGD is large early in training, trajectories branch, and the correspondence ``training from these initial values with this mask goes there'' breaks. Rewinding to a point a few hundred steps in, after the trajectory has stabilized, restores that correspondence. This explanation connects to the discussion of linear mode connectivity in Part~6.
+
+This is the \textbf{thirteenth reproducibility case} collected in this book, and the last (\refapx{app-repro}). Let us write its form precisely. The original claim was not wrong; \emph{its range of validity was narrow}, and later work found a fix that widened that range. It has the same structure as the other cases in \refapx{app-repro}, and the attitude set up in \refsubsec{8.2.7} (knowing how refuted explanations live on in the literature) is needed here too.
+
+\subsection{Computing the Relationship between the Pruning Ratio and the Actual Savings}\labsubsec{54.2.4}
+\begin{example}
+	A $256\times256$ fp32 weight matrix is stored in CSR. Above what sparsity does it become smaller than dense storage? What are the actual savings at 90\%?
+\end{example}
+
+CSR stores one column index for each value, plus the row pointers. If the values and indices are 4 bytes each,
+\begin{equation*}
+	B_{\mathrm{CSR}}=\mathrm{nnz}\cdot(4+4)+(n+1)\cdot4,
+	\qquad
+	B_{\mathrm{dense}}=n^2\cdot4
+\end{equation*}
+so substituting $\mathrm{nnz}=n^2(1-s)$ and solving the inequality gives $s>1/2+(n+1)/(2n^2)$, which at $n=256$ is $s>0.502$. \textbf{Up to 50\% sparsity, sparse storage is actually larger.} The second term, created by the row pointers, vanishes as $n$ grows, so the break-even point converges to $1/2$.
+
+At 90\%, $B_{\mathrm{CSR}}=52.2$KiB versus $B_{\mathrm{dense}}=256$KiB is a $4.90$-fold saving, half of the ideal 10-fold. At 99\% it is $41.8$-fold, 42\% of the ideal 100-fold. The calculation of \refsubsec{54.2.5} confirms these values.
+
+\textbf{There is no bridge from the sentence ``we pruned 90\%'' to ``it became 10 times smaller.''} This is because an index costs as much as a value, and it is the first reason the structured sparsity of \refsec{54.3} came about.
+
+\subsection{Comparison with a Random-Reinitialization Control}\labsubsec{54.2.5}
+The experiment in this subsection runs \refalg{54.2-imp} with three rewinding schemes. The results are shown in \reffig{54.2.5-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_54_2_5.pdf}
+	\caption[{Comparison with a Random-Reinitialization Control}]{(a) Sparsity--accuracy curves of the three rewinding schemes, (b) differences from the control, (c) CSR storage size, (d) ideal and actual savings}
+	\labfig{54.2.5-fig1}
+\end{figure*}
+
+(a) is the whole of this section. Up to 80\% sparsity the three curves practically overlap. \textbf{In this range there are no grounds to say ``we found the winning ticket,''} because with the mask alone any initial values give the same performance. The gap opens beyond 90\%. At $91.5$\% sparsity rewinding to the initial values gives $0.975$, while random reinitialization gives $0.950$ at $90.5$\% and falls to $0.927$ at $94.1$\%.
+
+Rewinding to step 150 was the most stable over the whole range ($0.980$ at $89.9$\%). This means that even at this scale, rewinding does no harm.
+
+(c) and (d) confirm the hand calculation of \refsubsec{54.2.4}. The break-even point was just above 50\%, as the hand calculation said\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH54/54_2_5_lottery_ticket.ipynb}.}.
+
+\subsection{Hardware Cannot Exploit Unstructured Sparsity}\labsubsec{54.2.6}
+The story already told about the sparsity of ReLU in \refsubsec{6.3.6} and repeated about mixtures of experts in \refsubsec{17.6.6} appears here for the third time. This time it is pruning.
+
+The reason is the same every time. Dense matrix multiplication is fast because its memory access is regular and vector instructions apply as they are. If the positions of the zeros are irregular, (i) indices must be read, (ii) accesses scatter, and (iii) vector lanes sit idle. These three eat up the savings.
+
+In the measurement of \refsubsec{54.3.5}, CSR at 75\% sparsity was \emph{slower} than dense ($0.80$ times), and at 90\% it was barely $1.84$ times faster, 18\% of the ideal 10-fold. There are two answers: push the sparsity to the extreme (accuracy usually cannot hold up), or give the sparsity \emph{structure}. The next section takes up the latter.
+
+\subsection{A Case Where the Original Form Was Revised at Larger Scale}\labsubsec{54.2.7}
+We enter the story of \refsubsec{54.2.3} into this book's list of reproducibility cases and write down its form precisely.
+
+\emph{Original claim.} A subnetwork with its original initial values rivals the dense network.
+
+\emph{Reproduction result.} It reproduced at small scale and did not reproduce as it was at large scale.
+
+\emph{Revision.} If the rewind point is moved from the initial values to some point early in training, it holds at large scale too.
+
+\emph{What remains.} Why it must be that point, and how to choose that point in advance, are open questions.
+
+This form matters because it \emph{distinguishes ``wrong'' from ``narrow in range.''} This book writes the two cases differently. The internal covariate shift of \refsec{8.2} is a refuted explanation, and the lottery ticket hypothesis is a claim whose range was revised. Keeping this distinction when reading papers is what accurate reading means. And in both cases, \textbf{changing the scale can change the conclusion}; that is the warning this book has repeated.
+
+\clearpage
+\section{Structured Sparsity and Hardware Support}\labsec{54.3}
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Why does that particular pattern get hardware acceleration?
+	\item What do structural constraints cost?
+	\item How well do the reduction in operations and the measured speed agree?
+\end{enumerate}
+
+\subsection{The Definition of 2:4 Sparsity and the Principle of Its Hardware Acceleration}\labsubsec{54.3.1}
+\textbf{2:4 sparsity} is the constraint that exactly two of every four consecutive weights are nonzero\sidecite{mishra2021accelerating}. The sparsity is \emph{fixed} at exactly 50\%.\index{2:4 sparsity}
+
+Why this pattern in particular? Because of the balance between the cost of storing indices and the compression rate. The number of ways to choose two of four positions is $\binom{4}{2}=6$, so $\lceil\log_2 6\rceil=3$ bits suffice, and actual implementations use 2 bits per position, 4 bits in total. The values are two fp16 numbers (32 bits), so the index overhead is 12.5\%. Compared with the CSR of \refsubsec{54.2.4}, where the index was as large as the value, this is a different order of magnitude.
+
+\begin{marginfigure}
+	\begin{tikzpicture}[scale=0.78]
+		\node[slab] at ({1.9},{2.6}) {\scriptsize the original four values};
+		\foreach \i/\c/\t in {0/okSky/{$w_1$}, 1/okVerm/{$w_2$}, 2/okSky/{$w_3$}, 3/okVerm/{$w_4$}} {
+			\node[box, fill=\c!16, minimum width=0.8cm, minimum height=0.5cm]
+				at ({\i*1.0+0.4},{2.0}) {\scriptsize \t};
+		}
+		\node[slab, okVerm, anchor=west] at ({2.0},{1.33}) {\scriptsize keep the two largest};
+		\draw[flow] ({1.9},{1.66}) -- ({1.9},{0.98});
+		\node[slab] at ({1.9},{0.7}) {\scriptsize compressed form};
+		\foreach \i/\t in {0/{$w_2$}, 1/{$w_4$}} {
+			\node[box, fill=okVerm!16, minimum width=0.8cm, minimum height=0.5cm]
+				at ({\i*1.0+0.9},{0.1}) {\scriptsize \t};
+		}
+		\node[box, fill=okGreen!16, minimum width=1.0cm, minimum height=0.5cm]
+			at ({3.1},{0.1}) {\scriptsize 1,3};
+		\node[slab, okGreen] at ({3.1},{-0.5}) {\scriptsize 4-bit index};
+		\node[slab, align=center] at ({1.9},{-1.22})
+			{\scriptsize half the values $+$ 12.5\% index\\ \scriptsize $=$ storage cut 1.78-fold};
+	\end{tikzpicture}
+	\caption[{2:4 Compression}]{2:4 compression. The index that picks two of four positions is only 4 bits, so the index does not grow as large as the values, as it does in CSR. This ratio is why hardware chose this pattern.}
+	\labfig{54.3.1-24}
+\end{marginfigure}
+
+\reffig{54.3.1-24} is that calculation. The principle of the acceleration is this. A dedicated circuit reads the two compressed values and the index as they are and picks out the corresponding two positions of the activation vector on the other side to multiply. The point is that \emph{it does not decompress}, which is why in theory it doubles the throughput.
+
+\subsection{Structured Patterns and the Accuracy Loss of Each}\labsubsec{54.3.2}
+The larger the unit of the constraint, the easier it is to exploit and the fewer the degrees of freedom.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{The spectrum of structured sparsity. Going down, exploitation gets easier and accuracy gets harder.}
+	\labtab{54.3.2-spec}
+	\small
+	\begin{tabular}{@{}L{25mm}L{36mm}L{33mm}@{}}
+		\toprule
+		\bfseries Unit & \bfseries How it is exploited & \bfseries Accuracy\\
+		\midrule
+		individual weights & needs indices, no acceleration & smallest loss\\
+		2:4 & dedicated instructions & usually recoverable\\
+		blocks & reuses dense kernels & more loss with larger blocks\\
+		channels/heads & actually shrinks the tensor & large loss\\
+		layers & makes the model shallower & largest loss\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The bottom two rows of \reftab{54.3.2-spec} are special for a reason. Deleting channels or heads \emph{shrinks the shape of the tensor itself.} It becomes not a sparse matrix but simply a smaller dense matrix, so the gain is realized on any hardware and the memory actually shrinks. From the standpoint of deployment this side is therefore the surest. In exchange, the work the deleted channels did disappears entirely.
+
+\subsection{Comparing Sparse-from-the-Start Training with Post Hoc Sparsification}\labsubsec{54.3.3}
+Post hoc sparsification trains a dense network and then cuts it. The training cost is that of the dense network.
+
+Training sparse from the start can reduce the training cost as well. But if the mask is fixed, bad early choices cannot be undone, so practical methods \emph{change the mask} during training, pruning connections and regrowing them elsewhere.
+
+The relationship among the three is this. In \emph{accuracy}, post hoc sparsification is usually better, because the solution found by dense training serves as the reference. In \emph{training cost}, sparse-from-the-start training is better. In \emph{implementation difficulty}, post hoc is far easier. And as \refsubsec{54.2.5} showed, either way the contribution of the method can be isolated only by comparison with a \textbf{random-mask control}.
+
+\subsection{The Optimal Mask Problem under a Constraint and the Optimality of the Greedy Solution}\labsubsec{54.3.4}
+\begin{example}
+	Formulate the problem of finding the mask $M$ that minimizes $\|W-M\odot W\|_F^2$ under the 2:4 constraint, and show that the greedy solution of choosing the top two by absolute value in each group of four is optimal.
+\end{example}
+
+Writing the objective split into groups of four positions gives
+\begin{equation*}
+	\|W-M\odot W\|_F^2=\sum_{g}\sum_{i\in g}(1-m_i)w_i^2
+\end{equation*}
+and in each group $g$ the constraint $\sum_{i\in g}m_i=2$ is independent of the other groups. The whole problem therefore \emph{separates completely} into per-group problems.
+
+The problem for one group is ``discard two of the four $w_i^2$ so as to minimize the sum,'' and the answer is to discard the two smallest. That is, \textbf{the greedy solution that keeps the top two by absolute value is exactly optimal}.
+
+This result matters in practice because choosing the mask needs no search. But remember that the objective is \emph{the Frobenius distance of the weights}. What one actually wants to minimize is the increase in loss, and using that brings in the Hessian, so the groups no longer separate. \textbf{Separability is the whole of this theorem, and it was obtained by choosing a simple objective.}
+
+\subsection{Comparing the Measured Speedups of Three Kinds of Sparsity}\labsubsec{54.3.5}
+The experiment in this subsection is where Part~9 checks once more ``the gap between FLOPs savings and the wall clock.'' The results are shown in \reffig{54.3.5-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_54_3_5.pdf}
+	\caption[{Comparing the Measured Speedups of Three Kinds of Sparsity}]{(a) Measured times of the three methods, (b) ideal savings and measured speedups, (c) time and storage of 2:4, (d) attainment as a function of block size}
+	\labfig{54.3.5-fig1}
+\end{figure*}
+
+In (a), the time of the dense product with only a mask applied is flat regardless of sparsity, because multiplying by 0 is still multiplying. CSR is still slower than dense at 75\% sparsity ($0.80$ times), and becomes $1.84$ times faster at 90\% and $11.9$ times at 99\%.
+
+(b) is this chapter's FLOPs-versus-wall-clock figure. At 90\% the ideal is 10-fold and the measurement $1.84$-fold, an \textbf{attainment of 18\%}. Even at 99\% it is 12\%.
+
+In (c), 2:4 gave no speedup at all on this CPU ($0.84$ times). Storage shrank $1.88$-fold (counting fp32 values; counted in fp16 as in \refsubsec{54.3.1}, it is $1.78$-fold). These bars are the statement of \refsubsec{54.3.7}: \textbf{without dedicated instructions, there is nothing to do but decompress and run a dense product}.
+
+(d) has the most to teach. Sweeping the block size at 75\% sparsity, the attainment rises from 3\% at size 16 to 24\% at 32, 58\% at 128, and 71\% at 256. \textbf{The gain of structured sparsity does not come from being ``structured'' alone; it comes when the structure matches the hardware's efficient regime}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH54/54_3_5_structured_sparsity.ipynb}.}.
+
+\subsection{The Trade-off That Structural Constraints Lower Accuracy Further}\labsubsec{54.3.6}
+The optimal mask of \refsubsec{54.3.4} is optimal \emph{under the constraint}. It is worse than the optimum without the constraint. That at the same sparsity an unstructured mask is always at least as good as a structured one is true by definition; the question is how large the difference is.
+
+The empirically known order is the order of \reftab{54.3.2-spec}. 2:4 is usually recovered by retraining, blocks are harder to recover the larger they are, and channel-level pruning requires substantial retraining.
+
+So the design question is fixed precisely. \textbf{Which constraint turns into an actual gain on my hardware, and can its accuracy price be covered by retraining?} Both questions must be measured in one's own setting; \reffig{54.3.5-fig1}(d) answers the first, and a control experiment in the style of \refsubsec{54.2.5} the second.
+
+\subsection{Supported Patterns Change with Hardware Generations}\labsubsec{54.3.7}
+2:4 began to be supported by accelerators of a particular generation and is absent from earlier ones. Support for 4:8 or for block units is discussed for yet other generations. That is, \emph{the pattern itself is a moving target}.
+
+This fact has two consequences for design. First, \textbf{do not bake the compressed form into the model.} A model retrained for 2:4 and deployed gains nothing on hardware that does not support that pattern, and undoing it requires retraining. It is safer to keep the mask separate as metadata and reapply it when needed.
+
+Second, \textbf{weigh portability together with performance.} Even if compression optimized for particular hardware earns a factor of two there, the average gain is much smaller when the deployment targets span several generations. Just as the topology determined the parallel configuration in \refsubsec{53.4.7}, here the instruction set determines the compressed form. This is the second place in Part~9 where the same sentence appears: \emph{hardware determines software design}.
+
+\subsection{The Storage Ledger of 2:4 Compression and the Error Cost of Structural Constraints}\labsubsec{54.3.8}
+\begin{exercise}\labexercise{54.3.8}
+	We redo the calculation of \reffig{54.3.1-24} for each precision and check the greedy solution of \refsubsec{54.3.4} on a small example.
+	\begin{enumerate}
+		\item Count the storage of a group of four positions in fp16, int8, and int4. Compare the number of bits of the two values plus the $4$-bit index with the original four values to find the compression ratio, and write how the share of the index overhead changes as the precision gets lower.
+		\item Find the information-theoretic minimum number of index bits from the number of ways to choose two of four positions, and write where the difference from the $4$ bits used by actual implementations comes from. Apply the same argument to $4{:}8$ to compute the minimum bits and the overhead, and determine toward which row of \reftab{54.3.2-spec} it moves.
+		\item For the eight weights $(0.9,\,-1.4,\,0.2,\,0.5\mid 0.1,\,-0.05,\,0.3,\,-0.2)$, compute $\lVert W-M\odot W\rVert_F^2$ of the 2:4 mask group by group and sum. Also find the value given by an unstructured mask at the same sparsity of $50\%$, and write the ratio of the two values.
+		\item In item 3 the per-group problems were independent of one another, so the greedy solution was optimal. If the objective becomes the increase in loss, the Hessian comes in and the independence breaks. Decide whether there is still a guarantee that the mask of item 3 is optimal, citing the last sentence of \refsubsec{54.3.4} as the grounds.
+		\item Place the storage savings of item 1 next to the measurements of \refsubsec{54.3.5}. Point out the case where storage shrank but speed stayed the same, and explain its cause with one of the two consequences of \refsubsec{54.3.7}. Compute the overall average speedup when only half of the deployment targets support 2:4 and the other half gain nothing.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Knowledge Distillation --- What Is Transferred}\labsec{54.4}
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What more do soft targets carry?
+	\item How does the temperature change the gradient?
+	\item What is needed to say that ``knowledge was transferred''?
+\end{enumerate}
+
+\subsection{The Definition of the Distillation Loss and the Information Carried by Soft Targets}\labsubsec{54.4.1}
+
+\begin{marginfigure}
+	\begin{tikzpicture}[scale=0.72]
+		\foreach \r/\lb/\ha/\hb/\hc in {2.6/{one-hot}/1.0/0.0/0.0,
+			1.3/{smoothed}/0.88/0.06/0.06, 0.0/{teacher}/0.90/0.09/0.01} {
+			\node[slab, anchor=east] at ({-0.15},{\r+0.35}) {\scriptsize \lb};
+			\draw[fill=okSky!30, draw=okBlue, line width=0.5pt]
+				({0.1},{\r}) rectangle ({0.1+\ha*1.0},{\r+0.28});
+			\draw[fill=okGreen!35, draw=okGreen, line width=0.5pt]
+				({1.35},{\r}) rectangle ({1.35+\hb*1.0},{\r+0.28});
+			\draw[fill=okVerm!35, draw=okVerm, line width=0.5pt]
+				({2.6},{\r}) rectangle ({2.6+\hc*1.0},{\r+0.28});
+		}
+		\node[slab] at ({0.5},{3.35}) {\scriptsize class 1};
+		\node[slab] at ({1.75},{3.35}) {\scriptsize class 2};
+		\node[slab] at ({3.0},{3.35}) {\scriptsize class 3};
+		\node[slab, okVerm, align=left] at ({1.9},{-0.6})
+			{\scriptsize only the teacher tells\\ \scriptsize class 2 from class 3};
+	\end{tikzpicture}
+	\caption[{Three Target Distributions}]{Three target distributions. Smoothing gives the same mass to every wrong answer, while the teacher gives a different ratio for each example. That difference was 63\% of the distillation gain.}
+	\labfig{54.4.1-targets}
+\end{marginfigure}
+Knowledge distillation\index{knowledge distillation} uses the teacher's output distribution as the student's target\sidecite{hinton2015distilling}. The loss is a blend of two terms.
+\begin{equation}
+	L=\alpha\,L_{\mathrm{CE}}(z_s,y)
+	+(1-\alpha)\,T^2\,\kl\bigl(\mathrm{softmax}(z_t/T)\,\|\,\mathrm{softmax}(z_s/T)\bigr).
+	\labeq{54.4.1-kd}
+\end{equation}
+The temperature $T$ softens both distributions together.
+
+\reffig{54.4.1-targets} places the three target distributions side by side. What is transferred? A one-hot label says only ``this is a 3.'' The teacher's distribution says ``it is a 3, and it is ten times more likely to be an 8 than a 5.'' This \textbf{relative similarity between classes} is the extra information in soft targets, and it is what the original paper called dark knowledge.
+
+This is also why the temperature is needed. A well-trained teacher is usually overconfident, so at $T=1$ its distribution is practically one-hot and carries no extra information. Raising $T$ brings out the ratios among the small probabilities. But if $T$ is too large, the distribution approaches uniform and again carries no information. In the measurement of \refsubsec{54.4.5}, the optimum was near $T=6$.
+
+\subsection{The Gradient Scale as a Function of Temperature and Its Correction}\labsubsec{54.4.2}
+We compute why \refeq{54.4.1-kd} carries the factor $T^2$.
+
+\begin{proposition}[The Temperature Shrinks the Gradient by $1/T^2$]\labprop{54.4.2-t2}
+	Writing the soft-target term as $\kl(p_t^{(T)}\|p_s^{(T)})$, its gradient with respect to the student logits is
+	\begin{equation*}
+		\frac{\partial}{\partial z_{s,i}}\kl
+		=\frac{1}{T}\bigl(p_{s,i}^{(T)}-p_{t,i}^{(T)}\bigr)
+	\end{equation*}
+	and when $T$ is large, $p^{(T)}_i\approx\frac1K+\frac{z_i-\bar z}{KT}$, so the gradient is $O(1/T^2)$. Hence multiplying by $T^2$ gives a magnitude independent of the temperature.
+\end{proposition}
+
+\begin{proof}
+	Since $p_{s}^{(T)}=\mathrm{softmax}(z_s/T)$, the chain rule produces one factor $1/T$. Meanwhile, expanding $\mathrm{softmax}$ to first order in $z/T$ gives $p_i^{(T)}=\frac1K\bigl(1+\frac{z_i-\bar z}{T}\bigr)+O(T^{-2})$, so $p_{s,i}^{(T)}-p_{t,i}^{(T)}=\frac{1}{KT}\bigl((z_{s,i}-\bar z_s)-(z_{t,i}-\bar z_t)\bigr)+O(T^{-2})$. Multiplying the two gives $1/T^2$.
+\end{proof}
+
+The practical consequence of \refprop{54.4.2-t2} is clear. If the $T^2$ correction is left out, the contribution of the soft term quietly disappears as the temperature is raised, which leads to the wrong conclusion that ``raising $T$ makes little difference.'' That one line can be checked in the code of \refsubsec{54.4.5}.
+
+The expansion has a by-product as well. As $T\to\infty$ the soft term becomes proportional to \emph{the square of the centered difference of the logits}, so distillation at high temperature approaches logit regression.
+
+\subsection{The Families of Distillation and What Each Tries to Transfer}\labsubsec{54.4.3}
+The families divide by what they take as the object of transfer.
+
+\emph{Logit distillation} matches the output distributions. The architectures may differ, and it is the easiest to implement.
+
+\emph{Feature distillation} matches the representations of intermediate layers. It carries more information but needs a layer correspondence and dimension matching, and \emph{which layer to match to which} becomes a new hyperparameter.
+
+\emph{Relational distillation} matches the relations \emph{between} examples. If two examples were close in the teacher's representation space, it asks them to be close in the student's as well, and it speaks the same language as the representation-similarity tools of Part~4 (\refsubsec{19.4.1}).
+
+\emph{Self-distillation} uses the same architecture for teacher and student. There are reports that performance rises even though capacity does not grow, and if so, what is transferred is likely not ``knowledge'' but the smoothness of the target distribution (that is, regularization). The next two subsections are ways of measuring that possibility.
+
+Putting the three modes into one procedure gives \refalg{54.4-kd}. \textbf{Placing the control as a branch of the same function rather than as a separate experiment outside the code} is the trick that makes the discipline of \refsubsec{54.4.6} actually kept.
+
+\begin{algorithm}[!htbp]
+	\caption{One step of distillation --- keeping the control switch inside the algorithm}\labalg{54.4-kd}
+	\KwIn{teacher $f_t$ (optional), batch $(x,y)$, temperature $T$, blend $\alpha$, smoothing $\epsilon$, mode}
+	\KwOut{student parameter update}
+	$z_s\leftarrow f_s(x)$\;
+	\uIf{mode $=$ hard}{
+		$L\leftarrow\mathrm{CE}(z_s,y)$ \tcp*[r]{baseline}
+	}
+	\uElseIf{mode $=$ smoothing}{
+		$q\leftarrow(1-\epsilon)\,\mathrm{onehot}(y)+\epsilon/K$ \tcp*[r]{control without a teacher}
+		$L\leftarrow-\textstyle\sum_i q_i\log\mathrm{softmax}(z_s)_i$\;
+	}
+	\Else{
+		$z_t\leftarrow f_t(x)$ (gradient stopped)\;
+		$L\leftarrow\alpha\,\mathrm{CE}(z_s,y)+(1-\alpha)\,T^2\,
+		\kl\bigl(\sigma(z_t/T)\,\|\,\sigma(z_s/T)\bigr)$ \tcp*[r]{$T^2$ from \refprop{54.4.2-t2}}
+	}
+	$\theta_s\leftarrow\mathrm{Opt}(\theta_s,\nabla L)$\;
+	\Return $\theta_s$\;
+\end{algorithm}
+
+\subsection{Computing How Much More Information Soft Targets Give}\labsubsec{54.4.4}
+\begin{example}
+	In a three-class problem the true label is 1. When the teacher's output is $(0.9,\,0.09,\,0.01)$, quantify what this target carries beyond the one-hot $(1,0,0)$.
+\end{example}
+
+The entropy of the one-hot target is 0. The entropy of the teacher's distribution is
+\begin{equation*}
+	H=-0.9\ln0.9-0.09\ln0.09-0.01\ln0.01=0.3576\ \text{nats}
+\end{equation*}
+and this value is the \emph{total amount of uncertainty} the teacher leaves. That ``class 2 is nine times more plausible than class 3'' is one piece of the information the distribution carries, and the size of that ratio itself, $\ln9=2.20$ nats, must be counted separately. The one-hot target has zero entropy and carries no ratio between the two wrong answers.
+
+The key is that this \emph{ratio} differs from example to example. Some 3s resemble an 8 and some resemble a 5. The one-hot target does not distinguish the two examples, but the teacher's distribution does. \textbf{What soft targets give is a target that differs by example}, which is why they differ in principle from uniform label smoothing.
+
+But \emph{differing in principle} and \emph{that difference actually producing performance} are different claims. The next subsection separates the two.
+
+\subsection{Student Performance by Temperature and a Comparison with a Label-Smoothing Control}\labsubsec{54.4.5}
+The experiment in this subsection \emph{decomposes} the gain of distillation. The results are shown in \reffig{54.4.5-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_54_4_5.pdf}
+	\caption[{Student Performance by Temperature and a Comparison with a Label-Smoothing Control}]{(a) Student performance by temperature, (b) the label-smoothing control, (c) the distillation gain by student capacity, (d) with and without a teacher assistant}
+	\labfig{54.4.5-fig1}
+\end{figure*}
+
+In (a), distillation beats hard targets and is best near $T=6$. Averaged over three seeds, hard targets give $0.9555$ and the best distillation $0.9715$.
+
+(b) is the core of this section. \textbf{Label smoothing alone, using no teacher at all, reaches $0.9614$.} Of the distillation gain of $+0.0160$, $+0.0059$, or \textbf{37\%, is explained without a teacher.} The remaining 63\% is the share the teacher actually transferred, and without the control this decomposition cannot be made.
+
+In (c), the distillation gain changes with the student's size: $+0.064$ at width 8, $+0.003$ at width 24, and $+0.008$ at width 192. \textbf{It is not monotone}. It almost vanishes at width 24 and comes back a little at width 192, so what three points can say goes only as far as ``the gain is large when the capacity is very small''; to say anything about the shape beyond that, more points are needed.
+
+(d) is a place where the expectation missed, so we write it down as it is. By the teacher-assistant logic of \refsubsec{54.4.7}, the width-8 student should do better going through an assistant, but here \textbf{learning directly was better} ($0.9446$ versus $0.9370$)\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH54/54_4_5_distillation.ipynb}.}.
+
+\subsection{Part of the Distillation Gain Is a Label-Smoothing Effect}\labsubsec{54.4.6}
+The 37\% of \reffig{54.4.5-fig1}(b) is the grounds of this section. And the point is that the ratio differs from setting to setting. In some settings almost all of it is the smoothing effect; in others most of it is genuine transfer.
+
+Hence a reporting rule settles.
+
+\begin{quote}
+	\textbf{To write the sentence ``the teacher's knowledge was transferred,'' a control without a teacher is needed.} At a minimum, three must be compared at the same budget: (i) hard targets alone, (ii) label smoothing with the same target entropy, and (iii) distillation.
+\end{quote}
+
+Research on what label smoothing itself does makes this comparison more interesting\sidecite{muller2019does}. Smoothing gathers the representations of the same class more tightly, and it has been reported that this property can actually be harmful \emph{when the model is used as a teacher for distillation}, because a teacher trained with smoothing has itself erased the information it would transfer. Because of such interactions, when the two techniques are used together, a control for each is not enough; the combination must be measured as well.
+
+\subsection{Failure When the Capacity Gap between Teacher and Student Is Large}\labsubsec{54.4.7}
+Distillation is \emph{non-monotone} in the capacity gap. With no gap there is nothing to learn, and with too large a gap it cannot be learned. The reason for the latter is that the student lacks the very expressivity to imitate the teacher's distribution, and then demanding that it match the soft targets strongly even interferes with learning the hard targets.
+
+The proposed remedy is a \textbf{teacher assistant}\sidecite{mirzadeh2020improved}. A medium-sized model is distilled from the teacher, and then it serves as the teacher from which the final student is distilled. The gap is crossed in two steps.
+
+Yet in \reffig{54.4.5-fig1}(d) this remedy did not work. The natural reading is that at this scale the gap between teacher and student was not large enough to need an assistant, and the information lost by passing through the assistant once was larger. The settings where the assistant was reported to help had far larger gaps.
+
+This result should be read not as a failure but as \emph{a confirmation of conditions}. \textbf{The gain of a technique is conditional, and not checking that condition in one's own setting is borrowing someone else's condition.} Principle 3 of the Part~2 closing (what is fixed and what is measured changes the conclusion) holds here just the same.
+
+\clearpage
+\section{Low-Rank Adaptation and the PEFT Family}\labsec{54.5}
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What are the grounds for the hypothesis that ``adaptation is low-rank''?
+	\item Why does the initialization convention start from the identity?
+	\item Is merging several updates additive?
+\end{enumerate}
+
+\subsection{The Definition of Low-Rank Updates and the Hypothesis That Adaptation Is Low-Rank}\labsubsec{54.5.1}
+\textbf{Low-rank adaptation}\index{low-rank adaptation} freezes the pretrained weights and restricts only the update to low rank\sidecite{hu2022lora}.
+\begin{equation}
+	W'=W_0+\Delta W,
+	\qquad
+	\Delta W=s_r\,BA,
+	\quad B\in\bbR^{d_{\mathrm{out}}\times r},\ A\in\bbR^{r\times d_{\mathrm{in}}}.
+	\labeq{54.5.1-lora}
+\end{equation}
+The trained parameters shrink from $d_{\mathrm{out}}d_{\mathrm{in}}$ to $r(d_{\mathrm{out}}+d_{\mathrm{in}})$. If the rank $r$ is much smaller than the two dimensions, the difference is orders of magnitude.
+
+For this method to work, one hypothesis is needed: \emph{the update required for adaptation must actually be low-rank.} This is not a proven theorem but an empirical hypothesis, and it can be measured directly: do full fine-tuning and look at the singular values of $\Delta W=W_{\mathrm{ft}}-W_0$.
+
+In the measurement of \refsubsec{54.5.6}, the top singular value of each layer held $52$--$76$\% of the energy, and \textbf{the number of singular values needed to reach 90\% of the energy was 6 in the layer of rank 64 and 8 in the layer of rank 192} (4 in the output layer of rank 10). This is direct evidence for the hypothesis, and at the same time it shows that the degree to which it holds differs from layer to layer.
+
+\subsection{The Effects of Choosing the Rank, Scale, and Target Layers, and the Initialization Convention}\labsubsec{54.5.2}
+\refeq{54.5.1-lora} has three knobs.
+
+\emph{The rank $r$.} It sets the upper bound on the rank of the expressible update and the number of trained parameters.
+
+\emph{The scale $s_r$.} The convention is to set $s_r=\alpha/r$ (we add the subscript because it is a different knob from the quantization scale $s$) so that the size of the update stays similar as $r$ changes. Then changing $r$ changes $s$ along with it, so two knobs move at once. \textbf{To compare ranks fairly, it is better to fix $s$.}
+
+\emph{Target layers.} It can be attached to every linear layer or only to the queries and values of attention. Where to spend the same parameter budget depends on the task.
+
+The initialization convention is the elegant part of this method. \textbf{$A$ starts small and random, and $B$ starts at exactly 0.} Then $\Delta W=0$, so the function at the start of adaptation is \emph{exactly} that of the pretrained model. It is the same logic as starting the scalar of the residual branch at 0 in \refch{CH07} (\refsubsec{7.7.3}): \emph{start what is newly attached at the identity}.
+
+\begin{algorithm}[!htbp]
+	\caption{Low-rank adaptation --- starting from the identity and learning only a low-rank part}\labalg{54.5-lora}
+	\KwIn{pretrained weights $W_0$, rank $r$, scale $s_r$}
+	\KwOut{adapted effective weights}
+	$A\sim\mathcal N(0,1/d_{\mathrm{in}})$, \quad $B\leftarrow\mathbf{0}$ \tcp*[r]{start at $\Delta W=0$}
+	freeze $W_0$\;
+	\For{$t\leftarrow1$ \KwTo $T$}{
+		$y\leftarrow xW_0^\top+s\,(xA^\top)B^\top$ \tcp*[r]{never form $BA$}
+		$(A,B)\leftarrow\mathrm{Opt}\bigl((A,B),\,\nabla_{A,B}L\bigr)$\;
+	}
+	\Return $W_0+s_rBA$ \tcp*[r]{merged at deployment: no added inference latency}
+\end{algorithm}
+
+The fourth line of \refalg{54.5-lora} is the trick of the implementation. Forming $BA$ explicitly creates a $d_{\mathrm{out}}d_{\mathrm{in}}$ matrix, so $x$ is first multiplied by $A^\top$ to bring it down to $r$ dimensions and then multiplied by $B^\top$. And the last line is where this method parts ways with the adapter family. \textbf{A low-rank update can be added into the original weights, so it adds no latency at inference.}
+
+\begin{lstlisting}[caption={A low-rank adapter. B starts at 0 and is merged in at deployment.}, language=Python, style=kaolstplain, captionpos=t]
+import torch
+import torch.nn as nn
+
+class LoRALinear(nn.Module):
+    def __init__(self, base: nn.Linear, r=8, scale=1.0):
+        super().__init__()
+        self.base = base
+        for p in self.base.parameters():
+            p.requires_grad_(False)          # freeze the pretrained weight
+        d_out, d_in = base.weight.shape
+        self.A = nn.Parameter(torch.randn(r, d_in) / d_in ** 0.5)
+        self.B = nn.Parameter(torch.zeros(d_out, r))   # identity at step 0
+        self.scale = scale
+
+    def forward(self, x):
+        # never build B @ A: go through the r-dimensional bottleneck
+        return self.base(x) + self.scale * (x @ self.A.T) @ self.B.T
+
+    @torch.no_grad()
+    def merge_(self):
+        self.base.weight += self.scale * (self.B @ self.A)
+        self.A.zero_(); self.B.zero_()       # inference cost is now zero
+\end{lstlisting}
+
+\subsection{Comparing the PEFT Family on Three Axes}\labsubsec{54.5.3}
+We compare the methods of parameter-efficient fine-tuning along three axes.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{The PEFT family. The third column is the one that decided practical adoption.}
+	\labtab{54.5.3-peft}
+	\small
+	\begin{tabular}{L{22mm}L{18mm}L{17mm}L{32mm}}
+		\toprule
+		\bfseries Method & \bfseries Trained parameters & \bfseries Inference latency & \bfseries Characteristic\\
+		\midrule
+		adapters & medium & increases & modules inserted between layers\\
+		prefix tuning & small & increases & learned keys/values placed before the context\\
+		prompt tuning & very small & increases & only the input embeddings are learned\\
+		IA$^3$ & very small & can be merged & learned scales on the activations\\
+		low-rank adaptation & adjustable & \textbf{none} & merged into the weights\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The third column of \reftab{54.5.3-peft} is the point. The adapter family\sidecite{houlsby2019parameter} inserts new modules between layers, so the inference path gets longer, and the synchronization points multiply, especially in serving spread over several devices. Prefix and prompt tuning lengthen the context and raise the cache cost of \refsec{54.6}. Only low-rank adaptation leaves no trace at deployment time.
+
+Counting parameters alone, prompt tuning is the most efficient, and the reason low-rank adaptation nevertheless became the standard in practice lies in the third column of this table. The discipline of \refsubsec{9.4.7}, that \textbf{the word ``efficiency'' must be used together with its axis}, holds here just the same.
+
+\subsection{Precision Interactions in Combination with Quantization}\labsubsec{54.5.4}
+Quantizing the pretrained weights to 4 bits and freezing them while training only the low-rank update in floating point reduces the memory of fine-tuning dramatically\sidecite{dettmers2023qlora}. Frozen weights need neither gradients nor optimizer states, so $14\Psi$ of the $16\Psi$ in \reftab{53.5.1-mem} disappears.
+
+Three precision interactions arise here.
+
+First, \emph{the forward pass uses the quantized weights, but the backward pass goes through them to reach $A,B$.} The quantization error enters the gradient as a bias, and how that bias projects onto the low-rank subspace is not well understood.
+
+Second, \emph{$\Delta W$ can absorb the quantization error of the frozen weights.} This is a gain: the adaptation compensates for part of the compression damage.
+
+Third, \emph{merging at deployment requires quantizing again.} $W_0^{(4\mathrm{bit})}+s_rBA$ is not 4-bit, so merging and requantizing creates new error and erases part of the adaptation. In practice, therefore, the adapter is kept separate rather than merged, or a short round of quantization-aware training is run again after merging.
+
+\subsection{Computing the Number of Trained Parameters and the Rank Bound of the Update as the Rank Varies}\labsubsec{54.5.5}
+\begin{example}
+	Attach low-rank adaptation of rank $r$ to the query and value projections of a transformer with $d=4096$. Find the number of trained parameters over 24 layers as a function of $r$, and compute its ratio to the total number of parameters when $r=8$.
+\end{example}
+
+Each layer has two matrices ($W_q,W_v$), and each gets $r(d+d)=2rd$ parameters, so a layer has $4rd$ and 24 layers have $96rd$. With $d=4096$ and $r=8$, this is
+\begin{equation*}
+	96\times8\times4096\approx3.1\times10^{6}
+\end{equation*}
+The total number of parameters is $24\times12d^2\approx4.8\times10^{9}$, so the ratio is $\mathbf{0.065\%}$.
+
+Let us also record the upper bound on the rank of the expressible update. Since $\mathrm{rank}(s_rBA)\leq r$, with $r=8$ only ranks up to 8 can be expressed for a $4096\times4096$ matrix. Counted in degrees of freedom it is $2rd-r^2$, which is $2r/d$ times the $d^2$ of a dense update. \textbf{How far one can go with $0.4$\% of the degrees of freedom} is the whole of this method, and the answer lies in the spectral measurement of \refsubsec{54.5.1}.
+
+\subsection{Measuring the Gap from Full Fine-Tuning by Sweeping the Rank}\labsubsec{54.5.6}
+The experiment in this subsection adapts a network trained on a pretraining task to a new task (inputs rotated by 90 degrees) while sweeping the rank. The results are shown in \reffig{54.5.6-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_54_5_6.pdf}
+	\caption[{Measuring the Gap from Full Fine-Tuning by Sweeping the Rank}]{(a) Performance on the new task by the number of trained parameters, (b) retention of the previous task, (c) singular values of the full fine-tuning update, (d) adding the two adapters}
+	\labfig{54.5.6-fig1}
+\end{figure*}
+
+In (a), $r=8$ (6,736 trained parameters) reaches $0.9320$, exactly the same as full fine-tuning (51,466). \textbf{It is the same performance with $7.6$ times fewer parameters}. Even $r=1$ (842) rises far, to $0.8514$ from $0.098$ before adaptation.
+
+In (b), the accuracy on the previous task is $0.310$ for low-rank adaptation ($r=8$) and $0.370$ for full fine-tuning. In this setting low-rank adaptation erased the previous task \emph{more}. The common belief that it causes less catastrophic forgetting did not hold here.
+
+(c) is the direct evidence for the low-rank hypothesis. The top singular value holds $52$--$76$\% of the energy, and the rank needed for 90\% is 4 to 8 depending on the layer. The two layers cited in \refsubsec{54.5.1} need 6 and 8, and the output layer needs 4.
+
+In (d), simply adding the two adapters collapses the performance of each: rotation goes from $0.932\to0.635$ and flip from $0.960\to0.373$\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH54/54_5_6_lora_rank.ipynb}.}.
+
+\subsection{Whether It Reduces Feature Distortion Is an Open Problem That Needs Separate Verification}\labsubsec{54.5.7}
+The claim that low-rank adaptation damages pretrained representations less is widespread. It has a plausible argument too: since the update is low-rank, most of the representation space is left untouched.
+
+But \reffig{54.5.6-fig1}(b) did not support that claim. And two statements must be distinguished in the first place.
+
+\emph{Statement 1.} The performance on the previous task is maintained after adaptation.
+
+\emph{Statement 2.} Adaptation distorts the internal representations less.
+
+What the feature-distortion theory of \refch{CH24} (\refsubsec{24.2.1}) deals with is Statement 2, and it is tied to out-of-distribution performance. Statement 1 is neither a necessary nor a sufficient condition for Statement 2. Statement 1 can break even if only the last layer changes a lot, and it can hold even if the representations change a lot, as long as the readout follows them.
+
+The precise statement is therefore this. \textbf{Whether low-rank adaptation reduces feature distortion is an open problem, and deciding it requires measuring with representation-level tools (the layerwise similarity comparison of \refsubsec{24.2.5}).} Retention of performance cannot answer in its place.
+
+\subsection{Interference When Merging Several Low-Rank Updates}\labsubsec{54.5.8}
+Let us read the result of \reffig{54.5.6-fig1}(d) precisely. Adding two updates $\Delta W_1=s B_1A_1$ and $\Delta W_2=sB_2A_2$ gives an update of rank $2r$. The reason the function under each update applied alone is not preserved is simple: \textbf{$f(W_0+\Delta W_1+\Delta W_2)$ is not any combination of $f(W_0+\Delta W_1)$ and $f(W_0+\Delta W_2)$}, because a neural network is nonlinear in its weights.
+
+What sets the size of the interference is \emph{how much the row spaces and column spaces of the two updates overlap}. If the row spaces of $A_1$ and $A_2$ are orthogonal, the interference is small; if they overlap, it is large. Under random initialization the two subspaces are nearly orthogonal in high dimension, but as training proceeds both move toward directions useful for the task, so they begin to overlap.
+
+Several practical remedies have been proposed: routing, which picks one adapter according to the input \emph{without merging}; imposing orthogonality constraints between the subspaces during training; and keeping several adapters together and training again briefly. In every case, \textbf{the assumption that ``adapters can simply be added'' is a claim to be verified}, and measuring each on its own task, as in \reffig{54.5.6-fig1}(d), is enough to verify it.
+
+\clearpage
+\section{The KV Cache and Inference Optimization}\labsec{54.6}
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What does the KV cache put an upper bound on?
+	\item What reduction techniques are there?
+	\item Why do the side effects of eviction not show up in short evaluations?
+\end{enumerate}
+
+\subsection{Computing the KV Cache Size and the Upper Bound on the Serving Batch Size}\labsubsec{54.6.1}
+In autoregressive generation each step needs the keys and values of all previous tokens. Recomputing them costs $O(n_{\mathrm{ctx}}^2)$, so they are stored. The size is
+\begin{equation}
+	M_{\mathrm{KV}}=2\,n_l\,n_{\mathrm{ctx}}\,h_{kv}\,d_h\,\tfrac{b}{8}\,B
+	\labeq{54.6.1-kv}
+\end{equation}
+where the leading 2 is for keys and values, $h_{kv}$ is the number of key/value heads, $d_h$ the dimension per head, $b$ the number of bits per element (so $b/8$ is in bytes), and $B$ the number of sequences processed at once. For standard multi-head attention $h_{kv}d_h=d_{\mathrm{model}}$, so this is the same formula as \refeq{13.12.3-kv}.
+
+Let us put in numbers. With $n_l=24$, $d=1024$, $n_{\mathrm{ctx}}=4096$, and fp16 ($b=16$), one sequence takes $2\times24\times4096\times1024\times2\approx0.4$GB. If an 80GB device spends 20GB on weights and activations and gives the remaining 60GB to the cache, the upper bound is \textbf{150 concurrent sequences}.
+
+Three proportionalities are to be read from \refeq{54.6.1-kv}. The cache is linear in $n_{\mathrm{ctx}}$, linear in $B$, and linear in $n_l h_{kv}d_h$. And as \refsec{54.8} will show, $B$ sets the throughput, so \textbf{the KV cache is the upper bound on serving throughput}. This is why every technique in this section exists.\index{KV cache}
+
+\subsection{Four Branches of Cache Reduction}\labsubsec{54.6.2}
+Each targets one factor of \refeq{54.6.1-kv}.
+
+\emph{Reduce the number of heads.} Multi-query attention shares the keys and values across all heads\sidecite{shazeer2019fast}, and grouped-query attention shares them within each of a few groups\sidecite{ainslie2023gqa}. The cache shrinks to one over the number of heads, or to one over the number of heads per group. The quality loss is small, so this has become the de facto standard.
+
+\emph{Reduce the number of bits.} Quantize the keys and values to 4 or 8 bits. The tools of \refsec{54.1} apply as they are, and in the measurement of \refsubsec{54.6.6} even 4 bits was lossless.
+
+\emph{Discard tokens.} Eviction deletes the keys and values of tokens that are old or have received little attention. It is the most aggressive and the most dangerous.
+
+\emph{Recompute.} Keep no cache and recompute when needed. It is the same trade as the activation recomputation of \refch{CH53}: buying memory with computation.
+
+The first two keep every token and shrink its representation, while the third discards tokens. \textbf{This distinction decides the results of \refsubsec{54.6.6}.}
+
+\begin{marginfigure}
+	\begin{tikzpicture}[scale=0.7]
+		\foreach \i in {0,...,9} {
+			\pgfmathsetmacro\keepr{ifthenelse(\i<2 || \i>6, 1, 0)}
+			\node[box, fill=okSky!16, minimum width=0.34cm, minimum height=0.34cm,
+				inner sep=0pt] at ({\i*0.44+0.2},{2.3}) {};
+		}
+		\node[slab, anchor=east] at ({-0.05},{2.3}) {\scriptsize full};
+		\foreach \i in {0,...,9} {
+			\ifnum\i>6
+				\node[box, fill=okGreen!30, minimum width=0.34cm, minimum height=0.34cm,
+					inner sep=0pt] at ({\i*0.44+0.2},{1.4}) {};
+			\else
+				\node[box, fill=black!6, draw=black!25, minimum width=0.34cm,
+					minimum height=0.34cm, inner sep=0pt] at ({\i*0.44+0.2},{1.4}) {};
+			\fi
+		}
+		\node[slab, anchor=east] at ({-0.05},{1.4}) {\scriptsize recent window};
+		\foreach \i in {0,...,9} {
+			\ifnum\i>6
+				\node[box, fill=okGreen!30, minimum width=0.34cm, minimum height=0.34cm,
+					inner sep=0pt] at ({\i*0.44+0.2},{0.5}) {};
+			\else
+				\ifnum\i<2
+					\node[box, fill=okVerm!35, minimum width=0.34cm,
+						minimum height=0.34cm, inner sep=0pt] at ({\i*0.44+0.2},{0.5}) {};
+				\else
+					\node[box, fill=black!6, draw=black!25, minimum width=0.34cm,
+						minimum height=0.34cm, inner sep=0pt] at ({\i*0.44+0.2},{0.5}) {};
+				\fi
+			\fi
+		}
+		\node[slab, anchor=east] at ({-0.05},{0.5}) {\scriptsize window$+$sink};
+		\node[slab, okVerm, align=center] at ({2.1},{-0.25})
+			{\scriptsize same number kept ---\\ \scriptsize results: 0.39 vs.\ 0.89};
+	\end{tikzpicture}
+	\caption[{The Two Eviction Policies Keep the \emph{Same Number} of Tokens}]{The two eviction policies keep the \emph{same number} of tokens. Whether the first two are exempted is the only difference, and that one difference cuts the recall accuracy in half.}
+	\labfig{54.6.2-evict}
+\end{marginfigure}
+
+\reffig{54.6.2-evict} places the two eviction policies side by side, and \refalg{54.6-evict} writes them down as a procedure.
+
+\begin{algorithm}[!htbp]
+	\caption{KV cache decoding with an eviction policy}\labalg{54.6-evict}
+	\KwIn{window size $W$, number of leading tokens to keep $S$, cache bits $b$}
+	\KwOut{generated tokens}
+	$\mathcal K\leftarrow\emptyset$ \tcp*[r]{list of (position, key, value)}
+	\For{$t\leftarrow1,2,\dots$}{
+		$(k_t,v_t)\leftarrow$ key and value of the current token;\quad $(k_t,v_t)\leftarrow Q_b(k_t,v_t)$
+		\tcp*[r]{quantization discards nothing}
+		$\mathcal K\leftarrow\mathcal K\cup\{(t,k_t,v_t)\}$\;
+		\If{$|\mathcal K|>W+S$}{
+			$\mathcal K\leftarrow\{(i,\cdot,\cdot)\in\mathcal K:\ i<S\ \textbf{or}\ i>t-W\}$
+			\tcp*[r]{the first $S$ are exempt}
+		}
+		$y_t\leftarrow\mathrm{Attn}(q_t,\mathcal K)$;\quad draw the next token\;
+	}
+	\Return generated tokens \tcp*[r]{$S=0$ gives the collapse in \reffig{54.6.6-fig1}(a)}
+\end{algorithm}
+
+\subsection{Paged Attention and Reduced Fragmentation}\labsubsec{54.6.3}
+\refeq{54.6.1-kv} assumes that $n_{\mathrm{ctx}}$ is known, but in serving it is not known in advance how long each request will generate. So implementations that reserved the maximum length up front were common, and when the actual generation is short, the difference is wasted entirely.
+
+\textbf{Paged attention} imitates the virtual memory of an operating system\sidecite{kwon2023efficient}. It splits the cache into fixed-size blocks and maps logical positions to physical blocks. Blocks are allocated one at a time as a sequence grows, so nothing needs to be reserved in advance, and internal fragmentation is limited to less than one block.\index{paged attention}
+
+There is one more side effect, and it is actually the larger one: \emph{blocks can be shared.} If requests with the same prefix share the physical blocks of that part, both memory and computation are saved. The next subsection is about that.
+
+\begin{lstlisting}[caption={A block-wise KV cache. Prefixes are shared, and blocks are reclaimed by reference counting.}, language=Python, style=kaolstplain, captionpos=t]
+BLOCK = 16          # tokens per physical block
+
+class PagedCache:
+    def __init__(self, n_blocks):
+        self.free = list(range(n_blocks))
+        self.refs = [0] * n_blocks
+        self.tables = {}                # request id -> list of block ids
+
+    def allocate(self, rid, n_tokens):
+        need = -(-n_tokens // BLOCK)    # ceil division
+        if need > len(self.free):
+            return False                # caller must evict or queue
+        blocks = [self.free.pop() for _ in range(need)]
+        for b in blocks:
+            self.refs[b] += 1
+        self.tables[rid] = blocks
+        return True
+
+    def share_prefix(self, rid, src_rid, n_shared_blocks):
+        # two requests with the same prefix point at the same physical blocks
+        src = self.tables[src_rid][:n_shared_blocks]
+        for b in src:
+            self.refs[b] += 1
+        self.tables[rid] = list(src)
+
+    def release(self, rid):
+        for b in self.tables.pop(rid):
+            self.refs[b] -= 1
+            if self.refs[b] == 0:       # only the last owner frees it
+                self.free.append(b)
+\end{lstlisting}
+
+\subsection{Prefix Cache Reuse and the Effect of the Hit Rate on Throughput}\labsubsec{54.6.4}
+In real traffic, requests often share prefixes: the same system prompt, the same few-shot examples, several questions about the same document.
+
+Reusing the prefix cache skips the prefill of that part. With a hit rate $h$ and a shared prefix that makes up a fraction $\phi$ of the whole, the prefill time becomes roughly $(1-h\phi)$ times what it was. With $\phi=0.8$ and $h=0.9$, the prefill shrinks to $28$\%. As \refsec{54.8} will show, the prefill sets the time to first token (TTFT), so the latency users feel drops by that much.
+
+There are two cautions. First, the hit rate is \emph{a function of the traffic pattern}, so benchmarks and reality can differ greatly (\refsubsec{54.8.7}). Second, the lifetime of shared blocks needs managing. The standard is to keep a reference count and release a block only when the last request finishes, which is again a technique taken straight from virtual memory.
+
+\subsection{Estimating Serving Limits from the Context Length and Batch Size}\labsubsec{54.6.5}
+\begin{example}
+	A model with $n_l=32$, $d=4096$, 32 heads, and fp16 is served on an 80GB device. With 14GB of weights and 6GB of activations and working buffers, find the number of sequences that can be processed at once at context 4096. How does this change with grouped-query attention (8 groups)?
+\end{example}
+
+The memory available for the cache is $80-14-6=60$GB. The cache of one sequence is, from \refeq{54.6.1-kv},
+\begin{equation*}
+	2\times32\times4096\times4096\times2\ \text{bytes}=2.15\ \text{GB}
+\end{equation*}
+so $60/2.15\approx\mathbf{27}$ sequences fit.
+
+With grouped-query attention and $h_{kv}=8$, $h_{kv}d_h$ in \refeq{54.6.1-kv} becomes $8\times128=1024$, which is $1/4$ of $d_{\mathrm{model}}$, so each sequence takes $0.54$GB and the count becomes \textbf{111}: four times as many.
+
+This is where the practical judgment turns. Running 27 versus 111 concurrent sequences is a fourfold difference in throughput, and that is a fourfold difference in serving cost. \textbf{This one calculation is why grouped-query attention became the standard despite a small loss in quality}, and it is a case of a training-stage decision (the attention architecture) setting the cost of the deployment stage.
+
+\subsection{Quality Degradation on Long-Context Tasks as a Function of the Cache Compression Ratio}\labsubsec{54.6.6}
+The experiment in this subsection shrinks the cache of a model that solves a recall task perfectly and measures \textbf{the recall accuracy and the perplexity over a short span together}. The results are shown in \reffig{54.6.6-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_54_6_6.pdf}
+	\caption[{Quality Degradation on Long-Context Tasks as a Function of the Cache Compression Ratio}]{(a) Recall accuracy of three eviction policies, (b) the response of three metrics, (c) cache quantization, (d) the gain from keeping the first two tokens}
+	\labfig{54.6.6-fig1}
+\end{figure*}
+
+The three curves in (a) \textbf{keep the same number of tokens.} The only difference is which ones they keep, and yet the results diverge. When 94\% of the cache was kept and \emph{only one token} was discarded, the recall of the recent-window policy fell from $1.000$ to $\mathbf{0.56}$, while the policy that also kept the first two stayed at $1.000$. With 78\% kept, it is $0.39$ versus $0.89$.
+
+(b) is the real thing behind \refsubsec{54.6.7}. While the cache shrinks, \textbf{the perplexity measured on the first six tokens practically does not move, going from $4.901$ to $4.902$.} Over the same range, recall collapsed from $1.00$ to $0.04$.
+
+In (c), cache quantization is far more forgiving. Recall is $1.000$ down to 4 bits and $0.998$ at 3 bits, and only at 2 bits does it fall to $0.723$. That is the difference between keeping every token at lower precision and discarding tokens outright.
+
+(d) draws the difference in (a) directly\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH54/54_6_6_kv_cache.ipynb}.}.
+
+\subsection{The Quality Degradation of Eviction That Short Evaluations Do Not Show}\labsubsec{54.6.7}
+The reason for \reffig{54.6.6-fig1}(b) is of the same kind as in \refsubsec{54.1.7}, yet slightly different. In quantization, the damage was concentrated in \emph{a few positions} and diluted in the average. In eviction, the damage arises only \emph{in the span outside the window}, and a short evaluation never reaches that span.
+
+Hence a rule of evaluation design.
+
+\begin{quote}
+	\textbf{Cache compression must be evaluated on contexts longer than the length the compression targets.} If a method that evicts with window size $W$ is evaluated on benchmarks of length $W$ or less, the damage is zero by definition.
+\end{quote}
+
+Three concrete evaluation items are worth writing down: \emph{recall} (asking about facts in the early part of the context), \emph{long-range dependency} (questions that can be answered only by connecting the early and late parts), and \emph{consistency} (not contradicting what was said earlier in a long generation). In short contexts, none of the three can even be measured.
+
+\subsection{Generation Collapses When Certain Tokens Are Evicted}\labsubsec{54.6.8}
+The most surprising number in \reffig{54.6.6-fig1}(a) is a single token. \textbf{One of 18 was discarded, and recall fell by half.} And keeping that one alone restores it completely.
+
+A phenomenon in the same direction is reported in language models. In streaming inference, keeping only the recent window makes generation collapse, and keeping the first few tokens as well restores it\sidecite{xiao2024efficient}. Those few tokens are the \textbf{attention sinks} seen in \refsubsec{13.9.6}. Since the softmax forces the sum to be 1, the model needs a place to express ``attending to nothing,'' and removing that drain warps the attention distribution as a whole.
+
+This is the kind of connection this book likes. \textbf{A phenomenon observed in Part~3 becomes a design constraint in Part~9.} In \refch{CH13} the attention sink was ``the reason weight visualizations must not be read as explanations''; here it becomes ``a constraint the eviction policy must respect.'' The same fact does different work in two parts.
+
+Written as a practical rule: \textbf{do not set the eviction policy to ``oldest first.''} What is useful has to be measured, and at the least the first few tokens of the context must be exempted.
+
+\subsection{How Grouped-Query Attention and Cache Quantization Change the Serving Limit}\labsubsec{54.6.9}
+\begin{exercise}\labexercise{54.6.9}
+	A model with $n_l=40$, $d_{\mathrm{model}}=5120$, $40$ query heads, and fp16 is served on an $80$ GB device. The weights take $26$ GB, and activations and working buffers take $6$ GB. The model differs from the one in the example of \refsubsec{54.6.5}.
+	\begin{enumerate}
+		\item Find the memory available for the cache, compute with \refeq{54.6.1-kv} the cache size of one sequence at context $n_{\mathrm{ctx}}=8192$, and find the upper bound on the number of concurrent sequences. Redo the same calculation at $n_{\mathrm{ctx}}=2048$ and write by what factor the upper bound changes.
+		\item Find the upper bound when grouped-query attention reduces the key/value heads to $8$, $4$, and $1$. Point out which factor of \refeq{54.6.1-kv} this branch, among the four of \refsubsec{54.6.2}, targets, and write in one sentence why reducing the heads all the way to $1$ is not free.
+		\item Compute the upper bound when $4$-bit cache quantization is added on top of the $8$-group setting of item 2. Confirm that in the classification of \refsubsec{54.6.2} the two are on the same side (keeping every token and shrinking only the representation), and write what result that fact produced in the measurements of \refsubsec{54.6.6}.
+		\item Confirm that if eviction discards $75\%$ of the tokens to obtain the same memory savings as item 3, the upper bound comes out the same. Explain with the one-token experiment of \refsubsec{54.6.8} why quality diverges even though the memory ledgers tie, and write the exception an eviction policy must always keep.
+		\item For the prefix reuse of \refsubsec{54.6.4}, compute by what factor the prefill time changes when the shared prefix is $\phi=0.6$ of the whole and the hit rate is $h=0.75$. Decide whether this gain changes the upper bound of \refeq{54.6.1-kv}, and if it does not, write to which metric of \refsec{54.8} the gain is credited.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Speculative Decoding and Serving Systems}\labsec{54.7}
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Why does speculative decoding speed things up?
+	\item Under what conditions does the gain disappear?
+	\item What must be included in the total budget as well?
+\end{enumerate}
+
+\subsection{The Systems View: Using the Compute Left Idle by the Memory-Bandwidth Bottleneck}\labsubsec{54.7.1}
+The algorithm of speculative decoding\index{speculative decoding} was treated in \refch{CH32}. A small draft model proposes $\gamma$ tokens, the large model verifies them in one pass, and the accept--reject rule \emph{preserves the original distribution exactly}\sidecite{leviathan2023fast}. Here the question is not the algorithm but \emph{why it speeds things up}.
+
+In the language of \refsec{53.3} the answer is one sentence. \textbf{Autoregressive decoding is bandwidth-bound, so compute resources sit idle, and speculative decoding puts those idle resources to use.}
+
+Stated precisely: one decode step at batch 1 reads in all the weights and multiplies them by a single vector. The arithmetic intensity is very low, of order $O(1)$ (the matrix--vector product of \refsubsec{53.3.2}). Putting in $k$ tokens together multiplies the FLOPs by $k$ while the weights read stay the same, so \emph{the time barely changes}. Verifying $\gamma+1$ tokens together is then practically free.
+
+In the measurement of \refsubsec{54.7.5}, $T(k=8)/T(k=1)$ was $0.75$ at batch 4. That is, putting in eight tokens together was no slower than putting in one. Were the step compute-bound, the value would have to be $8.00$. This one ratio sums up the condition under which speculative decoding gains.
+
+\subsection{Four Options for Drafting}\labsubsec{54.7.2}
+The methods divide by where the draft comes from.
+
+\emph{A small model.} Keep a separate, much smaller model that uses the same vocabulary. It is simple to implement and has a high acceptance rate, but \emph{it uses memory of its own} (\refsubsec{54.7.7}).
+
+\emph{Self-speculation.} Run only the front layers of the model itself to make the draft. No separate model is needed, and memory does not grow.
+
+\emph{Multiple heads.} Attach several prediction heads to the model to emit the next few tokens at once\sidecite[0cm]{cai2024medusa}. The heads are small, so they cost almost nothing; in exchange, the heads must be trained.
+
+\emph{$n$-gram lookup.} Propose, as they are, patterns that already appeared in the context. It needs neither training nor a model, and its acceptance rate is high on repetitive text (code, editing, summarization).
+
+Two axes separate the four: \emph{the cost of drafting} and \emph{the acceptance rate}. The formula of \refsubsec{54.7.4} shows exactly where the two quantities enter.
+
+Whichever draft is used, the skeleton of a cycle is the same. \refalg{54.7-spec} is that skeleton, and the distribution preservation proved in \refch{CH32} is contained in the two lines of the accept--reject rule.
+
+\begin{algorithm}[!htbp]
+	\caption{One cycle of speculative decoding --- accept--reject that preserves the distribution}\labalg{54.7-spec}
+	\KwIn{target $p$, draft $q$, proposal length $\gamma$, context $c$}
+	\KwOut{confirmed tokens}
+	\For{$i\leftarrow1$ \KwTo $\gamma$}{
+		$\tilde x_i\sim q(\cdot\mid c,\tilde x_{<i})$ \tcp*[r]{$\gamma$ draft steps}
+	}
+	compute $p(\cdot\mid c,\tilde x_{<i})$ for $i=1..\gamma+1$ in \textbf{a single pass}
+	\tcp*[r]{whether this is free is everything}
+	\For{$i\leftarrow1$ \KwTo $\gamma$}{
+		$u\sim\mathrm{Unif}(0,1)$\;
+		\lIf{$u\leq\min\bigl(1,\ p(\tilde x_i)/q(\tilde x_i)\bigr)$}{accept $\tilde x_i$}
+		\Else{
+			replace with $x_i\sim\mathrm{norm}\bigl(\max(0,\,p-q)\bigr)$ and \textbf{break}
+			\tcp*[r]{the key to preserving the distribution}
+		}
+	}
+	\lIf{all accepted}{draw one more from $p(\cdot\mid c,\tilde x_{\leq\gamma})$}
+	\Return confirmed tokens \tcp*[r]{expected count in \refeq{54.7.4-en}}
+\end{algorithm}
+
+
+
+\subsection{The Principle of Continuous Batching and the Gain in Throughput}\labsubsec{54.7.3}
+Traditional batching waits until every request in the batch has finished. When generation lengths vary, short requests wait for long ones and the device idles.
+
+\textbf{Continuous batching} rebuilds the batch at every step\sidecite{yu2022orca}. It takes out finished requests and puts waiting requests in their place. Device utilization goes up, and waiting shrinks from the granularity of requests to that of steps.
+
+What makes the implementation possible is the paged attention of \refsubsec{54.6.3}. Each request's cache blocks are independent, so the cache need not move when the composition of the batch changes. \textbf{A memory-management technique made a scheduling technique possible}, which is why the two ideas became standard together.
+
+One interaction is worth noting. Continuous batching tries to keep the batch large, and a large batch, as the next subsection shows, wipes out the gain of speculative decoding. \textbf{The two optimizations cancel each other.}
+
+\refalg{54.8-cb} is that scheduler. If the target line of \refsubsec{54.8.2} is put into it as a condition, the batch is filled only within the target instead of growing without limit.
+
+\begin{algorithm}[!htbp]
+	\caption{Continuous batching --- rebuilding the batch at every step}\labalg{54.8-cb}
+	\KwIn{queue $Q$, cache budget $C$, target TPOT $\tau$}
+	\KwOut{generation streams}
+	running set $R\leftarrow\emptyset$\;
+	\While{$Q\neq\emptyset$ \textbf{or} $R\neq\emptyset$}{
+		\While{$Q\neq\emptyset$ \textbf{and} free cache $\geq$ blocks of the new request
+			\textbf{and} $T_d(|R|+1)\leq\tau$}{
+			$r\leftarrow Q$ (pop, then prefill);\quad $R\leftarrow R\cup\{r\}$
+			\tcp*[r]{only up to the target line}
+		}
+		one decode step for all of $R$\;
+		\ForEach{$r\in R$ that met the stopping condition}{
+			return the cache blocks of $r$;\quad $R\leftarrow R\setminus\{r\}$
+			\tcp*[r]{empty slots are filled at the next step}
+		}
+	}
+\end{algorithm}
+
+\subsection{Deriving the Condition for a Gain from the Arithmetic Intensity}\labsubsec{54.7.4}
+If the draft proposes $\gamma$ tokens and each is accepted with probability $\alpha$, the expected number of tokens confirmed in one cycle is the sum of a geometric series:
+\begin{equation}
+	\bbE[n]=\sum_{k=0}^{\gamma}\alpha^{k}=\frac{1-\alpha^{\gamma+1}}{1-\alpha}.
+	\labeq{54.7.4-en}
+\end{equation}
+The cost of one cycle is $\gamma$ draft steps plus one verification, so the speedup is
+\begin{equation}
+	S=\frac{\bbE[n]\cdot T_{\mathrm{tgt}}(1)}
+	{\gamma\,T_{\mathrm{dft}}(1)+T_{\mathrm{tgt}}(\gamma+1)}
+	\labeq{54.7.4-speed}
+\end{equation}
+%
+
+The denominator of \refeq{54.7.4-speed} holds everything in this section. If $T_{\mathrm{tgt}}(\gamma+1)$ equals $T_{\mathrm{tgt}}(1)$ (bandwidth-bound), the denominator is small and the gain large. If it is $(\gamma+1)$ times as large (compute-bound), the denominator grows along with the numerator and $S$ falls to near 1, and below 1 once the draft cost is added.
+
+\begin{example}
+	Let $\alpha=0.8$ and $\gamma=4$, and let the draft take $0.2$ times the time of the target. Find $S$ when bandwidth-bound ($T_{\mathrm{tgt}}(5)=T_{\mathrm{tgt}}(1)$) and when compute-bound ($T_{\mathrm{tgt}}(5)=5T_{\mathrm{tgt}}(1)$).
+\end{example}
+
+We have $\bbE[n]=(1-0.8^5)/0.2=3.36$. Normalizing to $T_{\mathrm{tgt}}(1)=1$, when bandwidth-bound,
+\begin{equation*}
+	S=\frac{3.36}{4\times0.2+1}=\frac{3.36}{1.8}=1.87,
+\end{equation*}
+and when compute-bound,
+\begin{equation*}
+	S=\frac{3.36}{4\times0.2+5}=\frac{3.36}{5.8}=0.58
+\end{equation*}
+\textbf{The same algorithm with the same acceptance rate splits into $1.87$ times and $0.58$ times.} What changed? Only the state of the hardware.
+
+\subsection{Confirming That the Gain Disappears as the Batch Size Grows}\labsubsec{54.7.5}
+The experiment in this subsection measures the denominator of \refeq{54.7.4-speed} directly. The results are shown in \reffig{54.7.5-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_54_7_5.pdf}
+	\caption[{Confirming That the Gain Disappears as the Batch Size Grows}]{(a) Forward time by batch and number of tokens, (b) $T(k{=}8)/T(k{=}1)$, (c) speedup by acceptance rate, (d) the optimal gamma and the gain there}
+	\labfig{54.7.5-fig1}
+\end{figure*}
+
+In (a), the four curves for batches 2--16 form one bundle: the time is a similar $10$--$14$ms whether one token or eight are put in. The only exception is $k{=}1$ at batch 1 ($3.6$ms). A one-token forward pass consists entirely of matrix--vector products, so it takes a path that is unusually fast on this machine.
+
+(b) holds the key number of this section. $T(k{=}8)/T(k{=}1)$ is $\mathbf{0.75}$--$0.88$ at batches 2--4, below the bandwidth-bound value of $1.00$ (verifying eight tokens is practically free), and at batch 128 it rises to $\mathbf{5.27}$, heading toward the compute-bound value of $8.00$. \textbf{Growing the batch is moving the bottleneck}, and once the bottleneck moves, the discount on verification disappears.
+
+In (c), past batch 4 the gain shrinks as the batch grows, at every acceptance rate. That batch 1 is actually worse than batches 2--4 is due to the fast path in (a): when the baseline step becomes cheap, the discount on verification disappears with it. In (d) the optimal gamma also mostly shrinks along, becoming 3 at batch 64 and 2 at batch 128, and \textbf{at batch 128 the speedup falls below 1, to $0.94$ times, even with the optimal gamma}. The draft cost remains while the discount on verification is gone\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH54/54_7_5_speculative.ipynb}.}.
+
+\subsection{Caution about Speed Claims That Do Not State Their Conditions}\labsubsec{54.7.6}
+\reffig{54.7.5-fig1} is this chapter's last case. The same algorithm gives $4.54$ times at batch 4, $2.32$ times at batch 16, and $0.94$ times at batch 128. Which number should be reported?
+
+All three are true. So for all three sentences to be honest, conditions must be attached.
+
+\begin{quote}
+	\textbf{What must always accompany ``speculative decoding made it $n$ times faster'': the batch size, the acceptance rate, the cost of the draft model, and the hardware.} If even one of the four is missing, the number cannot be reproduced.
+\end{quote}
+
+This book first set down this discipline in Part~3 as ``theoretical complexity is only a proxy for speed''; \refch{CH53} grounded it in the roofline, and here it is applied for the last time. The form is the same every time: \emph{the gain of a technique is conditional on the state of the hardware, and that state is set by other knobs we choose (batch, context, precision).}
+
+The practical prescription is clear as well. In a serving system, speculative decoding should be \textbf{not a switch to turn on or off but a knob adjusted to the load}. Turn it on when requests are few and the batch is small; reduce gamma or turn it off when load surges and the batch grows. Used with the continuous batching of \refsubsec{54.7.3}, the batch size changes in real time, so gamma must change along with it.
+
+\subsection{The Draft Model Uses Memory Too}\labsubsec{54.7.7}
+\refeq{54.7.4-speed} counts only time. The memory ledger is separate.
+
+Keeping a separate draft model adds (i) its weights and (ii) its KV cache. The second hurts especially. By \refeq{54.6.1-kv} the draft's cache also grows in proportion to the context and the batch, and that memory, as seen in \refsubsec{54.6.1}, \emph{directly cuts the number of concurrent sequences}.
+
+Quantified, it looks like this. If the draft is $1/10$ the size of the target and also has $1/10$ the layers, its cache is roughly $1/10$ too. In cache-dominated serving the concurrent sequences fall by $10$\%, and throughput falls by as much. That is, \textbf{speculative decoding buys latency and sells throughput}, which is another face of the reason it pays only when the batch is small.
+
+That is why self-speculation and the multiple-head approach are attractive: they need no separate cache, or only a very small one. \textbf{When comparing the options, write down the memory ledger along with the speedup.}
+
+\subsection{Speedup and the Memory Ledger While Sweeping the Acceptance Rate and Gamma}\labsubsec{54.7.8}
+\begin{exercise}\labexercise{54.7.8}
+	We sweep \refeq{54.7.4-en} and \refeq{54.7.4-speed} at $\alpha=0.7$ with a draft cost of $T_{\mathrm{dft}}(1)=0.15\,T_{\mathrm{tgt}}(1)$. Both the acceptance rate and the draft cost differ from the example of \refsubsec{54.7.4}.
+	\begin{enumerate}
+		\item Compute $\bbE[n]$ for $\gamma\in\{2,4,6,8\}$ and write its limit as $\gamma\to\infty$. Confirm that this upper bound is an expression in $\alpha$ alone, and explain why the gain from increasing $\gamma$ saturates.
+		\item When bandwidth-bound ($T_{\mathrm{tgt}}(\gamma+1)=T_{\mathrm{tgt}}(1)$), compute $S$ for the four values of $\gamma$ and pick the best of them. Explain why an optimum exists in terms of the saturation of the numerator and the linear growth of the denominator.
+		\item When compute-bound ($T_{\mathrm{tgt}}(\gamma+1)=(\gamma+1)T_{\mathrm{tgt}}(1)$), compute $S$ for the same four values of $\gamma$ and confirm that all of them are below $1$. Using the fact that $\bbE[n]\leq\gamma+1$, decide whether some $\alpha$ makes $S>1$ with $\gamma=4$ fixed.
+		\item Put the two values of $T(k{=}8)/T(k{=}1)$ measured in \refsubsec{54.7.5} ($0.75$ at batch $4$ and $5.27$ at batch $128$) directly into the denominator of \refeq{54.7.4-speed}, and compute $S$ for $\gamma=7$ in each case. Answer whether the difference between the two values was made by the algorithm or by the state of the hardware, and list the four conditions that \refsubsec{54.7.6} demands.
+		\item When the draft model is $1/10$ the size of the target and also has $1/10$ the layers, estimate the extra cache with \refeq{54.6.1-kv} and write by what percentage the number of concurrent sequences falls. Restate the ``buys latency and sells throughput'' of \refsubsec{54.7.7} with that percentage and the $S$ of item 2, and write why self-speculation comes out ahead in this ledger.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Balancing Batch, Throughput, and Latency}\labsec{54.8}
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Why do prefill and decode differ in arithmetic intensity?
+	\item How is the maximum throughput at a target latency found?
+	\item Which latency determines the user experience?
+\end{enumerate}
+
+\subsection{The Definitions of Three Metrics and the Different Arithmetic Intensities of Prefill and Decode}\labsubsec{54.8.1}
+We define three serving metrics.
+
+\emph{TTFT} (time to first token) runs from the arrival of a request until its first token comes out. It is the sum of the waiting time and the prefill time.
+
+\emph{TPOT} (time per output token) is the time of one decode step. This is the ``generation speed'' that users feel.
+
+\emph{Throughput} is the number of tokens generated per second, $B/\mathrm{TPOT}$ at batch $B$.
+
+The two stages differ in character. \emph{Prefill} runs the $n_p$ prompt tokens through at once, so there are $Bn_p$ tokens and the matrix products are large: it is compute-bound. \emph{Decode} handles one token per step, so the matrix is a thin $B\times d$ and the time to read in the weights dominates: it is bandwidth-bound.
+
+In the measurement of \refsubsec{54.8.5}, the time per token at batch 1 was $753\,\mu$s for prefill and $3116\,\mu$s for decode, so \textbf{decode was $4.1$ times as expensive}, and at batch 128 the ratio shrank to $1.2$. The batch raised the intensity of decode.
+
+\subsection{Service Level Objectives and the Batch Policy They Imply}\labsubsec{54.8.2}
+Service level objectives usually come in a pair: an upper bound on TTFT and an upper bound on TPOT, both written as \emph{percentiles} (``p99 TPOT $\leq50$ms'').
+
+The objectives set the batch policy. Growing the batch raises throughput but also TPOT, so the answer is \textbf{the largest batch under the target line}. In the measurement of \refsubsec{54.8.5}, TPOT targets of $7$ms and $12$ms both gave batch 8 ($1209$ tok/s), and $25$ms gave batch 64 ($3700$ tok/s). \textbf{Relaxing the target $3.6$-fold ($7\to25$ms) made the throughput $3.1$ times higher.} That $7$ms and $12$ms gave the same answer is because the TPOT of batch 16 is $14.5$ms, which exceeds $12$ms. The positions of the target line and of the measured points change the answer in steps.
+
+TTFT gets a different knob. Splitting the prefill into small pieces and interleaving them between decode steps (chunked prefill) reduces the TTFT of new requests while disturbing the TPOT of requests in progress less. The prefix cache of \refsubsec{54.6.4} is also a technique aimed at TTFT alone.
+
+\subsection{The Logic of Splitting Resources Because the Two Stages Have Different Bottlenecks}\labsubsec{54.8.3}
+Running prefill and decode together on the same device makes them interfere with each other. While prefill runs, decode stops, so TPOT spikes, and those spikes make the tail of \refsubsec{54.8.6}.
+
+\textbf{Prefill--decode disaggregation} assigns the two stages to different groups of devices. The logic is the difference in bottlenecks from \refsubsec{54.8.1}. The prefill group is compute-bound, so devices with high compute performance suit it; the decode group is bandwidth-bound, so memory bandwidth and capacity matter there. The ratio of the two groups can also be adjusted to the traffic.
+
+The price is that \emph{the KV cache must be moved}. The cache made by prefill has to be transferred to the decode devices, and its size is \refeq{54.6.1-kv}. With context 4096, $n_l=32$, $d=4096$, and fp16, that is $2.15$GB per request. At 25GB/s between nodes it takes $86$ms, a substantial share of the TTFT budget. \textbf{The gain of disaggregation and the transfer cost must go on the scale together}, and that scale is the same one as the communication accounting of \refch{CH53}.
+
+\begin{marginfigure}
+	\begin{tikzpicture}[scale=0.78]
+		\draw[axis] ({0},{0}) -- ({3.9},{0}) node[right, slab] {\scriptsize TPOT};
+		\draw[axis] ({0},{0}) -- ({0},{2.9});
+		\node[slab, rotate=90] at ({-0.38},{1.5}) {\scriptsize throughput};
+		\draw[okBlue, line width=1.3pt, smooth] plot[domain=0.35:3.6, samples=40]
+			(\x, {2.5*(1-exp(-1.1*\x))});
+		\foreach \x/\b in {0.5/1, 0.95/8, 1.7/32, 3.0/128} {
+			\node[pt, okBlue, scale=0.75] at ({\x},{2.5*(1-exp(-1.1*\x))}) {};
+			\node[slab, okBlue] at ({\x},{2.5*(1-exp(-1.1*\x))+0.28}) {\scriptsize B=\b};
+		}
+		\draw[gap, okVerm] ({2.1},{0}) -- ({2.1},{2.6});
+		\node[slab, okVerm, align=center] at ({2.85},{0.55})
+			{\scriptsize over the\\ \scriptsize target};
+		\node[slab, okGreen, align=center] at ({1.0},{0.5}) {\scriptsize within\\ \scriptsize target};
+	\end{tikzpicture}
+	\caption[{The Throughput--Latency Pareto Front}]{The throughput--latency Pareto front. Draw the target line vertically, and the highest point to its left is the answer. Without a target, the ``optimal batch'' is undefined.}
+	\labfig{54.8.3-pareto}
+\end{marginfigure}
+
+\reffig{54.8.3-pareto} is the picture of that judgment. The curve is concave, so the throughput gained by relaxing the target a little is especially large on the left.
+
+\subsection{Computing the Maximum Throughput at a Target Latency}\labsubsec{54.8.4}
+\begin{example}
+	We serve traffic whose prompts average 16 tokens and whose generations average 128 tokens. Given the measured prefill time per batch $T_p(B)$ and the time of one decode step $T_d(B)$, find with Little's law the number of requests that can be handled per second.
+\end{example}
+
+Little's law is $L=\lambda W$\sidecite{little1961proof}. The average number $L$ staying in the system is the number of requests being processed at once, $B$, and the sojourn time $W$ is one prefill plus $N_{\mathrm{gen}}$ decode steps, so
+\begin{equation}
+	W=T_p(B)+N_{\mathrm{gen}}\,T_d(B),
+	\qquad
+	\lambda=\frac{B}{W}
+	\labeq{54.8.4-little}
+\end{equation}
+Putting in the measurements of \refsubsec{54.8.5} (taken with 16-token prompts), batch 64 gives $W=0.164+128\times0.0173=2.38$ seconds, so $\lambda=64/2.38\approx27$ req/s.
+
+What to read from \refeq{54.8.4-little} is the dominance of $N_{\mathrm{gen}}$. With 16-token prompts and 128-token generations, the decode term is $13.5$ times the prefill term, so an optimization that cuts TPOT contributes far more to throughput than one that cuts TTFT. But this ratio depends on the prompt length. At batch 64 the prefill cost per token is nearly constant, near $160\,\mu$s, so if that cost stays the same, the prefill term for 512-token prompts becomes $64\times512\times160\,\mu\mathrm{s}\approx5.2$ seconds, larger than the decode term ($2.2$ seconds). \textbf{Measuring first which term dominates, then choosing what to optimize}, is the right order, and the distribution of prompt and generation lengths in the traffic settles that judgment.
+
+\subsection{The Throughput--Latency Pareto Curve as a Function of the Batch Size}\labsubsec{54.8.5}
+The experiment in this subsection measures prefill and decode, draws the Pareto curve, and then measures the tail latency with a simple queue. The results are shown in \reffig{54.8.5-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_54_8_5.pdf}
+	\caption[{The Throughput--Latency Pareto Curve as a Function of the Batch Size}]{(a) Time per token in the two stages, (b) the throughput--latency Pareto front, (c) mean latency and p99 by batch, (d) the latency distribution. The times were measured once on a single CPU and vary with the machine and the run.}
+	\labfig{54.8.5-fig1}
+\end{figure*}
+
+(a) is the grounds for \refsubsec{54.8.3}. With the same weights of the same model, the cost of processing one token differs markedly between the two stages. And growing the batch cuts the per-token cost of decode $15$-fold, from $3116\,\mu$s to $203\,\mu$s, while that of prefill falls only $4.5$-fold, from $753$ to $168\,\mu$s. \textbf{How much the batch helps differs between the two stages.}
+
+In (b), while the throughput rises $15$-fold, from $321$ tok/s at batch 1 to $4921$ tok/s at batch 128, TPOT rises $8.3$-fold, from $3.1$ms to $26.0$ms. The point for batch 16 sagging below the curve ($14.5$ms, $1106$ tok/s) is measurement noise or a cache effect. This is why a single timing must not be read as the shape of a curve.
+
+(c) and (d) are the grounds for \refsubsec{54.8.6}. The ratio of p99 to the mean was $4.56$ at batch 1 and $1.42$ at batch 128, and \emph{the mean latency itself was not monotone}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH54/54_8_5_serving_pareto.ipynb}.}.
+
+\subsection{Tail Latency, Not Mean Latency, Determines the Experience}\labsubsec{54.8.6}
+In \reffig{54.8.5-fig1}(c), the mean and p99 did not move together. The reason is that two effects act in opposite directions. Growing the batch raises the service rate and shortens the queue, while at the same time it lengthens the wait for the batch to fill.
+
+But what users feel is not the mean. If one in 100 requests takes 10 seconds, that user judges the service to be slow. So the objectives must be written as percentiles, and the target of optimization must be percentiles too.
+
+Here is a list of the causes of the tail: \emph{bunched arrivals} (bursts rather than Poisson), \emph{heterogeneous generation lengths} (one long request holds up the batch), \emph{prefill interruptions} (which stop the decodes in progress), \emph{cache eviction and recomputation} (when memory runs short, requests are sent out and brought back in), and \emph{garbage collection and scheduler jitter}. The second and third can be handled by the disaggregation of \refsubsec{54.8.3} and by chunked prefill (the first, bunched arrivals, is handled by neither), and the fourth is the target of the paged management of \refsubsec{54.6.3}.
+
+\subsection{The Load Pattern of a Benchmark Changes the Conclusion}\labsubsec{54.8.7}
+Finally, note that every figure in this section is \emph{conditional on the load pattern}.
+
+The simulation of \reffig{54.8.5-fig1}(d) assumed Poisson arrivals. Real traffic usually arrives more bunched than that, and the more bunched it is, the heavier the tail. The same goes for the distributions of prompt and generation lengths: a synthetic load that matches only the means cannot reproduce the tail that heterogeneous lengths create.
+
+And the prefix hit rate of \refsubsec{54.6.4} depends on the \emph{content} of the traffic. A service that uses the same system prompt and a service that handles a different document every time differ in hit rate by orders of magnitude, and then their TTFTs differ by orders of magnitude too.
+
+So, as this chapter closes, we write down one last discipline.
+
+\begin{quote}
+	\textbf{A serving benchmark must reproduce together the three distributions of real traffic (arrival times, lengths, and content).} Throughput measured under a load that matches only the means is an upper bound, not a prediction.
+\end{quote}
+
+With this we close the two systems chapters of Part~9. \refch{CH53} was the engineering of finishing training, and this chapter was the engineering of deploying the result. One attitude ran through both: \emph{every gain is conditional, the conditions are set by the hardware and the load, and those conditions must be measured in one's own setting.} The discipline this book has repeated since \refch{CH01}, that ``measurement beats narrative,'' is kept most cheaply in systems, because here measuring is not hard. The only hard part is deciding to measure.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_54_hopper.jpg}
+	\caption{Grace Hopper}
+\end{marginfigure}
+
+\begin{kaobox}[title=A nanosecond thirty centimeters long]
+	Grace Hopper (1906--1992) handed out pieces of wire about 30 centimeters long to the audience at her talks. Each was the distance light travels in one nanosecond, 11.8 inches. She said she began making them to answer the question of why it took so long to send a message by satellite. To explain a microsecond, she brought out a coil of wire 300 meters long. However fast processors become, signals must cross these lengths. No teaching aid has made this chapter's premise, that computation is cheap and moving data is expensive, more tangible, and the reasons an inference server walks a tightrope between latency and throughput and saves bandwidth with a KV cache are all contained in that piece of wire.
+	
+	Hopper earned a doctorate in mathematics at Yale and taught at Vassar College; when the war came, she volunteered for the Navy at thirty-seven and was assigned to the unit programming the Mark I at Harvard. In 1952 she implemented the idea of having a program translate programs and built A-0, called the first compiler, and COBOL, a business language written in sentences close to English, grew out of that line of work. Also famous is the episode of 1947, when the Mark II malfunctioned and the team pulled a moth out of a relay, taped it into the logbook, and wrote ``First actual case of bug being found.'' The word bug was already engineers' slang, but thanks to this logbook it came to belong to computers.
+	
+	She repeated, almost as a motto, that ``it's easier to ask forgiveness than it is to get permission.'' When she retired in 1986 at the age of seventy-nine, she was the oldest active-duty officer in the U.S. Navy, with the rank of rear admiral. Her retirement ceremony was held aboard the Navy's oldest warship, the USS \emph{Constitution}.
+\end{kaobox}

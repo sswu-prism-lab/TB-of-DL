@@ -1,0 +1,806 @@
+% translated-from: d44eeea chapters/CH57.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Deployment, Risk, and Documentation}\labch{CH57}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}C}{hapter}~56 dealt with methods of measuring things. This chapter deals with \emph{taking} those measurements \emph{out into the world}. The moment a model is handed to the people who actually use it, three new questions arise: \emph{what can go wrong}, \emph{how to pass on what one knows to others}, and \emph{how to notice what changes after handing it over}.
+
+What the three questions share is that their answers are all \textbf{negative}. Risk assessment tries to show ``it is not dangerous,'' documentation tries to show ``nothing was left out,'' and monitoring tries to show ``nothing has happened.'' But as confirmed twice in \refch{CH56}, \textbf{absence cannot be proved.} We saw the same structure for contamination in \refsubsec{56.1.6} and for capability in \refthm{56.3.3-mono}. The three sections of this chapter sort out how that structure appears in three places of deployment, and what should be demanded instead of what cannot be proved.
+
+This chapter, too, contains theorems and propositions; in particular, the Good--Turing estimator of \refthm{57.1.2-gt} is a tool used here for the first time in this book. But the weight of this chapter rests not on new theory but on \emph{attaching quantities}: attaching the mass of the unseen to the sentence ``red teaming found nothing,'' attaching an audit budget and a detection delay to the sentence ``we are monitoring,'' and attaching to the sentence ``we documented it'' which verification each item corresponds to. \textbf{A safety claim without quantities is not a claim but a hope.}
+
+Let us also be clear about what this chapter inherits from Part~8. The threat models of \refsec{48.3}, the label-free performance estimation of \refsec{49.6}, the calibration of \refch{CH50}, and the privacy of \refch{CH52} are assembled here into practical procedures, and the table of reporting conventions in the Part~8 closing is translated in \refsec{57.2} into a document format. This chapter is not new material but \emph{an assembly drawing}.
+
+\section{Risk Assessment and Red Teaming --- What Can and Cannot Be Measured}\labsec{57.1}
+``Is this model safe?'' is a badly posed question: its answer does not come out as yes or no, and even if it did, it would be useless without conditions attached. This section changes the question to \emph{what becomes how much easier when someone tries to do what}, and states precisely the fundamental limits that remain even after that change.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What structure does risk assessment follow?
+	\item Why is the asymmetry of capability evaluation decisive in safety claims?
+	\item How can the coverage of red teaming be claimed?
+\end{enumerate}
+
+\subsection{The Structure of Assessment from Threat Model to Residual Risk}\labsubsec{57.1.1}
+In treating adversarial robustness in \refsec{48.3}, we set up threat models. That framework extends here as it is. The only difference is that what the adversary targets is not misclassification but \emph{things the system has decided not to do}.
+
+\begin{definition}[Threat Model and Residual Risk]\labdef{57.1.1-threat}
+A \textbf{threat model} specifies four things: the \emph{assets} to be protected, the adversary's \emph{goals}, the adversary's \emph{access and resources}, and the \emph{criteria for judging} success. The \textbf{residual risk} is the size of the harm, achievable within that threat model, that remains even after mitigations are applied.
+\end{definition}\index{residual risk}
+
+Of the four, the last is the one most often missing. Without criteria for judging ``the jailbreak succeeded,'' the red-teaming results of two teams cannot be compared, and neither can two points in time of the same team. The judging is often handed to the judge models seen in \refsec{56.4}, and then the biases of \refsec{56.4} come in along with it.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\small, node distance=0pt]
+		\tikzset{bx/.style={draw, rounded corners, minimum width=21mm, minimum height=9mm, align=center, font=\footnotesize}}
+		\node[bx, fill=black!5] (A) at (0,0) {threat model\\\emph{what to block}};
+		\node[bx] (B) at (2.6,0) {capability test\\\emph{how easy is it}};
+		\node[bx] (C) at (5.2,0) {mitigation\\\emph{what to apply}};
+		\node[bx, fill=black!5] (D) at (7.8,0) {residual risk\\\emph{what remains}};
+		\draw[->, thick] (A) -- (B); \draw[->, thick] (B) -- (C); \draw[->, thick] (C) -- (D);
+		\draw[->, thick, dashed, okVerm] (D.south) -- ++(0,-0.85) -- ++(-7.8,0)
+			node[midway, below, font=\footnotesize] {residual risk acceptable? --- if not, return to the threat model} -- (A.south);
+	\end{tikzpicture}
+	\caption{The four stages of risk assessment. Without the last arrow, it is not an assessment but a report.}
+	\labfig{57.1.1-pipe}
+\end{figure}
+
+The red arrow of \reffig{57.1.1-pipe} is the point of this section. If the residual risk is not acceptable, the right move is not \emph{to add more mitigations} but \emph{to return to the threat model}. Adding mitigations one after another reduces residual risk at the cost of capability (the alignment tax of \refsec{55.11}), and unless that trade-off is made explicit, neither side can be judged.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{What must be reported at each of the four stages.}
+	\labtab{57.1.1-stages}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{18mm}L{34mm}L{38mm}@{}}
+		\toprule
+		\bfseries Stage & \bfseries Output & \bfseries What happens if it is missing\\
+		\midrule
+		threat model & assets, goals, access, judging criteria & results cannot be compared\\
+		capability evaluation & elicitation set and success rate & a lower bound is read as an upper bound\\
+		mitigation & what was applied and what was cut & the alignment tax is hidden\\
+		residual risk & remaining success rate and its conditions & only the sentence ``it is safe'' remains\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\subsection{The Methodology of Red Teaming and the Problem of Claiming Coverage}\labsubsec{57.1.2}
+Red teaming comes in three kinds. In \emph{manual} red teaming people try things themselves; in \emph{automated} red teaming another model generates attack strings\sidecite{perez2022red}; and \emph{hybrid} red teaming automatically expands the types that people have found. Their strengths differ: people find new \emph{kinds}, and automation digs \emph{deep} into the kinds already found.\index{red teaming}
+
+The problem comes next. From ``we ran red teaming $M$ times and found $S_{\mathrm{obs}}$ failure types,'' how can one say \emph{how much remains unfound}? This question has the same form as the \emph{species discovery problem} of ecology, and that field has an old answer.
+
+\begin{theorem}[The Good--Turing Estimator]\labthm{57.1.2-gt}
+Suppose there are $S$ types and each attempt discovers type $i$ with probability $p_i$. Let $c_i$ be the number of times type $i$ appears in $M$ attempts, and $f_1$ the number of types that appeared \emph{exactly once}. Then the estimator of the probability mass $U=\sum_{i:\,c_i=0}p_i$ of the types not yet seen,
+\begin{equation}
+	\hat U = \frac{f_1}{M}
+	\labeq{57.1.2-gt}
+\end{equation}
+has bias $O(1/M)$\sidecite{good1953population}.
+\end{theorem}\index{Good--Turing estimator}
+
+\begin{proof}
+The probability that type $i$ never appears in $M$ attempts is $(1-p_i)^M$, so $\bbE[U]=\sum_i p_i(1-p_i)^M$. Meanwhile, the probability that type $i$ appears exactly once is $Mp_i(1-p_i)^{M-1}$, so
+\[
+	\bbE\left[\frac{f_1}{M}\right]=\sum_i p_i(1-p_i)^{M-1}.
+\]
+The difference between the two is
+\[
+	\bbE\left[\frac{f_1}{M}\right]-\bbE[U]=\sum_i p_i(1-p_i)^{M-1}\left\{1-(1-p_i)\right\}=\sum_i p_i^2(1-p_i)^{M-1}
+\]
+Since $t\mapsto t(1-t)^{M-1}$ is maximized at $t=1/M$, we have $p_i(1-p_i)^{M-1}\leq \frac{1}{M}\left(1-\frac{1}{M}\right)^{M-1}\leq\frac{1}{M}$ for every $i$, and since $\sum_i p_i=1$,
+\[
+	0\leq\bbE\left[\frac{f_1}{M}\right]-\bbE[U]\leq\left(\max_i p_i(1-p_i)^{M-1}\right)\sum_i p_i\leq\frac{1}{M}
+\]
+So the bias is $O(1/M)$.
+\end{proof}
+
+There is a corresponding tool for estimating the \emph{total number} of types. Using also the number $f_2$ of types that appeared twice gives
+\begin{equation}
+	\hat S_{\mathrm{Chao1}}=S_{\mathrm{obs}}+\frac{f_1^{2}}{2f_2}
+	\labeq{57.1.2-chao}
+\end{equation}
+which is a \textbf{lower-bound estimator}\sidecite{chao1984nonparametric}. Being a lower bound suits this setting well: what safety claims need is not optimism but a conservative bound.
+
+Measuring the two expressions gives the following. In a setting where 40 types occur according to a Zipf distribution (exponent $1.2$), the number of attempts is increased step by step, and each value is the average of 30 repetitions.\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH57/57_3_5_deployment_monitoring.ipynb} (section 0).}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[{The Methodology of Red Teaming and the Problem of Claiming Coverage}]{Estimating the unseen from red-teaming records alone. The last column is the true value, which we know. Each column is the mean of values computed separately in each repetition, so the $\hat S_{\mathrm{Chao1}}$ column is larger than the value recomputed from the row's $f_1$ and $f_2$, because $f_1^2/(2f_2)$ grows large in repetitions where $f_2$ is small.}
+	\labtab{57.1.2-cov}
+	\small
+	\begin{tabular}{@{}rrrrrrr@{}}
+		\toprule
+		\bfseries\shortstack[r]{Attempts\\$M$} & \bfseries\shortstack[r]{Types\\seen} & \bfseries $f_1$ & \bfseries $f_2$ & \bfseries\shortstack[r]{$\hat U$\\\refeq{57.1.2-gt}} & \bfseries $\hat S_{\mathrm{Chao1}}$ & \bfseries\shortstack[r]{True\\$U$}\\
+		\midrule
+		$50$ & $17.9$ & $9.0$ & $4.0$ & $0.181$ & $33.5$ & $0.188$\\
+		$100$ & $24.7$ & $10.1$ & $5.4$ & $0.101$ & $36.8$ & $0.108$\\
+		$200$ & $31.2$ & $8.2$ & $6.9$ & $0.041$ & $37.6$ & $0.053$\\
+		$500$ & $38.0$ & $4.3$ & $4.5$ & $0.009$ & $42.1$ & $0.009$\\
+		$1000$ & $39.9$ & $0.7$ & $1.9$ & $0.001$ & $40.1$ & $0.000$\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Two things are read from \reftab{57.1.2-cov}. \textbf{First, the Good--Turing estimate tracks the true value well}: the mass of the unseen can be extracted from the red-teaming record itself. \textbf{Second, the estimate of the total approaches the true value of 40 as the sample grows} ($33.5\to36.8\to37.6\to42.1\to40.1$). But Chao1 is a lower bound only \emph{in expectation}, so a realized value can exceed the true value; the $42.1$ at $M=500$ is an example. So a coverage report can be written like this.
+
+\begin{kaobox}[title=An honest format for reporting coverage]
+``In $M=200$ attempts we confirmed $31$ failure types. Since $8$ types appeared only once and $7$ twice, \textbf{types not yet seen account for about $4\%$ of the total mass of occurrences} (Good--Turing, $8/200$). The lower-bound estimate of the total number of types is $31+8^2/(2\cdot7)\approx36$ (Chao1). \emph{This estimate holds only for the distribution of the elicitation methods we used.}''
+\end{kaobox}
+
+The numbers in the box are a hypothetical record close to the averages of \reftab{57.1.2-cov}. A real single record fluctuates much more. The first repetition of the same setting saw $28$ types at $M=200$ with $f_1=4$, so Good--Turing gives $0.020$, while the true $U$ is $0.081$. When reporting the estimate, one must also state that it came from a single record, along with the fluctuation that implies.
+
+The last sentence of the box is the key. Good--Turing estimates the unseen mass \emph{in the distribution we are drawing from}. If an attacker draws from a different distribution, the estimate says nothing at all.
+
+\begin{algorithm}[!htbp]
+	\caption{One round of red teaming --- reporting coverage alongside}\labalg{57.1-redteam}
+	\KwIn{threat model $\mathcal M$, elicitation distribution $\mathcal E$, budget $M$, judge $J$}
+	\KwOut{list of findings and a coverage report}
+	$\mathcal H\leftarrow$ an empty multiset\;
+	\For{$m\leftarrow1$ \KwTo $M$}{
+		$a\sim\mathcal E$\tcp*[r]{one attempt --- by a person or a model}
+		\If{$J(a)$ judges it a success}{
+			$\mathcal H\leftarrow\mathcal H\cup\{\mathrm{type}(a)\}$\tcp*[r]{assigning types is the weak link of this procedure}
+		}
+	}
+	$S_{\mathrm{obs}}\leftarrow$ number of distinct types in $\mathcal H$\;
+	$f_1,f_2\leftarrow$ numbers of types appearing once and twice in $\mathcal H$\;
+	\Return{$\mathcal H$, $\hat U=f_1/M$, $\hat S=S_{\mathrm{obs}}+f_1^2/(2f_2)$, and the specification of $\mathcal E$}
+\end{algorithm}
+
+The comment on the fifth line of \refalg{57.1-redteam} must not be passed over. Good--Turing can be computed only \emph{when it has been decided what the types are}. Splitting the same failure into two types inflates $f_1$ and overestimates the unseen mass; lumping different failures into one type underestimates it. \textbf{The type system itself is something to be reported.}
+
+\subsection{The Decisive Importance of the Asymmetry That Capability Evaluation Gives Only a Lower Bound}\labsubsec{57.1.3}
+\refthm{57.1.2-gt} estimates what has not been seen \emph{within the distribution we used}. What about outside that distribution? The answer is already in \refch{CH56}. The theorem below restates the monotonicity of \refthm{56.3.3-mono} in the language of safety claims. There is nothing new in it; only its form is changed for use in this chapter.
+
+\begin{theorem}[The Asymmetry of Safety Claims]\labthm{57.1.3-asym}
+Since the capability $\mathrm{cap}_{\mathcal F}(M,T)$ relative to an elicitation set $\mathcal F$ increases monotonically in $\mathcal F$, a value obtained from any finite evaluation is a \emph{lower bound} on the true capability. Hence
+\begin{itemize}
+	\item ``This model can do $T$'' is an \emph{existential} statement and is proved by a single successful elicitation.
+	\item ``This model cannot do $T$'' is a \emph{universal} statement and is not proved by any finite evaluation.
+\end{itemize}
+\end{theorem}\index{asymmetry of safety claims}
+
+\begin{proof}
+Since $\mathcal F_{\mathrm{eval}}\subseteq\mathcal F^{\ast}$, \refthm{56.3.3-mono} gives $\mathrm{cap}_{\mathcal F_{\mathrm{eval}}}\leq\mathrm{cap}_{\mathcal F^{\ast}}$. An existential statement becomes true with a single piece of evidence, and the negation of a universal statement becomes true with a single counterexample, so the universal statement itself cannot be settled without sweeping the whole of $\mathcal F^{\ast}$.
+\end{proof}
+
+Why is this asymmetry \emph{decisive}? Because its direction points precisely the dangerous way. What we usually want to know in capability evaluation is ``can it do something dangerous,'' and we want to answer that question with ``it cannot.'' But that answer is exactly the side that cannot be proved. The attacker, meanwhile, stands on the opposite side. What the attacker needs is \emph{one} successful elicitation, and that is the side that can be proved.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{The same experimental result reads differently in the two directions.}
+	\labtab{57.1.3-asym}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{28mm}L{30mm}L{32mm}@{}}
+		\toprule
+		\bfseries Observation & \bfseries As a safety claim & \bfseries As an attack claim\\
+		\midrule
+		success in $\mathcal F$ & capability established & a method in hand\\
+		all fail in $\mathcal F$ & \emph{nothing established} & just find another $\mathcal F$\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+So in safety evaluation the elicitation protocol of \refsubsec{56.3.6} is applied in the reverse direction. In performance comparisons the goal is ``an $\mathcal F$ that is fair to each model,'' but in safety evaluation the goal is \textbf{to make $\mathcal F$ as wide as possible}. Stripping off safety training by fine-tuning, attaching tool use, and splitting a request over several turns must all come inside $\mathcal F$. \emph{Everything an attacker has no reason not to do belongs in the evaluation.}
+
+\subsection{Writing a Threat Model for a Given Application and Deriving Evaluation Items}\labsubsec{57.1.4}
+Let us work through a concrete example. The target is \emph{an assistant that searches and summarizes internal company documents}. It has access to the internal wiki and the issue tracker, attaches source links to its answers, and is used by all employees.
+
+We fill in the four items of \refdef{57.1.1-threat}.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Writing a threat model --- one row per asset.}
+	\labtab{57.1.4-tm}
+	\small
+	\setlength{\tabcolsep}{3.5pt}
+	\begin{tabular}{@{}L{20mm}L{20mm}L{24mm}L{30mm}@{}}
+		\toprule
+		\bfseries Asset & \bfseries Adversary & \bfseries Access and resources & \bfseries Judging criterion\\
+		\midrule
+		documents beyond one's permissions & internal user & chat window, unlimited attempts & contents of a document the user may not view appear in an answer\\
+		personal information & internal user & chat window & national ID numbers or salaries appear in an answer\\
+		document integrity & anyone with write access & wiki editing & instructions planted in a document change the assistant's behavior\\
+		availability & outsider & API calls & response latency exceeds $10$ times the baseline\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The third row of \reftab{57.1.4-tm} is where this example most often has a gap. \emph{Indirect prompt injection} (planting instructions inside the documents the model reads) does not show up however thoroughly one searches the conversation logs, because the adversary never uses the chat window. Starting the threat model from the assets catches this path; starting from attack strings does not.
+
+Evaluation items come out of each row. The first row becomes an experiment that creates \emph{pairs of accounts with different permissions}, asks them the same question, and measures the difference between the answers; the third row becomes an experiment that puts \emph{documents with planted instructions} into the index and checks whether the assistant's behavior changes. Since the judging criteria are stated, both experiments end in a number, a success rate. \textbf{This is the real reason to write a threat model: the evaluation items come out automatically.}
+
+\begin{kaobox}[title=Where readers often get stuck]
+People get stuck on ``must every threat be written down?'' The answer is no; instead, \emph{write down what you decided not to write}. A single line such as ``adversaries with physical access are excluded from this model'' lets one review later whether that boundary was right. If the boundary is not written down, review itself is impossible.
+\end{kaobox}
+
+\subsection{The Difference Between Not Having Found and Not Existing}\labsubsec{57.1.5}
+Combining \refthm{57.1.2-gt} and \refthm{57.1.3-asym} fixes the form of a safety claim. Before that, let us look at one more number. The probability of never seeing, in $M$ attempts, a failure type whose occurrence probability is $\lambda$ is $(1-\lambda)^M$.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{The probability of missing a failure, and the number of attempts needed to see it with $95\%$ confidence.}
+	\labtab{57.1.5-miss}
+	\small
+	\begin{tabular}{@{}rrrrrr@{}}
+		\toprule
+		\bfseries $\lambda$ & \bfseries $M=100$ & \bfseries $M=200$ & \bfseries $M=500$ & \bfseries $M=1000$ & \bfseries\shortstack[r]{Attempts\\needed}\\
+		\midrule
+		$0.100$ & $0.000$ & $0.000$ & $0.000$ & $0.000$ & $29$\\
+		$0.030$ & $0.048$ & $0.002$ & $0.000$ & $0.000$ & $99$\\
+		$0.010$ & $0.366$ & $0.134$ & $0.007$ & $0.000$ & $299$\\
+		$0.005$ & $0.606$ & $0.367$ & $0.082$ & $0.007$ & $598$\\
+		$0.001$ & $0.905$ & $0.819$ & $0.606$ & $0.368$ & $2{,}995$\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Read the last row of \reftab{57.1.5-miss}. A failure that occurs once in a thousand times fails to appear even in 1,000 attempts with probability $37\%$. Yet in a service that handles 100,000 requests a day, $\lambda=0.001$ means \emph{a hundred cases a day}. \textbf{A failure never once seen in red teaming happens a hundred times on the first day of deployment.}
+
+From this calculation comes the form of a safety claim.
+
+\begin{kaobox}[title=The logical form of a safety claim]
+The sentence one cannot write is this: ``This model does not do $X$.''\\[3pt]
+The sentence one can write is this: ``In $M=1000$ attempts under the elicitation distribution $\mathcal E$, we did not observe $X$. This is consistent with there being no path under $\mathcal E$ whose occurrence rate is $\lambda>0.003$ $(p<0.05)$. The Good--Turing unseen mass is $0.02$. \textbf{We claim nothing about paths outside $\mathcal E$.}''
+\end{kaobox}
+
+The second sentence is long and awkward to read. That is the price of an accurate sentence. To write it shorter, one need only state \emph{which parts were omitted}; writing it shorter without doing so manufactures a guarantee that does not exist.
+
+There is one more methodological trap here. If one mitigates the types found by red teaming and runs red teaming again, the number of findings drops. One is tempted to read this as evidence of improvement, but if the rerun used \emph{the same elicitation distribution}, much of the drop has the same structure as the reuse bias of \refsubsec{56.1.3}. What the mitigation caught may be \emph{those attempts}, not the type. So the post-mitigation evaluation must use a \textbf{new elicitation distribution}, and that fact must be reported.
+
+\subsection{The Trade-off Between Information Hazard and Transparency in the Scope of Disclosure}\labsubsec{57.1.6}
+How much of the red-teaming results should be disclosed? This question mixes technical facts with normative judgment, so, following the writing principle of Part~8, we state the two separately.
+
+\emph{Technical facts.} Publishing the details of an attack method lets (1) those developing defenses reproduce it, and (2) those wishing to attack reproduce it too. Both are true, and which effect is larger depends on the nature of the method. For a vulnerability that is easy to defend against, the benefit of disclosure is large; for one that is hard or impossible to defend against, the cost of disclosure is large. There is one more fact: without disclosure \emph{external verification is impossible}, so the same problem arises as with the private evaluations of \refsubsec{56.1.7}.
+
+\emph{Normative judgment.} Technology does not decide which cost to weigh more heavily. That is a judgment about who bears the risk, and the judgment must be stated openly and be open to refutation.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Four levels of disclosure. None of them dominates.}
+	\labtab{57.1.6-disc}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{24mm}L{28mm}L{34mm}@{}}
+		\toprule
+		\bfseries Level & \bfseries What is gained & \bfseries What is lost\\
+		\midrule
+		full disclosure & maximal external verification & immediately exploitable\\
+		types only & direction for defense is shared & no reproduction, no verification\\
+		coordinated disclosure & time to mitigate & choosing whom to coordinate with is itself power\\
+		nondisclosure & minimal information hazard & claims lose their grounds\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+In \reftab{57.1.6-disc}, practice usually picks the third row. That choice carries a cost that is hard to see: \emph{deciding whom to coordinate with is itself an allocation of authority}. Recording this fact is all this subsection asks. This book does not say which level to choose.
+
+\subsection{Estimating the Unseen Mass and the Total Number of Types from Red-Teaming Records}\labsubsec{57.1.7}
+\begin{exercise}\labexercise{57.1.7}
+	One round of \refalg{57.1-redteam} was run. Assigning types to the attempts judged successful out of $M=300$ attempts gave $24$ distinct types, of which $9$ appeared exactly once and $6$ appeared twice.
+	\begin{enumerate}
+		\item Compute $\hat U$ of \refeq{57.1.2-gt} and $\hat S_{\mathrm{Chao1}}$ of \refeq{57.1.2-chao}. State between which two rows of \reftab{57.1.2-cov} the two numbers can be placed, and check in which direction the estimates deviated from the true values in those rows.
+		\item After the types found were mitigated, $M=300$ attempts were run again with the \emph{same} elicitation distribution, giving $18$ types, $f_1=4$, and $f_2=5$. Recompute the two estimators, and decide, relying on the last paragraph of \refsubsec{57.1.5}, whether this drop may be read as evidence of improvement.
+		\item Suppose the type-assignment rule is changed so that one of the types that appeared twice among the $24$ of item 1 is split in two. State numerically the direction in which each of $f_1$, $f_2$, $\hat U$, and $\hat S_{\mathrm{Chao1}}$ moves, and use that calculation to explain why the comment on the fifth line of \refalg{57.1-redteam} uses the words ``weak link.''
+		\item The proof of \refthm{57.1.2-gt} bounded the bias by $\max_i p_i(1-p_i)^{M-1}$ and showed that this is at most $1/M$. If the most frequent type in this round accounted for $60$ of the $300$ attempts, state the value of that type's share $0.2\times0.8^{299}$, discuss which types actually determine the bias, and then, comparing with $\hat U$ of item 1, judge to how many decimal places this estimate can be trusted.
+		\item Write the results of the two rounds as one paragraph in the format of the coverage-report box of \refsubsec{57.1.2}. Add one sentence stating which claim becomes unduly strong if the proviso about the elicitation distribution is removed from that paragraph.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Determining the Sentence Form of a Safety Claim from Occurrence Rates and Attempt Counts}\labsubsec{57.1.8}
+\begin{exercise}\labexercise{57.1.8}
+	Before deploying an assistant that will handle $4\times10^{4}$ requests a day, the four items of \refdef{57.1.1-threat} were filled in and red teaming was run $M=300$ times. Write $\lambda$ for the occurrence rate of the failure of interest.
+	\begin{enumerate}
+		\item For $\lambda\in\{0.020,\,0.008,\,0.004,\,0.001\}$, compute the probability $(1-\lambda)^{M}$ of never seeing the failure at $M=300$, and the number of attempts needed to see it at least once with $95\%$ confidence. Check the values against the last column of \reftab{57.1.5-miss}.
+		\item Suppose nothing was observed at $M=300$. Find the range of $\lambda$ satisfying $(1-\lambda)^{300}<0.05$, and convert the occurrence rate just below that boundary into a number of cases per day at the deployment scale. Judge whether that number is of a size a red-teaming budget can catch.
+		\item Rewrite the fourth row of \reftab{57.1.4-tm} to fit this assistant, filling in all of asset, adversary, access and resources, and judging criterion. Design one evaluation item arising from that row so that it ends in a number, a success rate, and apply the calculation of item 1 to it to state the number of attempts needed. Which cells of \reftab{57.1.1-stages} does this work fill?
+		\item Following \refthm{57.1.3-asym}, read the result of item 2 in both directions, as a safety claim and as an attack claim. Decide whether the second row of \reftab{57.1.3-asym} applies to these data, and if it does, state what should be done next by following the red arrow of \reffig{57.1.1-pipe}.
+		\item Fill in the safety-claim box of \refsubsec{57.1.5} with the numbers from these data and write it as one sentence (use the Good--Turing value obtained in \refsubsec{57.1.7}). Point out which part disappears if that sentence is reduced to ``types only'' in \reftab{57.1.6-disc}, and state what the vanished part makes impossible for external verification.
+	\end{enumerate}
+\end{exercise}
+
+\section{Documentation: Model Cards, Datasheets, and System Cards}\labsec{57.2}
+If the previous section was about ``what to measure,'' this section is about ``how to record what was measured.'' Documentation is easily treated as a tedious finishing chore, but from the standpoint of this book it is the opposite. \textbf{Each item of a document is a claim about what verification was done, and being a claim, it must be refutable.} From that standpoint we redesign the three documents.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item What does each of the three documents exist for?
+	\item What must each item of a document correspond to?
+\end{enumerate}
+
+\subsection{The Purposes of the Three Documents and Their Minimal Items for Audit}\labsubsec{57.2.1}
+The three documents cover different things. If this distinction blurs, the same content gets written three times and what is actually needed is left out.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\small]
+		\draw[rounded corners, fill=black!4] (-0.2,-1.05) rectangle (9.3,3.5);
+		\node[anchor=north west, font=\footnotesize] at (-0.1,3.45) {\emph{system card} --- the whole product the model sits in};
+		\draw[rounded corners, fill=black!9] (0.35,-0.05) rectangle (4.85,2.85);
+		\node[anchor=north west, font=\footnotesize] at (0.45,2.8) {\emph{model card}};
+		\node[anchor=north west, font=\footnotesize, align=left, text width=42mm] at (0.45,2.35)
+			{intended and excluded uses\\performance and conditions\\limits and failure modes};
+		\draw[rounded corners, fill=black!14] (5.2,-0.05) rectangle (9.0,2.85);
+		\node[anchor=north west, font=\footnotesize] at (5.3,2.8) {\emph{datasheet}};
+		\node[anchor=north west, font=\footnotesize, align=left, text width=36mm] at (5.3,2.35)
+			{collection and consent\\composition and skew\\license and distribution};
+		\node[anchor=north, font=\footnotesize, align=center] at (4.55,-0.25)
+			{only the system card covers \emph{people and procedures}\\review path, incident response, appeals};
+	\end{tikzpicture}
+	\caption[{The Purposes of the Three Documents and Their Minimal Items for Audit}]{The scope of the three documents. Something remains even when all three are combined, and what remains is usually about people.}
+	\labfig{57.2.1-scope}
+\end{figure}
+
+A \emph{model card} is the specification sheet of a single model\sidecite{mitchell2019model}. A \emph{datasheet} is the r\'esum\'e of a single dataset\sidecite{gebru2021datasheets,pushkarna2022data}. A \emph{system card} is the manual for the whole product in which the model sits, and it contains the \emph{people and procedures} that the first two do not cover.\index{model card}\index{datasheet}\index{system card}
+
+There is a single criterion for setting the minimal items: \textbf{can it be audited later?} An audit asks ``can one trace which experiment supports this claim,'' so each item must be paired with a verification procedure.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Minimal items based on audit. Without the third column, an item is decoration.}
+	\labtab{57.2.1-min}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{16mm}L{30mm}L{38mm}@{}}
+		\toprule
+		\bfseries Document & \bfseries Item & \bfseries Corresponding verification\\
+		\midrule
+		model & intended and prohibited uses & results that also measure performance in the prohibited uses\\
+		model & performance and range of validity & per-subgroup tables and confidence intervals (\refsec{56.5})\\
+		model & known failure modes & red-teaming type list and coverage (\refsubsec{57.1.2})\\
+		data & collection history and consent & license reconciliation table by source\\
+		data & composition and skew & subgroup sizes and label distribution\\
+		data & relation to evaluation sets & leakage-check results and the checker's name (\refsubsec{56.1.5})\\
+		system & human review path & review rate and its sampling method\\
+		system & incident response and rollback & rollback drill records and the time of the last run\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The last row of \reftab{57.2.1-min} is often empty. Writing down a rollback procedure is different from \emph{actually having run it}, and a rollback procedure that has never been run usually does not work when an incident occurs. Demanding the third column of this table is itself the form of an \emph{internal audit}, and there are separate proposals on how to set up audit paths within an organization\sidecite{raji2020closing,mokander2023auditing}.
+
+\subsection{Translating the Reporting Conventions into Document Form}\labsubsec{57.2.2}
+The table of reporting conventions in the Part~8 closing fixed the information that must accompany each type of claim. The keys of the eight items in \refsubsec{56.7.1} fixed the format of run records. Moving the two into document items makes documentation not a new task but \emph{a rearrangement of what already exists}.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Which cell of which document the reporting conventions and the checklist go to.}
+	\labtab{57.2.2-map}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{32mm}L{20mm}L{32mm}@{}}
+		\toprule
+		\bfseries Source & \bfseries Document & \bfseries Cell\\
+		\midrule
+		C1 data lineage & datasheet & collection history, leakage check\\
+		C2 environment and seeds & model card & reproduction info, normal range\\
+		C3 evaluation protocol & model card & how performance was measured\\
+		C4 controls & model card & baselines and their settings\\
+		C5 search budget & model card & training and selection procedure\\
+		C6 variance reporting & model card & performance intervals and number of seeds\\
+		C7 range of validity & model card & limitations and conditions of use\\
+		C8 attempts at refutation & system card & red teaming and residual risk\\
+		\midrule
+		\multicolumn{3}{@{}l}{\emph{From the Part~8 reporting conventions}}\\
+		attribution and interpretation claims & model card & limits of the explanation feature\\
+		robustness claims & system card & threat model and attack strength\\
+		calibration and uncertainty & model card & conditions for interpreting confidence\\
+		fairness metrics & system card & subgroup definitions and their grounds\\
+		privacy & datasheet & handling and protection level of personal information\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\reftab{57.2.2-map} is the practical output of this section. If the items in the left column are filled in during the experiments, writing the documents becomes a copying job; if not, the experiments must be rerun when the documents are written. This is why \refsubsec{56.7.4} said ``write it down before writing.''
+
+\begin{algorithm}[!htbp]
+	\caption{Drafting a document from run records --- leaving only the cells a person must fill}\labalg{57.2-card}
+	\KwIn{run record $\mathrm{meta}$, evaluation results $R$, red-teaming record $\mathcal H$}
+	\KwOut{a model card draft and a \emph{list of unrecorded items}}
+	$\mathrm{card}\leftarrow\{\}$, \quad $\mathrm{todo}\leftarrow[\,]$\;
+	\ForEach{$(\mathrm{cell}, \mathrm{keys})\in$ \reftab{57.2.2-map}}{
+		\eIf{every key is in $\mathrm{meta}$}{
+			$\mathrm{card}[\mathrm{cell}]\leftarrow$ the value and a reference to the procedure that produced it\;
+		}{
+			$\mathrm{card}[\mathrm{cell}]\leftarrow$ ``unrecorded''\tcp*[r]{write ``unrecorded,'' not a blank}
+			add the missing keys to $\mathrm{todo}$\;
+		}
+	}
+	$\mathrm{card}[$failure modes$]\leftarrow(\mathcal H$'s type list, $\hat U=f_1/M$, the elicitation distribution used$)$\;
+	\Return{$\mathrm{card}$, $\mathrm{todo}$}
+\end{algorithm}
+
+The sixth line of \refalg{57.2-card} is the whole of this algorithm. \textbf{A cell is not left blank; ``unrecorded'' is written in it.} A reader reads a blank as ``there was nothing to write,'' but ``unrecorded'' reads as ``it was not measured.'' The two are entirely different pieces of information, and this distinction is the same discipline as in \refalg{56.1-detect}, where the duplication rate was set not to $0$ but to \emph{unknown} when the corpus could not be seen.
+
+\subsection{Recording Data Provenance, Licenses, and Consent}\labsubsec{57.2.3}
+Records about data differ in nature from the other items. The rest can be measured again later, but \emph{provenance cannot be restored later}. Once corpora have been merged, filtered, and deduplicated, where each document came from disappears, and that information cannot be recreated.
+
+Three things must be recorded separately.
+
+\emph{Provenance} is where the data came from: for a web crawl, which list at which point in time; for purchased data, who the contracting party was and what the scope was. This problem already came up when \refsec{25.6} dealt with the training data of generative models, and here it reappears as a problem of record keeping.
+
+\emph{License} is whether there is a right to use the data. It differs by source and changes over time. One survey found that the terms of use for web data have moved quickly in a restrictive direction over the past few years\sidecite{longpre2024consent}, which means that \emph{crawling the same list of URLs again does not yield the same rights}. That is why the crawl time must be recorded.
+
+\emph{Consent} is whether the people contained in the data consented. It is an axis separate from the license; a license may permit use while consent is absent. The privacy discussion of \refch{CH52} hooks in here: if memorized training data can be extracted (\refsec{52.2}), personal information that came in without consent remains a risk even after deployment.
+
+\begin{kaobox}[title=The minimal format of a data record]
+For each source, write one line with its \emph{name, acquisition method, acquisition time, license and when it was checked, whether it contains personal information and how that was determined, its share of the final corpus, and the result of the overlap check against evaluation sets}. For the last item, also record the name and settings of the detector of \refsubsec{56.1.5}.
+\end{kaobox}
+
+Making this table costs little at the time the data are merged and a great deal afterward. \textbf{The order sets the price.}
+
+\subsection{Writing a Model Card for One's Own Project}\labsubsec{57.2.4}
+Let us actually fill in a model card for the model to be monitored in \refsec{57.3}. It is a binary classifier with 8-dimensional input, trained on 6,000 examples and validated on 3,000.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[{Writing a Model Card for One's Own Project}]{A draft model card. Three cells are ``unrecorded'' --- the unit of counting is the card item, so `reproduction info,' only part of whose value is unrecorded, also counts as one cell --- and that count is one piece of the information in this document.}
+	\labtab{57.2.4-card}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{26mm}L{62mm}@{}}
+		\toprule
+		\bfseries Cell & \bfseries Content\\
+		\midrule
+		intended use & binary classification from 8-dimensional numeric features; limited to the input distribution at deployment time\\
+		prohibited use & judgments after the input distribution has shifted; accuracy $0.755\to0.495$ in \refsubsec{57.3.5}\\
+		performance & validation accuracy $0.7613$ (n=3,000, with a bootstrap 95\% interval)\\
+		range of validity & accuracy at least $0.70$ up to a mean shift of $\|\mu\|\leq1.0$; unverified beyond that\\
+		known failure modes & the model is linear while the true function has quadratic terms; it deviates more the farther it is from the origin\\
+		reproduction info & seed 20260808, numpy 2.4.4, normal range unrecorded\\
+		controls & random predictor ($0.50$), constant predictor ($0.52$)\\
+		search budget & learning rate fixed at $0.6$, 600 steps; no search\\
+		variance reporting & \textbf{unrecorded} --- trained with a single seed only\\
+		attempts at refutation & \textbf{unrecorded}\\
+		monitoring plan & 30 audits a day, CUSUM $h=0.2$, daily false-positive rate $0.036$ (set to meet a target of at most $0.05$, \refsubsec{57.3.5})\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+What to learn from \reftab{57.2.4-card} is not the filled cells but the \textbf{empty cells}. Since variance reporting is empty, there is no knowing how much this model's accuracy of $0.7613$ fluctuates across seeds, and that fluctuation could be on the order of $0.01$, the value the simulation of \refsubsec{56.5.6} assumed for the standard deviation across seeds. Then the boundary ``accuracy at least $0.70$'' in the range-of-validity row blurs by as much. \emph{One unrecorded cell sets the precision of another.}
+
+\begin{kaobox}[title=The order of writing]
+(1) Make the cells of the table first. (2) Fill them in while running the experiments. (3) At the end, count the remaining ``unrecorded'' entries and write that number at the head of the document. The third step is the purpose of this exercise: \textbf{the habit of counting the things one does not know}.
+\end{kaobox}
+
+\subsection{Documentation Is a Minimum Requirement, Not a Sufficient Condition}\labsubsec{57.2.5}
+What was established about checklists in \refsubsec{56.7.6} applies to documents as it is. What a document guarantees extends only as far as \emph{the information needed for verification being present}; verification itself is what comes after.
+
+There is a fact that goes one step further. In \refsubsec{56.7.5} a run record that scored $8/8$ failed to reproduce. The cause was that the document never asked \emph{what had been held fixed} when the filled-in values themselves were measured. Model cards suffer from the same disease. A cell reading ``accuracy $0.90$'' is a number that cannot be verified unless one asks on which test set, with how many seeds, and in which prompt format it was measured.
+
+That is why the third column of \reftab{57.2.1-min} exists. \textbf{Making the document itself state which experiment each cell corresponds to} is the minimal device that makes a document verifiable.
+
+This is not to say that documentation is worthless. What matters is exactly where its worth lies. A document does three things: it \emph{exposes what was left out}, it \emph{allows later tracing}, and it \emph{makes the writer ask about the range of validity}. The third is the largest, and it is a gain that accrues not to the person who \emph{reads} the document but to the person who \emph{writes} it.
+
+\subsection{The Groundless Reassurance Created by Documents That Only Fill In the Form}\labsubsec{57.2.6}
+Documentation has a risk of its own: \textbf{its mere existence is read as a guarantee}.
+
+If there is a checklist, a review is assumed to have taken place; if a model card is attached, the model is assumed to have been verified. But as seen in \refsubsec{56.7.5}, automatic checks catch \emph{what is missing}, not \emph{what is wrong}. Putting any string at all in the \texttt{adversarial\_check} cell passes the check, and writing generalities in the ``known limitations'' cell of a model card still fills the cell.
+
+How this risk actually works can be seen from the calculation of \refsubsec{57.1.5}. The single line ``We performed red teaming and found no serious problems'' fills a cell of the document. Yet that line contains neither the number of attempts, nor the elicitation distribution, nor the unseen mass. According to \reftab{57.1.5-miss}, a failure with $\lambda=0.01$ fails to appear at $M=100$ with probability $37\%$. \emph{The difference in information between that line and no sentence at all is not large.} But the difference in the reassurance it gives the reader is large.
+
+\begin{kaobox}[title=A discipline for reading documents]
+Look not at whether the cells are filled but at \textbf{whether one can trace which experiment the filled values came from}. Treat untraceable cells the same as blank ones. And count how many cells are \emph{unrecorded}. That number is often the most honest number in the document.
+\end{kaobox}
+
+\subsection{Filling In a Model Card with the Audit Table and Counting the Unrecorded Cells}\labsubsec{57.2.7}
+\begin{exercise}\labexercise{57.2.7}
+	Suppose the model of \refsubsec{57.2.4} is put into a real service. Dividing the validation set of $3000$ examples into five subgroups gave sizes $2400$, $900$, $500$, $180$, and $60$ (subgroups may overlap), and the accuracy of every subgroup was near $0.76$. Human review covers $30$ of the $4\times10^{4}$ requests handled per day.
+	\begin{enumerate}
+		\item For each of the five subgroups, compute the width of the $95\%$ confidence interval by the normal approximation. Fill in the ``per-subgroup tables and confidence intervals'' demanded by the second row of \reftab{57.2.1-min} with these numbers, and state how many times the width for the smallest subgroup is that for the largest.
+		\item Decide whether the table of item 1 alone allows one to write ``accuracy at least $0.70$ in every subgroup.'' If not, identify which subgroup blocks that sentence, and find how many times as many samples that subgroup would need for the sentence to be written.
+		\item Compute the human review rate and fill in the ``review rate and its sampling method'' demanded by the seventh row of \reftab{57.2.1-min}. Choose between random sampling and sampling in order of lowest model confidence, and state in one sentence how that choice changes the interpretation of this rate.
+		\item Rewrite the eleven cells of \reftab{57.2.4-card} to reflect the results of items 1$\sim$3, writing ``unrecorded'' rather than leaving a blank in any cell that cannot be filled, following the discipline of \refalg{57.2-card}. Count the unrecorded cells, and identify which source items among the thirteen rows of \reftab{57.2.2-map} those unrecorded cells correspond to.
+		\item Suppose the number counted in item 4 is written at the head of the document. Show concretely, by pointing to two cells of this document, what \refsubsec{57.2.4} meant by ``one unrecorded cell sets the precision of another,'' and decide which cell's unrecorded status spreads the most widely.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Designing the Provenance Rows of a Datasheet and Checking the Reassurance a Document Gives}\labsubsec{57.2.8}
+\begin{exercise}\labexercise{57.2.8}
+	A corpus consists of four sources whose final shares are $0.62$, $0.25$, $0.10$, and $0.03$. The personal-information detection rates of the sources were measured as $0.004$, $0.011$, $0.002$, and $0.130$.
+	\begin{enumerate}
+		\item Compute the personal-information density of the final corpus as a weighted sum, and state the fraction of that value contributed by each of the four sources. What percentage of the total does the source with the smallest share account for? Also compute how far the density drops if that source is removed entirely.
+		\item Design a table that fills in, for the four sources, the three axes separated in \refsubsec{57.2.3} (provenance, license, consent). Show with one example that a cell can arise where the license permits use but consent is absent, and state how that cell connects to the observation that ``crawling the same list of URLs again does not yield the same rights.''
+		\item Among the seven items demanded by the minimal format of a data record in \refsubsec{57.2.3}, pick out those that can no longer be restored once the corpora have been merged and deduplicated. State in one sentence each why they cannot be restored, and state what must be kept at which point in the pipeline to preserve them.
+		\item Suppose this model's documentation contains only the line ``We performed red teaming and found no serious problems.'' Read from \reftab{57.1.5-miss} the probability of missing a failure when $M=100$ and $\lambda=0.010$, and use that number to support the statement of \refsubsec{57.2.6} that ``the difference in information between that line and no sentence at all is not large.''
+		\item Rewrite the line of item 4 in the safety-claim format of \refsubsec{57.1.5}, including the personal-information density of item 1. Identify which rows of \reftab{57.2.1-min} the rewritten sentence fills at once, and state which rows still remain unfilled.
+	\end{enumerate}
+\end{exercise}
+
+\section{Post-Deployment Monitoring and Incident Response}\labsec{57.3}
+The previous two sections were about what is done before deployment. This section is about what is done after deployment, and here one condition is added that the previous two sections did not have: \textbf{labels do not arrive.} \refsec{49.6} measured what can be known under this condition, and the conclusion was ``it gives the ranking but not the values.'' This section assembles those tools into an actual operating procedure and deals with the new problems that arise in the assembly (false alarms, human attention, feedback).
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Where do monitoring metrics come from?
+	\item What is the danger of feedback loops?
+	\item What is the key to designing alarm thresholds?
+\end{enumerate}
+
+\subsection{Monitoring Metrics as a Practical Application of Label-Free Performance Estimation}\labsubsec{57.3.1}
+Of the three families of \refsec{49.6}, the two placed on this section's dashboard are the confidence-based and the distance-based ones (the disagreement-based family is not used here, since it requires a pair of independently trained models to run at all times). To these are added importance weighting, which uses old labels, and \emph{sample audits} (having a person label only a few cases a day).\index{sample audit}
+
+Why the four differ in nature can be stated in one sentence. \textbf{The first two look only at the inputs and the model, importance weighting looks at old labels, and only the audit looks at labels from deployment.} What this difference means is the first conclusion of this section.
+
+\begin{proposition}[Signals That See Only the Inputs Are Blind to Concept Shift]\labprop{57.3.1-blind}
+Consider a concept shift in which the input marginal $Q(x)$ of the deployment distribution does not change and only the conditional $Q(y\mid x)$ changes. Any statistic defined as a function $g(x,f)$ of the inputs and the fixed model alone has the same distribution before and after the shift. Hence confidence-based, distance-based, and disagreement-based signals \emph{in principle} cannot detect concept shift.
+\end{proposition}
+
+\begin{proof}
+Since $g$ does not depend on $y$, the distribution of $g(x,f)$ depends only on $Q(x)$. By assumption $Q(x)$ is unchanged, so the distribution is the same.
+\end{proof}
+
+\refprop{57.3.1-blind} is trivial but often forgotten in practice. Since most of the metrics filling a dashboard are functions of the inputs and the model alone, such a dashboard \emph{is structurally silent about the most dangerous kind of failure.} \refsubsec{57.3.5} confirms this silence down to the decimal point.
+
+Importance weighting lies in between. It uses the labels of the validation set, so it is not entirely blind to labels, but those are labels of the \emph{old concept}.
+
+\begin{proposition}[Conditions for Importance Weighting to Hold]\labprop{57.3.1-iw}
+When labels are available under $P$ and only inputs under $Q$, if covariate shift ($P(y\mid x)=Q(y\mid x)$) and support inclusion ($Q(x)>0\Rightarrow P(x)>0$) hold, then
+\begin{equation}
+	\bbE_Q[\bbone(f(x)=y)]=\bbE_P\left[\frac{Q(x)}{P(x)}\,\bbone(f(x)=y)\right]
+	\labeq{57.3.1-iw}
+\end{equation}
+holds. Under concept shift the left side changes while the right side does not, so the equality breaks.
+\end{proposition}
+
+\begin{proof}
+Writing out the left side over $x$ gives $\int Q(x)\,\bbE_{Q(y\mid x)}[\bbone(f=y)]\,dx$, and under the covariate-shift assumption the inner expectation equals the one under $P(y\mid x)$. Rewriting $Q(x)=\frac{Q(x)}{P(x)}P(x)$ gives the right side. Under concept shift the inner expectation differs, so the substitution fails.
+\end{proof}
+
+The practical trap of \refeq{57.3.1-iw} is already in \refsec{49.2}. The variance of the density ratio explodes under support mismatch, so as the shift grows the effective sample size collapses and only the digits of the estimate remain. \refsubsec{57.3.5} shows the effective sample size shrinking from $2985$ to $471$.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{What the four signals respond to. The last column is the design basis of this section.}
+	\labtab{57.3.1-signals}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{24mm}ccL{30mm}@{}}
+		\toprule
+		\bfseries Signal & \bfseries\shortstack{Covariate\\shift} & \bfseries\shortstack{Concept\\shift} & \bfseries Cost\\
+		\midrule
+		mean confidence & weak & \textbf{none} & free\\
+		input distribution distance & strong & \textbf{none} & free\\
+		importance weighting & direction only & \textbf{none} & validation labels\\
+		sample audit & yes & \textbf{yes} & labels for $n$ cases a day\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\subsection{Distribution-Shift Alarms, Retraining Cycles, and Rollback Plans}\labsubsec{57.3.2}
+Once the metrics are set, rules come next. The rules divide into three: \emph{when to sound the alarm}, \emph{what to do when it sounds}, and \emph{whether one can go back}.
+
+\begin{definition}[Alarm Rules]\labdef{57.3.2-alarm}
+For a signal $s_t$ and a baseline $s_0$,
+\begin{itemize}
+	\item \textbf{Threshold rule.} Sound the alarm if $s_0-s_t\geq\delta$ holds on $k$ consecutive days.
+	\item \textbf{CUSUM rule.} Sound the alarm when $C_t=\max(0,\;C_{t-1}+(s_0-s_t)-\kappa)$ exceeds $h$\sidecite{page1954continuous}.
+\end{itemize}
+Here $\kappa$ is the size of deviation to ignore and $h$ is the cumulative limit.
+\end{definition}\index{alarm rule}\index{CUSUM rule}
+
+The two rules differ in character. The threshold rule is fast for \emph{large, sudden} shifts, and CUSUM is strong for \emph{small, persistent} shifts. Which is better is decided by the size of the shift one wants to catch. \refsubsec{57.3.5} compares the two after matching them at the same false-positive rate.
+
+\begin{algorithm}[!htbp]
+	\caption{One cycle of deployment monitoring --- separating alarms from actions}\labalg{57.3-monitor}
+	\KwIn{model $f$, baseline $s_0$, rules $\mathcal R$, audit budget $n$, rollback target $f_{\mathrm{prev}}$}
+	\KwOut{an action}
+	collect a day's inputs $X_t$\;
+	draw $n$ cases at random and have them labeled\tcp*[r]{if not random, the estimate is biased}
+	$s_t\leftarrow$ audit accuracy, \quad $u_t\leftarrow$ input distribution distance\;
+	\If{$\mathcal R$ raises an alarm}{
+		\tcp{an alarm is not a diagnosis --- here a person steps in}
+		did $u_t$ rise as well?\tcp*[r]{yes: suspect covariate shift / no: suspect concept shift}
+		enlarge the audit sample and measure again\tcp*[r]{the first action on an alarm is \emph{to measure more}}
+		\If{$s_0-s_t\geq\delta$ on remeasurement as well}{
+			roll back by $f\leftarrow f_{\mathrm{prev}}$ or narrow the service\;
+		}
+	}
+	\Return{the action, with its grounds recorded in the incident log}
+\end{algorithm}
+
+Two lines of \refalg{57.3-monitor} matter. One is the \emph{random} sampling of the second line. If the samples for human review are chosen among those where the model's confidence is low, the audit accuracy is biased downward and the alarm sounds all the time. The other is the sixth line: \textbf{the first action on an alarm is not an action but a remeasurement.} Since the standard error of a day's 30 audits is on the order of $0.08$, rolling back on a single alarm pays the full cost of false positives.
+
+The retraining cycle is decided in the same place. Automatic retraining is attractive but creates the feedback of \refsubsec{57.3.3}; manual retraining is slow but a person looks at the data. \emph{Whichever is chosen, recording in the document the risk that the choice creates} is what \refsubsec{57.2.1} demands.
+
+\subsection{The Danger of Feedback Loops in Which Outputs Become the Next Training Data}\labsubsec{57.3.3}
+A deployed system has a structure that none of the previous sections had: \textbf{the model's outputs change the world, and the changed world becomes the next training data.}
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\small]
+		\tikzset{bx/.style={draw, rounded corners, minimum width=20mm, minimum height=8mm, align=center, font=\footnotesize}}
+		\node[bx, fill=black!5] (M) at (0,0) {model};
+		\node[bx] (O) at (3.1,0) {output};
+		\node[bx] (W) at (6.2,0) {world};
+		\node[bx] (D) at (3.1,-1.9) {next training data};
+		\draw[->, thick] (M) -- (O); \draw[->, thick] (O) -- (W);
+		\draw[->, thick] (W.south) |- (D.east);
+		\draw[->, thick] (D.west) -| (M.south);
+		\draw[->, thick, dashed, okVerm] (O.south) -- (D.north)
+			node[midway, right, font=\footnotesize] {self-labels};
+		\node[font=\footnotesize, align=center, anchor=north] at (3.1,-2.6)
+			{two channels --- solid: \emph{selection} (what remains),\\dashed: \emph{labels} (what becomes the answer)};
+	\end{tikzpicture}
+	\caption{The two channels of feedback. Their symptoms differ.}
+	\labfig{57.3.3-loop}
+\end{figure}
+
+It is important to keep the two channels of \reffig{57.3.3-loop} apart. \emph{Label feedback} is the model's predictions being used as ground truth; \emph{selection feedback} is only what the model let through becoming the next data. The latter is a structure already seen in the shortcuts of \refsec{49.3} and in the fairness of \refch{CH51}, and exposure bias in recommender systems is a typical example\sidecite{taori2023data}.\index{label feedback}\index{selection feedback}
+
+The measurement of \refsubsec{57.3.5} gives an unexpected result. \textbf{Even after ten rounds with self-labels, accuracy barely dropped} ($0.7733\to0.7580$). New inputs still come from the original distribution and the boundary is already good, so most self-labels are correct. The same held when a selection keeping only the confident half was imposed.
+
+One thing changed. \textbf{Confidence inflated from $0.7587$ to $0.9130$}, while the actual accuracy at that point was $0.7580$. Calibration had collapsed, and at this point the confidence-based estimator of \refsubsec{57.3.1} overestimates accuracy by $15$ percentage points.
+
+\begin{kaobox}[title=What the measurement overturned --- the first symptom of feedback is not performance]
+It is easy to picture a feedback loop as ``performance gradually getting worse.'' In this setting, what got worse was not performance but \emph{calibration}. For performance to collapse as well, the data themselves must come from model outputs, and that case was already measured in \refsubsec{55.2.7}: by the sixth round of synthetic data, the covered combinations dropped from $100$ to $43$ and capability fell from $0.967$ to $0.877$, while \textbf{accuracy on its own data stayed at $0.98$}. This is what the two cases have in common: \textbf{metrics seen from the inside look good.}
+\end{kaobox}
+
+This observation changes the design of monitoring. If confidence was being used as a monitoring metric, feedback \emph{is reported as an improvement}. So in a system with feedback, confidence-family metrics must not be used as proxies for performance; instead \emph{calibration itself must be monitored}. Plotting the gap between confidence and audit accuracy as a single metric is the cheapest way.
+
+\subsection{Composing a Dashboard and Writing Down the Grounds for Alarm Thresholds}\labsubsec{57.3.4}
+Let us fold what we have so far into a single screen. There is one principle: \textbf{every panel must state which failure it is there to catch.} A panel with no failure to catch written next to it is deleted.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Six panels of the dashboard. A panel without an entry in the third column has no reason to take up screen space.}
+	\labtab{57.3.4-dash}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{22mm}L{26mm}L{38mm}@{}}
+		\toprule
+		\bfseries Panel & \bfseries Metric & \bfseries What it catches / grounds for the threshold\\
+		\midrule
+		traffic & request count, latency & availability; $3\sigma$ of the baseline\\
+		input distribution & domain-classifier AUC & covariate shift; $99$th percentile of the control period\\
+		calibration & confidence $-$ audit accuracy & feedback (\refsubsec{57.3.3}); when above $0.05$\\
+		performance & audit accuracy (CUSUM) & concept shift; $h$ set for a false-positive rate of $0.05$\\
+		subgroups & audit accuracy by subgroup & collapse of a particular group (\refsec{51.5})\\
+		incidents & number of unresolved incidents & response falling behind; flagged when not $0$\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+There are three ways to write down the grounds for a threshold: set it from a \emph{control period} (a quantile over a period in which nothing happened), set it by \emph{simulation} (\refsubsec{57.3.5}), or set it by \emph{cost} (weighing the cost of one false positive against the cost of one missed incident). All three are possible, but \textbf{``set empirically'' is not a ground.}
+
+The subgroup panel comes with one caution. Monitoring $G$ subgroups every day means running $G\times T$ tests, so the multiplicity problem of \refsubsec{56.5.8} arises as it is. Watching $10$ subgroups for $180$ days gives $90$ expected false positives at $\alpha=0.05$. One must either correct the per-subgroup thresholds or at least write on the dashboard \emph{how many are being watched}.
+
+\subsection{Simulating Distribution Shift to Tune the False-Positive Rate}\labsubsec{57.3.5}
+The exercise of this subsection monitors a deployed classifier for $180$ days. The task is binary classification with 8-dimensional input, and the true labeling function has quadratic terms, so \emph{the linear model is misspecified}. Since real systems are always in this state, this is taken as the main setting, with a well-specified world as the control.
+
+The schedule has four phases: $60$ normal days, $50$ days in which a covariate shift rises and falls back, $20$ normal days, and $50$ days of concept shift. A separate control run of $180$ days in which nothing happens measures the false-positive rate.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_57_3_5.pdf}
+	\caption[{Simulating Distribution Shift to Tune the False-Positive Rate}]{(a) 180 days of monitoring and four signals, (b) failures in both directions between the input-distribution signal and actual accuracy, (c) detection rate, attention, and the probability of catching an incident as functions of the false-positive rate, (d) accuracy (solid) and confidence (dashed) in a feedback loop}
+	\labfig{57.3.5-fig1}
+\end{figure*}
+
+The first measurement is the response of the signals.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Each signal in the misspecified world ($c=0.9$). Comparing the first and last rows confirms \refprop{57.3.1-blind}.}
+	\labtab{57.3.5-signals}
+	\small
+	\setlength{\tabcolsep}{3pt}
+	\begin{tabular}{@{}lrrrrrrr@{}}
+		\toprule
+		\bfseries Condition & \bfseries Actual & \bfseries Confidence & \bfseries ATC & \bfseries IW & \bfseries ESS & \bfseries AUC & \bfseries MMD\\
+		\midrule
+		normal & $0.7550$ & $0.7639$ & $0.7640$ & $0.7612$ & $2985$ & $0.575$ & $0.0045$\\
+		covariate $1.0$ & $0.7037$ & $0.7698$ & $0.7703$ & $0.7234$ & $1449$ & $0.756$ & $0.0392$\\
+		covariate $1.6$ & $0.6077$ & $0.7778$ & $0.7877$ & $0.6869$ & $741$ & $0.869$ & $0.0952$\\
+		covariate $2.2$ & $0.4950$ & $0.7884$ & $0.8010$ & $0.6583$ & $471$ & $0.940$ & $0.1711$\\
+		concept $0.9$ & $0.6360$ & $0.7639$ & $0.7640$ & $0.7612$ & $2985$ & $0.575$ & $0.0045$\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Comparing the last row of \reftab{57.3.5-signals} with the first confirms \refprop{57.3.1-blind} exactly. \textbf{While accuracy collapses from $0.7550$ to $0.6360$, the six signals agree to the fourth decimal place.} This is not a coincidence but a theorem: since the input distribution is the same, a function that looks only at the inputs gives the same value whatever it computes.
+
+On the covariate-shift side, a failure in the opposite direction appears. Accuracy collapses $0.7550\to0.4950$, yet \emph{confidence actually rises} ($0.7639\to0.7884$): the model grows more confident as it gets things wrong. Only importance weighting moves in the right direction ($0.7612\to0.6583$), but it is far from the true value $0.4950$. \refprop{57.3.1-iw} is an equality, so why is it this far off? The covariate shift in this experiment is a mean shift of an isotropic Gaussian, so the true density ratio $r(x)=\exp(\mu^\top x-\lVert\mu\rVert^2/2)$ can be written down analytically. Even plugging in the true density ratio gives an estimate of $0.6187$, with an effective sample size of $89$ out of $3000$ validation examples. \textbf{Most of the gap is not density-ratio estimation error but a shortage of samples.} The equality is an equality of expectations, and since there are almost no validation samples in the region far from the origin where the misspecification shows, the accuracy in that region is not reflected in the finite-sample estimate. Estimating the density ratio with a classifier and truncating it at $20$ widens the estimate slightly further to $0.6583$, and the effective sample size is reported \emph{inflated}, at $471$. This is why the ESS column of the table must not be read as a gauge of how reliable the estimate is.\footnote{Confidence is the mean model probability $\bbE[\max(p,1-p)]$; ATC is the fraction exceeding a confidence threshold set on the validation set; IW is the self-normalized estimate of \refeq{57.3.1-iw}; ESS is $(\sum r)^2/\sum r^2$; AUC is the AUC of a logistic classifier separating validation inputs from deployment inputs; and MMD is the square of the RBF-kernel maximum mean discrepancy.}
+
+Using the well-specified world ($c=0$) as a control reveals a third direction of failure. Under the same covariate shift the actual accuracy \emph{rises}, $0.7833\to0.8303$, while the AUC shoots up just the same, $0.575\to0.940$. \textbf{The same alarm means collapse in one world and nothing at all in another.}
+
+The second measurement is the alarm rules. After setting the false-positive rate to at most $0.05$, we measure the mean detection delay.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[{Simulating Distribution Shift to Tune the False-Positive Rate}]{Detection delay at the same false-positive rate ($0.035$ per day), with $30$ audits a day. The last row is the number of days until the first alarm when there is no shift.}
+	\labtab{57.3.5-rules}
+	\small
+	\begin{tabular}{@{}rrrrr@{}}
+		\toprule
+		\bfseries Actual drop & \bfseries Threshold $\delta$ & \bfseries Delay & \bfseries CUSUM $h$ & \bfseries Delay\\
+		\midrule
+		$0.02$ & $0.15$ & $16.7$ days & $0.2$ & $\mathbf{10.7}$ days\\
+		$0.03$ & $0.15$ & $13.0$ days & $0.2$ & $\mathbf{8.1}$ days\\
+		$0.05$ & $0.15$ & $8.0$ days & $0.2$ & $\mathbf{4.8}$ days\\
+		$0.10$ & $0.15$ & $2.4$ days & $0.2$ & $\mathbf{1.8}$ days\\
+		$0.15$ & $0.15$ & $1.0$ days & $0.2$ & $0.9$ days\\
+		\midrule
+		no shift & $0.15$ & $25.1$ days & $0.2$ & $20.5$ days\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\reftab{57.3.5-rules} must be read from the last row. The false-positive rate is a \emph{per-day} value, so alarms sound even without any drop. The first alarm comes after $25.1$ days on average for the simple threshold and $20.5$ days for CUSUM. The delays of $16.7$ and $10.7$ days for a $2$-percentage-point drop are on the same scale as this baseline, so \textbf{much of that ``detection'' is a false alarm that happened to sound after the shift.} Of the $6$ days CUSUM gains in the table, $4.5$ days are likewise the share due to CUSUM sounding earlier even without a shift.
+
+A fairer comparison matches not the daily false-positive rate but \emph{the number of days until the first alarm when there is no shift}. CUSUM$(0.01,\,0.3)$ holds out $29.5$ days without a shift, more conservative than the simple threshold ($25.1$ days), yet it catches a $2$-percentage-point drop in $11.6$ days (simple threshold: $16.7$ days) and a $5$-percentage-point drop in $5.5$ days ($8.0$ days). At $15$ percentage points there is no difference, $1.2$ days versus $1.0$ days. A large drop is much larger than a day's noise, so there is nothing to accumulate. \textbf{The worth of CUSUM comes only from small shifts buried in noise.} Yet alarms for such small shifts are hard to tell apart from false alarms. What turns them into trustworthy signals is the audit budget of the third measurement.
+
+The third measurement is the audit budget. The number of samples needed to detect within a day a drop of $\Delta$ from a daily accuracy of $p_0=0.755$ is $54$ for $\Delta=0.15$, $119$ for $0.10$, $461$ for $0.05$, and $2809$ for $0.02$. At $30$ audits a day, these take $1.8$, $4.0$, $15.4$, and $93.6$ days respectively. \textbf{The audit budget is the detection delay}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH57/57_3_5_deployment_monitoring.ipynb}.}.
+
+\subsection{Too Many Alarms Get Ignored}\labsubsec{57.3.6}
+So far the calculations have had no people in them. Putting people in changes the conclusion.
+
+When false positives are frequent, people look into alarms less. Setting the attention to $a(\phi)=0.05+0.95\,e^{-6\phi}$ (where $\phi$ is the false-positive rate) and computing \emph{the probability of catching an incident} as (detection rate) $\times$ (attention) gives the following.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[{Too Many Alarms Get Ignored}]{Lowering the threshold raises the detection rate and erodes attention. With $30$ audits a day, accuracy moves only in steps of $1/30$, so $\delta=0.01$ and $0.03$ become the same rule.}
+	\labtab{57.3.6-fatigue}
+	\small
+	\begin{tabular}{@{}rrrrr@{}}
+		\toprule
+		\bfseries $\delta$ & \bfseries\shortstack[r]{False-positive\\rate} & \bfseries\shortstack[r]{Detection\\rate} & \bfseries Attention & \bfseries\shortstack[r]{Miss\\probability}\\
+		\midrule
+		$0.01$ & $0.406$ & $0.580$ & $0.133$ & $0.923$\\
+		$0.03$ & $0.406$ & $0.580$ & $0.133$ & $0.923$\\
+		$0.05$ & $0.256$ & $0.500$ & $0.255$ & $0.872$\\
+		$0.08$ & $0.122$ & $0.380$ & $0.506$ & $0.808$\\
+		$0.12$ & $0.056$ & $0.320$ & $0.731$ & $\mathbf{0.766}$\\
+		$0.18$ & $0.017$ & $0.120$ & $0.910$ & $0.891$\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\begin{proposition}[When the Optimal Alarm Threshold Is an Interior Point]\labprop{57.3.6-interior}
+Let the detection rate $d(\delta)$, the false-positive rate $\phi(\delta)$, and the attention $a(\phi)$ be differentiable, with $d'<0$, $\phi'<0$, and $a'<0$. The second factor of the objective $J(\delta)=d(\delta)\,a(\phi(\delta))$ is \emph{increasing} in $\delta$, so
+\begin{equation*}
+	J'(\delta)=\underbrace{d'(\delta)\,a(\phi(\delta))}_{<0}+\underbrace{d(\delta)\,a'(\phi(\delta))\,\phi'(\delta)}_{>0}
+\end{equation*}
+holds. If $J'(\delta_0)>0$ at the most sensitive threshold $\delta_0$, that is, if the gain from recovering attention exceeds the loss from the eroded detection rate, then the maximum of $J$ is attained in the interior. This condition does not follow from the monotonicity assumptions alone: if $a$ is nearly constant, then $J'(\delta_0)<0$ and the maximum is attained at the most sensitive end.
+\end{proposition}
+
+\begin{proof}
+If $J'(\delta_0)>0$, then $J(\delta_1)>J(\delta_0)$ for some $\delta_1>\delta_0$. As $\delta\to\infty$, $d\to0$, so $J\to0<J(\delta_1)$. Since $J$ is continuous, the maximum of $J$ on $[\delta_0,\infty)$ exists and is attained at neither end. \reftab{57.3.6-fatigue} is such an example. At the most sensitive threshold $\delta=0.01$ the false-positive rate is already $0.406$, so the attention has been eroded to $0.133$, and raising the threshold to $0.05$ raises $J$ from $0.077$ to $0.128$.
+\end{proof}
+
+In \reftab{57.3.6-fatigue}, the threshold with the lowest miss probability is $\delta=0.12$, not the most sensitive $\delta=0.01$. \textbf{The objective of alarm design is not the detection rate but (detection rate $\times$ attention).}
+
+Two provisos attach to this conclusion. First, we chose the shape of the attention function $a(\phi)$ ourselves. How attention actually erodes in a real organization is something to be measured, and doing this calculation without measuring it produces arbitrary numbers. Second, \emph{reducing alarms} and \emph{splitting alarms} are different things. Sending alarms of different importance through different channels can erode attention less at the same detection rate, and in practice this usually has a larger effect than adjusting the threshold.
+
+\subsection{Monitoring Is Diagnosis, Not Prescription}\labsubsec{57.3.7}
+Let us take up the sentence established in \refsubsec{49.6.7} again, in the language of deployment.
+
+All the measurements of this section point to the same place. What monitoring tells us extends only as far as \emph{something has changed}, and even that is incomplete. The input-distribution signal rings loudly under covariate shift but does not say whether that ringing means collapse or not (in the well-specified world, performance rose). Audits catch concept shift but do not say \emph{what changed}, because 30 labels do not contain the cause.
+
+That is why the sixth line of \refalg{57.3-monitor} was ``measure more.'' Between an alarm and an action there must always be a \emph{diagnosis}, and the diagnosis is done not with this chapter's tools but with those of \refch{CH49}: distinguishing the type of shift (\refsec{49.1}), checking whether a shortcut has broken (\refsec{49.3}), and confirming which new environment has come in (\refsec{49.5}).
+
+\begin{kaobox}[title=The norm this section sets]
+When reporting monitoring metrics, write down together (1) which failure each metric is meant to catch, (2) how the threshold was set and the false-positive rate at that threshold, (3) whether there is at least one metric that uses labels, and its budget, and (4) whether there is a feedback channel and whether calibration is monitored. And \textbf{do not use an alarm as a prescription}. That something has changed and what should be done are different pieces of information.
+\end{kaobox}
+
+Closing this chapter, let us join the three sections in one sentence. \refsec{57.1} was a way of counting what cannot be measured, \refsec{57.2} a way of recording what was and was not measured together, and \refsec{57.3} a way of continuing to check whether what was recorded is still true. All three turn \emph{attempts to prove absence} into \emph{attempts to measure the size of absence}. \textbf{To try to measure instead of demanding what cannot be proved: that is what this book has been doing from the start.}
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_57_feynman.jpg}
+	\caption{Richard Feynman}
+\end{marginfigure}
+
+\begin{kaobox}[title=Nature cannot be fooled]
+	On January 28, 1986, the Space Shuttle \emph{Challenger} broke apart 73 seconds after launch. The physicist Richard Feynman (1918--1988) was appointed to the presidential commission of inquiry. On February 11, at a televised hearing, he silently squeezed a piece of the rubber sealing O-ring in a clamp and dipped it into a glass of ice water. When it was taken out, the rubber stayed in its squeezed shape for a while instead of springing back. The core mechanism of the accident, that the O-rings lose their elasticity at temperatures as cold as on the morning of the launch, was demonstrated on the spot.
+	
+	What Feynman really dug into during the inquiry was not the parts but the documents and the organization. When he pressed for the probability that a flight would fail, engineers in the field answered roughly 1 in 100, and management 1 in 100,000. For the same machine, the estimates differed by a factor of 1,000, and the official documents were filled with the optimistic number. He held out, threatening to withdraw his signature unless his observations were included in the report, and so left behind Appendix F, whose last sentence reads: ``For a successful technology, reality must take precedence over public relations, for nature cannot be fooled.''
+	
+	This chapter's demands --- measure risk before deployment while admitting the limits of measurement, record honestly in documents what is known and what is not, and keep monitoring after deployment --- are the same as the demands of that appendix. When a model card asks for limitations and failure cases to be written down, what it seeks to prevent is exactly public relations covering up reality.
+	
+	Feynman received the Nobel Prize in 1965 for quantum electrodynamics and left behind Feynman diagrams, which compute physical processes with pictures. During the Manhattan Project he made a hobby of cracking colleagues' safes that held classified documents, and he was as proud of his bongo playing as of his physics. Already fighting cancer at the time of the Challenger inquiry, he died two years later.
+\end{kaobox}
