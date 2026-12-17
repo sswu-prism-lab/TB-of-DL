@@ -1,0 +1,1195 @@
+% translated-from: d44eeea chapters/CH29.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Score-Based Models and the Principles of Diffusion}\labch{CH29}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}W}{e} have already seen three ways of dealing with the density. \refch{CH26} went around it with latent variables, \refch{CH27} broke through it head-on with invertible transformations, and \refch{CH28} gave it up altogether. This chapter opens a fourth road: \textbf{it handles not the density but only its gradient.}
+
+Why is this one step so large? To use a density, one must know the normalizing constant $Z=\int\tilde p$ of $p(x)=\tilde p(x)/Z$, and in high dimensions this integral cannot be computed. But taking the logarithm and differentiating gives
+\begin{equation*}
+	\nabla_x\log p(x)=\nabla_x\log\tilde p(x)-\underbrace{\nabla_x\log Z}_{= 0}
+\end{equation*}
+$Z$ does not depend on $x$, so it vanishes under differentiation. \textbf{The score $\nabla_x\log p(x)$ does not see the normalizing constant}---the whole chapter follows the consequences of this one line.
+
+Two questions follow at once, however. First, how is the score learned? The data contain no ground truth for the score. Second, given the score, how are samples drawn? Remarkably, the answers to the two questions meet in the same place. The answer to the first is \textbf{a regression that removes noise} (\refsec{29.3}), and this is the training of diffusion models. The answer to the second is \textbf{to climb along the score while mixing in noise} (\refsec{29.6}), and this is Langevin dynamics.
+
+This chapter is the most computation-dense in Part 5. It contains four complete proofs: the closed-form marginalization (\refthm{29.2.1-marg}), Tweedie's formula (\refthm{29.3.1-tweedie}), the integration by parts of score matching (\refthm{29.4.2-sm}), and the stationary distribution of Langevin dynamics (\refthm{29.6.1-stat}). Following these four by hand shows why the code of diffusion models is so short.
+
+The chapter is organized as follows. \refsec{29.1} sets up the forward process and the noise schedule, and \refsec{29.2} the closed form for jumping to an arbitrary time in one step. \refsec{29.3} proves the heart of this chapter (denoising is score estimation). \refsec{29.4} and \refsec{29.5} widen the view to energy-based models and three ways of avoiding the partition function, and \refsec{29.6} returns to sampling.
+
+\section{The Forward Diffusion Process and the Noise Schedule}\labsec{29.1}
+A diffusion model first fixes a process that turns data into noise and then learns how to reverse it. This section sets up that `process fixed first,' and unifies the points where the notation diverges across the literature onto a single axis (the signal-to-noise ratio).
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item How do the discrete Markov chain and the SDE notation correspond?
+	\item What is the right axis for comparing noise schedules?
+	\item How is diffusion the same as a hierarchical VAE, and how does it differ?
+	\item Why does the same schedule behave differently at different resolutions?
+\end{enumerate}
+
+\subsection{Two Notations, One Process}\labsubsec{29.1.1}
+The forward process is a Markov chain that starts from data $x_0\sim p_{\text{data}}$ and mixes in noise little by little.
+
+\begin{definition}[Discrete Forward Diffusion]\labdef{29.1.1-fwd}
+	Given $\beta_1,\dots,\beta_T\in(0,1)$,\sidecite{sohldickstein2015deep} the chain defined by
+	\begin{equation}
+		q(x_t| x_{t-1})=\mathcal{N}\ (x_t; \sqrt{1-\beta_t} x_{t-1}, \beta_t I\ ),\  t=1,\dots,T
+		\labeq{29.1.1-chain}
+	\end{equation}
+	is called the forward diffusion process. We write $\alpha_t=1-\beta_t$ and $\bar\alpha_t=\prod_{s\leq t}\alpha_s$.
+\end{definition}\index{forward diffusion process}\index{diffusion model}
+
+It is worth first pointing out why the coefficient in \refeq{29.1.1-chain} is $\sqrt{1-\beta_t}$: this coefficient keeps the variance from exploding. If $\operatorname{Var}[x_{t-1}]=I$, then $\operatorname{Var}[x_t]=(1-\beta_t)I+\beta_t I=I$ is preserved. That is why this family is called the \textbf{variance preserving} (VP) process.
+
+There is another convention. The process that leaves the signal alone and only grows the noise,
+\begin{equation}
+	x_t=x_0+\sigma_t \epsilon,\  \epsilon\sim\mathcal{N}(0,I),  \sigma_1<\dots<\sigma_T
+	\labeq{29.1.1-ve}
+\end{equation}
+is the \textbf{variance exploding} (VE) process\sidecite{song2019generative}. The two conventions are connected by a change of coordinates. Dividing both sides of \refeq{29.1.1-ve} by $\sqrt{1+\sigma_t^2}$ gives VP coordinates in which the variance stays 1, and then
+\begin{equation}
+	\bar\alpha_t=\frac{1}{1+\sigma_t^2}
+	\labeq{29.1.1-vpve}
+\end{equation}
+\textbf{VP and VE are not different models but different coordinate systems.}
+
+The continuous-time limit, too, writes the same object in a different language. Setting $\beta_t=\beta(t) \Delta t$ in \refeq{29.1.1-chain} and taking $\Delta t\to0$ gives
+\begin{equation}
+	\opd x=-\frac12\beta(t) x \opd t+\sqrt{\beta(t)} \opd w
+	\labeq{29.1.1-sde}
+\end{equation}
+where $w$ is a standard Brownian motion\sidecite{song2021score}. On the VE side there is no drift term, and $\opd x=\sqrt{\opd\sigma^2(t)/\opd t} \opd w$.
+
+\reftab{29.1.1-corr} collects the four notations in one place. Many of the places where one gets stuck reading papers lie in the correspondences of this table.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Notation Correspondence]{Four notations for the same process. The $\lambda$ in the last column is the common axis defined in \refsubsec{29.1.2}.}
+	\labtab{29.1.1-corr}
+	\begin{tabular}{L{2.2cm}C{2.1cm}C{2.3cm}l}
+		\toprule
+		\bfseries Convention &\bfseries Signal coefficient &\bfseries Noise coefficient & \boldmath$\lambda_t=\log\mathrm{SNR}$ \\
+		\midrule
+		Discrete VP & $\sqrt{\bar\alpha_t}$ & $\sqrt{1-\bar\alpha_t}$ & $\log\frac{\bar\alpha_t}{1-\bar\alpha_t}$ \\
+		Continuous VP & $e^{-\frac12\int_0^t\beta}$ & $\sqrt{1-e^{-\int_0^t\beta}}$ & same \\
+		VE & $1$ & $\sigma_t$ & $-2\log\sigma_t$ \\
+		Common coordinate & $\sqrt{\sigma(\lambda)}$ & $\sqrt{\sigma(-\lambda)}$ & $\lambda$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\subsection{The Only Axis for Comparing Schedules}\labsubsec{29.1.2}
+A noise schedule is a choice of the sequence $\beta_t$. The linear schedule increases $\beta_t$ evenly from $10^{-4}$ to $0.02$\sidecite{ho2020denoising}, and the cosine schedule gives $\bar\alpha_t$ by a squared-cosine curve\sidecite{nichol2021improved}.
+
+The problem is that there is no axis on which to compare the two. A $\beta_t$ curve is tied to $T$, so one with $T=1000$ cannot be set beside one with $T=4000$.
+
+\begin{definition}[Log Signal-to-Noise Ratio]\labdef{29.1.2-snr}
+	\begin{equation}
+		\lambda_t=\log\frac{\bar\alpha_t}{1-\bar\alpha_t}
+		\labeq{29.1.2-lam}
+	\end{equation}
+	We call this the log SNR at time $t$. Since $\bar\alpha_t=\mathrm{sigmoid}(\lambda_t)$, $\lambda$ and $\bar\alpha$ are in one-to-one correspondence.
+\end{definition}\index{signal-to-noise ratio}
+
+There are three reasons $\lambda$ is a good axis. First, it is not tied to $T$. Second, VP and VE lie on the same axis (\reftab{29.1.1-corr}). Third, as \refsubsec{29.3.3} shows, \textbf{the ELBO is written neatly as an integral over $\lambda$}\sidecite{kingma2021variational}.
+
+\begin{dlconvention}
+	When comparing two schedules, this book always presents both the curves on the $\lambda$ axis and the density induced on $\lambda$ when $t$ is sampled uniformly. Comparisons that present only $\beta_t$ curves are not used in this book.
+\end{dlconvention}
+
+\refsubsec{29.1.5} shows why this convention is substantive. The linear schedule spends about $30$\% of $t$ in the range $\lambda\leq-5$ (where almost no signal is left). The cosine schedule moves that waste to intermediate SNR. \textbf{Schedule design, in the end, is choosing the histogram of the training budget on the $\lambda$ axis.}
+
+\subsection{Diffusion Is a Hierarchical VAE with a Frozen Encoder}\labsubsec{29.1.3}
+Here we complete the correspondence promised in \refsubsec{26.7.6}.
+
+The left of \reffig{29.1.3-corr} is an $L$-layer hierarchical VAE: the inference distribution $q_\phi(z_\ell| z_{\ell-1})$ is learned, and the dimension of each layer is chosen freely. The right is diffusion. Changing just three things turns the left into the right.
+
+\begin{figure*}[!htbp]
+	\centering
+	% coordinates as they are: 13.85cm x 2.94cm (within \Wfull=15cm); no scale.
+	% left panel  x: 0 / 1.45 / 2.90 / 4.35            (left end -0.425, right end 4.775)
+	% divider     x: 5.78                              (margins on both sides 1.005 / 0.995)
+	% right panel x: 7.20 / 8.65 / 10.10 / 11.55 / 13.00 (left end 6.775, right end 13.425)
+	\begin{tikzpicture}[
+		box/.style  = {draw, rounded corners=2pt, minimum width=0.85cm,
+			minimum height=0.60cm, inner sep=1pt, font=\small},
+		lat/.style  = {box, fill=okSky!22},
+		dat/.style  = {box, fill=okOrange!25},
+		ell/.style  = {minimum width=0.85cm, minimum height=0.60cm,
+			inner sep=1pt, font=\small},
+		ar/.style   = {-{Stealth[length=2mm]}, thick},
+		fix/.style  = {ar, black!55, densely dashed},
+		elab/.style = {font=\scriptsize, inner sep=1.5pt},
+		ttl/.style  = {font=\bfseries\small, inner sep=0pt, anchor=south west},
+		note/.style = {font=\scriptsize, inner sep=0pt, anchor=north west, align=left}]
+		
+		% ================= left: hierarchical VAE =================
+		\node[ttl] at (-0.425,2.15) {Hierarchical VAE (\refsec{26.7})};
+		
+		\node[dat] (x)  at (0.00,1.60) {$x$};
+		\node[lat] (z1) at (1.45,1.60) {$z_1$};
+		\node[lat] (z2) at (2.90,1.60) {$z_2$};
+		\node[lat] (z3) at (4.35,1.60) {$z_3$};
+		
+		\draw[ar, okBlue] (x)  -- node[elab, above, text=okBlue] {$q_\phi$} (z1);
+		\draw[ar, okBlue] (z1) -- node[elab, above, text=okBlue] {$q_\phi$} (z2);
+		\draw[ar, okBlue] (z2) -- node[elab, above, text=okBlue] {$q_\phi$} (z3);
+		
+		\draw[ar, okVerm] (z1) to[bend left=45] node[elab, below, text=okVerm] {$p_\theta$} (x);
+		\draw[ar, okVerm] (z2) to[bend left=45] node[elab, below, text=okVerm] {$p_\theta$} (z1);
+		\draw[ar, okVerm] (z3) to[bend left=45] node[elab, below, text=okVerm] {$p_\theta$} (z2);
+		
+		\node[note] at (-0.425,0.55)
+		{inference $q_\phi$ is learned\\
+			latent dimension differs by layer\\
+			\textcolor{black!55}{number of layers $L\sim10$}};
+		
+		% ================= divider =================
+		\draw[black!45, densely dashed] (5.78,-0.42) -- (5.78,2.52);
+		
+		% ================= right: diffusion =================
+		\node[ttl] at (6.775,2.15) {Diffusion (this chapter)};
+		
+		\node[dat] (y0) at ( 7.20,1.60) {$x_0$};
+		\node[lat] (y1) at ( 8.65,1.60) {$x_1$};
+		\node[lat] (y2) at (10.10,1.60) {$x_2$};
+		\node[ell] (yd) at (11.55,1.60) {$\cdots$};
+		\node[lat] (yT) at (13.00,1.60) {$x_T$};
+		
+		\draw[fix] (y0) -- node[elab, above, text=black!70] {$q$} (y1);
+		\draw[fix] (y1) -- node[elab, above, text=black!70] {$q$} (y2);
+		\draw[fix] (y2) -- (yd);
+		\draw[fix] (yd) -- (yT);
+		
+		\draw[ar, okVerm] (y1) to[bend left=45] node[elab, below, text=okVerm] {$p_\theta$} (y0);
+		\draw[ar, okVerm] (y2) to[bend left=45] node[elab, below, text=okVerm] {$p_\theta$} (y1);
+		\draw[ar, okVerm] (yd) to[bend left=45] (y2);
+		\draw[ar, okVerm] (yT) to[bend left=45] (yd);
+		
+		\node[note] at (6.775,0.55)
+		{inference $q$ is a fixed noise injection\\
+			latent dimension equals data dimension\\
+			\textcolor{black!55}{number of layers $T\sim10^{3}$}};
+	\end{tikzpicture}
+	\caption[The Correspondence Between Hierarchical VAEs and Diffusion]{The correspondence foreshadowed in \refsubsec{26.7.6}. The two models share the same Markov skeleton. Replacing the learned inference (solid blue) with a fixed noise injection (dashed gray) and matching the latent dimension to the data dimension turns a hierarchical VAE into diffusion---these two are the structural conditions. The number of layers (light gray line) is a difference of degree rather than of structure, so it is shown separately. What does not change is that the generative direction (red arrows) is learned on both sides.}
+	\labfig{29.1.3-corr}
+\end{figure*}
+
+Each of the three differences has a consequence.
+
+\textbf{First, the inference is fixed, so posterior collapse is impossible in principle.} The pathology of \refsec{26.4} was $q_\phi$ becoming equal to the prior and driving the KL to 0. The $q$ of \refeq{29.1.1-chain} has no parameters to learn, so it has no such freedom. \textbf{The way diffusion solved the dying-layer problem of deep VAEs was not ``learn better'' but ``do not learn.''}
+
+\textbf{Second, the dimensions are equal, so there is no information bottleneck.} Compression is not the goal. Obtaining a representation requires another device (the latent diffusion of \refsec{30.4} is the answer).
+
+\textbf{Third, there are thousands of layers, so each layer's task is small.} The difference between two adjacent noise levels is tiny, and undoing that tiny difference is an easy regression problem. \textbf{The success of diffusion lies in splitting one hard problem into thousands of easy ones.}
+
+\begin{remark}[The Practical Payoff of the Correspondence]\labremark{29.1.3-use}
+	This correspondence is not an analogy but an identity, so the tools of hierarchical VAEs carry over directly. For example, applying the IWAE bound of \refsubsec{26.2.5} to diffusion gives a likelihood bound tighter than the ELBO, and the reweighting of the $\beta$-VAE (\refsubsec{26.5.2}) is the same object as the loss weighting of \refsubsec{29.3.6}.
+\end{remark}
+
+\subsection{Computing the SNR Curve of a Schedule}\labsubsec{29.1.4}
+Let us check this by working an exercise.
+\begin{exercise}
+	Consider the schedule with $T=1000$ and $\beta_t$ linear from $10^{-4}$ to $0.02$.
+	\begin{enumerate}
+		\item Estimate $\bar\alpha_T$ using the approximation $\log\bar\alpha_t=\sum_{s\leq t}\log(1-\beta_s)\approx-\sum_{s\leq t}\beta_s$.
+		\item Compute $\lambda_1$ and $\lambda_T$.
+		\item For the cosine schedule $\bar\alpha_t=\cos^2\!\ (\frac{t/T+s}{1+s}\cdot\frac{\pi}{2}\ )/\cos^2\!\ (\frac{s}{1+s}\cdot\frac{\pi}{2}\ )$, write $\lambda_t$ as a function of $t/T$, and find the time at which $\lambda=0$.
+		\item Which of the two schedules assigns more $t$ to the range $|\lambda|\leq2$?
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Schedules and Resolution}\labsubsec{29.1.5}
+We check the convention of \refsubsec{29.1.2} and the warning of \refsubsec{29.1.6} in one notebook. We put three schedules---linear, cosine, and VE---on the $\lambda$ axis, and measure how much information remains when the same schedule is applied at $8\times8$ and at $32\times32$\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH29/29_1_5_schedules_snr.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_29_1_5.pdf}
+	\caption[Schedules and SNR]{On the $\bar\alpha$ axis of (a), the three schedules are merely ``curves of different shapes.'' Only on the $\lambda$ axis of (b) does it become visible that they pass through the same range at different speeds. (c) is the histogram of the budget allocation, and (d) shows that the same schedule behaves differently depending on the resolution.}
+	\labfig{29.1.5-sched}
+\end{figure*}
+
+Three things come out. First, the $\bar\alpha$ axis and the $\lambda$ axis contain the same information but read entirely differently. Second, the linear schedule assigns $29.2$\% of $t$ to the range $\lambda\in[-10,-5]$---where there is already nothing but noise---while the cosine schedule spends only $4.8$\% there and moves the rest into the range $|\lambda|\leq2$ ($34.8$\% for linear against $55.5$\% for cosine). Third, merely enlarging $8\times8$ to $32\times32$ moves the point where half the information remains from $\lambda=-0.86$ to $-3.57$, and that shift of $2.71$ is almost the $2\log4=2.77$ predicted by low-frequency averaging.
+
+\subsection{The Same Schedule Behaves Differently at Each Resolution}\labsubsec{29.1.6}
+\begin{dlcaution}
+	A schedule that worked well at $64\times64$, used as is at $256\times256$, \textbf{makes the noise too weak.} The schedule is a resolution-dependent hyperparameter.
+\end{dlcaution}
+
+The reason is the averaging of noise\sidecite{chen2023importance}. In natural images adjacent pixels are strongly correlated, so averaging a $k\times k$ block leaves the signal nearly intact while the independent noise shrinks to $1/k$. That is, the effective SNR of the low-frequency components grows by a factor of $k^2$. Raising the resolution by a factor of $r$ shifts the effective $\lambda$ at the same $\lambda$ upward by $2\log r$.
+
+The correction is simple. A schedule designed at a reference resolution $r_0$ is carried over to resolution $r$ by the parallel shift\sidecite{hoogeboom2023simple}
+\begin{equation}
+	\lambda^{(r)}(t)=\lambda^{(r_0)}(t)-2\log\frac{r}{r_0}
+	\labeq{29.1.6-shift}
+\end{equation}
+\reffig{29.1.5-sched}(d) shows that this correction makes the curves of the two resolutions coincide.
+
+\begin{remark}[The General Form of This Warning]\labremark{29.1.6-gen}
+	When the correlation structure of the data changes, the schedule must change too. Resolution is merely the most common knob that changes that correlation structure. The same correction is needed anywhere---audio, molecules, latent spaces (\refsec{30.4}).
+\end{remark}
+
+\subsection{Fixing One Notation}\labsubsec{29.1.7}
+\begin{dlcaution}
+	The notational confusion in the diffusion literature is a real barrier to learning. Whether $t$ runs from 0 to 1 or from 1 to 0, whether $\sigma$ is the VP $\sqrt{1-\bar\alpha}$ or the VE noise scale, whether $\epsilon$ is the prediction target or the actual noise---these differ from paper to paper.
+\end{dlcaution}
+
+The conventions of this book are as follows. $t$ increases from $0$ (data) to $T$ (noise). The signal coefficient is $\sqrt{\bar\alpha_t}$ and the noise coefficient $\sqrt{1-\bar\alpha_t}$, and the sum of their squares is 1. $\epsilon$ is the noise actually injected, and $\hat\epsilon_\theta$ its prediction. The log SNR is $\lambda_t$, which decreases as $t$ grows. A table matching these to the notations of the literature is given in \refsec{app-nomen-literature} of the appendix.
+
+\clearpage
+
+\section{Jumping to an Arbitrary Time in One Step}\labsec{29.2}
+Using \refeq{29.1.1-chain} by its definition, obtaining a sample at time $t$ takes $t$ multiplications---with $T=1000$, up to a thousand per training step. This section shows that this is unnecessary, and argues that this single fact made diffusion models practical.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What is the closed form of $q(x_t| x_0)$, and how is it derived?
+	\item Why does this property make training possible?
+	\item What breaks if the forward noise is not Gaussian?
+\end{enumerate}
+
+\subsection{Closed-Form Marginalization}\labsubsec{29.2.1}
+\begin{theorem}[Marginal at an Arbitrary Time]\labthm{29.2.1-marg}
+	For the chain of \refdef{29.1.1-fwd}, with $\bar\alpha_t=\prod_{s\leq t}(1-\beta_s)$,
+	\begin{equation}
+		q(x_t| x_0)=\mathcal{N}(x_t; \sqrt{\bar\alpha_t} x_0, (1-\bar\alpha_t)I\ )
+		\labeq{29.2.1-cf}
+	\end{equation}
+	That is, $x_t=\sqrt{\bar\alpha_t} x_0+\sqrt{1-\bar\alpha_t} \epsilon$ with $\epsilon\sim\mathcal{N}(0,I)$.
+\end{theorem}
+
+\begin{proof}
+	By induction on $t$. For $t=1$, $\bar\alpha_1=\alpha_1$, and \refeq{29.1.1-chain} is the claim itself.
+
+	Suppose it holds at $t-1$, that is, $x_{t-1}=\sqrt{\bar\alpha_{t-1}} x_0+\sqrt{1-\bar\alpha_{t-1}} \eta$ with $\eta\sim\mathcal{N}(0,I)$. Substituting into \refeq{29.1.1-chain} gives
+	\begin{equation*}
+		x_t=\sqrt{\alpha_t}\ (\sqrt{\bar\alpha_{t-1}} x_0+\sqrt{1-\bar\alpha_{t-1}} \eta\ )+\sqrt{1-\alpha_t} \zeta
+	\end{equation*}
+	where $\zeta\sim\mathcal{N}(0,I)$ is independent of $\eta$. The signal term is $\sqrt{\alpha_t\bar\alpha_{t-1}} x_0=\sqrt{\bar\alpha_t} x_0$.
+
+	The noise term is the sum of two independent Gaussians, so it is again Gaussian, and its variance is the sum of the variances:
+	\begin{equation}
+		\alpha_t(1-\bar\alpha_{t-1})+(1-\alpha_t)=\alpha_t-\alpha_t\bar\alpha_{t-1}+1-\alpha_t=1-\bar\alpha_t
+		\labeq{29.2.1-var}
+	\end{equation}
+	The coefficients of the two terms are $\sqrt{\alpha_t(1-\bar\alpha_{t-1})}$ and $\sqrt{1-\alpha_t}$, and since the variance of their sum is \refeq{29.2.1-var}, the sum can be written as $\sqrt{1-\bar\alpha_t} \epsilon$. This is the claimed form.
+\end{proof}\index{closed-form marginalization}
+
+Only one property was actually used in the proof---\textbf{that the sum of two independent Gaussians is Gaussian, with variance equal to the sum of the variances.} \refsubsec{29.2.5} shows that everything hinges on this one line.
+
+\begin{proposition}[The Reverse Posterior Is Also in Closed Form]\labprop{29.2.1-post}
+	For $s<t$,
+	\begin{equation}
+		q(x_s| x_t,x_0)=\mathcal{N}\ (x_s; \tilde\mu(x_t,x_0), \tilde\sigma^2 I\ )
+		\labeq{29.2.1-postform}
+	\end{equation}
+	where
+	\begin{equation}
+		\begin{split}
+			\tilde\mu&=\frac{\sqrt{\bar\alpha_s} (1-\bar\alpha_t/\bar\alpha_s)}{1-\bar\alpha_t} x_0+\frac{\sqrt{\bar\alpha_t/\bar\alpha_s} (1-\bar\alpha_s)}{1-\bar\alpha_t} x_t,\\
+			\tilde\sigma^2&=\frac{(1-\bar\alpha_s)(1-\bar\alpha_t/\bar\alpha_s)}{1-\bar\alpha_t}
+		\end{split}
+		\labeq{29.2.1-mu}
+	\end{equation}
+	%
+\end{proposition}
+
+\begin{proof}
+	By Bayes' theorem, $q(x_s| x_t,x_0)\propto q(x_t| x_s) q(x_s| x_0)$, and both factors are Gaussian in $x_s$. Collecting the exponent as a quadratic in $x_s$, the coefficient of the quadratic term is $\frac{\bar\alpha_t/\bar\alpha_s}{1-\bar\alpha_t/\bar\alpha_s}+\frac{1}{1-\bar\alpha_s}$, and its reciprocal is $\tilde\sigma^2$. Matching the linear terms gives $\tilde\mu$.
+\end{proof}
+
+\refeq{29.2.1-mu} is the skeleton of sampling. Knowing just $x_0$, one can jump exactly between any two times, and all the model does is guess $x_0$. The DDIM of \refsec{30.2} is the variant that sets $\tilde\sigma^2$ to 0.
+
+\subsection{This One Line Made Diffusion Practical}\labsubsec{29.2.2}
+What would training be like without \refthm{29.2.1-marg}? Computing the loss at time $t$ requires $x_t$, and obtaining $x_t$ requires running the chain $t$ times. Training on all $T$ times would cost $O(T^2)$ per data point.
+
+With the closed form it is different: draw one $t$ uniformly, draw one $\epsilon$, and form $x_t$ in one step by \refeq{29.2.1-cf}. The cost is a constant independent of $t$.
+
+\begin{algorithm}[!htbp]
+	\caption{Training a Diffusion Model---Closed-Form Injection}
+	\labalg{29.2-train}
+	\KwIn{data $\mathcal{D}$, schedule $\bar\alpha_{1:T}$, neural network $\hat\epsilon_\theta$, number of steps $K$}
+	\KwOut{the trained $\theta$}
+	\For{$k\leftarrow1$ \KwTo $K$}{
+		$x_0\sim\mathcal{D}$\;
+		$t\sim\mathrm{Uniform}\{1,\dots,T\}$\tcp*{the key to parallel training}
+		$\epsilon\sim\mathcal{N}(0,I)$\;
+		$x_t\leftarrow\sqrt{\bar\alpha_t} x_0+\sqrt{1-\bar\alpha_t} \epsilon$\tcp*{\refeq{29.2.1-cf}, $O(1)$}
+		$\mathcal{L}\leftarrow w(t) \lVert\epsilon-\hat\epsilon_\theta(x_t,t)\rVert^2$\;
+		$\theta\leftarrow\theta-\eta \nabla_\theta\mathcal{L}$\;
+	}
+	\Return{$\theta$}\;
+\end{algorithm}
+
+\refalg{29.2-train} is all there is to training a diffusion model. It is six lines, five of which exist thanks to the closed form. \textbf{Unlike the two-network game of GANs (\refsec{28.1}) or the encoder--decoder balance of VAEs (\refsec{26.4}), there is nothing here to balance}: one simply solves $T$ regression problems at once. This is the fundamental reason training diffusion models is stable.
+
+\begin{lstlisting}[language=Python, caption={Closed-form injection: the four key lines of the training loop}, label={lst:29-2-inject}]
+def q_sample(x0, abar, t, gen=None):
+    # One-shot jump to time t. Cost is independent of t.
+    eps = torch.randn(x0.shape, generator=gen)
+    a = abar[t].sqrt().view(-1, 1, 1, 1)
+    s = (1 - abar[t]).sqrt().view(-1, 1, 1, 1)
+    return a * x0 + s * eps, eps
+
+def loss_step(net, x0, abar, T, gen=None):
+    t = torch.randint(0, T, (len(x0),), generator=gen)
+    xt, eps = q_sample(x0, abar, t, gen)
+    return ((net(xt, t) - eps) ** 2).mean()
+\end{lstlisting}
+
+\subsection{Computing a Two-Step Composition}\labsubsec{29.2.3}
+Let us check this by working an exercise.
+\begin{exercise}
+	Let $\beta_1=0.1$ and $\beta_2=0.2$.
+	\begin{enumerate}
+		\item Substitute $x_1=\sqrt{0.9} x_0+\sqrt{0.1} \zeta_1$ into $x_2=\sqrt{0.8} x_1+\sqrt{0.2} \zeta_2$ and write $x_2$ as a linear combination of $x_0$ and the two noises.
+		\item Compute the variance of the noise term and check that it equals $1-\bar\alpha_2$.
+		\item If $\zeta_1$ and $\zeta_2$ were correlated (with correlation coefficient $\rho$), how would the variance change? Does \refthm{29.2.1-marg} still hold?
+		\item In one sentence, state how the answer to item 3 connects to \refsubsec{29.2.5}.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{The Closed Form and Sequential Simulation}\labsubsec{29.2.4}
+We confirm \refthm{29.2.1-marg} numerically, compare the cost with and without that property, and measure what breaks when the forward noise is switched to Laplace noise\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH29/29_2_4_closed_form.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_29_2_4.pdf}
+	\caption[Verifying the Closed Form and Its Limits]{(a) Samples that walked 150 steps and samples that jumped in one step overlap. (b) The sequential cost is proportional to $t$, while the closed form is constant. (c)--(d) Switching the one-step noise to Laplace noise moves the marginal away from Laplace and toward a Gaussian.}
+	\labfig{29.2.4-cf}
+\end{figure*}
+
+(c) and (d) are interesting. With Laplace noise the closed form breaks, but the direction in which it breaks runs against intuition: the marginal does not become Laplace but, by the central limit theorem, \textbf{converges to a Gaussian.} Confusing `the shape of the one-step noise' with `the shape of the marginal' is the most common misunderstanding at this point.
+
+\subsection{The Closed Form Is a Privilege of the Gaussian}\labsubsec{29.2.5}
+\begin{dlcaution}
+	\refthm{29.2.1-marg} holds \textbf{only when the forward noise is Gaussian}. With other noise, the fifth line of \refalg{29.2-train} does not exist.
+\end{dlcaution}
+
+The property used in the proof was that the Gaussian family is closed under composition. Families of distributions with this property are rare.
+
+What, then, about discrete data (e.g., strings, molecular graphs)? There are two roads: continuous relaxation (embedding everything as real vectors and using Gaussian diffusion) and \textbf{using a different chain that is closed under composition}. The representative of the latter is the absorbing-state masking chain: the rule ``each token becomes \texttt{[MASK]} with probability $\beta_t$'' is closed under composition, so the masking probability after $t$ steps has the closed form $1-\bar\alpha_t$. \refsec{30.5} covers it.
+
+\subsection{Sampling \boldmath$t$ and Weighting the Loss Are Not Separable}\labsubsec{29.2.6}
+\begin{dlcaution}
+	In \refalg{29.2-train}, ``draw $t$ uniformly'' and ``multiply by the weight $w(t)$'' look like separate design choices, but they are not. Only the product $p(t) w(t)$ appears in the expected loss.
+\end{dlcaution}
+
+Since $\bbE_{t\sim p}[w(t) \ell_t]=\sum_t p(t)w(t) \ell_t$, the two knobs are one. When a paper says it ``reduced variance by importance sampling,'' one must look at $p\cdot w$ to tell whether it is really variance reduction or an implicit reweighting. \refsubsec{29.3.6} covers what this product determines.
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{Denoising Is Score Estimation}\labsec{29.3}
+This is the heart of the chapter. \refalg{29.2-train} was just a regression that predicts noise. Yet the solution of that regression is exactly the score of the noised distribution, that is, the gradient of its log density. This fact unites diffusion models and score-based models. \refapx{app-closed} only quotes the result of Tweedie's formula and leaves its derivation to this section, so the calculation below skips not a single step.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item What is Tweedie's formula, and why does it hold?
+	\item How are $\hat\epsilon_\theta$ and the score related?
+	\item What are the conversions among the three parameterizations, and where is each unstable?
+	\item How do the ELBO and the simple loss differ?
+\end{enumerate}
+
+\subsection{Tweedie's Formula}\labsubsec{29.3.1}
+\begin{theorem}[Tweedie's Formula]\labthm{29.3.1-tweedie}
+	Let $x_0\sim p_0$ and $x_t=a x_0+\sigma \epsilon$ with $\epsilon\sim\mathcal{N}(0,I)$ (with fixed $a,\sigma>0$). If $p_t$ is the marginal density of $x_t$, then
+	\begin{equation}
+		\bbE[x_0| x_t]=\frac{x_t+\sigma^2 \nabla_{x_t}\log p_t(x_t)}{a}
+		\labeq{29.3.1-tw}
+	\end{equation}
+	or, equivalently,
+	\begin{equation}
+		\bbE[\epsilon| x_t]=-\sigma \nabla_{x_t}\log p_t(x_t)
+		\labeq{29.3.1-eps}
+	\end{equation}
+	%
+\end{theorem}
+
+\begin{proof}
+	Write the marginal density as an integral. With $\phi_\sigma$ the Gaussian density with covariance $\sigma^2I$,
+	\begin{equation}
+		p_t(x_t)=\int p_0(x_0) \phi_\sigma(x_t-a x_0) \opd x_0
+		\labeq{29.3.1-conv}
+	\end{equation}
+	Differentiate both sides with respect to $x_t$. Exchanging integration and differentiation is justified because $\phi_\sigma$ is smooth and decays exponentially:
+	\begin{equation}
+		\nabla_{x_t}p_t(x_t)=\int p_0(x_0) \nabla_{x_t}\phi_\sigma(x_t-a x_0) \opd x_0
+		\labeq{29.3.1-d1}
+	\end{equation}
+	The gradient of a Gaussian density is the density itself times a linear function of its argument:
+	\begin{equation}
+		\nabla_{u}\phi_\sigma(u)=-\frac{u}{\sigma^2} \phi_\sigma(u)
+		\labeq{29.3.1-gauss}
+	\end{equation}
+	Applying \refeq{29.3.1-gauss} at $u=x_t-a x_0$ and substituting into \refeq{29.3.1-d1} gives
+	\begin{equation}
+		\nabla_{x_t}p_t(x_t)=-\frac{1}{\sigma^2}\int p_0(x_0) (x_t-a x_0) \phi_\sigma(x_t-a x_0) \opd x_0
+		\labeq{29.3.1-d2}
+	\end{equation}
+	Now divide both sides by $p_t(x_t)$. The left side becomes $\nabla_{x_t}\log p_t(x_t)$. In the integral on the right,
+	\begin{equation}
+		\frac{p_0(x_0) \phi_\sigma(x_t-a x_0)}{p_t(x_t)}=p(x_0| x_t)
+		\labeq{29.3.1-bayes}
+	\end{equation}
+	is the posterior by Bayes' theorem, so the right side is an expectation under the posterior:
+	\begin{equation}
+		\nabla_{x_t}\log p_t(x_t)=-\frac{1}{\sigma^2} \bbE\ [x_t-a x_0 | x_t\ ]=-\frac{x_t-a \bbE[x_0| x_t]}{\sigma^2}
+		\labeq{29.3.1-almost}
+	\end{equation}
+	Here $x_t$ is conditioned on, so it comes out of the expectation. Solving \refeq{29.3.1-almost} for $\bbE[x_0| x_t]$ gives \refeq{29.3.1-tw}.
+
+	The second form follows at once by substituting $\epsilon=(x_t-a x_0)/\sigma$ into \refeq{29.3.1-almost}: $\nabla\log p_t=-\bbE[\epsilon| x_t]/\sigma$, which is \refeq{29.3.1-eps}.
+\end{proof}\index{Tweedie's formula}\index{score}
+
+Do not miss the weight of \refthm{29.3.1-tweedie}\sidecite{efron2011tweedie}. What \refalg{29.2-train} minimizes is $\bbE\lVert\epsilon-\hat\epsilon_\theta(x_t,t)\rVert^2$, and the minimizer of this quadratic loss is the conditional expectation $\bbE[\epsilon| x_t]$. By \refeq{29.3.1-eps}, that is exactly $-\sigma_t\nabla\log p_t$. Therefore
+\begin{equation}
+	\boxed{ \nabla_{x}\log p_t(x)=-\frac{\hat\epsilon_\theta(x,t)}{\sqrt{1-\bar\alpha_t}} }
+	\labeq{29.3.1-key}
+\end{equation}
+\textbf{Trained to predict noise, the network learned the score.} This identity connects the energy-based models of \refsec{29.4}, the Langevin dynamics of \refsec{29.6}, and the probability flow ODE of \refch{CH30} all to this chapter.
+
+\begin{remark}[Why This Is Surprising]\labremark{29.3.1-why}
+	It seems that learning the score should require knowing the density. Yet \refeq{29.3.1-key} gives the score as the solution of a regression problem that never mentions the density. This does not create information that was not in the data; rather, \textbf{the structure of Gaussian noise ties the two objects together} (\refeq{29.3.1-gauss}). The fact that the gradient of a Gaussian is the Gaussian itself times a linear factor is the only technique in the proof.
+\end{remark}
+
+\clearpage
+\subsection{Three Parameterizations}\labsubsec{29.3.2}
+In $x_t=\sqrt{\bar\alpha_t} x_0+\sqrt{1-\bar\alpha_t} \epsilon$, given $x_t$, $x_0$ and $\epsilon$ determine each other. So whichever one the network predicts, the other can be computed. We summarize the three used in practice. Below we abbreviate $a=\sqrt{\bar\alpha_t}$ and $s=\sqrt{1-\bar\alpha_t}$ ($a^2+s^2=1$).
+
+\begin{definition}[Three Parameterizations]\labdef{29.3.2-param}
+	\begin{equation}
+		\hat\epsilon\text{-prediction},\  \hat x_0\text{-prediction},\  \hat v\text{-prediction}  (v=a \epsilon-s x_0)
+		\labeq{29.3.2-three}
+	\end{equation}
+	and the conversions among them are
+	\begin{equation}
+		\begin{split}
+			x_0&=\frac{x_t-s \epsilon}{a}=a x_t-s v,\\
+			\epsilon&=\frac{x_t-a x_0}{s}=s x_t+a v,\\
+			v&=a \epsilon-s x_0
+		\end{split}
+		\labeq{29.3.2-conv}
+	\end{equation}
+	%
+\end{definition}\index{v-prediction}
+
+The second column of \refeq{29.3.2-conv} reveals what $v$-prediction is\sidecite{salimans2022progressive}: $(x_t,v)$ are the coordinates obtained by rotating $(x_0,\epsilon)$ by the angle $\theta=\arctan(s/a)$. \reffig{29.3.2-rot} shows this.
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[scale=1.5]
+		\draw[->, gray!60] (-0.15,0) -- (1.35,0) node[right, font=\tiny]{$x_0$ axis};
+		\draw[->, gray!60] (0,-0.15) -- (0,1.35) node[above, font=\tiny]{$\epsilon$ axis};
+		\draw[okBlue, thick, ->] (0,0) -- (0.82,0.57) node[right, font=\tiny, black]{$x_t$};
+		\draw[okVerm, thick, ->] (0,0) -- (-0.57,0.82) node[left, font=\tiny, black]{$v$};
+		\draw[gray!50, dashed] (0.82,0.57) -- (0.82,0) node[below, font=\tiny]{$a$};
+		\draw[gray!50, dashed] (0.82,0.57) -- (0,0.57) node[left, font=\tiny]{$s$};
+		\draw[okGreen] (0.32,0) arc (0:34.8:0.32);
+		\node[font=\tiny] at (0.44,0.11) {$\theta$};
+	\end{tikzpicture}
+	\caption[The $v$ Coordinates]{$(x_t,v)$ are the orthonormal coordinates obtained by rotating $(x_0,\epsilon)$ by $\theta=\arctan(s/a)$. $v$ is perpendicular to $x_t$.}
+	\labfig{29.3.2-rot}
+\end{marginfigure}
+
+This rotational view separates how hard the two coordinates are to read. As $a\to1$ ($\lambda\to+\infty$), the $x_t$ axis coincides with the $x_0$ axis, so reading $x_0$ from $x_t$ is easy and reading $\epsilon$ is nearly impossible. As $a\to0$ it is the opposite. Here the difficulty of ``reading'' refers to the absolute error of that coordinate itself, whereas what \refsubsec{29.3.7} measures is a separate criterion: the amplification factor when that error is carried over to the other coordinate. The two criteria point in opposite directions---when the coordinate that is easy to read is predicted, the amplification its error suffers in conversion is actually the largest. Still, they share one root, and the instability of \refsubsec{29.3.7}, read through the amplification factor, also comes from the same rotation. The $v$ axis is always orthogonal to the $x_t$ axis, so it degenerates in neither direction.
+
+\begin{lstlisting}[language=Python, caption={Converting between parameterizations}, label={lst:29-3-conv}]
+def convert(kind, out, xt, abar):
+    # Return (x0_hat, eps_hat) from any parameterisation.
+    a = abar.sqrt().view(-1, 1); s = (1 - abar).sqrt().view(-1, 1)
+    if kind == 'eps':
+        return (xt - s * out) / a, out
+    if kind == 'x0':
+        return out, (xt - a * out) / s
+    # v-prediction: an orthogonal rotation, stable at both ends
+    return a * xt - s * out, s * xt + a * out
+\end{lstlisting}
+
+\subsection{The ELBO and the Simple Loss Differ Only in Weighting}\labsubsec{29.3.3}
+Since \refsubsec{29.1.3} showed that diffusion is a hierarchical VAE, there is an ELBO. Moved to the $\lambda$ coordinate, it becomes remarkably clean.
+
+\begin{proposition}[Continuous-Time ELBO]\labprop{29.3.3-elbo}
+	In the continuous-time limit, up to constants,
+	\begin{equation}
+		-\log p_\theta(x_0)\leq\bbE_{\lambda,\epsilon}\ \left[\frac12\lVert\epsilon-\hat\epsilon_\theta(x_\lambda,\lambda)\rVert^2\right]\cdot(\lambda_{\max}-\lambda_{\min})+C
+		\labeq{29.3.3-elbo}
+	\end{equation}
+	where $\lambda$ is drawn \textbf{uniformly} from $[\lambda_{\min},\lambda_{\max}]$\sidecite{kingma2021variational}.
+\end{proposition}
+
+The implications of \refeq{29.3.3-elbo} are large. \textbf{Drawing $\lambda$ uniformly and training without weighting is exactly ELBO optimization.} The $L_{\text{simple}}$ of practice, however, draws $t$ uniformly on the schedule. Since $\lambda$ is a nonlinear function of $t$, uniform in $t$ is not uniform in $\lambda$. That difference is precisely a weighting:
+
+\begin{equation}
+	w_{\text{simple}}(\lambda) \propto p_{\text{schedule}}(\lambda)=\ \left|\frac{\opd t}{\opd\lambda}\right|\cdot\frac1T
+	\labeq{29.3.3-w}
+\end{equation}
+
+That is, the $L_{\text{simple}}$ of DDPM \textbf{does not optimize the ELBO.} This is not a mistake but a choice, and what it is a choice for is checked with numbers in \refsubsec{29.3.6}.
+
+\begin{algorithm}[!htbp]
+	\caption{Training with $v$-Prediction---Uniform Sampling of $\lambda$}
+	\labalg{29.3-vpred}
+	\KwIn{data $\mathcal{D}$, range $[\lambda_{\min},\lambda_{\max}]$, weight $w(\cdot)$, neural network $\hat v_\theta$}
+	\KwOut{the trained $\theta$}
+	\For{$k\leftarrow1$ \KwTo $K$}{
+		$x_0\sim\mathcal{D}$;\quad $\lambda\sim\mathrm{Uniform}[\lambda_{\min},\lambda_{\max}]$;\quad $\epsilon\sim\mathcal{N}(0,I)$\;
+		$a\leftarrow\sqrt{\sigma(\lambda)}$;\quad $s\leftarrow\sqrt{\sigma(-\lambda)}$\;
+		$x_\lambda\leftarrow a x_0+s \epsilon$\;
+		$v\leftarrow a \epsilon-s x_0$\tcp*{rotated target, stable at both ends}
+		$\mathcal{L}\leftarrow w(\lambda) \lVert v-\hat v_\theta(x_\lambda,\lambda)\rVert^2$\;
+		$\theta\leftarrow\theta-\eta \nabla_\theta\mathcal{L}$\;
+	}
+	\tcp{for this $v$-error loss, the weighting corresponding to the ELBO is $w=\mathrm{sigmoid}(\lambda)$ (a factor of $a^2$ different from the $\epsilon$ error of \refprop{29.3.3-elbo})}
+	\Return{$\theta$}\;
+\end{algorithm}
+
+
+\subsection{Checking Tweedie's Formula in One Dimension}\labsubsec{29.3.4}
+Let us check this by working an exercise.
+\begin{exercise}
+	Let $p_0=\mathcal{N}(\mu,\tau^2)$ and $x_t=x_0+\sigma\epsilon$.
+	\begin{enumerate}
+		\item Write $p_t$ explicitly and compute $\nabla\log p_t(x_t)$.
+		\item Compute $\bbE[x_0| x_t]$ directly from the Gaussian posterior formula.
+		\item Check that the two results satisfy \refeq{29.3.1-tw} ($a=1$).
+		\item Interpret what each side of \refeq{29.3.1-eps} tends to as $\sigma\to0$ and as $\sigma\to\infty$.
+		\item Check \refeq{29.3.1-tw} again when $p_0$ puts mass $1/2$ on each of the two points $\{-1,+1\}$. Do you get $\bbE[x_0| x_t]=\tanh(x_t/\sigma^2)$?
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Parameterization and Weighting}\labsubsec{29.3.5}
+We train the three parameterizations with the same budget and measure the error in each SNR range, comparing it with \textbf{the lowest achievable error (the Bayes floor)}. We then change the weighting and check whether likelihood and sample quality diverge\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH29/29_3_5_parameterisations.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_29_3_5.pdf}
+	\caption[Parameterization and Weighting]{(a) The amplification factor of the conversion is fixed before training. (b)--(c) The excess error divided by the Bayes floor---$\epsilon$ and $x_0$ each depart far from the floor at one end, while $v$ stays close to the floor at both ends. (d) In 64 dimensions, the rankings by likelihood and by FID disagree.}
+	\labfig{29.3.5-param}
+\end{figure*}
+
+In the design of this experiment, the Bayes floor is the decisive device. Since the data are a finite set of $N$ points, the optimal denoiser can be written in closed form, and dividing by it separates `error because the problem is hard' from `error caused by the parameterization.' Without that separation, one cannot tell whether $x_0$-prediction is bad at low SNR because of the parameterization or because of the problem.
+
+The result is clear. Over both coordinates, the worst multiple of the floor is $10.9$ for $\epsilon$-prediction (at $\lambda=-9$) and $14.2$ for $x_0$-prediction (at $\lambda=+9$), whereas for $v$-prediction it is $1.39$. \textbf{$v$-prediction is not first in any range, but its worst case is overwhelmingly better.} And where each one breaks down matches exactly the places that (a) foretold.
+
+\subsection{The Weighting Decides ``Which Noise Levels Matter''}\labsubsec{29.3.6}
+\begin{dlcaution}
+	The loss weighting $w(\lambda)$ is not a hyperparameter but \textbf{the definition of the objective}. Changing $w$ means solving a different problem.
+\end{dlcaution}
+
+By \refprop{29.3.3-elbo}, $w\equiv1$ is the ELBO. Yet the experiment of \refsubsec{29.3.5} shows that in 64 dimensions $w\equiv1$ is best in bits/dim ($5.45$ against $6.02$ for the practical weighting) and worst in FID ($29.5$ against $9.1$). \textbf{The practical weighting improves FID by a factor of $3.2$ at the cost of worsening the likelihood by $0.57$ bits/dim.}
+
+\textbf{This is the concrete identity of the decoupling foretold by \refprop{25.3.3-decouple}.} \refsec{25.3} showed that likelihood and sample quality are decoupled in principle, but did not answer why that decoupling stands out in diffusion in particular. The answer is this: diffusion models have, inside the loss, \textbf{an explicit knob that sets the exchange rate between the two yardsticks}, and practitioners turned that knob toward samples.
+
+The mechanism is clear too. The high-SNR range determines the last few bits of an image (its fine texture), and the likelihood is dominated by those last bits. The intermediate-SNR range determines coarse structure, and perceptual quality is decided there. Moving $w$ toward intermediate SNR gains coarse structure and loses the last bits. This separation of scales is why the two yardsticks diverge\sidecite{hang2023efficient}.
+
+\begin{remark}[Reporting Honestly]\labremark{29.3.6-honest}
+	So ``our diffusion model achieved the best FID'' and ``our diffusion model achieved the best bits/dim'' are likely to be different models trained with different weightings. To put the two numbers in the same table, they must be measured on a single model trained with the same $w$. It is the same kind of trap as the contrastive divergence bias of \refsec{29.5} (\refsubsec{29.5.7}).
+\end{remark}
+
+\subsection{What Is Unstable at the Two Ends}\labsubsec{29.3.7}
+\begin{dlcaution}
+	$\epsilon$-prediction is unstable at \textbf{high noise} ($\lambda\ll0$), and $x_0$-prediction at \textbf{low noise} ($\lambda\gg0$). This is a property not of the network but of the change of coordinates.
+\end{dlcaution}
+
+In \refeq{29.3.2-conv}, the amplification factor carrying an $\epsilon$ error into an $x_0$ error is $s/a=e^{-\lambda/2}$, and the reverse is its reciprocal. At $\lambda=-8$, an error in $\epsilon$ grows $54$-fold in the $x_0$ coordinate.
+
+There are two practical implications. First, when sampling with an $\epsilon$-prediction model in the very high-noise range, the denominator $a$ of $\hat x_0=(x_t-s\hat\epsilon)/a$ goes to 0 and tends to blow up numerically, so a safeguard that clips $\hat x_0$ to the data range is almost always needed. Second, in procedures that must jump large time intervals, such as distillation (\refsec{30.2}), $v$-prediction is practically essential, because a large interval passes through the SNRs of both ends.
+
+\clearpage
+
+\section{Energy-Based Models and Score Matching}\labsec{29.4}
+So far we have treated the score within the specific structure of diffusion. This section widens the view. Going to the older and more general problem of \textbf{how to learn an unnormalized density}, the training of diffusion turns out to be one solution of that problem.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item What exactly is the partition function problem?
+	\item How does score matching erase the partition function?
+	\item Why is denoising score matching the same thing as \refsec{29.3}?
+	\item What does score matching not give?
+\end{enumerate}
+
+\subsection{Energy-Based Models and the Partition Function}\labsubsec{29.4.1}
+\begin{definition}[Energy-Based Model]\labdef{29.4.1-ebm}
+	For an energy function $E_\theta:\bbR^d\to\bbR$,\sidecite{lecun2006tutorial} the density
+	\begin{equation}
+		p_\theta(x)=\frac{\exp\ (-E_\theta(x))}{Z(\theta)},\  Z(\theta)=\int\exp\ (-E_\theta(x))\opd x
+		\labeq{29.4.1-ebm}
+	\end{equation}
+	is called an energy-based model.
+\end{definition}\index{energy-based model}\index{partition function}
+
+The appeal of EBMs is that they are unconstrained. The flows of \refch{CH27} required invertibility and a tractable Jacobian (\refsec{27.2}), and the VAEs of \refch{CH26} required a matched encoder and decoder. An EBM can be any neural network that outputs a scalar.
+
+The price is $Z(\theta)$. Maximum likelihood requires
+\begin{equation}
+	\nabla_\theta\log p_\theta(x)=-\nabla_\theta E_\theta(x)+\bbE_{x'\sim p_\theta}\ [\nabla_\theta E_\theta(x')]
+	\labeq{29.4.1-mle}
+\end{equation}
+and the second term is an expectation over \textbf{samples drawn from the model itself}. Training requires samples, and drawing samples requires a trained model. \refsec{29.5} covers three ways of breaking this circle.
+
+\subsection{Score Matching---One Integration by Parts}\labsubsec{29.4.2}
+\begin{theorem}[The Score Matching Objective]\labthm{29.4.2-sm}
+	Let $s_\theta(x)=\nabla_x\log p_\theta(x)=-\nabla_x E_\theta(x)$. If the data distribution $p_{\text{data}}$ is smooth and decays fast enough at the boundary, then
+	\begin{align}
+		\frac12 \bbE_{p_{\text{data}}}&[\lVert s_\theta(x)-\nabla_x\log p_{\text{data}}(x)\ \rVert^2]\nonumber\\
+		&=\bbE_{p_{\text{data}}}\left[\frac12\lVert s_\theta(x)\rVert^2+\operatorname{tr}(\nabla_x s_\theta(x))\right]+C
+		\labeq{29.4.2-sm}
+	\end{align}
+	where $C$ does not depend on $\theta$\sidecite{hyvarinen2005estimation}.
+\end{theorem}
+
+\begin{proof}
+	Expand the left side. Writing $s_d(x)=\nabla_x\log p_{\text{data}}(x)$,
+	\begin{equation}
+		\frac12\bbE[\lVert s_\theta-s_d\rVert^2]=\frac12\bbE[\lVert s_\theta\rVert^2]-\bbE[s_\theta^\top s_d\ ]+\frac12\bbE[\lVert s_d\rVert^2]
+		\labeq{29.4.2-exp}
+	\end{equation}
+	The last term does not depend on $\theta$, so it goes into $C$. The problem is the middle term, because $s_d$ is unknown.
+
+	Write the middle term as an integral:
+	\begin{equation}
+		\begin{split}
+			\bbE\ [s_\theta^\top s_d\ ]&=\int p_{\text{data}}(x) s_\theta(x)^\top\frac{\nabla_x p_{\text{data}}(x)}{p_{\text{data}}(x)} \opd x\\
+			&=\int s_\theta(x)^\top\nabla_x p_{\text{data}}(x) \opd x
+		\end{split}
+		\labeq{29.4.2-key}
+	\end{equation}
+	The first key point is that in \refeq{29.4.2-key} $p_{\text{data}}$ cancelled between numerator and denominator. Now integrate by parts component by component. For the $i$th component,
+	\begin{equation}
+		\int s_{\theta,i}(x) \partial_i p_{\text{data}}(x) \opd x=\ [s_{\theta,i} p_{\text{data}}\ ]_{-\infty}^{\infty}-\int \partial_i s_{\theta,i}(x) p_{\text{data}}(x) \opd x
+		\labeq{29.4.2-ibp}
+	\end{equation}
+	and the boundary term is 0 by the decay assumption. Summing over all $i$,
+	\begin{equation}
+		\bbE\ [s_\theta^\top s_d]=-\int\operatorname{tr}\ (\nabla_x s_\theta(x))p_{\text{data}}(x) \opd x=-\bbE_{p_{\text{data}}}\ [\operatorname{tr}(\nabla_x s_\theta)]
+		\labeq{29.4.2-tr}
+	\end{equation}
+	Substituting \refeq{29.4.2-tr} into \refeq{29.4.2-exp} gives the claim.
+\end{proof}\index{score matching}
+
+Let us sum up what happened. The right side of \refeq{29.4.2-sm} contains neither the score of $p_{\text{data}}$ nor $Z(\theta)$: \textbf{it is a quantity computed from data samples alone.} The partition function vanished the moment $s_\theta=-\nabla_x E_\theta$ was used (the derivative of a logarithm), and the unknown data score was erased by integration by parts.
+
+There is a price. $\operatorname{tr}(\nabla_x s_\theta)$ consists of $d$ second derivatives, so it needs $d$ backward passes. For images with $d=10^6$, it cannot be used.
+
+\subsection{Two Detours---and a Reunion with Diffusion}\labsubsec{29.4.3}
+There are two ways to avoid the cost of the trace.
+
+\textbf{Sliced score matching} projects onto random directions\sidecite{song2020sliced}. Since $\bbE_v[v^\top(\nabla_xs_\theta)v]=\operatorname{tr}(\nabla_xs_\theta)$ for $v\sim\mathcal{N}(0,I)$,
+\begin{equation}
+	\mathcal{L}_{\text{SSM}}=\bbE_{x,v}\left[\frac12\lVert s_\theta(x)\rVert^2+v^\top\nabla_x(s_\theta(x)^\top v)\right ]
+	\labeq{29.4.3-ssm}
+\end{equation}
+and the right side is computed with a single backward pass.
+
+\textbf{Denoising score matching} takes another road\sidecite{vincent2011connection}: blur the data by $\sigma$ and match the score of that blurred distribution.
+
+\begin{proposition}[Denoising Score Matching]\labprop{29.4.3-dsm}
+	If $\tilde x=x+\sigma\epsilon$ and $p_\sigma$ is the marginal density of $\tilde x$, then
+	\begin{equation}
+		\bbE_{p_\sigma}[\lVert s_\theta(\tilde x)-\nabla\log p_\sigma(\tilde x)\rVert^2] 
+		=\bbE_{x,\epsilon}\left[\lVert s_\theta(\tilde x)+\frac{\epsilon}{\sigma}\rVert^2\right]+C
+		\labeq{29.4.3-dsm}
+	\end{equation}
+	%
+\end{proposition}
+
+\begin{proof}
+	By \refeq{29.3.1-eps} of \refthm{29.3.1-tweedie}, $\nabla\log p_\sigma(\tilde x)=-\bbE[\epsilon|\tilde x]/\sigma$. Since the minimizer of a quadratic loss is the conditional expectation, regressing $s_\theta$ onto $-\epsilon/\sigma$ and regressing it onto $-\bbE[\epsilon|\tilde x]/\sigma$ differ by a constant independent of $\theta$.
+\end{proof}
+
+Compare the right side of \refeq{29.4.3-dsm} with the loss of \refalg{29.2-train}. \textbf{Apart from the weighting, it is the same expression.} Setting $s_\theta=-\hat\epsilon_\theta/\sigma$ turns the right side into $\sigma^{-2} \bbE\lVert\epsilon-\hat\epsilon_\theta\rVert^2+C$, so it coincides exactly with \refalg{29.2-train} when $w(t)=1/\sigma^2$.
+
+This is where the two literatures meet. Diffusion models say they ``learn to remove noise,'' and score-based models say they ``learn the scores at several noise levels.'' \textbf{The two are the same algorithm.} The only difference is the direction from which one walked in.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.92, transform shape,
+		nd/.style={draw, rounded corners=3pt, align=center, font=\small, inner sep=4pt},
+		ar/.style={-{Stealth[length=2mm]}, thick}]
+		\node[nd, fill=okOrange!22] (mle) at (0, 3.0) {maximum likelihood\\$\nabla_\theta\log p_\theta$};
+		\node[nd, fill=gray!12] (z) at (0, 1.5) {partition function $Z(\theta)$\\intractable};
+		\draw[ar, okVerm] (mle) -- (z);
+		\node[font=\tiny, okVerm] at (1.35, 2.25) {blocked};
+
+		\node[nd, fill=okSky!22] (sm) at (-3.3, 0.0) {score matching\\(\refthm{29.4.2-sm})};
+		\node[nd, fill=okSky!22] (cd) at (0, 0.0) {contrastive\\divergence\\(\refsubsec{29.5.2})};
+		\node[nd, fill=okSky!22] (nce) at (3.3, 0.0) {noise-contrastive\\(\refsubsec{29.5.3})};
+		\draw[ar] (z) -- (sm);
+		\draw[ar] (z) -- (cd);
+		\draw[ar] (z) -- (nce);
+
+		\node[nd, fill=okGreen!22] (dsm) at (-3.3, -1.9) {denoising\\score matching};
+		\node[nd, fill=okYellow!35] (diff) at (-3.3, -3.4) {\textbf{diffusion model}\\(\refalg{29.2-train})};
+		\draw[ar] (sm) -- (dsm);
+		\draw[ar, okGreen!60!black, very thick] (dsm) -- node[right, font=\tiny, black]{same expression} (diff);
+
+		\node[font=\tiny, align=center] at (0, -1.9) {MCMC truncation\\$\Rightarrow$ bias};
+		\node[font=\tiny, align=center] at (3.3, -1.9) {choice of noise distribution\\$\Rightarrow$ sensitivity};
+		\node[font=\tiny, align=center] at (-1.55, -1.15) {give up\\the constant};
+	\end{tikzpicture}
+	\caption[A Map of the Ways Around the Partition Function]{The full map of \refsec{29.4} and \refsec{29.5}. The three branches each give up something different, and the end of the left branch meets the diffusion model of this chapter again.}
+	\labfig{29.4.3-map}
+\end{figure}
+
+\subsection{Score Matching for a One-Dimensional Gaussian}\labsubsec{29.4.4}
+Let us check this by working an exercise.
+\begin{exercise}
+	Consider the one-dimensional EBM $p_\theta(x)\propto\exp(-\theta x^2/2)$.
+	\begin{enumerate}
+		\item Compute $s_\theta(x)$ and $\operatorname{tr}(\nabla s_\theta)=s_\theta'(x)$.
+		\item Write the right side of \refeq{29.4.2-sm} explicitly as a function of $\theta$ (using the second moment of the data, $m_2=\bbE[x^2]$).
+		\item Minimize it over $\theta$ to find $\hat\theta$, and compare with the maximum likelihood estimator.
+		\item Check that $\hat\theta\to1/\tau^2$ when the data are $\mathcal{N}(0,\tau^2)$.
+		\item If a constant $c$ is added, as in $p_\theta(x)\propto\exp(-\theta x^2/2+c)$, does $\hat\theta$ change? How does this answer connect to \refsubsec{29.4.7}?
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Recovering a Density by Score Matching}\labsubsec{29.4.5}
+We train the same EBM with exact score matching, sliced score matching, and denoising score matching, and compare with the true density. We then push the data onto ever thinner bands to quantify the warning of \refsubsec{29.4.6}.\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH29/29_4_5_score_matching.ipynb}.}
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_29_4_5.pdf}
+	\caption[What Score Matching Achieves, and Its Limits]{(a) The log density recovered without ever computing the partition function. (b) The comparison works only once a person fixes one constant. (c) Sliced and denoising score matching come close to the floor, but exact score matching departs far from it. (d) As the data approach a manifold, the score diverges as $1/w$.}
+	\labfig{29.4.5-sm}
+\end{figure*}
+
+The two axes of (b) are the most important part of this experiment. The vertical axis is the learned $-E_\theta+c$, and $c$ is \textbf{a value fitted by us, who know the true density}. In practice the true density is unknown, so $c$ is unknown too. That the three methods have different $c$---$-10.5$, $-8.4$, $-8.1$---is itself the evidence for \refsubsec{29.4.7}: they learned the same density from the same data, and only the constants differ.
+
+(c) contains one unexpected result, which we report as it is. The floor, obtained by applying the same sampler to the true score, is a TV of $0.047$; sliced and denoising score matching came close to it at $0.102$ and $0.101$, whereas \textbf{exact score matching departed far from it at $0.325$}---even though its log-density RMS was in the middle of the three. The trace term made training unstable and degraded the score in low-density regions, which is exactly where the sampling chain passes (\refsubsec{29.6.6}). \textbf{Fitting the density well and producing good samples parted ways once again.}
+
+\subsection{Score Matching Breaks Down on Manifolds}\labsubsec{29.4.6}
+\begin{dlcaution}
+	\refthm{29.4.2-sm} is valid only when $p_{\text{data}}$ has a positive density on all of $\bbR^d$. If the data lie on a low-dimensional manifold, $\nabla\log p_{\text{data}}$ is undefined.
+\end{dlcaution}
+
+\refsec{23.6} showed that the intrinsic dimension of real data is much lower than the ambient dimension. Is score matching, then, invalid in principle on real data?
+
+The answer to this question justifies the design of diffusion models. As \reffig{29.4.5-sm}(d) shows, as the width $w$ of the band on which the data lie shrinks, the norm of the true score grows as $1/w$. The norm of the score learned by exact score matching faithfully follows that divergence, $3.3$ at $w=0.3$ and $30.5$ at $w=0.03$, and over the same range the objective diverges from $-17$ to $-3443$. \textbf{Denoising score matching, however, inflates the data by $\sigma$, so it does not suffer from this problem}: the support of $p_\sigma$ is always all of $\bbR^d$.
+
+\textbf{Diffusion models learn many noise levels together not only for the sake of sampling but also to make the learning problem well defined.} Where $\sigma$ is large the problem is easy and well defined, and as $\sigma$ shrinks it gradually approaches the manifold. Without this ladder, one would have to start directly at the hardest place.
+
+\subsection{Knowing the Score Does Not Give the Normalizing Constant}\labsubsec{29.4.7}
+\begin{dlcaution}
+	Score-based learning recovers $\log p$ \textbf{only up to an additive constant}. It gives ratios of densities, but not absolute likelihoods.
+\end{dlcaution}
+
+At the start of this chapter we called $\nabla\log Z=0$ a blessing. The same identity is also a curse: if differentiation erased $Z$, there is no way $Z$ can be restored on the way back from the derivative.
+
+There are three practical consequences. First, the likelihoods of two EBMs cannot be compared, because each has a different unknown constant. Second, to use them for outlier detection, the problem must be rewritten in a form in which the constant cancels (ratios or ranks). Third, that diffusion models can report bits/dim is not explained by the fact that they learned the score alone. There are two routes: one is \textbf{the separate structure of the ELBO} (\refprop{29.3.3-elbo})\sidecite{song2021maximum}, and the other is the likelihood of the probability flow ODE, which takes the score as its velocity field (\refsubsec{25.1.5}, \refsubsec{30.1.2}). The latter also comes from the score but requires a separate computation, integrating the divergence of the velocity field, and the two values are not equal. The two routes must not be confused.
+
+\clearpage
+
+\section{Three Ways Around the Partition Function}\labsec{29.5}
+We set the three branches of \reffig{29.4.3-map} side by side. None of the three computes $Z(\theta)$, but each gives up something different. What each gives up and what it gains is the content of this section.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item What does each of the three methods give up?
+	\item Where does the bias of contrastive divergence come from?
+	\item Why does noise-contrastive estimation share the mathematics of \refsec{28.2}?
+	\item Why can bias and sensitivity not be diagnosed from the loss alone?
+\end{enumerate}
+
+\subsection{The Trade-offs of the Three Methods}\labsubsec{29.5.1}
+\begin{table*}[!htbp]
+	\centering
+	\caption[Comparing the Three Methods]{Three ways around the partition function. The ``Constant'' column is the decisive difference---only NCE gives the normalizing constant.}
+	\labtab{29.5.1-three}
+	\begin{tabular}{L{2.4cm}L{3.0cm}L{2.4cm}cL{3.2cm}}
+		\toprule
+		\bfseries Method &\bfseries Price &\bfseries Gains &\bfseries Constant &\bfseries Main risk \\
+		\midrule
+		Contrastive divergence & Exact gradient & Arbitrary $E_\theta$ & No & Truncation bias (\refsubsec{29.5.7}) \\
+		Score matching & Normalizing constant & No sampling needed & No & Manifolds (\refsubsec{29.4.6}) \\
+		Noise-contrastive & Design of the noise distribution & Absolute likelihood & \textbf{Yes} & Noise sensitivity (\refsubsec{29.5.6}) \\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+How to read \reftab{29.5.1-three}: contrastive divergence approximates the gradient of maximum likelihood, so it is right in principle but leaves an approximation error. Score matching exactly optimizes a different objective, so it has no approximation error, but its answer falls short by a constant. Noise-contrastive estimation gives even the constant, but takes on a new design variable, the noise distribution. \textbf{All three methods gain something and lose something; there is no free lunch.}
+
+\subsection{Contrastive Divergence and Its Bias}\labsubsec{29.5.2}
+The second term of \refeq{29.4.1-mle} needs samples drawn from $p_\theta$. The idea of contrastive divergence is \textbf{to start from the data and walk only a few MCMC steps}\sidecite{hinton2002training}.
+
+\begin{algorithm}[!htbp]
+	\caption{Contrastive Divergence CD-$k$}
+	\labalg{29.5-cd}
+	\KwIn{data $\mathcal{D}$, energy $E_\theta$, number of steps $k$, step size $\eta_L$}
+	\KwOut{the trained $\theta$}
+	\For{each minibatch}{
+		$x^+\sim\mathcal{D}$\;
+		$x^-\leftarrow x^+$\tcp*{start from the data---the source of the bias}
+		\For{$j\leftarrow1$ \KwTo $k$}{
+			$x^-\leftarrow x^-+\frac{\eta_L}{2}\ (-\nabla_xE_\theta(x^-)\ )+\sqrt{\eta_L} z,\quad z\sim\mathcal{N}(0,I)$\;
+		}
+		$\mathcal{L}\leftarrow \overline{E_\theta(x^+)}-\overline{E_\theta(\mathrm{sg}[x^-])}$\tcp*{$\mathrm{sg}$ is the stop-gradient}
+		$\theta\leftarrow\theta-\eta \nabla_\theta\mathcal{L}$\;
+	}
+	\Return{$\theta$}\;
+\end{algorithm}
+
+As $k\to\infty$, $x^-$ becomes a sample from $p_\theta$ and \refeq{29.4.1-mle} becomes exact. For finite $k$, $x^-$ is skewed toward the data, so the gradient is biased.
+
+Let us see the direction of the bias intuitively. If $x^-$ is still near the data, $\overline{E(x^+)}-\overline{E(x^-)}\approx0$, and the gradient is small. The model feels less pressure to ``lower the energy where the data are and raise it elsewhere,'' and as a result it learns \textbf{an energy that is plausible near the data but arbitrary far from it}\sidecite{nijkamp2020anatomy}.
+
+\subsection{Noise-Contrastive Estimation---Obtaining a Density from a Discrimination Problem}\labsubsec{29.5.3}
+NCE changes the problem. Instead of estimating the density directly, it solves \textbf{a binary classification that distinguishes data from known noise}\sidecite{gutmann2010noise}.
+
+\begin{definition}[The NCE Objective]\labdef{29.5.3-nce}
+	Given a known noise density $q$ and a ratio $\nu$ (there are $\nu$ times as many noise samples as data), take the unnormalized model $\log\tilde p_\theta(x)=-E_\theta(x)+c$ and minimize
+	\begin{equation}
+		\mathcal{L}_{\text{NCE}}=-\bbE_{p_{\text{data}}}[\log\sigma(\ell_\theta)]-\nu \bbE_{q}[\log(1-\sigma(\ell_\theta))]
+		\labeq{29.5.3-nce}
+	\end{equation}
+	where $\ell_\theta(x)=\log\tilde p_\theta(x)-\log q(x)-\log\nu$ and $\sigma$ is the logistic function.
+\end{definition}\index{noise-contrastive estimation}
+
+\begin{proposition}[The Optimum of NCE]\labprop{29.5.3-opt}
+	The optimal logit of \refeq{29.5.3-nce} is
+	\begin{equation}
+		\ell^\star(x)=\log\frac{p_{\text{data}}(x)}{\nu q(x)}
+		\labeq{29.5.3-star}
+	\end{equation}
+	so $\tilde p_\theta\to p_{\text{data}}$, and \textbf{even $c$ is determined.}
+\end{proposition}
+
+\begin{proof}
+	\refeq{29.5.3-nce} is the loss of a logistic regression with the data as positives and the noise as negatives. By the fact that the optimal logit of the logistic loss is the log of the density ratio of positives to negatives (the same calculation as \refthm{28.1.1-opt}), we get \refeq{29.5.3-star}. Comparing with $\ell^\star=\log\tilde p_\theta-\log q-\log\nu$ gives $\tilde p_\theta=p_{\text{data}}$. $\tilde p_\theta$ was an unnormalized quantity, yet the identity holds with a normalized density, so $c$ is determined.
+\end{proof}
+
+Set \refeq{29.5.3-star} beside \refeq{28.2.1-ratio}, and they are the same expression. \textbf{The discriminator of a GAN and the classifier of NCE learn the same thing}---the ratio of two densities. The only difference is where the negatives come from: in a GAN from the generator being trained, in NCE from a fixed $q$ that we chose.
+
+This difference explains the last column of \reftab{29.5.1-three}. In a GAN, $q$ follows the data, so the difficulty of the task adjusts automatically, but the balance wobbles (\refsec{28.1}). In NCE, $q$ is fixed, so it is stable, but if $q$ is chosen badly there is no way to recover.
+
+\begin{algorithm}[!htbp]
+	\caption{Noise-Contrastive Estimation}
+	\labalg{29.5-nce}
+	\KwIn{data $\mathcal{D}$, noise density $q$, ratio $\nu$, energy $E_\theta$, learnable constant $c$}
+	\KwOut{$(\theta,c)$---including the normalizing constant}
+	\For{each minibatch}{
+		$x^+\sim\mathcal{D}$;\quad $x^-\sim q$ ($\nu$ times as many)\;
+		$\ell^\pm\leftarrow -E_\theta(x^\pm)+c-\log q(x^\pm)-\log\nu$\;
+		$\mathcal{L}\leftarrow\overline{\mathrm{softplus}(-\ell^+)}+\nu \overline{\mathrm{softplus}(\ell^-)}$\;
+		$(\theta,c)\leftarrow(\theta,c)-\eta \nabla\mathcal{L}$\;
+	}
+	\tcp{breaks down if $q$ does not cover the data (\refsubsec{29.5.6})}
+	\Return{$(\theta,c)$}\;
+\end{algorithm}
+
+\subsection{The Optimal Discriminator and the Density Ratio}\labsubsec{29.5.4}
+Let us check this by working an exercise.
+\begin{exercise}
+	\begin{enumerate}
+		\item Treat \refeq{29.5.3-nce} as a functional of $\ell$ and minimize it pointwise to derive \refeq{29.5.3-star} directly.
+		\item With $\nu=1$, compare \refeq{29.5.3-star} with \refeq{28.2.1-ratio}, and state the condition under which the two expressions coincide.
+		\item If $q=p_{\text{data}}$, what is the optimal logit of \refeq{29.5.3-nce}? What is the gradient with respect to $\theta$ then?
+		\item Explain why the answer to item 3 is the \emph{opposite} extreme of the risk described in \refsubsec{29.5.6}.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{The Three Methods on the Same Data}\labsubsec{29.5.5}
+We train the three methods with the same target, the same network, and the same budget. For CD we scan $k$, and for NCE we scan the noise width $\sigma$ over a wide range\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH29/29_5_5_three_routes.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_29_5_5.pdf}
+	\caption[Comparing the Three Methods]{(a) The bias of CD shrinks with $k$, but the loss stays silent. (b) NCE breaks down at both ends of the noise distribution. (c) The bias of CD-1 shows up in the shape of the contours. (d) Only NCE recovers even the constant.}
+	\labfig{29.5.5-three}
+\end{figure*}
+
+\subsection{NCE Is Sensitive to the Noise Distribution}\labsubsec{29.5.6}
+\begin{dlcaution}
+	NCE fails at \textbf{both ends}. If the noise is too narrow, it does not cover where the data are; if it is too wide, the noise samples that land near the data become practically zero.
+\end{dlcaution}
+
+Textbook accounts usually mention only one side: ``if the noise is too different from the data, the task becomes trivial.'' That is right, but only half of it. \reffig{29.5.5-three}(b) shows both sides together. The measured log-density RMS \textbf{traces a U}: $2.12$ when $\sigma$ is $0.6$, $0.59$ at $25$, and $1.36$ at $80$. On the narrow side, regions arise that the learning signal does not reach; on the wide side, the fraction of noise samples landing near the data falls from $95$\% to $0.08$\%, and the variance of the estimate explodes.
+
+The mechanism comes down to this. Learning \refeq{29.5.3-star} requires \emph{both} data samples and noise samples near each $x$. In a region where one of them is missing, the loss is indifferent to whatever value the logit takes. \textbf{Designing the noise distribution means making that `region where both are present' overlap with where the data are.}
+
+In high dimensions this condition becomes brutal. The volume of the data manifold is exponentially small relative to the ambient space, so with any simple $q$ the fraction of noise samples landing near the data goes to $0$. This is why NCE works well in low dimensions but is rarely used for images.
+
+\subsection{The Bias of Contrastive Divergence Is Hard to Diagnose}\labsubsec{29.5.7}
+\begin{dlcaution}
+	The CD loss converges to near 0 almost independently of $k$. \textbf{The observable signal is silent about the bias.}
+\end{dlcaution}
+
+The two curves of \reffig{29.5.5-three}(a) are the whole of this warning. The RMS against the true density clearly falls, from $0.89$ at $k=1$ to $0.70$ at $k=60$, but that quantity cannot be seen in practice. What can be seen is the CD loss, whose values are $+0.017$ at $k=1$, $+0.092$ at $k=20$, and $-0.017$ at $k=60$---\textbf{no relation to $k$ at all.}
+
+The reason is clear once one considers what the CD loss is. $\overline{E(x^+)}-\overline{E(x^-)}$ is the difference between ``the energy of the data'' and ``the energy of the points after walking $k$ steps.'' As training proceeds, this difference goes to 0 for any $k$: when $k$ is small it is 0 because $x^-$ is close to $x^+$, and when $k$ is large it is 0 because $p_\theta$ fits the data well. \textbf{The same value comes out for two entirely different reasons.}
+
+Diagnosis requires looking outside the loss: evaluating samples drawn by long MCMC by eye or with a separate measure, checking whether models trained with different $k$ agree in their predictions, or validating first on a known low-dimensional target. \textbf{For this method, ``the loss went down nicely'' guarantees nothing.}
+
+\begin{remark}[A Recurring Lesson]\labremark{29.5.7-pattern}
+	The structure of this trap has appeared several times in this book. The decoupling of likelihood and quality in \refsubsec{25.3.3} and the loss weighting of \refsubsec{29.3.6} both have the same form: \textbf{the quantity being optimized differs from the quantity of interest, and only the former is observed.} The Part 5 closing collects these cases in one table.
+\end{remark}
+
+\clearpage
+
+\section{Langevin Dynamics and Sampling}\labsec{29.6}
+We have learned the score. Now we must draw samples with it. This section sets up the classical method of sampling from the score alone and shows why it does not work naively, and why the multiple noise levels of diffusion models are the remedy for that failure.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item Why is the stationary distribution of Langevin dynamics $p$?
+	\item What does discretization break, and how is it fixed?
+	\item Why is annealing needed?
+	\item Why is score error in low-density regions a fundamental problem?
+\end{enumerate}
+
+\subsection{The Langevin SDE and Its Stationary Distribution}\labsubsec{29.6.1}
+\begin{definition}[Langevin Dynamics]\labdef{29.6.1-lang}
+	For a target density $p$, the process
+	\begin{equation}
+		\opd x=\frac12\nabla_x\log p(x) \opd t+\opd w
+		\labeq{29.6.1-sde}
+	\end{equation}
+	is called Langevin diffusion.
+\end{definition}\index{Langevin dynamics}
+
+\begin{theorem}[Stationary Distribution]\labthm{29.6.1-stat}
+	The stationary distribution of \refeq{29.6.1-sde} is $p$. That is, if $p_t=p$, then $p_{t'}=p$ for all $t'>t$.
+\end{theorem}
+
+\begin{proof}
+	The density of the SDE $\opd x=b(x)\opd t+\sqrt{2D} \opd w$ follows the Fokker--Planck equation
+	\begin{equation}
+		\partial_t p_t=-\nabla\cdot(b p_t)+D \Delta p_t
+		\labeq{29.6.1-fp}
+	\end{equation}
+	In \refeq{29.6.1-sde}, $b=\frac12\nabla\log p$ and $D=\frac12$.
+
+	It suffices to substitute $p_t=p$ and show that the right side is 0. The first term is
+	\begin{equation}
+		-\nabla\cdot\left(\frac12 p \nabla\log p\right)=-\frac12 \nabla\cdot\left(p\cdot\frac{\nabla p}{p}\right)=-\frac12 \nabla\cdot(\nabla p)=-\frac12\Delta p
+		\labeq{29.6.1-t1}
+	\end{equation}
+	Here the identity $p\cdot\nabla\log p=\nabla p$ is the key. The second term is $D\Delta p=\frac12\Delta p$. Adding the two terms gives
+	\begin{equation}
+		-\frac12\Delta p+\frac12\Delta p=0
+		\labeq{29.6.1-zero}
+	\end{equation}
+	so $\partial_tp_t=0$. Hence $p$ is a stationary distribution.
+\end{proof}
+
+\refeq{29.6.1-t1} explains why the coefficient $\frac12$ is needed. The drift term must cancel the diffusion exactly, and since the diffusion term of Brownian motion is $\frac12\Delta$, the drift must carry $\frac12$ as well. \textbf{The size of the noise and the coefficient of the score cannot be chosen independently.} If this balance breaks, the stationary distribution becomes of the form $p^\beta$ instead of $p$: the temperature changes.
+
+The beauty of \refeq{29.6.1-sde} is that it needs only $\nabla\log p$, and by \refeq{29.3.1-key} a diffusion model gives exactly that. \textbf{Learn the score, and a sampler comes for free.}
+
+\subsection{Discretization Error and the Metropolis Correction}\labsubsec{29.6.2}
+On a computer, \refeq{29.6.1-sde} must be discretized:
+\begin{equation}
+	x_{k+1}=x_k+\frac{\eta}{2} \nabla\log p(x_k)+\sqrt{\eta} z_k,\  z_k\sim\mathcal{N}(0,I)
+	\labeq{29.6.2-ula}
+\end{equation}
+This is the unadjusted Langevin algorithm (ULA).
+
+\begin{proposition}[Discretization Bias]\labprop{29.6.2-bias}
+	When $p=\mathcal{N}(0,1)$, the stationary distribution of \refeq{29.6.2-ula} is $\mathcal{N}\ (0, (1-\eta/4)^{-1})$.
+\end{proposition}
+
+\begin{proof}
+	Since $\nabla\log p(x)=-x$, \refeq{29.6.2-ula} is the AR(1) process $x_{k+1}=(1-\eta/2)x_k+\sqrt\eta z_k$. The stationary variance $v$ satisfies $v=(1-\eta/2)^2v+\eta$, so
+	\begin{equation*}
+		v=\frac{\eta}{1-(1-\eta/2)^2}=\frac{\eta}{\eta-\eta^2/4}=\frac{1}{1-\eta/4}
+	\end{equation*}
+	%
+\end{proof}
+
+At $\eta=1$ the variance is $4/3$---inflated by $33$\%. The samples look plausible but come from the wrong distribution.
+
+The fix is the Metropolis--Hastings correction\sidecite{roberts1996exponential}: use \refeq{29.6.2-ula} as the proposal distribution and accept or reject with the acceptance probability
+\begin{equation}
+	\alpha=\min\left(1, \frac{p(x') q(x_k| x')}{p(x_k) q(x'| x_k)}\right)
+	\labeq{29.6.2-mala}
+\end{equation}
+This is MALA, and its stationary distribution is exactly $p$.
+
+But there is a price. \refeq{29.6.2-mala} requires $p(x')/p(x_k)$, which is a \emph{ratio} of densities and so is computable for an EBM ($e^{E(x_k)-E(x')}$). \textbf{A diffusion model, however, gives only the score, not the energy.} If the learned score vector field is not conservative (and a neural network does not guarantee that it is), a potential does not even exist. \textbf{This is why MALA cannot be used in diffusion sampling, and it is one of the reasons \refch{CH30} takes a different road (the probability flow ODE).}
+
+\begin{algorithm}[!htbp]
+	\caption{Annealed Langevin Sampling}
+	\labalg{29.6-annealed}
+	\KwIn{score $s_\theta(\cdot,\sigma)$, noise ladder $\sigma_1>\dots>\sigma_L$, number of steps $M$, base step $\eta_0$}
+	\KwOut{a sample $x$}
+	$x\sim\mathcal{N}(0,\sigma_1^2I)$\;
+	\For{$\ell\leftarrow1$ \KwTo $L$}{
+		$\eta_\ell\leftarrow\eta_0 (\sigma_\ell/\sigma_L)^2$\tcp*{scale the step to the noise}
+		\For{$m\leftarrow1$ \KwTo $M$}{
+			$z\sim\mathcal{N}(0,I)$\;
+			$x\leftarrow x+\frac{\eta_\ell}{2} s_\theta(x,\sigma_\ell)+\sqrt{\eta_\ell} z$\;
+		}
+	}
+	\Return{$x$}\;
+\end{algorithm}
+
+\subsection{Annealing---Lowering the Barrier}\labsubsec{29.6.3}
+On a multimodal distribution, Langevin dynamics does not move well between modes. We quantify why.
+
+\begin{proposition}[Kramers Time]\labprop{29.6.3-kramers}
+	In the one-dimensional double well $E(x)=h(x^2-1)^2$, the mean time to cross from one well to the other is proportional to $\exp(h)$ for large $h$\sidecite{kramers1940brownian}.
+\end{proposition}
+
+That it is exponential is the key. If the barrier doubles from $h=4$ to $h=8$, the time grows by a factor of $e^4\approx55$. \textbf{``Run it long enough'' is no solution.} In the measurements of \reffig{29.6.5-lang}(b), as $h$ goes from $1$ to $6$ the mean crossing time grows from $4.9$ to $155$, and the ratio between adjacent $h$ grows from $1.7$ to $2.4$, approaching the asymptotic value $e\approx2.72$. Since the Kramers result is an asymptotic statement for large $h$, this way of approaching it is as expected.
+
+The idea of annealing is to lower the barrier itself\sidecite{song2019generative}. Blurring $p$ by $\sigma$ fills in the valley between the modes and lowers the barrier. Starting from a large $\sigma$, one lets the chain roam freely over the whole space, then shrinks $\sigma$ and gradually narrows down to the original distribution.
+
+\begin{figure}[!htbp]
+	\centering
+	% coordinates as they are: 9.45cm x 3.46cm (within \Wtext=10cm); no scale.
+	% (a) p_s = 1/2 N(1.3,s^2) + 1/2 N(3.5,s^2),  s^2 = tau^2 + sigma^2, tau=0.30
+	%     s=0.45 (sigma=0.335) / s=0.75 (sigma=0.687). barrier 2.2945 vs 0.3967 (5.78x).
+	%     tikz_x = data_x - 0.45,  tikz_y = -log p_s - 0.81357 + 0.10
+	%     (the constant 0.81357 subtracted from both curves is the same, so all vertical differences are preserved)
+	% (b) sigma_l = 1.45*(2/3)^(l-1), l=1..7,  tikz_y = sigma_l * 1.60
+	\begin{tikzpicture}[
+		ax/.style   = {-{Stealth[length=1.9mm]}, black!65, line width=0.55pt},
+		cv/.style   = {line width=1.0pt},
+		alab/.style = {font=\scriptsize, inner sep=1.5pt},
+		ptit/.style = {font=\scriptsize, inner sep=0pt, anchor=north}]
+		
+		% ========== (a) energy landscape ==========
+		\begin{scope}
+			\draw[ax] (-0.15,0) -- (4.05,0) node[alab, anchor=west] {$x$};
+			\draw[ax] (0,-0.15) -- (0,2.85);
+			\node[alab, anchor=south west] at (0.10,2.60) {$-\log p_\sigma$};
+			
+			% small sigma (s=0.45)
+			\draw[okVerm, cv] plot coordinates {
+				(0.10,1.489) (0.20,1.143) (0.30,0.847) (0.40,0.600) (0.50,0.402)
+				(0.60,0.254) (0.70,0.156) (0.80,0.106) (0.85,0.100) (0.90,0.106)
+				(1.00,0.156) (1.10,0.254) (1.20,0.402) (1.30,0.599) (1.40,0.844)
+				(1.50,1.136) (1.60,1.467) (1.70,1.820) (1.80,2.149) (1.90,2.364)
+				(1.95,2.395) (2.00,2.364) (2.10,2.149) (2.20,1.820) (2.30,1.467)
+				(2.40,1.136) (2.50,0.844) (2.60,0.599) (2.70,0.402) (2.80,0.254)
+				(2.90,0.156) (3.00,0.106) (3.05,0.100) (3.10,0.106) (3.20,0.156)
+				(3.30,0.254) (3.40,0.402) (3.50,0.600) (3.60,0.847) (3.70,1.143)
+				(3.80,1.489)};
+			
+			% large sigma (s=0.75)
+			\draw[okBlue, cv] plot coordinates {
+				(0.10,1.110) (0.20,0.985) (0.30,0.878) (0.40,0.789) (0.50,0.716)
+				(0.60,0.661) (0.70,0.623) (0.80,0.602) (0.90,0.597) (1.00,0.607)
+				(1.10,0.631) (1.20,0.668) (1.30,0.715) (1.40,0.770) (1.50,0.828)
+				(1.60,0.884) (1.70,0.934) (1.80,0.971) (1.90,0.991) (1.95,0.993)
+				(2.00,0.991) (2.10,0.971) (2.20,0.934) (2.30,0.884) (2.40,0.828)
+				(2.50,0.770) (2.60,0.715) (2.70,0.668) (2.80,0.631) (2.90,0.607)
+				(3.00,0.597) (3.10,0.602) (3.20,0.623) (3.30,0.661) (3.40,0.716)
+				(3.50,0.789) (3.60,0.878) (3.70,0.985) (3.80,1.110)};
+			
+			% barrier: actual minimum of the red curve 0.100 -> actual peak 2.395
+			\draw[{Stealth[length=1.6mm]}-{Stealth[length=1.6mm]}, black!55, line width=0.5pt]
+			(1.95,0.100) -- (1.95,2.395);
+			\node[alab, rotate=90, font=\tiny] at (2.18,0.50) {barrier};
+			
+			\node[alab, okVerm, anchor=south] at (1.95,2.46) {small $\sigma$};
+			\node[alab, okBlue, anchor=south] at (3.00,0.90) {large $\sigma$};
+			
+			\node[ptit] at (2.05,-0.30) {(a) blurring lowers the barrier};
+		\end{scope}
+		
+		% ========== (b) noise ladder ==========
+		\begin{scope}[xshift=5.05cm]
+			\draw[ax] (-0.15,0) -- (4.05,0) node[alab, anchor=west] {$\ell$};
+			\draw[ax] (0,-0.15) -- (0,2.85);
+			\node[alab, anchor=south west] at (0.10,2.60) {$\sigma_\ell$};
+			
+			\draw[okGreen, cv] (0.025,2.320) -- (0.575,2.320) -- (0.575,1.547)
+			-- (1.125,1.547) -- (1.125,1.031) -- (1.675,1.031) -- (1.675,0.687)
+			-- (2.225,0.687) -- (2.225,0.458) -- (2.775,0.458) -- (2.775,0.306)
+			-- (3.325,0.306) -- (3.325,0.204) -- (3.875,0.204);
+			\foreach \p in {(0.30,2.320),(0.85,1.547),(1.40,1.031),(1.95,0.687),
+				(2.50,0.458),(3.05,0.306),(3.60,0.204)}
+			\fill[okGreen] \p circle (1.5pt);
+			
+			\draw[{Stealth[length=1.6mm]}-{Stealth[length=1.6mm]}, black!55, line width=0.5pt]
+			(0.025,2.55) -- (0.575,2.55);
+			\node[alab, anchor=west] at (0.64,2.55) {$M$ steps};
+			
+			\node[ptit] at (2.05,-0.30) {(b) geometric noise ladder};
+		\end{scope}
+	\end{tikzpicture}
+	\caption[Annealed Langevin Dynamics]{What annealing does is not walk for a long time but \textbf{change the landscape to be walked}. (a) The energy landscape of a distribution with two modes. As the smoothing width grows, the barrier between the two valleys falls---in the two curves of the figure the barriers are $2.29$ and $0.40$, a factor of $5.8$ apart (the same constant was subtracted from both curves to overlay them on one axis, so vertical differences are preserved). (b) A geometric ladder with $\sigma_{\ell+1}=\tfrac{2}{3}\sigma_\ell$. The flat stretch at each stage is the $M$ steps walked at that $\sigma$. After moving between modes at large $\sigma$, the resolution is recovered by shrinking $\sigma$.}
+	\labfig{29.6.3-anneal}
+\end{figure}
+
+Note the step-size rule $\eta_\ell\propto\sigma_\ell^2$ of \refalg{29.6-annealed}. At stages with large noise the landscape is gentle, so large steps are possible; as the noise shrinks, the steps must shrink too, so that the bias of \refprop{29.6.2-bias} does not grow.
+
+\subsection{The Mixing Time of a Double Well}\labsubsec{29.6.4}
+Let us check this by working an exercise.
+\begin{exercise}
+	Let $E(x)=h(x^2-1)^2$ and $p\propto e^{-E}$.
+	\begin{enumerate}
+		\item Find the locations of the two minima and the maximum, and express the barrier height in terms of $h$.
+		\item Compute $\nabla\log p(x)$.
+		\item For $h=1,2,4$, find the relative mixing times predicted by \refprop{29.6.3-kramers}.
+		\item Discuss roughly how the barrier shrinks when $p$ is blurred by $\sigma$. (Hint: what happens when $\sigma$ becomes comparable to the distance between the two wells?)
+		\item Confirm that this calculation has the same structure as the barrier escape-time calculation of \refsec{45.3}.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{With and Without Annealing}\labsubsec{29.6.5}
+On a multimodal target whose true score is known, we compare single-noise Langevin and annealed Langevin with the same budget. We also measure, when the score is learned from data, how its error is distributed as a function of the density\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH29/29_6_5_annealed_langevin.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_29_6_5.pdf}
+	\caption[Four Failures of Langevin Dynamics and Their Remedies]{(a) The nature of the failure is not ``failing to find the modes'' but ``getting the weights wrong.'' (b) The mixing time is exponential in the barrier. (c) The score cannot be learned where there are no data. (d) With a large step, the stationary distribution is not $p$.}
+	\labfig{29.6.5-lang}
+\end{figure*}
+
+What to notice in (a) is the \emph{shape} of the failure. Started broadly from the prior, single-noise Langevin does not fail to find the modes; it finds all three but \textbf{gets the proportions wrong}---against the true weights $0.50/0.30/0.20$, all three step sizes give about $0.39/0.37/0.24$ (TV $0.11$). These values reflect not the true weights but \textbf{the volumes of the basins of attraction}: the chains are trapped near their starting points and carry the initial distribution over almost unchanged. Annealing with the same budget goes down to a TV of $0.014$.
+
+Started from a single mode, the failure is laid bare. Single-noise Langevin is completely trapped at 1.000, 0.000, 0.000. Annealing gives 0.503, 0.294, 0.203: \textbf{it forgets its starting point.} This is what ``lowering the barrier'' in \refsubsec{29.6.3} does.
+
+\subsection{The Score Is Inaccurate in Low-Density Regions}\labsubsec{29.6.6}
+\begin{dlcaution}
+	The score can be learned only where there are data. But the places the sampling chain must pass through are \textbf{where there are no data}.
+\end{dlcaution}
+
+This is the most important warning of this chapter, and the key that explains the structure of diffusion models.
+
+The argument takes two lines. The loss of denoising score matching has the form $\bbE_{p_\sigma}\lVert\cdot\rVert^2$, so the training pressure is distributed in proportion to the mass of $p_\sigma$. Where $p_\sigma$ has almost no mass, the loss barely changes whatever the network outputs. \reffig{29.6.5-lang}(c) shows the result. The relative error of the score learned with $\sigma=0.05$ is $0.11$ in the highest-density bin but $0.41$ in the lowest-density bin, a factor of $3.7$. At $\sigma=0.80$ not only does that gap shrink greatly, but \textbf{the error itself is lower in every bin, by a factor of 5 to 24} ($0.016$--$0.049$).
+
+Yet to go from mode A to mode B, one must pass through the low-density valley between them. \textbf{One must follow the score exactly where the score is unknown.}
+
+Raising $\sigma$ eases both problems at once. First, $p_\sigma$ spreads out, so the valley acquires mass too and the learning signal reaches it. Second, as we saw in \refsubsec{29.6.3}, the barrier itself falls.
+
+\textbf{So multiple noise levels are not an incidental design of diffusion models but a necessity.} With a single noise level, both training (the manifold problem, \refsubsec{29.4.6}) and sampling (the mixing problem, this section) fail. Using many levels together, large $\sigma$ solves both problems and small $\sigma$ restores the resolution. This completes the account, begun in \refsec{29.1}, of why the schedule is such an important object of design.
+
+\subsection{With a Large Step Size, the Stationary Distribution Is Not $p$}\labsubsec{29.6.7}
+\begin{dlcaution}
+	That samples ``look plausible'' and that they ``came from the right distribution'' are different statements. The bias of \refprop{29.6.2-bias} is invisible to the eye.
+\end{dlcaution}
+
+\reffig{29.6.5-lang}(d) confirms \refprop{29.6.2-bias} numerically. At $\eta=1$ the measured stationary variance is $1.337$, agreeing with the theoretical $4/3=1.333$ to two decimal places, and with MALA it comes back to $0.994$.
+
+There is a reason this bias is especially dangerous in practice. Larger steps make the chain mix faster, so the \emph{apparent} quality improves: the chain moves well between modes and the samples look diverse. But the shape of each mode is inflated. \textbf{Mixing and accuracy move in opposite directions with the step size, and the one that is easy to observe is mixing}. It is a trap with the same structure as \refsubsec{29.5.7}.
+
+\begin{center}
+	\decorule
+\end{center}
+
+This is as far as this chapter takes sampling. Langevin dynamics is right in principle but slow, has a discretization bias, and fixing it with MALA requires something diffusion models do not give. \refch{CH30} starts from a road that bypasses all three problems at once: turning the stochastic differential equation into a deterministic ordinary differential equation.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_29_langevin.jpg}
+	\caption{Paul Langevin}
+\end{marginfigure}
+
+\begin{kaobox}[title=Following one particle instead of a distribution]
+	After Einstein explained Brownian motion in 1905, it became possible to calculate how the probability distribution of a particle's position spreads over time. Three years later, Paul Langevin (1872--1946) reached the same conclusion by a different method. Instead of handling the distribution, he wrote Newton's equation for a single particle, adding a random term to the force.
+	
+	This chapter makes the same turn. Handling the data density directly would require the normalizing constant, which cannot be computed; so we handle only the gradient of the log density, the score, and obtain samples by following trajectories. The score becomes the pulling force, and the noise becomes the random kicks. That is why this approach is called Langevin sampling.
+	
+	Langevin was a physicist, but he also did practical work. During World War I he built a device for detecting submarines; its principle, sending out ultrasound and listening for the echo, is today's sonar. He was politically active as well: he served as president of the Human Rights League and openly opposed fascism. When France was occupied in 1940 he was arrested and imprisoned, and afterward lived under house arrest. His son-in-law was shot for his work in the Resistance, and his daughter was sent to Auschwitz and returned alive.
+	
+	Langevin escaped to Switzerland in 1944, returned to Paris after the Liberation, and died in 1946.
+\end{kaobox}

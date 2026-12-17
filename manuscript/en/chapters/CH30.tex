@@ -1,0 +1,1028 @@
+% translated-from: d44eeea chapters/CH30.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Diffusion Sampling and Conditional Generation}\labch{CH30}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}L}{earning} the score and drawing samples with Langevin dynamics is a powerful approach. But it left three problems: the sampler is slow, it has a discretization bias, and no Metropolis correction can be attached (\refsubsec{29.6.2}, \refsubsec{29.6.7}). This chapter starts by bypassing all three at once.
+
+The way around is unexpected: \textbf{remove the noise.} There exists a deterministic ordinary differential equation with exactly the same marginals as the reverse SDE (\refsec{30.1}), and solving it yields samples without randomness. With no noise, the nature of the discretization bias changes, higher-order ODE solvers can be used, and since the trajectories are invertible, even the likelihood can be computed.
+
+From here the rest of the chapter opens up. If the trajectories are deterministic, they can be \textbf{compressed}: many steps distilled into one (\refsec{30.2}). If the score is a vector field, another vector field can be \textbf{added} to it: guidance, which injects a condition (\refsec{30.3}). If the data space is too large, diffusion can run in a compressed space (\refsec{30.4}); if the data are discrete, a different forward process can be used (\refsec{30.5}). Finally, a diffusion model can serve as a prior for solving inverse problems (\refsec{30.6}).
+
+This chapter contains one section of a different character from the others. \refsec{30.6} is \textbf{the section with the greatest ethical weight in this book}. In medical image restoration, the details produced by a diffusion model are designed to look plausible, and plausibility cannot serve as verification. Not glossing over that distinction is the purpose of that section, and all of Part 5 finds its center of gravity there.
+
+\section{The Probability Flow ODE and Deterministic Sampling}\labsec{30.1}
+This section starts from one identity: remove the noise from the reverse SDE and halve the coefficient of the score term in the drift, and the marginals at every time are preserved exactly. We prove why, and summarize the three things it opens up.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item What is the probability flow ODE, and why does it have the same marginals?
+	\item What are the three things deterministic sampling opens up?
+	\item What does stochasticity do in sampling?
+	\item When is ODE sampling worse than SDE sampling?
+\end{enumerate}
+
+\subsection{The Equation Without the Noise}\labsubsec{30.1.1}
+Reversing the forward SDE \refeq{29.1.1-sde} in time gives the reverse SDE\sidecite{anderson1982reverse}.
+\begin{equation}
+	\opd x=\Bigl[-\tfrac12\beta(t)x-\beta(t)\,\nabla_x\log p_t(x)\Bigr]\opd t+\sqrt{\beta(t)}\,\opd\bar w
+	\labeq{30.1.1-rsde}
+\end{equation}
+Here $\bar w$ is a Brownian motion running backward in time, and $t$ decreases from $T$ to $0$.
+
+\begin{theorem}[Probability Flow ODE]\labthm{30.1.1-pf}
+	There exists a deterministic ordinary differential equation with the same marginals $\{p_t\}$ as \refeq{30.1.1-rsde}\sidecite{song2021score}:
+	\begin{equation}
+		\frac{\opd x}{\opd t}=-\tfrac12\beta(t)\Bigl[x+\nabla_x\log p_t(x)\Bigr]
+		\labeq{30.1.1-ode}
+	\end{equation}
+\end{theorem}
+
+\begin{proof}
+	The density of a general SDE $\opd x=f(x,t)\opd t+g(t)\opd w$ follows the Fokker--Planck equation
+	\begin{equation}
+		\partial_tp_t=-\nabla\cdot\bigl(f\,p_t\bigr)+\tfrac12g^2\,\Delta p_t
+		\labeq{30.1.1-fp}
+	\end{equation}
+	Rewriting the last term in divergence form is the whole proof:
+	\begin{equation}
+		\tfrac12g^2\Delta p_t=\nabla\cdot\Bigl(\tfrac12g^2\,\nabla p_t\Bigr)=\nabla\cdot\Bigl(\tfrac12g^2\,p_t\,\nabla\log p_t\Bigr)
+		\labeq{30.1.1-rewrite}
+	\end{equation}
+	where we used $\nabla p_t=p_t\nabla\log p_t$. Substituting \refeq{30.1.1-rewrite} into \refeq{30.1.1-fp} gives
+	\begin{equation}
+		\partial_tp_t=-\nabla\cdot\Bigl(\underbrace{\bigl[f-\tfrac12g^2\nabla\log p_t\bigr]}_{\tilde f}\,p_t\Bigr)
+		\labeq{30.1.1-cont}
+	\end{equation}
+	\refeq{30.1.1-cont} is a Fokker--Planck equation without a diffusion term, that is, a \textbf{continuity equation}, and it is the density equation of the deterministic flow along the velocity field $\tilde f$.
+
+	Therefore the ODE $\opd x/\opd t=\tilde f(x,t)=f(x,t)-\tfrac12g^2(t)\nabla\log p_t(x)$ has \emph{the same} $\{p_t\}$ as the original SDE. For VP diffusion, $f=-\tfrac12\beta x$ and $g^2=\beta$, which gives \refeq{30.1.1-ode}.
+\end{proof}\index{probability flow ODE}
+
+The key line of the proof is \refeq{30.1.1-rewrite}: \textbf{diffusion can always be rewritten as drift}---from the viewpoint of densities, that is. Individual trajectories are entirely different: SDE trajectories jitter randomly and ODE trajectories are smooth. Only the \emph{distribution} at each time is the same.
+
+\begin{remark}[Individual Trajectories and Marginals]\labremark{30.1.1-traj}
+	Missing this distinction causes confusion later. \refthm{30.1.1-pf} guarantees that ``solving the ODE from $x_T\sim\mathcal{N}(0,I)$ gives $x_0\sim p_{\text{data}}$.'' It does not at all guarantee that ``solving the SDE and solving the ODE from a particular $x_T$ give the same $x_0$.'' The rectified flow of \refsec{31.3} deals with exactly this difference.
+\end{remark}
+
+\subsection{Three Things Determinism Opens Up}\labsubsec{30.1.2}
+\refeq{30.1.1-ode} has the same form as something seen in \refch{CH27}: a continuous normalizing flow (\refsec{27.4}). So the tools from there come along unchanged.
+
+\textbf{First, the exact likelihood.} By the instantaneous change-of-variables formula (\refthm{27.4.1-inst}),
+\begin{equation}
+	\log p_0(x_0)=\log p_T(x_T)+\int_0^T\nabla\cdot\tilde f(x_t,t)\,\opd t
+	\labeq{30.1.2-ll}
+\end{equation}
+and the divergence is computed with the Hutchinson estimator (\refthm{27.4.2-hutch}). \textbf{This is one of the two routes by which diffusion models can report bits/dim}. The other is the ELBO (\refprop{29.3.3-elbo}), and the two do not give the same value.
+
+\textbf{Second, invertible latents.} $x_0\mapsto x_T$ is a deterministic bijection, so each data point has a unique latent code. Interpolating the latents of two images gives meaningful intermediate images, and this is the standard route for editing with diffusion models.
+
+\textbf{Third, fewer steps.} Deterministic updates go farther with the same number of steps. That is why few-step samplers all belong to the ODE family, and it is also what allows higher-order solvers (Runge--Kutta, exponential integrators) to be attached\sidecite{lu2022dpm}.
+
+\subsection{Then What Does Stochasticity Do?}\labsubsec{30.1.3}
+If the ODE is so good, why use the SDE at all?
+
+The answer lies in \textbf{the fate of errors}. Both samplers have errors: discretization error (the steps are finite) and model error (the score is not exact). In the ODE, an error made at time $t$ is carried down along the trajectory unchanged; the map is deterministic, so there is no chance to erase the error.
+
+The SDE is different. Because fresh noise is injected at every step, the chain gets a chance \textbf{to relax back to the correct distribution even from a wrong position}. As \refthm{29.6.1-stat} says, Langevin dynamics has $p$ as its stationary distribution. The reverse SDE contains this self-correcting component, and the ODE does not\sidecite{karras2022elucidating}.
+
+In summary: \textbf{with few steps, discretization error dominates, so the ODE has the advantage; with many steps, model error dominates, so the corrective power of the SDE pays off.} \refsubsec{30.1.5} measures that crossover directly.
+
+\begin{figure*}[!htbp]
+	\centering
+	% coordinates as they are: 14.05cm x 7.7cm (within \Wfull=15cm); no scale.
+	% ODE mean trajectories: start (2.80,1.80,0.80) -> end (2.30,1.35,0.65), smoothstep interpolation.
+	% SDE = the same mean + AR(1) deviations (phi=0.50, amplitude 0.19*sqrt(1-u)+0.015, seed=185).
+	%   max deviation 0.336, min gap between trajectories 0.334 (no crossings), end deviation <= 0.039.
+	\begin{tikzpicture}[
+		ax/.style   = {-{Stealth[length=1.9mm]}, black!65, line width=0.55pt},
+		cv/.style   = {line width=1.0pt},
+		alab/.style = {font=\scriptsize, inner sep=1.5pt},
+		ttl/.style  = {font=\small, inner sep=0pt, anchor=south west}]
+		
+		% ================= top: ODE =================
+		\begin{scope}
+			\draw[ax] (-0.15,0) -- (13.90,0);
+			\fill[gray!15, rounded corners=2pt] (0.00,0.35) rectangle (0.60,3.05);
+			\node[alab, rotate=90, black!60] at (0.30,1.70) {noise};
+			\fill[okOrange!22, rounded corners=2pt] (13.00,0.35) rectangle (13.60,3.05);
+			\node[alab, rotate=90, okOrange!50!black] at (13.30,1.70) {data distribution};
+			
+			\draw[okBlue, cv] plot[smooth] coordinates {
+				(0.60,2.800) (1.55,2.792) (2.51,2.768) (3.46,2.732) (4.42,2.687)
+				(5.37,2.635) (6.32,2.579) (7.28,2.521) (8.23,2.465) (9.18,2.413)
+				(10.14,2.368) (11.09,2.332) (12.05,2.308) (13.00,2.300)};
+			\draw[okBlue, cv] plot[smooth] coordinates {
+				(0.60,1.800) (1.55,1.792) (2.51,1.771) (3.46,1.739) (4.42,1.698)
+				(5.37,1.652) (6.32,1.601) (7.28,1.549) (8.23,1.498) (9.18,1.452)
+				(10.14,1.411) (11.09,1.379) (12.05,1.358) (13.00,1.350)};
+			\draw[okBlue, cv] plot[smooth] coordinates {
+				(0.60,0.800) (1.55,0.797) (2.51,0.790) (3.46,0.780) (4.42,0.766)
+				(5.37,0.751) (6.32,0.734) (7.28,0.716) (8.23,0.699) (9.18,0.684)
+				(10.14,0.670) (11.09,0.660) (12.05,0.653) (13.00,0.650)};
+			\foreach \p in {(0.60,2.800),(0.60,1.800),(0.60,0.800),
+				(13.00,2.300),(13.00,1.350),(13.00,0.650)}
+			\fill[okBlue] \p circle (1.5pt);
+			
+			\node[ttl, okBlue] at (0,3.20) {ODE---smooth and never crossing};
+		\end{scope}
+		
+		% ================= bottom: SDE =================
+		\begin{scope}[yshift=-3.75cm]
+			\draw[ax] (-0.15,0) -- (13.90,0);
+			\draw[black!65, line width=0.55pt] (0.30,0) -- (0.30,-0.09);
+			\draw[black!65, line width=0.55pt] (13.30,0) -- (13.30,-0.09);
+			\node[alab, anchor=north] at (0.30,-0.15) {$t=T$};
+			\node[alab, anchor=north] at (13.30,-0.15) {$t=0$};
+			\fill[gray!15, rounded corners=2pt] (0.00,0.35) rectangle (0.60,3.05);
+			\node[alab, rotate=90, black!60] at (0.30,1.70) {noise};
+			\fill[okOrange!22, rounded corners=2pt] (13.00,0.35) rectangle (13.60,3.05);
+			\node[alab, rotate=90, okOrange!50!black] at (13.30,1.70) {data distribution};
+			
+			\draw[okVerm, cv] plot coordinates {
+				(0.60,2.800) (0.88,3.090) (1.16,2.990) (1.45,3.061) (1.73,2.897)
+				(2.01,2.622) (2.29,2.632) (2.57,2.730) (2.85,2.498) (3.14,2.805)
+				(3.42,2.953) (3.70,2.557) (3.98,2.605) (4.26,2.721) (4.55,2.642)
+				(4.83,2.722) (5.11,2.463) (5.39,2.670) (5.67,2.795) (5.95,2.742)
+				(6.24,2.878) (6.52,2.830) (6.80,2.816) (7.08,2.395) (7.36,2.462)
+				(7.65,2.763) (7.93,2.547) (8.21,2.246) (8.49,2.250) (8.77,2.289)
+				(9.05,2.205) (9.34,2.290) (9.62,2.338) (9.90,2.422) (10.18,2.366)
+				(10.46,2.253) (10.75,2.363) (11.03,2.250) (11.31,2.257) (11.59,2.319)
+				(11.87,2.319) (12.15,2.313) (12.44,2.325) (12.72,2.326) (13.00,2.321)};
+			\draw[okVerm, cv] plot coordinates {
+				(0.60,1.800) (0.88,1.756) (1.16,1.612) (1.45,1.667) (1.73,1.733)
+				(2.01,2.057) (2.29,1.841) (2.57,1.848) (2.85,1.631) (3.14,1.802)
+				(3.42,1.555) (3.70,2.012) (3.98,2.011) (4.26,1.736) (4.55,1.447)
+				(4.83,1.454) (5.11,1.558) (5.39,1.885) (5.67,1.750) (5.95,1.404)
+				(6.24,1.326) (6.52,1.588) (6.80,1.529) (7.08,1.524) (7.36,1.240)
+				(7.65,1.406) (7.93,1.619) (8.21,1.452) (8.49,1.465) (8.77,1.266)
+				(9.05,1.388) (9.34,1.318) (9.62,1.328) (9.90,1.344) (10.18,1.519)
+				(10.46,1.462) (10.75,1.478) (11.03,1.269) (11.31,1.359) (11.59,1.423)
+				(11.87,1.470) (12.15,1.419) (12.44,1.372) (12.72,1.289) (13.00,1.319)};
+			\draw[okVerm, cv] plot coordinates {
+				(0.60,0.800) (0.88,1.094) (1.16,0.995) (1.45,0.788) (1.73,0.831)
+				(2.01,0.840) (2.29,0.808) (2.57,1.001) (2.85,0.685) (3.14,0.465)
+				(3.42,0.561) (3.70,0.600) (3.98,0.539) (4.26,0.666) (4.55,0.756)
+				(4.83,0.655) (5.11,0.807) (5.39,0.938) (5.67,0.668) (5.95,0.719)
+				(6.24,0.484) (6.52,0.653) (6.80,0.704) (7.08,1.032) (7.36,0.795)
+				(7.65,0.643) (7.93,0.604) (8.21,0.679) (8.49,0.458) (8.77,0.713)
+				(9.05,0.764) (9.34,0.826) (9.62,0.923) (9.90,1.010) (10.18,0.908)
+				(10.46,0.685) (10.75,0.477) (11.03,0.612) (11.31,0.635) (11.59,0.621)
+				(11.87,0.634) (12.15,0.639) (12.44,0.658) (12.72,0.611) (13.00,0.611)};
+			\foreach \p in {(0.60,2.800),(0.60,1.800),(0.60,0.800),
+				(13.00,2.321),(13.00,1.319),(13.00,0.611)}
+			\fill[okVerm] \p circle (1.5pt);
+			
+			\node[ttl, okVerm!85!black] at (0,3.20) {SDE---jittering, it washes out errors};
+		\end{scope}
+	\end{tikzpicture}
+	\caption[ODE and SDE Trajectories]{Two samplers starting from the same three points. The marginal $p_t$ at each time is the same (\refthm{30.1.1-pf}), but the trajectories differ. The smoothness of the ODE gives few steps and invertibility; the jitter of the SDE gives error correction. The injected noise shrinks as $t\to0$, so the trajectories settle onto the data distribution. The ODE trajectories do not cross for the same reason as in \reffig{9.5.2-nocross}.}
+	\labfig{30.1.3-traj}
+\end{figure*}
+
+\subsection{Exercise: The Two Equations in One Dimension}\labsubsec{30.1.4}
+Let us check this by working an exercise.
+\begin{exercise}
+	Consider the case $p_t=\mathcal{N}(0,\sigma_t^2)$ with $\sigma_t^2=1-e^{-\int_0^t\beta}$.
+	\begin{enumerate}
+		\item Verify that $\nabla\log p_t(x)=-x/\sigma_t^2$.
+		\item Substitute this into \refeq{30.1.1-ode} and write the ODE as a linear equation in $x$.
+		\item Find its solution, and compute the distribution of $x_0$ when $x_T\sim\mathcal{N}(0,1)$.
+		\item Do the same computation for \refeq{30.1.1-rsde} and compare the two results.
+		\item Verify that in the ODE solution $x_0$ is a deterministic function of $x_T$, and discuss whether that map is monotone.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Quality Versus NFE}\labsubsec{30.1.5}
+We compare the two samplers on the same score model as a function of NFE (the number of network evaluations). The size of the model error is also kept as a knob: we use both a well-trained model and an undertrained one\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH30/30_1_5_ode_vs_sde.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_30_1_5.pdf}
+	\caption[Comparing ODE and SDE]{(a) Quality versus NFE, measured by the energy distance. (b) Measuring the same experiment by precision reverses the order. (c) Samples at NFE 20. (d) The spread over eight runs from the same initial noise; for the ODE it is exactly 0.}
+	\labfig{30.1.5-odesde}
+\end{figure*}
+
+\subsection{The ODE Is Not Always Better}\labsubsec{30.1.6}
+\begin{dlcaution}
+	The sentence ``ODE sampling is better'' becomes true only when it includes \textbf{the metric it is measured by}. \reffig{30.1.5-odesde}(a) and (b) give different orders in the same experiment.
+\end{dlcaution}
+
+The energy distance looks at the agreement of the whole distribution; precision looks at whether the generated samples lie on the data manifold. The two metrics measure different things, so they give different answers.
+
+The general lesson spans all of Part 5. In \refsubsec{25.4.5} we separated precision and recall, in \refsubsec{28.7.7} we saw differences between methods vanish under re-evaluation, and in \refsubsec{29.3.6} we confirmed that likelihood and perceptual quality come apart. \textbf{In generative modeling, ``better'' is not defined by a single metric.}
+
+%\subsection{A Bridge to Chapter 31}\labsubsec{30.1.7}
+\begin{dlnote}[title=Preview]
+	Look again at \refeq{30.1.1-ode}. It is an equation that ``flows from noise to data along a velocity field.'' Then why not \textbf{learn the velocity field directly}, without going through diffusion at all?
+\end{dlnote}
+
+That question is \refch{CH31}. Diffusion defines the velocity field indirectly through the score, which is why it needed devices such as the noise schedule, the SNR, and the parameterization. Flow matching takes the velocity field itself as the regression target. \refsec{31.5} shows that the two viewpoints are two coordinate systems for exactly the same object.
+
+\clearpage
+
+\section{Accelerating Sampling: DDIM, Distillation, and Consistency Models}\labsec{30.2}
+The probability flow ODE reduced the number of steps, but tens of network evaluations are still needed. This section covers the methods that bring that down to a single digit, sometimes to one, and what they cost.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item What does DDIM change to obtain a deterministic update?
+	\item What does each of the three lineages of distillation take as its training target?
+	\item What is the consistency condition?
+	\item What do few-step models lose, and how is that measured?
+\end{enumerate}
+
+\subsection{DDIM---Dropping the Markov Assumption}\labsubsec{30.2.1}
+The posterior of \refprop{29.2.1-post} came from a Markov chain. But what training actually used was only the marginal \refeq{29.2.1-cf} (look again at \refalg{29.2-train}). \textbf{Keep the marginals and change only the joint distribution, and the trained model can be used as is with a different sampler.}
+
+\begin{proposition}[DDIM Update]\labprop{30.2.1-ddim}
+	Take $\sigma\geq0$ as a free parameter and define
+	\begin{equation}
+		q_\sigma(x_s| x_t,x_0)=\mathcal{N}\left(\sqrt{\bar\alpha_s}\,x_0+\sqrt{1-\bar\alpha_s-\sigma^2}\cdot\frac{x_t-\sqrt{\bar\alpha_t}x_0}{\sqrt{1-\bar\alpha_t}},\sigma^2I\right)
+		\labeq{30.2.1-ddim}
+	\end{equation}
+	Then, for any $\sigma$, $q_\sigma(x_t\mid x_0)$ is the same as \refeq{29.2.1-cf}\sidecite{song2021denoising}. Setting $\sigma$ to the $\tilde\sigma$ of \refeq{29.2.1-mu} gives DDPM, and setting $\sigma=0$ makes the update deterministic.
+\end{proposition}
+
+Writing the update at $\sigma=0$ in terms of $\hat\epsilon$ gives
+\begin{equation}
+	x_s=\sqrt{\bar\alpha_s}\underbrace{\left(\frac{x_t-\sqrt{1-\bar\alpha_t}\,\hat\epsilon}{\sqrt{\bar\alpha_t}}\right)}_{\hat x_0}+\sqrt{1-\bar\alpha_s}\hat\epsilon
+	\labeq{30.2.1-det}
+\end{equation}
+\textbf{This is a discretization of \refeq{30.1.1-ode}.} DDIM is the same as solving the probability flow ODE with Euler's method in reparameterized variables, one object that two literatures reached independently. With $x_t/\sqrt{\bar\alpha_t}$ as the state and $\sqrt{1/\bar\alpha_t-1}$ as the time, \refeq{30.2.1-det} is exactly one Euler step in those variables. It is not Euler's method on $x$ itself but, in effect, an \textbf{exponential integrator} that integrates the linear term exactly, and this difference is the source of DDIM's strength at few steps.
+
+\begin{algorithm}[!htbp]
+	\caption{DDIM Sampling (Deterministic)}
+	\labalg{30.2-ddim}
+	\KwIn{noise predictor $\hat\epsilon_\theta$, time subsequence $T=t_N>\dots>t_0=0$}
+	\KwOut{a sample $x$}
+	$x\sim\mathcal{N}(0,I)$\;
+	\For{$i\leftarrow N$ \KwTo $1$}{
+		$\hat\epsilon\leftarrow\hat\epsilon_\theta(x,t_i)$\;
+		$\hat x_0\leftarrow\bigl(x-\sqrt{1-\bar\alpha_{t_i}}\,\hat\epsilon\bigr)/\sqrt{\bar\alpha_{t_i}}$\;
+		$\hat x_0\leftarrow\mathrm{clip}(\hat x_0)$\tcp*{the safeguard of \refsubsec{29.3.7}}
+		$x\leftarrow\sqrt{\bar\alpha_{t_{i-1}}}\,\hat x_0+\sqrt{1-\bar\alpha_{t_{i-1}}}\,\hat\epsilon$\;
+	}
+	\Return{$x$}\;
+\end{algorithm}
+
+The point is that the time subsequence in \refalg{30.2-ddim} is free. Even if training used $T=1000$, sampling can pick just 20 of the times. \textbf{The number of steps in training and in sampling are decoupled.}
+
+\subsection{Three Lineages of Distillation}\labsubsec{30.2.2}
+Even DDIM needs 20--50 evaluations. To go below that, the network has to do more of the work. There are three lineages, and \textbf{what each takes as its training target} is the whole of the difference.
+
+\begin{table*}[!htbp]
+	\centering
+	\caption[Three Lineages of Distillation]{What is taken as the regression target separates the three methods.}
+	\labtab{30.2.2-distil}
+	\begin{tabular}{lL{3.4cm}lL{3.2cm}}
+		\toprule
+		\bfseries Lineage &\bfseries Training target &\bfseries What it needs &\bfseries Typical cost \\
+		\midrule
+		Progressive distillation & two teacher steps & a teacher model & error accumulates per round \\
+		Consistency models & one endpoint per trajectory & trajectories (or the ODE) & cost of computing trajectories \\
+		Adversarial distillation & fooling a discriminator & a discriminator & the instability of \refch{CH28} \\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+\textbf{Progressive distillation} compresses two teacher steps into one student step. The student becomes the next round's teacher\sidecite{salimans2022progressive}, so the number of steps halves every round, and reducing $N$ steps to one takes $\log_2N$ rounds. This method effectively requires $v$-prediction, because a large time step spans the SNRs at both extremes (\refsubsec{29.3.7}).
+
+\textbf{Consistency models} change the target\sidecite{song2023consistency}. Instead of imitating the teacher's steps, they directly enforce the constraint that \emph{all points on the same trajectory must go to the same endpoint}.
+
+\textbf{Adversarial distillation} brings in the discriminator of \refch{CH28}\sidecite{sauer2024adversarial}. The goal is to make samples indistinguishable from data, so sharpness at few steps is good, but it also brings in the instability and the risk of mode collapse of GANs.
+
+\begin{figure}[!htbp]
+	\centering
+	% coordinates as they are: 9.1cm x 4.2cm (within \Wtext=10cm); no scale.
+	% each row: N steps = N+1 grid points, x = 6.4*i/N. The grids nest exactly
+	% (every point of a lower row is also in the row above). Row spacing 2.0mm.
+	\begin{tikzpicture}[
+		alab/.style = {font=\scriptsize, inner sep=1.5pt},
+		rnd/.style  = {-{Stealth[length=1.8mm]}, okVerm, line width=0.9pt},
+		mrg/.style  = {-{Stealth[length=1.4mm]}, black!55, line width=0.5pt}]
+		
+		% time direction (left T, right 0, as in \reffig{30.1.3-traj})
+		\node[alab, black!60, anchor=south] at (0,0.20)   {$t=T$};
+		\node[alab, black!60, anchor=south] at (6.4,0.20) {$t=0$};
+		
+		% ---- N = 32, 16, 8, 4, 2 ----
+		\foreach \r/\n in {0/32, 1/16, 2/8, 3/4, 4/2} {
+			\pgfmathsetmacro{\yy}{-0.72*\r}
+			\node[alab, anchor=east] at (-0.20,\yy) {$N=\n$};
+			\draw[black!30, line width=0.4pt] (0,\yy) -- (6.4,\yy);
+			\foreach \i in {0,...,\n} {
+				\pgfmathsetmacro{\xx}{6.4*\i/\n}
+				\fill[okBlue] (\xx,\yy) circle (1.1pt);
+			}
+		}
+		
+		% ---- N = 1 (endpoint reached) ----
+		\node[alab, anchor=east] at (-0.20,-3.60) {$N=1$};
+		\draw[black!30, line width=0.4pt] (0,-3.60) -- (6.4,-3.60);
+		\fill[okVerm] (0,-3.60) circle (1.4pt);
+		\fill[okVerm] (6.4,-3.60) circle (1.4pt);
+		
+		% ---- one merge as an example: two teacher steps (N=8) -> one student step (N=4) ----
+		\draw[mrg] (0.4,-1.56) -- (0.8,-2.04);
+		\draw[mrg] (1.2,-1.56) -- (0.8,-2.04);
+		
+		% ---- five round arrows ----
+		\foreach \r in {0,...,4} {
+			\pgfmathsetmacro{\ya}{-0.72*\r-0.08}
+			\pgfmathsetmacro{\yb}{-0.72*(\r+1)+0.08}
+			\draw[rnd] (6.65,\ya) -- (6.65,\yb);
+		}
+		\node[alab, anchor=west, align=left] at (6.85,-1.80) {halved\\every round};
+	\end{tikzpicture}
+	\caption[The Distillation Ladder]{Progressive distillation. In each round, two teacher steps become one student step (gray arrows), so the number of steps halves. Every grid point in a lower row is also in the row above. Starting from $N=32$, one step is reached in $\log_2 32=5$ rounds.}
+	\labfig{30.2.2-ladder}
+\end{figure}
+
+\begin{algorithm}[!htbp]
+	\caption{Progressive Distillation---One Round}
+	\labalg{30.2-distil}
+	\KwIn{teacher $\theta_{\text{T}}$, current number of steps $N$, data $\mathcal{D}$}
+	\KwOut{an $N/2$-step student $\theta_{\text{S}}$}
+	$\theta_{\text{S}}\leftarrow\theta_{\text{T}}$\tcp*{start from the teacher---convergence is faster}
+	\For{each minibatch}{
+		$x_0\sim\mathcal{D}$;\quad $i\sim\mathrm{Uniform}\{0,\dots,N/2-1\}$;\quad $\epsilon\sim\mathcal{N}(0,I)$\;
+		$(t,t_m,t_n)\leftarrow(t_{2i+2},\,t_{2i+1},\,t_{2i})$\;
+		$x_t\leftarrow\sqrt{\bar\alpha_t}\,x_0+\sqrt{1-\bar\alpha_t}\,\epsilon$\;
+		$\tilde x\leftarrow\mathrm{DDIM}_{\theta_{\text{T}}}\bigl(\mathrm{DDIM}_{\theta_{\text{T}}}(x_t,t\to t_m),\,t_m\to t_n\bigr)$\tcp*{two steps}
+		$\mathcal{L}\leftarrow\bigl\lVert\mathrm{DDIM}_{\theta_{\text{S}}}(x_t,t\to t_n)-\mathrm{sg}[\tilde x]\bigr\rVert^2$\tcp*{one step}
+		$\theta_{\text{S}}\leftarrow\theta_{\text{S}}-\eta\,\nabla\mathcal{L}$\;
+	}
+	\Return{$\theta_{\text{S}}$}\;
+\end{algorithm}
+
+\subsection{The Consistency Condition}\labsubsec{30.2.3}
+\begin{definition}[Consistency Function]\labdef{30.2.3-cons}
+	For a trajectory $\{x_t\}$ of the probability flow ODE, a function $F_\theta$ that satisfies
+	\begin{equation}
+		F_\theta(x_t,t)=x_0,\ \forall t\in[0,T]
+		\labeq{30.2.3-cons}
+	\end{equation}
+	is called a consistency function.
+\end{definition}\index{consistency model}
+
+Why is \refeq{30.2.3-cons} powerful? If it is satisfied, \textbf{a single evaluation at $t=T$ is enough to produce a sample.} The number of steps is 1.
+
+Training does not need the whole trajectory; two adjacent points suffice.
+\begin{equation}
+	\mathcal{L}_{\text{CM}}=\bbE\left[d(F_\theta(x_{t_{i+1}},t_{i+1}),F_{\theta^-}(\hat x_{t_i},t_i))\right]
+	\labeq{30.2.3-loss}
+\end{equation}
+Here $\hat x_{t_i}$ is the point reached by one step of an ODE solver, and $\theta^-$ is a target network updated by an exponential moving average. If the boundary condition $F_\theta(x_0,0)=x_0$ is enforced by the architecture, trivial solutions such as a constant output violate that condition and are thereby excluded.
+
+\begin{remark}[Why a Target Network Is Needed]\labremark{30.2.3-ema}
+	\refeq{30.2.3-loss} takes the model itself as its target. What rules out trivial solutions is the boundary condition, but if the target is the very network being trained, the target moves with every step and training becomes unstable. This structure is the same as BYOL in \refsubsec{21.4.3}, and so is the remedy: make the target a slowly moving copy and block its gradient.
+\end{remark}
+
+\subsection{Exercise: Which Error Dominates?}\labsubsec{30.2.4}
+\begin{exercise}
+	Suppose we know that the local error of Euler's method is $O(h^2)$ and its global error is $O(h)$. With $N$ steps, $h=T/N$.
+	\begin{enumerate}
+		\item Write the discretization error as a function of $N$.
+		\item How does the model error (the inaccuracy of the score) depend on $N$?
+		\item If the total error is modeled as $c_1/N+c_2$, what is the upper bound on the improvement obtainable by increasing $N$?
+		\item Use this model to interpret where the curves in \reffig{30.1.5-odesde}(a) flatten out.
+		\item Which term of the model above does distillation reduce?
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Experiment: Quality and Diversity at Few Steps}\labsubsec{30.2.5}
+We reduce the NFE to 1, 2, 4, and 8 and plot the quality degradation curve \textbf{together with the diversity degradation curve}. The key design choice of this experiment is to take the data to be eight Gaussians, so that diversity loss can be counted directly through the proportions of the modes\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH30/30_2_5_few_step.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_30_2_5.pdf}
+	\caption[The Cost of Few Steps]{(a) Distillation recovers quality at few steps. (b) It keeps precision and loses recall. (c) The mode entropy deteriorates earlier and more than the energy distance. (d) Checking by eye which modes became empty.}
+	\labfig{30.2.5-few}
+\end{figure*}
+
+\subsection{A Distilled Model Does Not Reproduce the Original Distribution}\labsubsec{30.2.6}
+\begin{dlcaution}
+	The goal of distillation is \textbf{to follow the teacher's trajectories}, not to reproduce the teacher's distribution. The two goals differ, and the difference shows up mainly in diversity.
+\end{dlcaution}
+
+Look again at the loss in \refalg{30.2-distil}. The student learns to hit the point the teacher would have reached from a particular $x_t$. This target is defined trajectory by trajectory; it is not a distribution-level constraint. Even if the student concentrates its capacity on frequently visited trajectories and handles rare ones roughly, the loss does not grow much.
+
+\reffig{30.2.5-few}(c) shows the result: the mode entropy deteriorates before the energy distance does. \textbf{A metric that summarizes the whole distribution in one number is insensitive to ``how many modes disappeared.''}
+
+\subsection{Few-Step Models Cannot Be Evaluated by FID Alone}\labsubsec{30.2.7}
+\begin{dlcaution}
+	Reports on few-step models \textbf{must also give} the precision--recall (or density--coverage) of \refsec{25.4}. FID alone does not reveal diversity loss.
+\end{dlcaution}
+
+The reason lies in the definition of FID. FID compares only the means and covariances in feature space, so it cannot see how many modes the distribution consists of. Even if one mode disappears, the second moments can be preserved if the remaining modes each spread a little.
+
+\begin{dlconvention}
+	Whenever this book discusses few-step sampling, distillation, or guidance, it presents a quality metric and a diversity metric as a pair. A comparison that presents only one is treated as insufficient for drawing conclusions.
+\end{dlconvention}
+
+\clearpage
+
+\section{Guidance: Classifier-Based and Classifier-Free}\labsec{30.3}
+So far, generation has been unconditional. This section deals with how to command ``draw a cat.'' The answer is surprisingly simple: \textbf{add another score to the score.}
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item How does the conditional score differ from the unconditional score?
+	\item What does classifier-free guidance extrapolate?
+	\item What does the guidance strength trade off?
+	\item What distribution does guided sampling draw from?
+\end{enumerate}
+
+\subsection{Classifier Guidance}\labsubsec{30.3.1}
+\begin{theorem}[Decomposition of the Conditional Score]\labthm{30.3.1-cg}
+	\begin{equation}
+		\nabla_x\log p(x| y)=\nabla_x\log p(x)+\nabla_x\log p(y| x)
+		\labeq{30.3.1-cg}
+	\end{equation}
+\end{theorem}
+
+\begin{proof}
+	By Bayes' theorem, $p(x| y)=p(y| x)p(x)/p(y)$. Taking logarithms gives
+	\begin{equation*}
+		\log p(x| y)=\log p(y| x)+\log p(x)-\log p(y)
+	\end{equation*}
+	and differentiating with respect to $x$ makes the last term vanish, because $p(y)$ does not depend on $x$.
+\end{proof}
+
+In the first paragraph of \refch{CH29}, $\nabla\log Z=0$ made densities tractable. Here, for the same reason, $\nabla_x\log p(y)=0$ turns conditioning into addition. \textbf{Both times, it is because differentiation erases the normalization term.}
+
+In practice, a strength $w$ is attached\sidecite{dhariwal2021diffusion}.
+\begin{equation}
+	\tilde s(x)=\nabla_x\log p_t(x)+(1+w)\nabla_x\log p_t(y| x)
+	\labeq{30.3.1-scale}
+\end{equation}
+With $w=0$ this is the exact conditional score of \refeq{30.3.1-cg}. With $w>0$ it goes beyond that, and from here on we are in territory that theory does not guarantee.
+
+The problem is that this requires a classifier that knows $p_t(y| x_t)$, and moreover one that works on \emph{noisy} inputs. A separate classifier must be trained for each noise level, and its gradients can be as fragile as adversarial examples (\refsec{48.1}).
+
+\subsection{Classifier-Free Guidance}\labsubsec{30.3.2}
+Solving \refeq{30.3.1-cg} the other way around removes the need for a classifier, because both terms on the right-hand side come from diffusion models.
+\begin{equation}
+	\nabla_x\log p(y| x)=\nabla_x\log p(x| y)-\nabla_x\log p(x)
+	\labeq{30.3.2-solve}
+\end{equation}
+It suffices to train a conditional model and an unconditional model separately. But if the condition is erased with probability $p_{\text{uncond}}$ during training, \textbf{one network learns both\sidecite{ho2022classifier}.}
+
+Substituting \refeq{30.3.2-solve} into \refeq{30.3.1-scale} gives
+\begin{equation}		\tilde\epsilon_\theta(x,t,y)=\hat\epsilon_\theta(x,t,\varnothing)+(1+w)[\hat\epsilon_\theta(x,t,y)-\hat\epsilon_\theta(x,t,\varnothing)]
+	\labeq{30.3.2-cfg}
+\end{equation}
+\textbf{This is the one line that almost every conditional diffusion model uses today.}
+
+Look at the form of \refeq{30.3.2-cfg}. Starting from the unconditional prediction, it adds ``the difference the condition makes'' multiplied by $1+w$. $w>0$ is an \textbf{extrapolation} beyond the two points, not an interpolation. There is still no satisfying theory of why the extrapolation works so well.
+
+\begin{algorithm}[!htbp]
+	\caption{Classifier-Free Guidance---Training and Sampling}
+	\labalg{30.3-cfg}
+	\KwIn{data $(x,y)$, condition-drop probability $p_u$, guidance strength $w$}
+	\SetKwBlock{Tr}{Training}{}
+	\SetKwBlock{Sa}{Sampling}{}
+	\Tr{
+		\For{each minibatch}{
+			$(x_0,y)\sim\mathcal{D}$;\quad $t\sim\mathrm{Uniform}$;\quad $\epsilon\sim\mathcal{N}(0,I)$\;
+			\lIf{$u<p_u$ ($u\sim U[0,1]$)}{$y\leftarrow\varnothing$}
+			$x_t\leftarrow\sqrt{\bar\alpha_t}x_0+\sqrt{1-\bar\alpha_t}\epsilon$\;
+			$\theta\leftarrow\theta-\eta\nabla_\theta\lVert\epsilon-\hat\epsilon_\theta(x_t,t,y)\rVert^2$\;
+		}
+	}
+	\Sa{
+		$x\sim\mathcal{N}(0,I)$\;
+		\For{$i\leftarrow N$ \KwTo $1$}{
+			$e_c\leftarrow\hat\epsilon_\theta(x,t_i,y)$;\quad $e_u\leftarrow\hat\epsilon_\theta(x,t_i,\varnothing)$\tcp*{2 calls}
+			$\tilde e\leftarrow e_u+(1+w)(e_c-e_u)$\;
+			$x\leftarrow\mathrm{DDIM}(x,\tilde e,t_i\to t_{i-1})$\;
+		}
+	}
+	\Return{$x$}\;
+\end{algorithm}
+
+\begin{lstlisting}[language=Python, caption={Classifier-free guidance---one line for training and one line for sampling}, label={lst:30-3-cfg}]
+def train_step(net, x0, y, t, gen, p_uncond=0.1):
+    # Drop the condition at random: one net learns both.
+    drop = torch.rand(len(y), generator=gen) < p_uncond
+    y = torch.where(drop, torch.full_like(y, NULL_ID), y)
+    xt, eps = q_sample(x0, t, gen)
+    return ((net(xt, t, y) - eps) ** 2).mean()
+
+def guided_eps(net, x, t, y, w):
+    # Two forward passes per step: this doubles the NFE.
+    e_c = net(x, t, y)
+    e_u = net(x, t, torch.full_like(y, NULL_ID))
+    return e_u + (1.0 + w) * (e_c - e_u)
+\end{lstlisting}
+
+In \refalg{30.3-cfg}, do not miss that the sampling cost doubles. When counting NFE, guidance uses two calls per step.
+
+\subsection{What Guidance Trades Off}\labsubsec{30.3.3}
+Rewriting \refeq{30.3.2-cfg} back in terms of scores shows what it does.
+\begin{equation}
+	\tilde s=(1+w)\nabla\log p_t(x| y)-w\nabla\log p_t(x)=\nabla\log\left[\frac{p_t(x| y)^{1+w}}{p_t(x)^{w}}\right]
+	\labeq{30.3.3-power}
+\end{equation}
+In other words, guidance aims at a distribution that is proportional to $p(x| y)^{1+w}p(x)^{-w}$.
+
+This form explains the mechanism of the trade-off. The exponent $1+w>1$ makes the distribution \textbf{sharper}: where probability is high it becomes higher, and where it is low it becomes lower. Samples that fit the condition well appear more often (quality rises), and samples that fit the condition but are rare disappear (diversity falls).
+
+It can also be stated quantitatively. If $p(x| y)\approx\mathcal{N}(\mu_y,s^2I)$ and $p(x)$ is flat around there, the distribution of \refeq{30.3.3-power} is again Gaussian, and its standard deviation shrinks to
+\begin{equation}
+	s_{\text{eff}}\approx\frac{s}{\sqrt{1+w}}
+	\labeq{30.3.3-shrink}
+\end{equation}
+\refsubsec{30.3.5} compares this prediction with measurements.
+
+\subsection{Computing the Extrapolated Distribution}\labsubsec{30.3.4}
+Let us check this by working an exercise.
+\begin{exercise}
+	\begin{enumerate}
+		\item Convert \refeq{30.3.2-cfg} into scores with \refeq{29.3.1-key} and derive \refeq{30.3.3-power}.
+		\item In one dimension with $p(x\mid y)=\mathcal{N}(\mu,s^2)$ and $p(x)=\mathcal{N}(0,\tau^2)$, find the distribution of \refeq{30.3.3-power} explicitly. What are its mean and variance?
+		\item Verify that when $\tau\gg s$, the answer to item 2 is approximated by \refeq{30.3.3-shrink}.
+		\item As $w$ grows, does \refeq{30.3.3-power} remain normalizable? Find the condition under which it becomes non-normalizable.
+		\item Describe how the answer to item 4 connects to the practical upper limit in \refsubsec{30.3.7}.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Sweeping $w$ to See How Precision and Recall Change}\labsubsec{30.3.5}
+We attach class labels to eight Gaussians, train a conditional diffusion model, and then sweep $w$ while measuring precision, recall, and the within-class standard deviation together. Since the true conditional distribution is known, \refeq{30.3.3-shrink} can be checked\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH30/30_3_5_guidance.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_30_3_5.pdf}
+	\caption[The Effect of Guidance Strength]{(a) Precision rises and recall falls. (b) The within-class standard deviation follows $s/\sqrt{1+w}$. (c) Samples crowd toward the centers of the modes. (d) At large $w$, some samples are pushed to where there are no data.}
+	\labfig{30.3.5-guid}
+\end{figure*}
+
+\subsection{CFG Does Not Sample from Any Natural Distribution}\labsubsec{30.3.6}
+\begin{dlcaution}
+	Samples obtained with guidance at $w>0$ \textbf{do not come from any distribution the model has learned}: neither $p(x\mid y)$ nor $p(x)$.
+\end{dlcaution}
+
+\refeq{30.3.3-power} is a \emph{description}, not a justification. It tells us ``what is being sampled'' but not ``why that is good.'' And part of the reason it looks good may be a property of the evaluation metric: FID favors whatever resembles typical samples of the data, and a sharpened distribution gives exactly that.
+
+\textbf{Not glossing over this fact is the principle of this section.} CFG is a technique that works overwhelmingly well without theoretical justification, and the very existence of such a technique is an honest description of the current state of the field. It is the same kind of honesty as saying, in \refsubsec{28.1.6}, that the GAN losses used in practice differ from the ones theory derives.
+
+\begin{remark}[More Precisely]\labremark{30.3.6-strict}
+	Even \refeq{30.3.3-power} is an approximation. Guidance mixes the scores at each time $t$, and there is no reason for ``the distribution obtained by flowing along the mixed score'' to coincide with ``\refeq{30.3.3-power} taken at $t=0$.'' The two operations do not commute. The distribution actually sampled has no closed form.
+\end{remark}
+
+\subsection{Artifacts at Large $w$}\labsubsec{30.3.7}
+\begin{dlcaution}
+	As $w$ is increased, at some point color oversaturation and grid-like artifacts appear. A practical upper limit exists, and $w\in[1,8]$ is usually used. This $w$ follows the convention of \refeq{30.3.2-cfg}; converted to the guidance strength reported in the literature, it is $1+w$, that is, $2$ to $9$.
+\end{dlcaution}
+
+The mechanism is that \refeq{30.3.2-cfg} is an extrapolation. Pushing hard in the direction $e_c-e_u$ sends $\hat x_0$ beyond the data range, and the pixel values are clipped and saturate. \reffig{30.3.5-guid}(d) is the two-dimensional version: the fraction of samples pushed outside the data radius grows with $w$.
+
+There are several mitigations: dynamically clipping $\hat x_0$ at a percentile of the data, varying $w$ with time (large only at low SNR), and limiting the norm of the guidance vector. None of them is a fundamental fix; all are practical devices that fill the absence of theory pointed out in \refsubsec{30.3.6}.
+
+\clearpage
+
+\section{Latent Diffusion and Conditional Generation}\labsec{30.4}
+A $1024\times1024$ image has three million dimensions. Running diffusion directly in that space is expensive, and most of the computation goes into details no one looks at. This section covers the architecture that removes that waste and the new errors it brings in.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item How do perceptual compression and semantic compression differ?
+	\item How much computation does latent diffusion save?
+	\item What are the three ways of injecting a condition?
+	\item What errors does the two-stage structure bring in?
+\end{enumerate}
+
+\subsection{Separating the Two Compressions}\labsubsec{30.4.1}
+The information in natural images splits into two kinds: high-frequency details that are \textbf{perceptually} unimportant (the exact noise pattern, pixel-level texture) and structure that is \textbf{semantically} important (what is where).
+
+In \refsubsec{25.3.3} we saw likelihood disagree with perceptual quality, and in \refsubsec{29.3.6} we confirmed that the mechanism is the separation of scales. The idea of latent diffusion is to turn that observation into architecture\sidecite{rombach2022high}. \textbf{Leave perceptual compression to an autoencoder, and let diffusion learn only the semantic structure.}
+
+The computational savings are large. Reducing the spatial resolution by a factor of $r$ reduces the number of pixels by a factor of $r^2$, and in layers with attention the cost falls by up to a factor of $r^4$. With $r=8$, the number of pixels falls by a factor of $64$ and the attention cost by a factor of $4096$.
+
+\begin{figure}[!htbp]
+	\centering
+	% coordinates as they are: 9.9cm x 1.5cm (within \Wtext=10cm); no scale.
+	% dimensions: f=8 autoencoder, 3x1024^2 -> 4x128^2 (48x compression).
+	% gray dashed = frozen, colored solid = trained (convention of \reffig{29.1.3-corr}).
+	\begin{tikzpicture}[
+		bx/.style   = {draw, rounded corners=2.5pt, minimum width=1.42cm,
+			minimum height=0.86cm, inner sep=3pt, align=center, font=\small},
+		fx/.style   = {-{Stealth[length=2mm]}, black!55, densely dashed, thick},
+		ln/.style   = {-{Stealth[length=2mm]}, okVerm, thick},
+		elab/.style = {font=\scriptsize, inner sep=1.5pt, align=center},
+		rlab/.style = {font=\scriptsize, inner sep=1.5pt, black!70, align=center}]
+		
+		\node[bx, fill=okOrange!25] (x)  at (0,0)   {$x$\\[-2pt]{\scriptsize $3\times1024^2$}};
+		\node[bx, fill=okSky!22]    (z)  at (2.8,0) {$z$\\[-2pt]{\scriptsize $4\times128^2$}};
+		\node[bx, fill=okSky!22]    (zh) at (5.6,0) {$\hat z$\\[-2pt]{\scriptsize $4\times128^2$}};
+		\node[bx, fill=okOrange!25] (xh) at (8.4,0) {$\hat x$\\[-2pt]{\scriptsize $3\times1024^2$}};
+		
+		\draw[fx] (x)  -- node[elab, above, text=black!70] {$\mathcal{E}$\\(frozen)} (z);
+		\draw[ln] (z)  -- node[elab, above, text=okVerm]   {diffusion\\(trained)}          (zh);
+		\draw[fx] (zh) -- node[elab, above, text=black!70] {$\mathcal{D}$\\(frozen)} (xh);
+		
+		\node[rlab] at (1.4,-0.80) {perceptual\\compression};
+		\node[rlab] at (4.2,-0.80) {semantic\\modeling};
+		\node[rlab] at (7.0,-0.80) {perceptual\\restoration};
+	\end{tikzpicture}
+	\caption[Structure of Latent Diffusion]{Separating the two compressions reduces what diffusion has to learn. The encoder and decoder (gray dashed) are frozen, and only the diffusion in the $48$-fold compressed latent space is trained. In exchange, as \refsubsec{30.4.6} shows, the errors of the two frozen stages remain however good the diffusion is, so the reconstruction quality of the autoencoder becomes the floor of the final quality.}
+	\labfig{30.4.1-ldm}
+\end{figure}
+
+\subsection{Regularization and Latent Scaling}\labsubsec{30.4.2}
+If the autoencoder is trained with the reconstruction loss alone, the latents spread out arbitrarily. Two kinds of regularization are used.
+
+\textbf{KL regularization} places a weak standard normal prior on the latents. It is the VAE of \refch{CH26} with a very small KL weight. The structure of the autoencoder does the compression, and the KL term serves only as a weak regularizer that fixes the scale of the latents.
+
+\textbf{VQ regularization} quantizes the latents to a codebook (\refsubsec{26.6.2}). Since it yields discrete latents, an autoregressive model (\refch{CH32}) can also be attached.
+
+Either way, \textbf{latent scaling} is needed. Diffusion schedules assume that the data have unit variance (the SNR definition of \refsubsec{29.1.2} rests on that assumption), but the latents of an autoencoder do not. In practice, one measures the standard deviation $\hat\sigma$ of the latents of the training data and normalizes with $z\leftarrow z/\hat\sigma$. \refsubsec{30.4.5} measures the cost of omitting this one line.
+
+\subsection{Three Ways of Injecting a Condition}\labsubsec{30.4.3}
+In \refsec{13.6} we saw ways of feeding conditioning information into a transformer. The same options carry over to the denoiser of a diffusion model.
+
+\textbf{Cross-attention} uses the condition as keys/values and the latents as queries. It is natural for variable-length conditions such as text, and the attention maps show which part of the condition affects where.
+
+\textbf{AdaLN} predicts the scale and shift of the normalization layers from the condition. It is efficient for fixed-size conditions such as class labels or the time, and has few parameters\sidecite{peebles2023scalable}.
+
+\textbf{Prefixes} turn the condition into tokens prepended to the input. This is the simplest to implement and does not change the architecture.
+
+All three work well, and the nature of the condition decides the choice: cross-attention for variable-length or structured conditions, AdaLN for a few scalars, and prefixes if the model is already a transformer.
+
+\subsection{Computational Savings}\labsubsec{30.4.4}
+Let us check this by working an exercise.
+\begin{exercise}
+	Suppose an $H\times W$ image is downsampled by a factor of $f$ to an $(H/f)\times(W/f)$ latent.
+	\begin{enumerate}
+		\item If the FLOPs of a convolutional layer are proportional to the number of pixels, what is the savings factor?
+		\item If the FLOPs of self-attention are proportional to the square of the number of tokens, what is the savings factor?
+		\item Compute both factors for $f=8$ and a $1024\times1024$ input.
+		\item How many times is the cost of the autoencoder itself incurred in sampling? How much does that offset the savings?
+		\item If $f$ keeps increasing, what becomes the limit first?
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Trading Off the Latent Dimension}\labsubsec{30.4.5}
+We vary the latent dimension and measure reconstruction quality and generation quality together. Overlaying the two curves lets us verify by eye the upper-bound claim of \refsubsec{30.4.6}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH30/30_4_5_latent_diffusion.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_30_4_5.pdf}
+	\caption[Trading Off the Latent Dimension]{(a) The trade-off between compression and reconstruction. (b) The reconstruction FID is the floor of the generation FID, and only the shaded gap is the responsibility of the diffusion. (c) The cost of omitting latent scaling. (d) Latent diffusion samples.}
+	\labfig{30.4.5-latent}
+\end{figure*}
+
+\subsection{The Autoencoder's Limit Is the Ceiling on Final Quality}\labsubsec{30.4.6}
+\begin{dlcaution}
+	The generation quality of latent diffusion \textbf{cannot be better than the reconstruction quality of the autoencoder}, because even if the diffusion matches the latent distribution perfectly, its samples must pass through the decoder.
+\end{dlcaution}
+
+The argument takes one line. If the diffusion reproduces the latent distribution exactly, the distribution of decoded samples equals the distribution of ``the data encoded and then decoded.'' The distance between that distribution and the data distribution is exactly the reconstruction error, and this is the floor.
+
+The practical implications are large. \textbf{The two stages must be diagnosed separately.} When the generation FID is bad, failing to distinguish whether the cause is the diffusion or the autoencoder leads to fixing the wrong place. \reffig{30.4.5-latent}(b) is the diagnostic tool: plotting the reconstruction FID curve alongside separates out the part the diffusion is responsible for as the shaded region. In the measurements, the gap was positive at every $d_z$ (no case broke the claim); at $d_z=2$ the reconstruction FID was $15.6$ and the generation FID $27.4$, and at $d_z=32$ they were $0.13$ and $13.1$.
+
+And the two curves have different optima. In the measurements, \textbf{reconstruction was best at $d_z=32$, but generation was best at $d_z=8$.} A small latent reconstructs poorly, so the floor is high; a large latent reconstructs well, but its distribution is hard to learn, so the gap widens. \textbf{One should not choose $d_z$ by reconstruction alone; the criterion is the generation FID, which already contains both the floor and the gap.}
+
+\subsection{The Latent Statistics Must Match the Schedule's Assumption}\labsubsec{30.4.7}
+\begin{dlcaution}
+	Omitting latent scaling shifts the whole SNR curve. It is the same kind of mistake as the resolution dependence of \refsubsec{29.1.6}.
+\end{dlcaution}
+
+The $\lambda_t=\log(\bar\alpha_t/(1-\bar\alpha_t))$ of \refdef{29.1.2-snr} is defined on the premise that the signal has variance 1. If the standard deviation of the latents is $\hat\sigma$, the actual SNR is multiplied by $\hat\sigma^2$, which is the same as shifting the whole schedule by $2\log\hat\sigma$.
+
+\reffig{30.4.5-latent}(c) shows that cost. The standard deviation of the $d_z=8$ latents was $2.886$ (the value diffusion assumes is 1), and omitting the normalization made the FID worse by a factor of $1.52$, from $10.30$ to $15.64$.
+
+There is also a subtler form of the same problem. If the \emph{per-dimension} variances of the latents differ, no single scalar schedule can match them. Each dimension experiences a different SNR, so some dimensions are already pure noise while others still carry signal. The practical remedy is per-dimension normalization, or variance regularization when training the autoencoder.
+
+\clearpage
+
+\section{Discrete Diffusion and Masked Diffusion}\labsec{30.5}
+In \refsubsec{29.2.5} we saw that closed-form marginalization is a privilege of Gaussians. Then what about strings and molecular graphs? This section is the answer, and at one end of the answer it meets the autoregressive models of \refch{CH32}.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item What are the two families of discrete forward processes?
+	\item How are masked diffusion and any-order autoregression related?
+	\item How does this differ from the continuous relaxation approach?
+	\item What price does parallel decoding pay?
+\end{enumerate}
+
+\subsection{Two Families of Forward Processes}\labsubsec{30.5.1}
+In a discrete state space $\{1,\dots,K\}$, the forward process is given by a transition matrix $Q_t$.
+\begin{equation}
+	q(x_t=j\mid x_{t-1}=i)=[Q_t]_{ij}
+	\labeq{30.5.1-mat}
+\end{equation}
+The marginal after $t$ steps is then given by the matrix product $\bar Q_t=Q_1Q_2\cdots Q_t$. \textbf{Here the closed form comes back to life}, because a matrix product can always be computed. When $K$ is large, however, the $K\times K$ matrices are a burden.
+
+\textbf{The uniform-transition family} draws a new value from the uniform distribution with probability $\beta_t$ at each step\sidecite{austin2021structured}. $\bar Q_t$ is in closed form, but the reverse process has to weigh ``what was this token originally?'' over all candidates.
+
+\textbf{The absorbing-state family} is much simpler. Each token becomes the special symbol \texttt{[MASK]} with probability $\beta_t$, and once masked it never comes back. The probability of being masked after $t$ steps is $1-\bar\alpha_t$ in closed form, and the reverse process is ``filling in the masked positions.'' \textbf{It has the same form as BERT's masked language model, and that is why this family has taken over practice.}
+
+\subsection{Masked Diffusion Is Any-Order Autoregression}\labsubsec{30.5.2}
+\begin{theorem}[Objective of Masked Diffusion]\labthm{30.5.2-mask}
+	For a sequence $x$ of length $L$, the continuous-time ELBO of the forward process that masks each position independently with masking rate $t\sim U[0,1]$ is
+	\begin{equation}
+		-\log p_\theta(x)\leq\bbE_{t\sim U[0,1]}\bbE_{M_t}\left[\frac{1}{t}\sum_{i\in M_t}-\log p_\theta(x_i| x_{\setminus M_t})\right]
+		\labeq{30.5.2-elbo}
+	\end{equation}
+	and the right-hand side equals \textbf{the expectation of the any-order autoregressive factorization}\sidecite{sahoo2024simple}.
+\end{theorem}
+
+\begin{proof}
+	We show this in two steps.
+
+	\emph{(1) The right-hand side is the expectation of the any-order likelihood.} Consider the autoregressive factorization over a random permutation $\pi$ of the positions,
+	\begin{equation}
+		\log p_\pi(x)=\sum_{k=1}^{L}\log p(x_{\pi(k)}| x_{\pi(1)},\dots,x_{\pi(k-1)})
+		\labeq{30.5.2-ao}
+	\end{equation}
+	Draw $\pi$ uniformly and take the expectation. In the $k$th term, the conditioning set is a random subset of size $k-1$, and the prediction target is a random one of the rest.
+
+	Now look at the right-hand side of \refeq{30.5.2-elbo}. Given $t$, the expected size of the mask set $M_t$ is $tL$, and the expected size of the conditioning set $x_{\setminus M_t}$ is $(1-t)L$. The weight $1/t$ makes the $|M_t|$ terms count as a sum rather than an average.
+
+	Changing the variable of the integral over $t$ to $k=(1-t)L$, $\bbE_t[\frac1t\sum_{i\in M_t}\cdot]$ becomes exactly the sum over $k=0,\dots,L-1$ of ``predicting one of the rest conditioned on a random subset of size $k$.'' This is the expectation over $\pi$ of \refeq{30.5.2-ao}.
+
+	\emph{(2) It is a lower bound.} For any $\pi$, \refeq{30.5.2-ao} gives $\log p_\pi(x)$ exactly. Different $\pi$ define different models $p_\pi$, but they share the parameters $\theta$, so by Jensen's inequality
+	\begin{equation}
+		\bbE_\pi[\log p_\pi(x)]\leq\log\bbE_\pi[p_\pi(x)]
+		\labeq{30.5.2-jensen}
+	\end{equation}
+	and the right-hand side is the log-likelihood of the mixture model. Flipping the signs gives the claimed lower bound.
+\end{proof}\index{masked diffusion}\index{any-order autoregression}
+
+\begin{lstlisting}[language=Python, caption={The loss of masked diffusion---the weight $1/t$ is the key}, label={lst:30-5-mask}]
+def mask_loss(net, x, gen, n_vocab):
+    # t is the masking rate; the 1/t weight makes this an ELBO.
+    B, L = x.shape
+    t = torch.rand(B, 1, generator=gen) * 0.98 + 0.01
+    m = torch.rand(B, L, generator=gen) < t
+    xin = torch.where(m, torch.full_like(x, MASK_ID), x)
+    logits = net(xin)
+    ce = F.cross_entropy(logits.reshape(-1, n_vocab),
+                         x.reshape(-1), reduction='none')
+    ce = (ce.reshape(B, L) * m.float()).sum(1)
+    return (ce / t.squeeze(1) / L).mean()
+\end{lstlisting}
+
+This theorem connects Part 5 with \refch{CH32}. \textbf{Masked diffusion is not a new kind of model but an autoregressive model whose order is not fixed.} \refsec{32.7} completes this view.
+
+Two things follow immediately. First, all that \refeq{30.5.2-jensen} says is that the right-hand side of \refeq{30.5.2-elbo} underestimates the likelihood of the mixture model. Separately from that, \textbf{at the same budget, the likelihood of masked diffusion tends to be worse than that of fixed-order autoregression}, because a single network has to handle the conditionals of every order, so its capacity is divided. Second, in exchange, it can generate in any order, which makes parallel decoding and filling in arbitrary positions possible.
+
+\begin{algorithm}[!htbp]
+	\caption{Masked Diffusion---Training and Parallel Sampling}
+	\labalg{30.5-mask}
+	\KwIn{data $\mathcal{D}$, bidirectional network $p_\theta$, number of tokens committed per step $k$}
+	\SetKwBlock{Tr}{Training}{}
+	\SetKwBlock{Sa}{Sampling}{}
+	\Tr{
+		\For{each minibatch}{
+			$x\sim\mathcal{D}$;\quad $t\sim U[0,1]$\;
+			$M\leftarrow\{i:u_i<t\}$ ($u_i\sim U[0,1]$ independently)\;
+			$\tilde x\leftarrow x$ with the positions in $M$ set to \texttt{[MASK]}\;
+			$\mathcal{L}\leftarrow\frac{1}{tL}\sum_{i\in M}-\log p_\theta(x_i\mid\tilde x)$\tcp*{\refeq{30.5.2-elbo}}
+			$\theta\leftarrow\theta-\eta\nabla_\theta\mathcal{L}$\;
+		}
+	}
+	\Sa{
+		$x\leftarrow(\texttt{[MASK]},\dots,\texttt{[MASK]})$;\quad $\pi\leftarrow$ a random permutation\;
+		\While{masks remain}{
+			$p\leftarrow p_\theta(\cdot\mid x)$\tcp*{one network call}
+			$S\leftarrow\pi$'s next $k$ positions\;
+			\lForEach{$i\in S$}{$x_i\sim p_i$\tcp*{the $k$ draws are independent---here is the cost}}
+		}
+	}
+	\Return{$x$}\;
+\end{algorithm}
+
+\subsection{Another Route: Continuous Relaxation}\labsubsec{30.5.3}
+There is also the approach of embedding discrete data in real vectors and using Gaussian diffusion. Tokens are mapped to embeddings or placed as points on the probability simplex, and at the end they are rounded to the nearest vertex.
+
+The advantage is that all the tools of \refch{CH29} can be used as is. There are three disadvantages. First, most of the relaxed space corresponds to no discrete value, and the diffusion spends its time in that empty space. Second, since rounding comes at the end, a gap opens between the training loss and the final output. Third, if the geometry of the embedding does not reflect the semantic structure of the vocabulary (\refsec{20.6}), the noise changes meanings at random.
+
+The center of gravity of practice lies with masked diffusion, because, as seen in \refsubsec{30.5.1}, the absorbing-state forward process keeps the closed form while being simple to implement.
+
+\subsection{Computing Two-State Discrete Diffusion}\labsubsec{30.5.4}
+Let us check this by working an exercise.
+\begin{exercise}
+	Let the states be $\{0,1\}$ and the transition matrix be $Q_t=(1-\beta_t)I+\beta_t\cdot\tfrac12\mathbf{1}\mathbf{1}^\top$.
+	\begin{enumerate}
+		\item Verify that $Q_t$ is a stochastic matrix and find its eigenvalues.
+		\item Write $\bar Q_t=Q_1\cdots Q_t$ in closed form. (Hint: all the $Q_t$ have the same eigenvectors.)
+		\item Write $q(x_t\mid x_0)$ explicitly and find its limit as $t\to\infty$.
+		\item Compute $q(x_{t-1}\mid x_t,x_0)$ with Bayes' theorem.
+		\item Do the same computation for the absorbing-state (mask) forward process, and compare which is simpler.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Masked Diffusion and Autoregression}\labsubsec{30.5.5}
+Using an Ising chain, we make \textbf{the strength of the dependence between tokens a knob}, and compare masked diffusion (varying $k$) and autoregression by their KL to the true distribution. Since the true distribution is known in closed form, the scoring is exact\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH30/30_5_5_masked_diffusion.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_30_5_5.pdf}
+	\caption[The Cost of Parallel Decoding]{(a) The cost of parallelization is proportional to the strength of the dependence. (b) Masked diffusion with $k=1$ versus causal autoregression. Without coupling ($J=0$) they are the same; with coupling, masked diffusion is worse (KL $0.459$ versus $0.184$ at $J=0.25$, and $0.879$ versus $0.826$ at $J=1$). The equivalence of \refthm{30.5.2-mask} concerns the form of the objective; it does not guarantee the same quality at the same budget (the first consequence in the text). (c) Tokens drawn together cannot condition on one another, so the adjacent correlation weakens. (d) The speed--accuracy frontier.}
+	\labfig{30.5.5-mask}
+\end{figure*}
+
+\subsection{What Takes the Place of the Gaussian Closed Form?}\labsubsec{30.5.6}
+\begin{dlcaution}
+	\refthm{29.2.1-marg} cannot be used here. Instead, \textbf{products of transition matrices} take its place, and in the absorbing-state construction they reduce to a single scalar.
+\end{dlcaution}
+
+In summary: in Gaussian diffusion, what gave the closed form was the property that ``the Gaussian family is closed under composition.'' In discrete diffusion, the property that plays that role is ``a product of stochastic matrices is a stochastic matrix,'' and this is always true. The only problem is the computational cost.
+
+This is why the absorbing-state family is special. Since the state space collapses into two branches, $\{$original value, mask$\}$, the $K\times K$ matrix products reduce to a single scalar $\bar\alpha_t=\prod(1-\beta_s)$. \textbf{$q(x_t\mid x_0)$ is completely described by ``each position is masked independently with probability $1-\bar\alpha_t$''}, which is as simple as the Gaussian case.
+
+\subsection{The Gain from Parallel Decoding Is Realized Only When Dependence Is Weak}\labsubsec{30.5.7}
+\begin{dlcaution}
+	If $k$ tokens are drawn in one step, those $k$ tokens \textbf{cannot condition on one another}. What is actually sampled is not the conditional joint distribution but the product of the marginals.
+\end{dlcaution}
+
+Look at the sampling part of \refalg{30.5-mask}. From $p_\theta(\cdot| x)$, obtained with one network call, the $k$ positions are each drawn independently. The true value is
+\begin{equation}
+	p(x_{i_1},\dots,x_{i_k}| x_{\text{obs}})\ne\prod_{j=1}^{k}p(x_{i_j}| x_{\text{obs}})
+	\labeq{30.5.7-indep}
+\end{equation}
+and the difference between the two sides is exactly the cost of parallelization. That difference is quantified exactly by mutual information: the total correlation among the tokens drawn.
+
+\reffig{30.5.5-mask} confirms this prediction. At coupling strength $J=0$ (independent tokens), \refeq{30.5.7-indep} holds with equality, and the KLs for $k=1$ and $k=L$ are the same, $0.183$ and $0.183$: parallelization is free. At $J=1$ they are $0.879$ and $4.939$, $5.6$ times apart. The mechanism is confirmed too: at $k=L$ the adjacent correlation of the samples is $0.003$, only $0.4$\% of the true value $0.762$. \textbf{Tokens drawn together in one step have practically no correlation at all.}
+
+\textbf{Therefore the claim ``diffusion language models are fast because they are parallel'' is empty unless the dependence structure of the data is specified.} Natural language is data with strong dependence, and the confidence-based ordering used by masked diffusion language models in practice (committing the most confident tokens first) is a device for reducing this cost.
+
+\clearpage
+
+\section{Conditional Generation as an Inverse Problem}\labsec{30.6}
+This section is the ethical center of gravity of Part 5. The techniques covered here restore originals from corrupted observations, and their applications include medical imaging and scientific measurement. \textbf{In those domains, the difference between ``a plausible image'' and ``correct inference'' decides people's health and scientific conclusions.}
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item Why are inpainting, super-resolution, and deblurring a single problem?
+	\item How is a pretrained diffusion model used as a prior?
+	\item How do reprojection and stochastic approximation differ?
+	\item Why do most methods not sample from the true posterior?
+\end{enumerate}
+
+\subsection{One Framework}\labsubsec{30.6.1}
+\begin{definition}[Linear Inverse Problem]\labdef{30.6.1-inv}
+	When an unknown $x$ and an observation $y$ are related by
+	\begin{equation}
+		y=Ax+n,\  n\sim\mathcal{N}(0,\sigma_y^2I)
+		\labeq{30.6.1-fwd}
+	\end{equation}
+	the problem of inferring $p(x\mid y)$ is called a linear inverse problem.
+\end{definition}\index{inverse problem}
+
+What $A$ is changes the application: a masking matrix gives inpainting, downsampling gives super-resolution, convolution with a blur kernel gives deblurring, an arbitrary measurement matrix gives compressed sensing, and the Radon transform gives CT reconstruction. \textbf{These are not five applications but one problem.}
+
+\begin{figure*}[!htbp]
+	\centering
+	% coordinates as they are: 13.8cm x 3.6cm (within \Wfull=15cm); no scale.
+	% gray dashed = fixed and known (forward A), vermilion solid = direction of inference (convention of \reffig{29.1.3-corr}).
+	\begin{tikzpicture}[
+		bx/.style   = {draw, rounded corners=2.5pt, minimum height=0.80cm,
+			inner sep=4pt, align=center, font=\small},
+		op/.style   = {draw, rounded corners=2.5pt, fill=okSky!20,
+			minimum width=5.85cm, minimum height=0.60cm,
+			align=center, font=\footnotesize},
+		fx/.style   = {-{Stealth[length=2mm]}, black!55, densely dashed, thick},
+		ln/.style   = {-{Stealth[length=2mm]}, okVerm, thick},
+		elab/.style = {font=\scriptsize, inner sep=1.5pt}]
+		
+		% ---- one problem ----
+		\node[bx, fill=okOrange!25, minimum width=1.80cm] (x) at (0,0)   {unknown $x$};
+		\node[bx, fill=gray!14,     minimum width=2.70cm] (y) at (4.0,0) {observation $y=Ax+n$};
+		
+		\draw[fx] (x) -- node[elab, above, text=black!70] {$A$} (y);
+		\draw[ln] (y) to[bend left=28]
+		node[elab, below, text=okVerm] {$p(x\mid y)$} (x);
+		
+		% ---- five applications by the choice of A ----
+		\draw[black!55, line width=0.5pt] (y.east) -- (7.6,0);
+		\fill[black!55] (7.6,0) circle (1.2pt);
+		\node[elab, black!70, anchor=south east] at (7.45,0.16) {choice of $A$};
+		
+		\node[op] (a1) at (11.1, 1.50) {masking $\Rightarrow$ inpainting};
+		\node[op] (a2) at (11.1, 0.75) {downsampling $\Rightarrow$ super-resolution};
+		\node[op] (a3) at (11.1, 0.00) {blur kernel $\Rightarrow$ deblurring};
+		\node[op] (a4) at (11.1,-0.75) {random measurement $\Rightarrow$ compressed sensing};
+		\node[op] (a5) at (11.1,-1.50) {Radon transform $\Rightarrow$ CT};
+		\foreach \n in {a1,a2,a3,a4,a5}
+		\draw[black!55, line width=0.5pt] (7.6,0) -- (\n.west);
+	\end{tikzpicture}
+	\caption[A Unified Framework for Inverse Problems]{Choosing $A$ only changes the application; the problem is one. The corruption $A$ (gray dashed) is known and fixed, and what must be learned and computed is the posterior $p(x\mid y)$ going the other way (vermilion). In every case $A$ loses information, so the answer is not a single image but a distribution.}
+	\labfig{30.6.1-frame}
+\end{figure*}
+
+The key is that $A$ loses information. So $y$ alone does not determine $x$, and the answer is not a single image but a \textbf{distribution}. What fills in the lost information is the prior, and a diffusion model is a powerful prior.
+
+\subsection{Using Diffusion as a Prior}\labsubsec{30.6.2}
+By Bayes' theorem and \refthm{30.3.1-cg},
+\begin{equation}
+	\nabla_{x_t}\log p_t(x_t| y)=\underbrace{\nabla_{x_t}\log p_t(x_t)}_{\text{pretrained model}}+\underbrace{\nabla_{x_t}\log p_t(y| x_t)}_{\text{the problem}}
+	\labeq{30.6.2-split}
+\end{equation}
+The first term is already available. The problem is the second term.
+
+$p(y| x_0)$ is in closed form from \refeq{30.6.1-fwd}. But what we need is $p_t(y| x_t)$, and this is the integral
+\begin{equation}
+	p_t(y| x_t)=\int p(y| x_0)\,p(x_0| x_t)\opd x_0
+	\labeq{30.6.2-marg}
+\end{equation}
+$p(x_0| x_t)$ is a posterior and is not in closed form. \textbf{All the methods differ in how they approximate this integral.}
+
+The most widely used approximation replaces the posterior with a point mass concentrated at its mean\sidecite{chung2023diffusion}. Tweedie's identity (\refthm{29.3.1-tweedie}) gives that mean, so
+\begin{equation}
+	\begin{split}
+		p_t(y| x_t)&\approx p(y\mid\hat x_0(x_t))\\
+		\Longrightarrow\quad\nabla_{x_t}\log p_t(y| x_t)&\approx-\frac{1}{2\sigma_y^2}\nabla_{x_t}\lVert y-A\hat x_0(x_t)\rVert^2
+	\end{split}
+	\labeq{30.6.2-dps}
+\end{equation}
+The right-hand side is computable. Since $\hat x_0$ passes through the network, one extra backpropagation is needed.
+
+\begin{algorithm}[!htbp]
+	\caption{Solving Inverse Problems with a Diffusion Prior---Two Ways}
+	\labalg{30.6-inverse}
+	\KwIn{$\hat\epsilon_\theta$, observation $y$, operator $A$ ($AA^\top=I$ for reprojection), step size $\zeta$, mode $\in\{$reprojection, approximation$\}$}
+	\KwOut{the restored $x$}
+	$x\sim\mathcal{N}(0,I)$\;
+	\For{$i\leftarrow N$ \KwTo $1$}{
+		$x_{\text{pre}}\leftarrow x$\tcp*{reference point for the gradient}
+		$\hat x_0\leftarrow\bigl(x_{\text{pre}}-\sqrt{1-\bar\alpha_{t_i}}\,\hat\epsilon_\theta(x_{\text{pre}},t_i)\bigr)/\sqrt{\bar\alpha_{t_i}}$\;
+		$x\leftarrow\mathrm{DDIM}(x_{\text{pre}},t_i\to t_{i-1})$\;
+		\uIf{mode $=$ reprojection}{
+			$z\sim\mathcal{N}(0,I)$;\quad $y_t\leftarrow\sqrt{\bar\alpha_{t_{i-1}}}\,y+\sqrt{1-\bar\alpha_{t_{i-1}}}\,z$\tcp*{the observation at that time}
+			$x\leftarrow A^\top y_t+(I-A^\top A)\,x$\tcp*{overwrite the observed subspace}
+		}
+		\Else{
+			$x\leftarrow x-\zeta\,\nabla_{x_{\text{pre}}}\bigl\lVert y-A\hat x_0\bigr\rVert^2$\tcp*{\refeq{30.6.2-dps}; gradient with respect to $x$ before the DDIM update}
+		}
+	}
+	\Return{$x$}\;
+\end{algorithm}
+
+\subsection{Reprojection and Stochastic Approximation}\labsubsec{30.6.3}
+The two approaches introduce errors of different character.
+
+\textbf{Reprojection} overwrites the observed subspace at every step\sidecite{lugmayr2022repaint}. Observation consistency is kept exactly, and the implementation is two lines. The cost is \emph{inconsistency}: the overwritten part and the generated part are joined without knowing about each other, so they mismatch at the boundary. That is why this family adds a correction that goes back and forth several times (resampling).
+
+\textbf{Stochastic approximation} adds the gradient of \refeq{30.6.2-dps} at every step. Since the whole trajectory is aware of the observation, there is less boundary mismatch. The cost is \emph{approximation error}: replacing $p(x_0\mid x_t)$ with a point mass is wrong, and the error grows with the noise. On top of that, $\zeta$ becomes something to tune.
+
+If the measurement operator has special structure (it admits an orthogonal decomposition), the update of the observed components can be written in closed form\sidecite{kawar2022denoising}. But this family too is a variational approximation as far as the whole posterior is concerned, and for a general $A$ even that closed form is unavailable.
+
+\subsection{Approximating the Conditional Score}\labsubsec{30.6.4}
+Let us check this by working an exercise.
+\begin{exercise}
+	In \refeq{30.6.1-fwd}, let $A$ be an orthogonal projection and $\sigma_y=0$.
+	\begin{enumerate}
+		\item Write $p(y\mid x_0)$ explicitly (be careful with the limit).
+		\item \emph{Assuming} that $p(x_0\mid x_t)$ is Gaussian with mean $\hat x_0$ and covariance $\Sigma_t$, compute \refeq{30.6.2-marg}.
+		\item Take the limit $\Sigma_t\to0$ in the result of item 2 to obtain \refeq{30.6.2-dps}.
+		\item Indicate in one sentence exactly where the approximation entered, and discuss whether it is worse when $t$ is large or when it is small.
+		\item What changes if $\Sigma_t$ is not ignored? (Hint: $A\Sigma_tA^\top$ is added to the observation noise.)
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Two Ways of Inpainting}\labsubsec{30.6.5}
+We implement and compare the two approaches in a minimal model whose true posterior is known in closed form. The key design point of this experiment is to measure the observation residual and the accuracy of the posterior \textbf{separately}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH30/30_6_5_inverse_problems.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_30_6_5.pdf}
+	\caption[Two Restoration Methods]{(a) One observation leaves several answers. (b) The frequencies of the answers given by the two methods differ from the true posterior. (c) The samples of the two methods cannot be told apart by eye. (d) Respecting the observation and matching the posterior are different axes.}
+	\labfig{30.6.5-inv}
+\end{figure*}
+
+\subsection{Most Methods Do Not Sample from the True Posterior}\labsubsec{30.6.6}
+\begin{dlcaution}
+	\refeq{30.6.2-dps} is an approximation. So is reprojection. \textbf{Neither method is guaranteed to sample from $p(x\mid y)$}, and measuring how far off they are is usually impossible.
+\end{dlcaution}
+
+\reffig{30.6.5-inv}(d) is the key figure of this section. The horizontal axis is the observation residual, the value papers almost always report. The vertical axis is the distance to the true posterior, a value almost never reported because it cannot be measured without knowing the true posterior. \textbf{The two axes do not point in the same direction.}
+
+The measurements put numbers on that disagreement. Reprojection is practically perfect, with an observation residual of $0.0074$, but the TV distance of its mode proportions was $0.174$: the true posterior gives $0.50/0.50$ to two modes, yet it leaked $0.174$ into a third mode. Stochastic approximation at $\zeta=0.05$ has a much worse residual of $1.23$, but its TV was $0.017$, \textbf{$10$ times more accurate.}
+
+\textbf{The two axes pointed in opposite directions.} Had only observation consistency been reported, reprojection would have looked overwhelmingly better; had only posterior accuracy been reported, the opposite.
+
+\textbf{Reporting observation consistency alone is therefore insufficient.} It says only that ``this answer does not contradict the observation,'' not that ``this answer came out with the frequency it should.''
+
+\subsection{In Medicine and Science, This Distinction Is Decisive}\labsubsec{30.6.7}
+\begin{dlcaution}
+	\textbf{Hallucinated details are made to look plausible.} Therefore ``it looks plausible'' cannot serve as verification. This is not a technical limitation but a property that follows from the definition of the method.
+\end{dlcaution}
+
+We give three concrete risks.
+
+\textbf{First, lesions that do not exist.} In accelerated MRI reconstruction, tissue structure produced by the prior can look like a lesion. Conversely, a real lesion can be smoothly erased by the prior for being ``atypical.'' \textbf{The latter is more dangerous}: an error of seeing what is not there is caught by further tests, but no one looks for what has been erased.
+
+\textbf{Second, the bias of the prior is carried into the result.} A diffusion prior reflects the distribution of its training data. Anatomical variations, populations, and device settings that are rare in the training data are underrepresented in the posterior. The fairness discussion of \refsec{51.3} takes concrete form here.
+
+\textbf{Third, the uncertainty is invisible.} When a method outputs a single image, the user reads it as a measurement. But it is \emph{one sample} drawn from the posterior; drawing again gives a different image. The uncertainty reporting convention of \reftab{50.10-report} (showing several samples together, or giving a per-pixel variance map alongside) is here not an option but a requirement.
+
+\begin{dlconvention}
+	Whenever this book presents a method for inverse problems, it states together (1) which approximation entered where, (2) whether the output is a sample from the posterior or a point estimate, and (3) how the uncertainty is presented. A restoration result missing these three is just a picture, not a measurement.
+\end{dlconvention}
+
+This chapter covered how to use diffusion models quickly, controllably, and on other data types and other problems. Along the way, one thing was confirmed again and again: \textbf{acceleration and control always take something away from the distribution.} Distillation takes diversity, guidance takes the tails, parallel decoding takes correlation, and inverse-problem solvers take the accuracy of the posterior. \refch{CH31} rebuilds the foundations of diffusion to handle these trade-offs better: it starts from the velocity field instead of the score.

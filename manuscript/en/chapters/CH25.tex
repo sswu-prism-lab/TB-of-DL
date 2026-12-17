@@ -1,0 +1,904 @@
+% translated-from: d44eeea chapters/CH25.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{A Map of Generative Models}\labch{CH25}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}E}{very} generative model is a different answer to a single question: \textbf{how should an intractable distribution be broken into a chain of tractable ones?} Autoregression breaks it by position, diffusion by noise level, flows by a chain of invertible transformations, VAEs by latent variables, and GANs indirectly, through a discriminator. We place this sentence on the first page of Part 5 and collect it again in \refsec{32.7}.
+
+This chapter is a map that sets those five answers side by side. We derive the individual families one at a time from \refch{CH26} on; here we first settle \emph{what can be compared and what cannot}. There is a reason for this order. Generative models are \textbf{harder to evaluate} than the objects of any other field, and if one learns the families without understanding the evaluation tools, one cannot use what one has learned.
+
+If Part 4 contended with ``the measurement makes the conclusion,'' the first chapter of Part 5 contends with the generative-model version of that problem. There is one difference. In Part 4, running one more control settled most cases. Here it does not. \textbf{The practice of ranking by FID alone has no single metric to replace it.} All we can do is unfold the one number into several axes and state explicitly what each axis sees and what it does not.
+
+The chapter is organized as follows. \refsec{25.1} divides the families by whether the density can be computed, and \refsec{25.2} measures the three axes of sampling cost, likelihood, and latent representation. \refsec{25.3} treats what FID and IS each miss, and \refsec{25.4} how to unfold that into precision and recall. \refsec{25.5} treats the two directions of KL behind the objective of every generative model, and \refsec{25.6} the phenomenon of generative models memorizing their training data.
+
+\section{Explicit and Implicit Densities}\labsec{25.1}
+The first axis along which to classify generative models is ``what can be done with $p(x)$.'' Can its value be computed? If not its value, can it at least be optimized? Or can we only draw samples? This section defines the three, makes clear what each capability makes possible, and notes as well that the classification is already blurring.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What can each of the three classes do?
+	\item What becomes possible when the density is known?
+	\item Why is this classification not fixed?
+\end{enumerate}
+
+\subsection{Three Classes}\labsubsec{25.1.1}
+\begin{definition}[Classification by Access to the Density]\labdef{25.1.1-cls}
+	For a model $p_\theta$,
+	\begin{enumerate}
+		\item \textbf{Computable} For any $x$, the value of $\log p_\theta(x)$ can be obtained exactly with a finite computation.
+		\item \textbf{Evaluable (bounds only)} Only a lower or an upper bound on $\log p_\theta(x)$ can be computed, and the size of the gap is unknown.
+		\item \textbf{Sampling only} $x\sim p_\theta$ can be drawn, but nothing can be computed about $\log p_\theta(x)$.
+	\end{enumerate}
+\end{definition}\index{explicit density}\index{implicit density}
+
+Autoregressive models and normalizing flows belong to the first class\sidecite{bond2021deep}, VAEs and diffusion to the second, and GANs to the third. The first and second together are called \textbf{explicit density} models, and the third \textbf{implicit density} models.
+
+\begin{figure*}[!htbp]
+	\centering
+	% generative model taxonomy --- size 1.5 (full width)
+	%   The two axes are placed at the top and the bottom of the figure.
+	%   top: what can be done with log p (braces)
+	%   bottom: what the distribution is broken by (labels under the boxes)
+	%   GAN sits on the same row as the other four, so that it has a place on both axes.
+	\begin{tikzpicture}[font=\footnotesize,
+		fam/.style={rounded corners=3pt, draw=#1!65, fill=#1!12, line width=0.7pt,
+			minimum height=9.5mm, minimum width=2.65cm,
+			inner sep=3pt, align=center, font=\footnotesize},
+		brc/.style={decorate, decoration={brace, amplitude=4pt}, line width=0.7pt},
+		blab/.style={font=\scriptsize, anchor=south},
+		slab2/.style={font=\scriptsize, black!60, anchor=north, align=center,
+			text width=2.85cm},
+		axname/.style={font=\scriptsize\bfseries, black!55}]
+		
+		\def\yB{0}       % row of boxes
+		\def\yBr{0.92}   % braces
+		\def\ySub{-0.62} % what it is broken by
+		
+		\def\xA{0}  \def\xB{2.95}  \def\xC{5.90}  \def\xD{8.85}  \def\xE{11.80}
+		
+		% ---------------- boxes ----------------
+		\node[fam=okBlue]   (ar)  at (\xA,\yB) {\textbf{Autoregressive}\\{\scriptsize Ch.~32}};
+		\node[fam=okSky]    (fl)  at (\xB,\yB) {\textbf{Normalizing flow}\\{\scriptsize Ch.~27}};
+		\node[fam=okGreen]  (va)  at (\xC,\yB) {\textbf{VAE}\\{\scriptsize Ch.~26}};
+		\node[fam=okPurple] (df)  at (\xD,\yB) {\textbf{Diffusion,}\\\textbf{flow matching}\\{\scriptsize Ch.~29--31}};
+		\node[fam=okVerm]   (gan) at (\xE,\yB) {\textbf{GAN}\\{\scriptsize Ch.~28}};
+		
+		% ---------------- bottom axis: what the distribution is broken by ----------------
+		\node[slab2] at (\xA,\ySub) {by position};
+		\node[slab2] at (\xB,\ySub) {by invertible transformations};
+		\node[slab2] at (\xC,\ySub) {by latent variables};
+		\node[slab2] at (\xD,\ySub) {by noise level};
+		\node[slab2] at (\xE,\ySub) {indirectly, through \\ a discriminator};
+		
+		\draw[black!25, line width=0.5pt] (-1.50,-1.70) -- (13.30,-1.70);
+		\node[axname, anchor=north] at (5.90,-1.78) {what the distribution is broken by};
+		
+		% ---------------- top axis: what can be done with log p ----------------
+		\draw[brc, okBlue!70]   ({\xA-1.35},\yBr) -- ({\xB+1.35},\yBr);
+		\node[blab, okBlue!70]  at ({(\xA+\xB)/2},{\yBr+0.14}) {$\log p$ computed exactly};
+		
+		\draw[brc, okGreen!70]  ({\xC-1.35},\yBr) -- ({\xD+1.35},\yBr);
+		\node[blab, okGreen!65!black] at ({(\xC+\xD)/2},{\yBr+0.14}) {lower or upper bounds only};
+		
+		\draw[brc, okVerm!75]   ({\xE-1.42},\yBr) -- ({\xE+1.42},\yBr);
+		\node[blab, okVerm]     at (\xE,{\yBr+0.14}) {sampling only};
+		
+		\draw[black!25, line width=0.5pt] (-1.50,1.70) -- (13.30,1.70);
+		\node[axname, anchor=south] at (5.90,1.78) {what can be done with $\log p$};
+		
+	\end{tikzpicture}
+	\caption[{Three Classes}]{The arrangement by \refdef{25.1.1-cls}. The labels on the bottom row say ``what it is broken by,'' and the braces on top say ``what can be done with $\log p$.'' The point of this figure is that the two axes are orthogonal.}
+	\labfig{25.1.1-map}
+\end{figure*}
+
+\subsection{What Becomes Possible When the Density Is Known}\labsubsec{25.1.2}
+If we move on without answering ``why does the likelihood matter,'' we will not see, all through Part 5, why some families hold on to the exact density even at a computational cost. Four things become possible.
+
+\textbf{Anomaly detection.} An $x$ with low $\log p_\theta(x)$ is judged anomalous\sidecite{nalisnick2019deep}. This use, however, has a well-known failure: in high dimensions it is common for data outside the training distribution to receive a \emph{higher} likelihood. The reason is the same as in \refsubsec{25.1.4}.
+
+\textbf{Compression.} Combined with arithmetic coding, a sample can be encoded in $-\log_2p_\theta(x)$ bits. Hence the practice of writing the likelihood in units of \textbf{bits per dimension} (bpd). The unit has the physical meaning of an actual compression rate.
+
+\textbf{Model comparison.} Exact log-likelihoods measured on the same data are comparable in principle. `Exact' is the condition, and \refsubsec{25.2.3} shows how often that condition is broken.
+
+\textbf{Importance weighting.} Expectations under $p_\theta$ are estimated by weighting samples drawn from a proposal distribution $q$ by $p_\theta/q$. This is used in reinforcement learning and in simulation-based inference.
+
+\subsection{What Each Family Needs, in a Table}\labsubsec{25.1.3}
+\begin{table*}[!htbp]
+	\centering
+	\caption[{What Each Family Needs, in a Table}]{What each family needs in order to compute $p_\theta(x)$. `Impossible' does not mean impossible in principle; it means that no polynomial-time method is known.}
+	\labtab{25.1.3-req}
+	\begin{tabular}{lp{0.65\textwidth}ll}
+		\toprule
+		\bfseries Family & \bfseries What computing \boldmath$\log p(x)$ needs & \bfseries Exact? & \bfseries Cost \\
+		\midrule
+		Autoregressive & A product of conditional probabilities; one forward pass with a masked structure & Yes & $O(1)$ passes \\
+		Normalizing flow & A Jacobian determinant; cheap only if the structure is triangular & Yes & $O(1)$ passes \\
+		VAE & A latent integral; the ELBO is a lower bound, tightened by IWAE & No & $O(K)$ passes \\
+		Diffusion & Integrating the probability flow ODE (\refsec{30.1}), or the ELBO & Yes/No & $O(T)$ passes \\
+		GAN & No known method & Impossible & --- \\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+\subsection{In High Dimensions, Likelihood Disagrees with Perceptual Quality}\labsubsec{25.1.4}
+We cut off the most common misconception first. \textbf{A model with a higher log-likelihood does not produce better-looking samples.} It is a standard observation that a model producing blurry samples has a higher likelihood than a model producing sharp ones\sidecite{theis2016note}.
+
+The reason is shown by computation in \refsubsec{25.3.3}. In short, in high dimensions most of the log-likelihood is spent on perceptually meaningless fine structure. A single $64\times64$ color image has 12{,}288 dimensions, and the last few bits of each dimension are noise invisible to the human eye. Fitting those bits well dominates the likelihood.
+
+The measurements of \refsubsec{25.2.4} show this disagreement directly. The model with the best exact likelihood (the flow, $-2.369$ bpd) had an FID of $30.88$, while the diffusion model, whose likelihood cannot even be computed exactly, had an FID of $14.70$, half of that.
+
+\subsection{The Classification Is Blurring}\labsubsec{25.1.5}
+\refdef{25.1.1-cls} must not be taught as a fixed fact. Diffusion models were long classified as ``bounds only,'' but with the probability flow ODE (\refsec{30.1}) the \textbf{exact} log-likelihood can be computed by the instantaneous change-of-variables formula. The cost is only $O(T)$ network evaluations\sidecite{song2021maximum}.
+
+There is movement in the opposite direction too. At the optimum, a GAN discriminator estimates $p_{\text{data}}/(p_{\text{data}}+p_g)$, and its logit is $\log(p_{\text{data}}/p_g)$ (\refsubsec{28.2.1}); so if a trained discriminator is read as a density-ratio estimator, even an implicit model gives partial access to the density.
+
+The classification of this chapter is therefore \textbf{a classification by the currently known methods of computation}, not by the nature of the models. When a paper says ``this model is implicit,'' one should ask whether that is a definition or a limitation of current methods.
+
+\clearpage
+\section{The Three-Way Trade-Off among Sampling, Likelihood, and Latent Representation}\labsec{25.2}
+Choosing a family is a choice among three capabilities: whether samples can be drawn cheaply, whether the likelihood can be computed exactly, and whether a usable latent representation comes out. This section defines the three axes quantitatively and measures them by putting four families on the same data.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item What is the standard unit for measuring sampling cost?
+	\item What does it mean that no model offers all three capabilities cheaply?
+	\item Where does each family sit when measured?
+	\item Is this triangular relation a theoretical necessity?
+\end{enumerate}
+
+\subsection{The Three Axes and the Placement on Them}\labsubsec{25.2.1}
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize,
+		vtx/.style = {font=\footnotesize\bfseries, align=center},
+		mdl/.style = {font=\scriptsize, inner sep=2pt}]
+		
+		\coordinate (A) at (0,2.90);
+		\coordinate (B) at (-2.51,-1.45);
+		\coordinate (C) at (2.51,-1.45);
+		
+		\draw[black!45, line width=0.9pt] (A) -- (B) -- (C) -- cycle;
+		
+		% ---- vertices ----
+		\node[vtx, okBlue, anchor=south] at ($(A)+(0,0.14)$)
+		{cheap sampling\\{\scriptsize low NFE}};
+		\node[vtx, okGreen!65!black, anchor=north east] at ($(B)+(0.30,-0.12)$)
+		{exact likelihood};
+		\node[vtx, okVerm, anchor=north west] at ($(C)+(-0.30,-0.12)$)
+		{usable latent};
+		
+		% ---- models ----
+		\fill[okGreen!65!black] (-1.31,-0.93) circle (2.7pt);
+		\node[mdl, okGreen!55!black, anchor=south] at (-0.98,-0.79) {autoregressive};
+		
+		\fill[okSky!85!black] (-0.80,-0.06) circle (2.7pt);
+		\node[mdl, okSky!55!black, anchor=south, align=center] at (-0.45,0.10) {normalizing\\flow};
+		
+		\fill[okVerm] (0.80,-0.06) circle (2.7pt);
+		\node[mdl, okVerm, anchor=south] at (0.80,0.10) {VAE};
+		
+		\fill[okPurple] (0.35,-0.84) circle (2.7pt);
+		\node[mdl, okPurple!80!black, anchor=north] at (0.35,-0.96) {diffusion};
+		
+		\fill[okBlue] (0.40,1.68) circle (2.7pt);
+		\node[mdl, okBlue, anchor=east] at (0.27,1.68) {GAN};
+		
+		% ---- note ----
+		\node[font=\scriptsize, black!55, anchor=north] at (0,-2.05)
+		{no model occupies all three vertices at once};
+		
+	\end{tikzpicture}
+	\caption[{The Three Axes and the Placement on Them}]{The triangle of the three capabilities. The closer to a vertex, the cheaper that capability. GAN has only cheap sampling and lacks the other two, so it sits alone near the top vertex. The positions were set by the measurements of \refsubsec{25.2.4}.}
+	\labfig{25.2.1-tri}
+\end{figure}
+
+We define the three axes precisely. The first axis is \textbf{the number of network evaluations needed to make one sample}, formalized in \refsubsec{25.2.2}. The second axis is \textbf{the computation needed to obtain $\log p_\theta(x)$, and its exactness}. The third axis is \textbf{the usefulness of the representation the model yields as a by-product}, measured with the tools of Part 4---that is, the linear probe.
+
+\subsection{NFE---The Cost Unit Shared by All of Part 5}\labsubsec{25.2.2}
+\begin{definition}[NFE]\labdef{25.2.2-nfe}
+	The number of \textbf{forward passes of the neural network} needed to generate one sample is called the NFE (number of function evaluations). Parts parallelized by batch processing are not counted; only the evaluations that must be performed \emph{sequentially} are counted.
+\end{definition}\index{NFE}
+
+We use this unit because it is nearly independent of the hardware. FLOPs depend on the architecture and wall-clock time on the device, but ``$T$ sequential evaluations'' directly gives a lower bound on the latency.
+
+Two caveats: First, \textbf{the NFE of density computation and the NFE of sampling can differ.} An autoregressive model needs 1 for the density and $d$ for sampling. For a flow they flip with the direction (\refsec{27.3}). Second, even at the same NFE the cost of one evaluation differs. When comparing, report the NFE and the model size together.
+
+\begin{algorithm}[!htbp]
+	\caption{NFE Accounting---Count the Four Numbers Separately}\labalg{25.2-nfe}
+	\KwIn{model $\mathcal{M}$, data dimension $d$, solver settings}
+	\KwOut{$(\mathrm{NFE}_{\text{sample}},\ \mathrm{NFE}_{\text{density}},\ \text{exactness},\ \text{latent dim.})$}
+	$\mathrm{NFE}_{\text{sample}}\leftarrow$ the number of \textbf{sequential} evaluations until one sample is obtained
+	\tcp*[r]{evaluations that can be parallelized are not counted}
+	$\mathrm{NFE}_{\text{density}}\leftarrow$ the number of sequential evaluations until one $\log p(x)$ is obtained\;
+	\uIf{an exact closed form exists}{exactness $\leftarrow$ ``exact''}
+	\uElseIf{only a lower or an upper bound is computable}{exactness $\leftarrow$ ``lower bound'' or ``upper bound''
+	\tcp*[r]{the size of the gap cannot be observed (\refsubsec{26.2.6})}}
+	\Else{exactness $\leftarrow$ ``impossible''}
+	latent dimension $\leftarrow$ the dimension of the representation the model yields as a by-product (0 if none)\;
+	\Return the four values, \textbf{always reported together}
+	\tcp*[r]{reporting only one hides the cost on the other axes}
+\end{algorithm}
+
+\subsection{Counting the Cost of Each Family}\labsubsec{25.2.3}
+We fill in the last column of \reftab{25.1.3-req} according to \refalg{25.2-nfe}. An autoregressive model samples with $d$ evaluations, so $64$ for an $8\times8$ image and $196{,}608$ for a $256\times256$ color image. This explosion is why autoregressive image generation moved to a latent space (\refsec{26.6} and \refsec{32.2}), and why speculative decoding (\refsec{32.5}) is needed.
+
+For diffusion, $T$ is the knob. Standard DDPM uses $T=1000$, and cutting $T$ to $10$ or below with DDIM and distillation is the subject of \refsec{30.2}.
+
+\begin{exercise}
+	For a $256\times256\times3$ image, count the sampling NFE of an autoregressive model, of a diffusion model with $T=1000$, and of a flow with $8$ coupling layers. Then estimate how many images each model can make in the same wall-clock time, and discuss which family batch parallelization favors.
+\end{exercise}
+
+\subsection{Four Families on the Same Data}\labsubsec{25.2.4}
+We trained four families with the same data, the same hidden width ($256$), the same number of steps ($3{,}500$), and the same optimizer, and measured the three axes. The results are shown in \reffig{25.2.4-tri}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH25/25_2_4_four_families.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_25_2_4.pdf}
+	\caption[{Four Families on the Same Data}]{(a) NFE versus FID, (b) bits per dimension and what that value is, (c) linear probe accuracy on the latent, (d) the three axes in one figure.}
+	\labfig{25.2.4-tri}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[{Four Families on the Same Data}]{Measurements of the four families, with the same data and the same architecture budget. Bits per dimension are unified on the raw-data scale, including the Jacobian of the logit transform (for diffusion, of the $2x-1$ rescaling), and lower is better. The `likelihood' column marks whether that bpd is the true value or an upper bound---on the bpd (negative log-likelihood) scale, both the ELBO and the variational bound become \emph{upper} bounds.}
+	\labtab{25.2.4-four}
+	\begin{tabular}{lC{1.3cm}lL{2.3cm}l}
+		\toprule
+		\bfseries Family & \bfseries Sample NFE & \bfseries bpd & \bfseries Likelihood & \bfseries FID \\
+		\midrule
+		VAE & 1 & $-1.678$ & upper bound (ELBO) & 66.74 \\
+		Flow & 1 & $\mathbf{-2.369}$ & exact & 30.88 \\
+		Diffusion & 100 & $4.780$ & upper bound (variational) & \bfseries 14.70 \\
+		Autoregressive & 64 & $-0.653$ & exact & 65.75 \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Four things can be read.
+
+\textbf{Likelihood and sample quality disagree.} The flow, with the best exact likelihood ($-2.369$ bpd), has an FID of $30.88$, while diffusion, whose likelihood cannot even be computed exactly, has an FID of $14.70$. The disagreement described in \refsubsec{25.1.4} is reproduced on the same data with the same budget. That only the diffusion row has a positive bpd is not an artifact of the scale. All four rows were matched as continuous densities on the raw data, and the diffusion row is a variational upper bound with the variance of the reverse process fixed. Since we do not know how loose that bound is, this value alone does not tell us the actual likelihood of the diffusion model. The exact likelihood is computed by the method of \refsec{30.1}.
+
+\textbf{Only diffusion has its cost as a knob.} Sweeping the NFE over $5, 10, 25, 50, 100$ gave FIDs of $26.36, 18.79, 15.74, 15.00, 14.70$. \textbf{At NFE $25$ the FID is already only about 7\% away from that at NFE $100$} ($15.74$ against $14.70$). The other three families have no such knob, since their NFE is fixed by the architecture.
+
+\textbf{Having a latent does not make it useful.} The $8$-dimensional latent of the VAE gave a linear probe accuracy of $0.952$, and the $64$-dimensional latent of the flow gave $0.835$. The flow's latent scores lower even though it has the same dimension as the data and, being invertible, loses no information at all. \textbf{Preserving information is different from making it linearly readable}. The structure we met in \refsubsec{19.4.5} repeats itself exactly.
+
+\textbf{No model offers all three axes cheaply.} No row of the table is the best in all three columns at once.
+
+\subsection{The Triangle Is Not a Necessity}\labsubsec{25.2.5}
+\reffig{25.2.1-tri} must not be read like a law of physics. It is \textbf{an observation about current methods}, not a theorem.
+
+In fact, the triangle has narrowed several times in recent years. Consistency models (\refsec{30.2}) cut the NFE of diffusion down to $1$, and the probability flow ODE gave diffusion an exact likelihood. Latent diffusion (\refsec{30.4}) improved the sampling cost and the latent representation at the same time.
+
+So the right way to read the table of this section is not ``this family is like this by nature'' but \textbf{``so far no one has removed this cost.''} Finding a method that offers all three cheaply is an open research topic.
+
+\subsection{Having a Latent and Having a Useful One}\labsubsec{25.2.6}
+The third result of \refsubsec{25.2.4} is the basis of this section. The flow's latent carries exactly as much information as the data, yet its probe accuracy was $11.7$ percentage points lower than the VAE's.
+
+This is the point where all of Part 4 comes back. In \refsubsec{19.1.1}, when we set up the operational definition of a ``good representation,'' we said that preserving information is not enough; in \refsubsec{19.4.5} we saw an invertible transformation preserve information while destroying similarities; and in \refsubsec{21.1.5} we saw that preserving mutual information does not guarantee downstream performance. \textbf{The latent space of a generative model is no exception.}
+
+The practical implication is this: the sentence ``this generative model gives a latent representation'' promises nothing by itself. To check the promise, one must run the probe of \refsec{19.2}, together with the control (a random representation) of \refsubsec{19.3.6}.
+
+\clearpage
+
+\section{The Pitfalls of Evaluation Metrics}\labsec{25.3}
+Generative models have no accuracy, because there is no correct answer. IS and FID have filled that place instead, and both have several properties that cannot be seen from the definition alone. This section defines the two metrics and confirms, by computation and by measurement, what each one structurally misses.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item What does each of IS and FID measure, and what does it fail to see?
+	\item Why does FID change with the number of samples?
+	\item Why does likelihood disagree with perceptual quality in high dimensions?
+	\item What must be reported alongside FID?
+\end{enumerate}
+
+\subsection{The Definitions of the Two Metrics and Their Hidden Assumptions}\labsubsec{25.3.1}
+\begin{definition}[Inception Score]\labdef{25.3.1-is}
+	For a fixed classifier $c(y\mid x)$,
+	\begin{equation}
+		\mathrm{IS}(p_g)=\exp\left(\bbE_{x\sim p_g}[\kl(c(y| x)\|c(y))]\right),\  c(y)=\bbE_{x\sim p_g}[c(y\mid x)]
+		\labeq{25.3.1-is}
+	\end{equation}
+	It grows as the prediction for each sample is sharper and as the marginal of the predictions is more uniform\sidecite{salimans2016improved}.
+\end{definition}\index{Inception Score}
+
+Check that $p_{\text{data}}$ does not appear in \refeq{25.3.1-is}. \textbf{IS never looks at the data distribution.} This is the fundamental limitation of IS\sidecite{barratt2018note}, and the reason why a model that stamps out a single prototype per class can receive a higher IS than the true data (\refsubsec{25.3.5}).
+
+\begin{definition}[Fr\'echet Inception Distance]\labdef{25.3.1-fid}
+	For a feature map $\phi$, let the mean and covariance of $\phi(x)$ be $(\mu_r,\Sigma_r)$ on the real data and $(\mu_g,\Sigma_g)$ on the generated data. Then
+	\begin{equation}
+		\mathrm{FID}=\lVert\mu_r-\mu_g\rVert^2+\operatorname{tr}(\Sigma_r+\Sigma_g-2(\Sigma_r\Sigma_g)^{1/2})
+		\labeq{25.3.1-fid}
+	\end{equation}
+	This equals the squared 2-Wasserstein distance between the two Gaussians $\mathcal{N}(\mu_r,\Sigma_r)$ and $\mathcal{N}(\mu_g,\Sigma_g)$\sidecite{heusel2017gans}.
+\end{definition}\index{FID}
+
+There are two hidden assumptions. First, \textbf{the features are assumed to be Gaussian.} The actual feature distribution can be multimodal, in which case \refeq{25.3.1-fid} compares only the first two moments of the two distributions. Second, \textbf{the feature map $\phi$ must be fixed.} By convention, a particular layer of an Inception network trained on ImageNet is used, but this choice concerns natural images and has no basis for other domains.
+
+\begin{lstlisting}[caption={An implementation of \refeq{25.3.1-fid}; the matrix square root is the only tricky part}, language=Python, style=kaolstplain, captionpos=t]
+from scipy import linalg
+
+def fid(A, B):
+    # A, B: (n, d) feature matrices, float64
+    mA, mB = A.mean(0), B.mean(0)
+    CA = np.cov(A, rowvar=False)
+    CB = np.cov(B, rowvar=False)
+    cov, _ = linalg.sqrtm(CA @ CB, disp=False)
+    if np.iscomplexobj(cov):
+        cov = cov.real   # tiny imaginary parts
+    return float(((mA - mB) ** 2).sum()
+                 + np.trace(CA + CB - 2 * cov))
+\end{lstlisting}
+
+\subsection{A Systematic Bias That Depends on the Number of Samples}\labsubsec{25.3.2}
+\refeq{25.3.1-fid} is defined with the true mean and the true covariance, but in practice finite-sample estimates are plugged in. That substitution creates a bias\sidecite{chong2020effectively}.
+
+\begin{proposition}[Finite-Sample Bias of FID]\labprop{25.3.2-bias}
+	Let two samples of size $n$ be drawn independently from the \textbf{same} distribution $(\mu,\Sigma)$. The true FID is 0, but the expectation of the first term, computed with the sample means, is
+	\begin{equation}
+		\bbE[\lVert\hat\mu_r-\hat\mu_g\rVert^2]=\frac{2 \operatorname{tr}(\Sigma)}{n}
+		\labeq{25.3.2-bias}
+	\end{equation}
+	That is, the bias is $\Theta(1/n)$, and there is no way to remove it other than increasing the number of samples.
+\end{proposition}
+
+\begin{proof}
+	$\hat\mu_r-\hat\mu_g$ is a random vector with mean 0 and covariance $2\Sigma/n$ (the two samples are independent, and the covariance of each sample mean is $\Sigma/n$). Therefore
+	\begin{equation*}
+		\bbE\lVert\hat\mu_r-\hat\mu_g\rVert^2=\operatorname{tr}\bigl(\operatorname{Cov}(\hat\mu_r-\hat\mu_g)\bigr)=\operatorname{tr}\Bigl(\frac{2\Sigma}{n}\Bigr)=\frac{2 \operatorname{tr}(\Sigma)}{n}
+	\end{equation*}
+	The second term also has a positive bias of the same order, because the sample covariance deviates from the true covariance by $O(n^{-1/2})$, and that deviation enters $\operatorname{tr}(\Sigma_r+\Sigma_g-2(\Sigma_r\Sigma_g)^{1/2})$ quadratically.
+\end{proof}
+
+The log--log slope of $-1.052$ in the measurement of \refsubsec{25.3.5} confirms \refeq{25.3.2-bias}.
+
+The practical conclusion of this proposition is simple and strict. \textbf{Two FIDs computed with different numbers of samples must not be compared.} When a paper's ``FID $12.3$'' is cited without the number of samples, that number cannot be compared with anything.
+
+\begin{algorithm}[!htbp]
+	\caption{Reporting FID---Write Down Six Values, Not One}\labalg{25.3-fid}
+	\KwIn{generative model $p_g$, real data $D_r$, feature map $\phi$, number of samples $n$}
+	\KwOut{$\mathrm{FID}$ and the metadata that makes it interpretable}
+	fix $n$ \textbf{the same for everything compared}
+	\tcp*[r]{\refprop{25.3.2-bias}: the bias is $\Theta(1/n)$}
+	$G\leftarrow$ $n$ samples from $p_g$;\ \ $R\leftarrow$ $n$ samples from $D_r$\;
+	$\mathrm{FID}\leftarrow$ \refeq{25.3.1-fid} applied to $\phi(G),\phi(R)$\;
+	$b\leftarrow$ the \textbf{real-versus-real} FID, measured by splitting $D_r$ into two halves
+	\tcp*[r]{the floor at that $n$; without it the size cannot be read}
+	\ForEach{$s\in\{1,\dots,S\}$}{$\mathrm{FID}_s\leftarrow$ repeat with another seed}
+	\Return $\mathrm{FID}$, the standard deviation, $n$, $b$, the identity of $\phi$ (network and layer), and \textbf{precision--recall}
+	\tcp*[r]{\refsec{25.4}: so as not to rank by one number}
+\end{algorithm}
+
+\subsection{Why Likelihood Disagrees with Perceptual Quality}\labsubsec{25.3.3}
+\refsubsec{25.1.4} stated only the phenomenon. Here we give the reason by computation.
+
+\begin{proposition}[Decoupling of Likelihood and Sample Quality]\labprop{25.3.3-decouple}
+	Let the data dimension be $d$, and let $p_{\text{data}}$ be the optimal model. For an arbitrary ``garbage'' distribution $p_0$, consider the mixture
+	\begin{equation}
+		q(x)=(1-\epsilon) p_0(x)+\epsilon p_{\text{data}}(x)
+		\labeq{25.3.3-mix}
+	\end{equation}
+	Then, although a fraction $1-\epsilon$ of the samples of $q$ are garbage,
+	\begin{equation}
+		\frac{\bbE_{p_{\text{data}}}[\log p_{\text{data}}]-\bbE_{p_{\text{data}}}[\log q]}{d}\leq\frac{\log(1/\epsilon)}{d}
+		\labeq{25.3.3-gap}
+	\end{equation}
+	Here the $\epsilon$ of \refeq{25.3.3-mix} is exactly `the fraction of usable samples,' and with $d=3072$ and $\epsilon=0.01$ the right-hand side is $0.0015$ nats per dimension, that is, $0.0022$ bits per dimension.
+\end{proposition}
+
+\begin{proof}
+	Since $q(x)\geq\epsilon p_{\text{data}}(x)$, we have $\log q(x)\geq\log p_{\text{data}}(x)+\log\epsilon$. Taking expectations under $p_{\text{data}}$ on both sides and rearranging gives \refeq{25.3.3-gap}. On the other hand, when we sample from $q$, a sample of $p_0$ comes out with probability $1-\epsilon=0.99$.
+\end{proof}\index{bits per dimension}
+
+What \refprop{25.3.3-decouple} says is this: \textbf{a model whose samples are $99$\% garbage can differ from the optimal model by only $0.0022$ bits per dimension.} Yet in generative-model papers an improvement of $0.01$ bits per dimension is reported as meaningful progress. That is, an amount that looks like a ``meaningful difference'' on the scale of likelihood means nothing on the scale of sample quality.
+
+The opposite direction holds too. Giving density 0 to a single point of the training data makes the log-likelihood $-\infty$, yet the sample quality does not get any worse. \textbf{The two scales are decoupled in principle.}
+
+This is the exact form of what \refsubsec{25.1.4} said: ``in high dimensions most of the bits are spent on perceptually meaningless detail.''
+
+\subsection{FID between Two Gaussians}\labsubsec{25.3.4}
+We compute \refeq{25.3.1-fid} by hand in one dimension. If $\Sigma_r=\sigma_r^2$ and $\Sigma_g=\sigma_g^2$, then $(\Sigma_r\Sigma_g)^{1/2}=\sigma_r\sigma_g$, so
+\begin{equation*}
+	\mathrm{FID}=(\mu_r-\mu_g)^2+\sigma_r^2+\sigma_g^2-2\sigma_r\sigma_g=(\mu_r-\mu_g)^2+(\sigma_r-\sigma_g)^2
+\end{equation*}
+In several dimensions, if the two covariances commute, the same form holds eigenvalue by eigenvalue.
+
+\begin{exercise}
+	In $d$ dimensions with $\Sigma_r=I$ and $\Sigma_g=c I$, write the FID as a function of $c$. Then find a pair of values of $c$ for which (i) an overly spread generated distribution ($c>1$) and (ii) an overly narrow one ($c<1$) have the same FID. This is the simplest case of ``FID is a mixture of two axes,'' treated in \refsubsec{25.4.3}.
+\end{exercise}
+
+\subsection{Measuring the Three Pitfalls at Once}\labsubsec{25.3.5}
+We measured the sample-size bias, the confusion of two failures, and the dependence on the feature extractor on the same data. The results are shown in \reffig{25.3.5-fid}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH25/25_3_5_fid_pitfalls.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_25_3_5.pdf}
+	\caption[{Measuring the Three Pitfalls at Once}]{(a) Dependence of the real-versus-real FID on the number of samples, (b) the point where the blur axis and the mode-dropping axis meet at the same FID, (c) the values under three feature extractors, (d) a scatter plot of FID and IS.}
+	\labfig{25.3.5-fid}
+\end{figure*}
+
+\textbf{Even real against real is not 0.} The FID between two halves drawn from the same distribution was $46.6$ at $n=50$, $30.0$ at $n=100$, $13.0$ at $n=200$, $7.7$ at $n=400$, and $2.4$ at $n=800$. The log--log slope of $-1.052$ agrees with the $1/n$ prediction of \refprop{25.3.2-bias}. \textbf{An FID of $46$ measured at $n=50$ is the value of a `perfect model.'}
+
+\textbf{Different failures give the same value.} A model that generates only $5$ of the $10$ classes (perfect quality, half the diversity) scored an FID of $73.6$, and a model that generates all $10$ classes but blurred with $\sigma=0.553$ scored an FID of $66.1$. The two numbers are similar, but the kinds of failure are opposite.
+
+\textbf{The feature extractor changes the value.} For the same four candidates, network A gave 44.8, 267.0, 134.8, 13.6; network B (differing only in the seed) 44.9, 273.7, 158.8, 14.0; and network C (feature dimension $32\to8$) 29.9, 190.2, 70.5, 16.2. In this experiment the ranking was preserved, but the ratios between the values changed greatly, and in network C in particular the value for `4 modes' was cut in half.
+
+\textbf{IS does not look at the data distribution.} Samples that produce only one prototype per class (that is, with a diversity within each class of exactly 0) received an IS of $9.834$. The IS of the true data was $9.632$. \textbf{The worst mode-collapse model scored higher than the true data.} The FID of the same samples was $38.1$.
+
+\subsection{The Practice of Ranking by One Number}\labsubsec{25.3.6}
+The second result of \refsubsec{25.3.5} is the basis of this section. FID mashes quality and diversity into one number. Mashing them is not wrong in itself; a summary statistic discards information by nature. The problem is that \textbf{the discarded information is the information the decision needs}.
+
+Think of the applications and it becomes clear. In data augmentation for medical imaging, recall (does it cover the data manifold?) matters; in conditional generation, precision (does it match what was requested?) matters. If both applications choose their models by minimizing the same FID, one of them is bound to choose the wrong model.
+
+\refsec{25.4} takes this mashing apart. Until then there is one rule to remember. \textbf{When reporting FID, report precision and recall alongside.}
+
+\subsection{The Choice of Feature Extractor Changes the Value}\labsubsec{25.3.7}
+The third result of \refsubsec{25.3.5} is the basis of this section. Even between two networks that differ only in the seed the values differed by up to $18$\%, and reducing the feature dimension changed them by as much as $47$\%.
+
+The conventional FID uses a particular layer of an ImageNet classifier\sidecite{kynkaanniemi2023role}. That choice concerns \emph{natural images}, and its basis disappears in the following cases: medical images, satellite images, molecular structures, audio spectrograms, and images of very different resolution. Using the Inception FID as is in such domains \textbf{measures only what that network can see.}
+
+There are two remedies: train a domain-specific feature extractor and state its identity, or measure with several extractors and check whether the ranking holds. The latter has the same structure as the `multiple protocols' requirement of \refsubsec{21.10.6}.
+
+\clearpage
+\section{Decomposing Generative Quality into Precision and Recall}\labsec{25.4}
+We restore the two axes that FID mashed together. One axis is whether the generated samples lie \emph{on} the data manifold, and the other is whether they \emph{cover} the data manifold. This section defines the two axes, introduces variants that fix their sensitivity to outliers, and confirms that the diagnoses actually split.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item What are the precision and recall of a generative model?
+	\item What do density and coverage fix?
+	\item How do two failures with the same FID split on the two axes?
+	\item What limitations remain for these metrics?
+\end{enumerate}
+
+\subsection{The Definitions of the Two Axes}\labsubsec{25.4.1}
+\begin{definition}[Generative Precision and Recall]\labdef{25.4.1-pr}
+	For real samples $R=\{r_1,\dots,r_n\}$ and generated samples $G=\{g_1,\dots,g_m\}$ in feature space, define the $k$-nearest-neighbor manifold of a set $S$ as
+	\begin{equation*}
+		\mathcal{M}(S)=\bigcup_{s\in S}B(s,\ \rho_k(s;S))
+	\end{equation*}
+	($\rho_k(s;S)$ is the distance from $s$ to its $k$th neighbor in $S$, and $B$ is a closed ball).
+	Then
+	\begin{equation}
+		\begin{split}
+			\mathrm{precision}&=\frac{1}{m}|\{g\in G: g\in\mathcal{M}(R)\}|\\
+			\mathrm{recall}&=\frac{1}{n}|\{r\in R: r\in\mathcal{M}(G)\}|
+		\end{split}
+		\labeq{25.4.1-pr}
+	\end{equation}
+	Both definitions come from the literature on generative evaluation\sidecite{sajjadi2018assessing, kynkaanniemi2019improved}.
+\end{definition}\index{precision and recall (generative)}
+
+Here is how to read them. \textbf{If precision is low}, generated samples lie where there is no data: a quality problem. \textbf{If recall is low}, some region of the data is not generated: a diversity problem, that is, mode collapse.
+
+\begin{lstlisting}[caption={An implementation of \refeq{25.4.1-pr}; the manifold is a union of neighborhood balls}, language=Python, style=kaolstplain, captionpos=t]
+def knn_radius(A, k=3):
+    dm = np.linalg.norm(A[:, None] - A[None], axis=2)
+    np.fill_diagonal(dm, np.inf)
+    return np.sort(dm, axis=1)[:, k - 1]
+
+def prec_recall(R, G, k=3):
+    rR, rG = knn_radius(R, k), knn_radius(G, k)
+    d = np.linalg.norm(G[:, None] - R[None], axis=2)
+    # prec: G inside M(R);  rec: R inside M(G)
+    prec = (d <= rR[None, :]).any(1).mean()
+    rec = (d.T <= rG[None, :]).any(1).mean()
+    return float(prec), float(rec)
+\end{lstlisting}
+
+\subsection{Density and Coverage}\labsubsec{25.4.2}
+\refeq{25.4.1-pr} has a flaw. If one of the real samples is an outlier, the $\rho_k$ of that point becomes very large, and every bad generated sample that falls inside that large ball is counted as `precise'\sidecite{naeem2020reliable}.
+
+\begin{definition}[Density and Coverage]\labdef{25.4.2-dc}
+	In the same notation,
+	\begin{equation}
+		\begin{split}
+			\mathrm{density}&=\frac{1}{km}\sum_{j=1}^{m}\bigl|\{i: g_j\in B_i\}\bigr|\\
+			\mathrm{coverage}&=\frac1n\bigl|\{i:\exists j,\ g_j\in B_i\}\bigr|,\  B_i=B\bigl(r_i,\rho_k(r_i;R)\bigr)
+		\end{split}
+		\labeq{25.4.2-dc}
+	\end{equation}
+	Density counts ``how many balls a sample fell into,'' so the influence of a large ball created by a single outlier is diluted; coverage counts from the side of the real samples, so it is insensitive to outliers among the generated samples.
+\end{definition}\index{density and coverage}
+
+Note that density is not a ratio. If generated samples cluster where the data is dense, they fall into several balls at once and the value exceeds $1$. The density of $1.048$ for the `copy' samples in the measurement of \refsubsec{25.4.5} is such a case.
+
+\begin{algorithm}[!htbp]
+	\caption{The Four Numbers of Generative Quality---Report Them Together}\labalg{25.4-pr}
+	\KwIn{real samples $D_r$, generated samples $D_g$, feature map $\phi$, number of neighbors $k$}
+	\KwOut{$(\mathrm{FID},\mathrm{precision},\mathrm{recall},\mathrm{density},\mathrm{coverage})$ and two floors}
+	$R\leftarrow\phi(D_r)$;\ \ $G\leftarrow\phi(D_g)$;\ \ make the two sample sizes equal\;
+	$\mathrm{FID}\leftarrow$ computed by \refalg{25.3-fid}\;
+	$(\mathrm{prec},\mathrm{rec})\leftarrow$ \refeq{25.4.1-pr};\ \ $(\mathrm{dens},\mathrm{cov})\leftarrow$ \refeq{25.4.2-dc}\;
+	\tcp{floor one---the same computation on the true data split in two}
+	$(\cdot)_{\text{real}}\leftarrow$ the four above, recomputed on two halves of $D_r$
+	\tcp*[r]{the ceiling attainable at this $n$ and this $k$}
+	\tcp{floor two---sweep $k$}
+	\ForEach{$k'\in\{2,3,5,8,12\}$}{record $(\mathrm{prec},\mathrm{rec})_{k'}$
+	\tcp*[r]{\refsubsec{25.4.6}: reveals how much the values depend on $k$}}
+	\Return the four numbers, the true-data floor, and the $k$-sensitivity curve
+\end{algorithm}
+
+\subsection{FID Is a Mixture of Two Axes}\labsubsec{25.4.3}
+\begin{marginfigure}[-2cm]
+	\centering
+	\begin{tikzpicture}[font=\footnotesize,
+		ax/.style  = {-{Stealth[length=1.8mm]}, black!55, line width=0.55pt},
+		iso/.style = {okSky!75!black, line width=1.0pt},
+		lab/.style = {font=\scriptsize, inner sep=2pt}]
+		
+		\def\S{3.00}
+		
+		\draw[ax] (-0.10,0) -- (3.62,0);
+		\draw[ax] (0,-0.10) -- (0,3.62);
+		\node[slab, anchor=north east] at (3.58,-0.36) {recall};
+		\node[slab, anchor=south, rotate=90] at (-0.34,1.60) {precision};
+		\node[slab, black!50, anchor=north east] at (-0.04,-0.04) {$0$};
+		\node[slab, black!50, anchor=north] at (\S,-0.06) {$1$};
+		\node[slab, black!50, anchor=east] at (-0.08,\S) {$1$};
+		
+		% ---- iso-FID arcs (centered at the ideal point) ----
+		\begin{scope}
+			\clip (0,0) rectangle (\S,\S);
+			\draw[iso, opacity=0.45] (\S,\S) circle (0.90);
+			\draw[iso] (\S,\S) circle (1.86);
+			\draw[iso, opacity=0.45] (\S,\S) circle (2.76);
+		\end{scope}
+		\node[lab, okSky!55!black, anchor=west] at (0.22,0.42) {iso-FID curve};
+		\draw[okSky!75!black, line width=0.4pt] (1.80,0.44) -- (2.02,0.46);
+		
+		% ---- ideal point ----
+		\fill[black!65] (\S,\S) circle (2.5pt);
+		\node[lab, black!65, anchor=south east] at ({\S-0.06},{\S+0.08}) {true data};
+		
+		% ---- three failures with the same FID ----
+		\fill[okGreen!65!black] (1.18,2.61) circle (2.5pt);
+		\node[lab, okGreen!55!black, anchor=south, align=center] at (1.18,2.74) {mode\\collapse};
+		
+		\fill[okPurple] (1.68,1.68) circle (2.5pt);
+		\node[lab, okPurple!80!black, anchor=north east] at (1.58,1.60) {blur};
+		
+		\fill[okVerm] (2.61,1.18) circle (2.5pt);
+		\node[lab, okVerm, anchor=north] at (2.61,1.06) {excess noise};
+		
+	\end{tikzpicture}
+	\caption[{Points with the Same FID Form a Curve in the Precision--Recall Plane}]{Points with the same FID form a curve in the precision--recall plane. Ranking by one number does not distinguish the different failures on this curve.}
+	\labfig{25.4.3-iso}
+\end{marginfigure}
+
+Look at \refeq{25.3.1-fid} again and there are two terms: the difference of the means $\lVert\mu_r-\mu_g\rVert^2$ and the difference of the covariances. Mode collapse mainly shrinks the covariance, while blur (in feature space) mainly shifts the mean and shrinks the covariance as well. In pixel space blur preserves the mean, so this is a statement about feature space. Since the two effects add up into the same sum, different failures meet on an iso-FID curve, as in \reffig{25.4.3-iso}.
+
+\refsubsec{25.3.5} actually produced such a meeting, and \refsubsec{25.4.5} checks whether the two axes tell the failures apart.
+
+\subsection{Constructing a Pair with High Precision and Low Recall}\labsubsec{25.4.4}
+The simplest construction is this: build a ``copy'' model that draws $m$ points from the real data and outputs only those, over and over. Since every generated sample equals a real sample, precision is (nearly) $1$, and if $m$ is small most of the data is not covered, so recall is close to $0$. Precision falls short of $1$, though, because it is measured on a manifold estimate built with a finite $k$. That is why, in the measurement of \refsubsec{25.4.5}, the copy model's precision is $0.828$ and even the true holdout's is only $0.909$.
+
+The opposite pair is easy too. Adding large noise to the real data moves the samples off the data manifold, so precision drops; but since they spread widely, recall actually rises.
+
+\begin{exercise}
+	Predict qualitatively the FID of the two constructions above. Then write how precision, recall, and FID each move as the $m$ of the `copy' model grows, and discuss where the three values converge when $m=n$. How does this limit connect to the memorization problem of \refsec{25.6}?
+\end{exercise}
+
+\subsection{Checking That the Diagnoses Split}\labsubsec{25.4.5}
+We measured all five metrics on five sets of samples (true holdout, mode collapse, blur, excess noise, and copy). The results are shown in \reffig{25.4.5-pr}.\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH25/25_4_5_precision_recall.ipynb}.}
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_25_4_5.pdf}
+	\caption[{Checking That the Diagnoses Split}]{(a) The FID of the five sets of samples, (b) the precision--recall plane, (c) the density--coverage plane, (d) the sensitivity to $k$.}
+	\labfig{25.4.5-pr}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering\setlength{\tabcolsep}{4pt}
+	\caption[{Checking That the Diagnoses Split}]{Five metrics for five sets of samples. The true holdout row is the floor attainable at this number of samples and this $k$.}
+	\labtab{25.4.5-pr}
+	\begin{tabular}{L{2.3cm}ccccc}
+		\toprule
+		\bfseries Samples & \bfseries FID & \bfseries Precision & \bfseries Recall & \bfseries Density & \bfseries Coverage \\
+		\midrule
+		True holdout & 7.90 & 0.909 & 0.900 & 1.006 & 0.863 \\
+		Mode collapse (3 classes) & 221.05 & 0.887 & 0.253 & 0.999 & 0.281 \\
+		Blur & 166.60 & 0.588 & 0.062 & 0.365 & 0.244 \\
+		Excess noise & 39.64 & 0.581 & 0.791 & 0.366 & 0.456 \\
+		Copy (30 images repeated) & 46.92 & 0.828 & 0.000 & 1.048 & 0.241 \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\textbf{The two axes split the direction of the failure exactly.} Mode collapse has a precision of $0.887$ (close to the true holdout's $0.909$) and a recall of $0.253$. Excess noise is the exact opposite, with a precision of $0.581$ and a recall of $0.791$. \textbf{By FID alone, excess noise ($39.6$) looks like a far better model than mode collapse ($221.1$), but for an application that needs precision it is the other way around.}
+
+\textbf{Even with the FID matched, the two axes split.} Adjusting the strength of the blur so that its FID matches that of mode collapse exactly ($221.05$ against $221.00$) gave a precision--recall of $0.887/0.253$ against $0.494/0.028$. Same number, different diagnosis.
+
+\textbf{The `copy' set is the touchstone of the metrics.} Its recall is exactly $0.000$ and its density $1.048$ ($>1$). The recall is 0 not because the covered region is small, but because the generated samples are repetitions of the same 30 images, so the distance to the $k$th neighbor among the generated samples becomes 0, and so does the radius of their balls. The pair that \refsubsec{25.4.4} asked us to construct actually produces that pattern. The memorization problem of \refsec{25.6} is detected by a metric here.
+
+\textbf{Blur is low on both axes:} a precision of $0.588$ and a recall of $0.062$. Blur is often described as lowering only quality while keeping diversity, but seen in feature space, blurred samples become similar to one another, so recall drops as well.
+
+\subsection{These Metrics Also Depend on the Feature Space}\labsubsec{25.4.6}
+The fundamental problem is not solved. Measuring the same five sets of samples in a different feature space raised every precision: true holdout $0.909\to0.934$, mode collapse $0.887\to0.922$, blur $0.588\to0.659$, excess noise $0.581\to0.744$. The ranking was preserved, but the values moved a lot.
+
+The dependence on $k$ is larger still. The precision of blur was $0.44$ at $k=2$ and $0.97$ at $k=12$. \textbf{One choice of $k$ turns ``the quality is bad'' into ``the quality is good.''} Even the true holdout saturates at $1.00$ from $k=8$ on, so with a large $k$ every model looks perfect.
+
+So the two things \refalg{25.4-pr} demands must be kept: report the true-data floor alongside, and show the curve swept over $k$.
+
+\subsection{Diversity Is Not Always Good}\labsubsec{25.4.7}
+Raising recall is not always the goal. In conditional generation, following the requested condition faithfully comes first, and that by definition reduces diversity. The guidance strength of classifier-free guidance (\refsec{30.3}) is exactly this knob: raising the strength raises precision and lowers recall.
+
+So the two axes must not be read as ``the higher both, the better.'' The right reading is \textbf{to decide first where the application needs to be, and then to see whether the model can reach that point}. A model with a knob that moves the point, like the guidance strength, must report the whole curve.
+
+This has the same structure as \refremark{24.4.7-sp}, which asked that stability and plasticity be reported as a pair. \textbf{Two metrics that trade off against each other are always reported as a pair, and if possible as a curve.}
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{Mass Covering and Mode Seeking}\labsec{25.5}
+Almost every objective of a generative model is a divergence between two distributions. But the KL divergence is not symmetric, and depending on which argument comes first it picks a \emph{completely different} approximation. This section derives that difference in closed form, checks which side each family's objective is on, and refutes one common simplification by measurement.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item Which approximation does each direction of KL pick?
+	\item Which side are maximum likelihood and variational inference on?
+	\item Is mode collapse a necessity of the objective?
+	\item When the supports do not match, which side breaks down first?
+\end{enumerate}
+
+\subsection{The Two Optima}\labsubsec{25.5.1}
+Suppose we approximate a target $p$ with a model family $\{q_\theta\}$. When the family cannot contain $p$, the two directions of KL part ways\sidecite{minka2005divergence}.
+
+\begin{theorem}[Mass Covering and Mode Seeking]\labthm{25.5.1-two}
+	When $q_\theta=\mathcal{N}(m,s^2)$ and $p$ is an arbitrary distribution, the optimum of the forward KL is \textbf{moment matching}:
+	\begin{equation}
+		(m^\star,s^{2\star})=\bigl(\bbE_p[x],\ \operatorname{Var}_p[x]\bigr)
+		\labeq{25.5.1-fwd}
+	\end{equation}
+	The reverse KL $\kl(q\| p)=\bbE_q[\log q-\log p]$, on the other hand, strongly penalizes $q$ for putting mass in regions where $p(x)$ is small, so if $p$ is multimodal the optimum is \textbf{confined to a single mode}.
+\end{theorem}
+
+\begin{proof}
+	The forward direction is computed directly. $\kl(p\| q)=\bbE_p[\log p]-\bbE_p[\log q]$, and the first term does not depend on $\theta$, so it suffices to minimize $-\bbE_p[\log q]$. Substituting the log density of the Gaussian gives
+	\begin{equation*}
+		-\bbE_p[\log q]=\frac{\bbE_p[(x-m)^2]}{2s^2}+\log s+\tfrac12\log2\pi
+	\end{equation*}
+	Differentiating with respect to $m$ gives 0 at $m=\bbE_p[x]$, and differentiating with respect to $s$ gives 0 at $s^2=\bbE_p[(x-m)^2]$. This is \refeq{25.5.1-fwd}. \textbf{The shape of $p$ enters only through its first two moments}---so even when the target is multimodal, the optimum is a single wide Gaussian covering the whole.
+
+	The reverse direction has no closed form, but its structure is clear. The integrand is $q\log(q/p)$, so putting $q(x)>0$ where $p(x)\to0$ makes it diverge. Conversely, regions where $q(x)=0$ contribute 0. The reverse KL therefore forces \textbf{the support of $q$ to lie inside the support of $p$}, and penalizes covering the valleys between the modes (where $p$ is small). If $p$ is multimodal with well-separated modes, staying inside a single mode becomes optimal.
+\end{proof}\index{forward KL}\index{reverse KL}
+
+\begin{lstlisting}[caption={Monte Carlo estimators of the two directions; the only difference is which distribution the samples come from}, language=Python, style=kaolstplain, captionpos=t]
+def kl_forward(logp, logq, xs_from_p):
+    # samples come from p: we need to be able to
+    # SAMPLE p but only EVALUATE q
+    return (logp(xs_from_p) - logq(xs_from_p)).mean()
+
+def kl_reverse(logp, logq, xs_from_q):
+    # samples come from q: we need to be able to
+    # SAMPLE q but only EVALUATE p (up to a constant)
+    return (logq(xs_from_q) - logp(xs_from_q)).mean()
+
+# The asymmetry in what each side REQUIRES is why
+# MLE uses the forward one and variational inference
+# uses the reverse one (25.5.2).
+\end{lstlisting}
+
+\subsection{Maximum Likelihood Is Forward, Variational Inference Is Reverse}\labsubsec{25.5.2}
+Which one to use is decided not by taste but by \textbf{what one can do}\sidecite{huszar2015how}.
+
+Maximum likelihood has samples of the data and can evaluate the model; that is, it samples from $p_{\text{data}}$ and evaluates $q_\theta$. This is the form of the first function in the code above, and
+\begin{equation}
+	\arg\max_\theta\bbE_{x\sim p_{\text{data}}}[\log q_\theta(x)]=\arg\min_\theta\kl(p_{\text{data}}\| q_\theta)
+	\labeq{25.5.2-mle}
+\end{equation}
+holds. \refeq{25.5.2-mle} is the same identity derived in \refsubsec{2.1.2}, and it states explicitly that maximum likelihood is the minimization of the forward KL.
+
+Variational inference is the opposite. It cannot sample from the posterior $p(z\mid x)$ and does not know the normalizing constant, but it can evaluate $\log p(x,z)$ and can sample from $q_\phi(z\mid x)$. So it uses the reverse $\kl(q_\phi\| p)$. This choice appears again when we derive the ELBO in \refsec{26.2}.
+
+\textbf{So the difference between the two directions leads to a difference in the character of the families.} Models trained by maximum likelihood (autoregressive models and flows) try to cover the mass and so tend to produce blurry samples, while models with objectives closer to the reverse direction tend to produce sharp samples that lack diversity. Diffusion, however, is also trained with a variational bound on the likelihood, that is, an objective on the forward-KL side, so the worse FIDs of the flow and the autoregressive model ($30.88$, $65.75$) than of diffusion ($14.70$) in the measurement of \refsubsec{25.2.4} are not an instance of this tendency. It is more accurate to say that the difference came from the structure of the families, not from the direction of the objective.
+
+\subsection{Which Side Is the GAN On?}\labsubsec{25.5.3}
+It is often said that ``GANs use the reverse KL, so mode collapse occurs,'' but that is not accurate.
+
+Substituting the optimal discriminator into the original GAN objective gives the Jensen--Shannon divergence (\refsubsec{28.1.2}), and JS is symmetric, so it is neither. Practical GANs, however, use the non-saturating loss, and the JS derivation does not carry over as is to the optimization dynamics of that loss (\refsubsec{28.1.6}). Changing the $f$-divergence can bring the objective closer to the forward direction or closer to the reverse.
+
+The accurate statement is this: \textbf{the objective of a GAN changes during training with the state of the discriminator.} So the question ``which divergence is it'' has no fixed answer in the first place.
+
+\subsection{Approximating a Bimodal Mixture with a Unimodal Distribution}\labsubsec{25.5.4}
+We check \refthm{25.5.1-two} by hand. Let $p=\tfrac12\mathcal{N}(-3,1)+\tfrac12\mathcal{N}(3,1)$.
+
+For the forward direction, \refeq{25.5.1-fwd} gives the answer at once. $\bbE_p[x]=0$, and
+\begin{equation*}
+	\operatorname{Var}_p[x]=\bbE_p[x^2]=\tfrac12(1+9)+\tfrac12(1+9)=10
+\end{equation*}
+so $m^\star=0$ and $s^\star=\sqrt{10}\approx3.162$.
+
+The reverse direction has no closed form, but its value can be gauged from the fact that when $q$ is fitted to one mode ($m=\pm3$, $s\approx1$), the integrand hardly steps into the valley. The numerical computation of \refsubsec{25.5.5} gives $m^\star=\pm3.000$ and $s^\star=1.025$.
+
+\begin{exercise}
+	Set the distance between the two modes to $2a$ and, increasing $a$ from $0$, find numerically when the optimum of the reverse KL splits from ``one in the middle'' into `one on a mode.' Compare the $a$ at which this bifurcation occurs with the standard deviation of the modes, and explain why the split happens near there.
+\end{exercise}
+
+\subsection{Drawing the Landscape Directly}\labsubsec{25.5.5}
+We computed both divergences on a grid of $(m,s)$ and ran gradient descent from several initial values. The results are shown in \reffig{25.5.5-kl}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH25/25_5_5_two_kls.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_25_5_5.pdf}
+	\caption[{Drawing the Landscape Directly}]{(a) The target and the two optima, (b) the landscape of the reverse KL and gradient-descent trajectories, (c) five modes on a ring in two dimensions, (d) the behavior of the two divergences as the support is narrowed.}
+	\labfig{25.5.5-kl}
+\end{figure*}
+
+\textbf{The theory fits exactly.} The forward optimum was $m=0.0000$, $s=3.1623$, agreeing with $\sqrt{10}$ to four decimal places.
+
+\textbf{The two minima of the reverse direction have exactly the same value.} At $m=-3.000$ and at $m=+3.000$ the value was $0.6889$, equal to four decimal places. This is to be expected by symmetry, but it becomes the basis of \refsubsec{25.5.6}.
+
+\textbf{There is an unexpected result.} The reverse KL had \textbf{a third stationary point}. A local minimum with value $0.8402$ exists in the middle, at $m=0$, $s=2.747$, and \textbf{four of the six initial values converged to this worse local minimum.} Only the two starting from $m_0=\pm5$ reached the mode minimum ($0.6888$).
+
+\textbf{The same holds in two dimensions.} For five modes on a ring, the forward optimum was a wide Gaussian with variance diagonal $[4.712, 4.800]$, and the reverse optimum covered only one mode, with radius $0.45$.
+
+\textbf{When the supports do not match, the forward direction blows up first.} Narrowing the half-width of the support of $q$ as $12\to3$ sent the forward KL off as $0.462\to343.411$, while the reverse stayed within $0.932\to1.429$.
+
+\subsection{`Mode Collapse Comes from the Reverse KL' Is a Simplification}\labsubsec{25.5.6}
+The second and third results of \refsubsec{25.5.5} are the basis of this section.
+
+Look at the second result first. The solution that covers only one mode is the \textbf{global} minimum. So that state must not be called `a failure of optimization.' The objective demands exactly that.
+
+But the third result gives a clue in the opposite direction. The landscape of the reverse KL also has a local minimum that is not the global one, and four of the six initial values were trapped there. That local minimum is, if anything, a solution close to \emph{mass covering} ($s=2.747$ is close to the forward optimum $3.162$). \textbf{That is, optimizing the reverse KL does not necessarily lead to mode seeking either.}
+
+In summary: mode collapse has at least two different causes. One is that \textbf{the optimum of the objective really is collapsed}, and the other is that \textbf{the optimization is trapped at some stationary point}. The two call for different remedies. The former requires changing the objective; for the latter, changing the initialization or the optimization suffices. Which of the two the mode collapse of GANs is will be treated again in \refsubsec{28.3.6}, and there too there is no agreed answer.
+
+\subsection{When the Supports Do Not Match}\labsubsec{25.5.7}
+The fifth result of \refsubsec{25.5.5} is the basis of this section. If $q$ assigns 0 where $p$ puts mass, the integrand of the forward KL acquires $p\log(p/0)$ and diverges.
+
+This is the problem foreshadowed in \refsubsec{2.5.6}, and it is especially serious for generative models. If the data lies on a low-dimensional manifold (\refsec{23.6}), the supports of the data distribution and of the model distribution can meet only on a set of measure zero, and then neither KL nor JS gives a useful gradient.
+
+This is the motivation for introducing the Wasserstein distance in \refsec{28.4}\sidecite{arjovsky2017wasserstein}. $W_1$ is finite and continuous even when the supports do not overlap, and it gives a gradient in the direction that moves the two distributions closer. The parallel-lines example of \refsubsec{28.4.1} shows the difference most briefly.
+
+\clearpage
+\section{Memorization and Training Data Extraction}\labsec{25.6}
+Generative models sometimes spit out training samples verbatim. This section defines the phenomenon while stating explicitly that \textbf{the definition contains a threshold}, treats the measurement methods and their pitfalls, and confirms by measurement the mechanism by which duplication creates memorization.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item How is memorization defined and measured?
+	\item Why can it not be measured without a control?
+	\item What creates memorization?
+	\item How do memorization and overfitting differ?
+\end{enumerate}
+
+\subsection{The Definition Contains a Threshold}\labsubsec{25.6.1}
+\begin{definition}[Memorization]\labdef{25.6.1-mem}
+	For a distance $d$ and a threshold $\tau$, a generated sample $x$ is a $\tau$-copy with respect to a training set $D$ if
+	\begin{equation}
+		\min_{x'\in D}d(x,x')<\tau
+		\labeq{25.6.1-mem}
+	\end{equation}
+	The \textbf{copy rate} of a model is $\Pr_{x\sim p_\theta}[\text{$x$ is a $\tau$-copy}]$.
+\end{definition}\index{memorization (generative models)}
+
+The fact that $\tau$ is part of the definition must not be blurred. With a large $\tau$ every sample is a copy, and with a small one nothing is. In the measurement of \refsubsec{25.6.5}, a model with a copy rate of $0.177$ at $\tau=0.6$ had $0.892$ at $\tau=1.5$.
+
+So when reporting a copy rate, three things must always be written together: what the distance $d$ is (in pixel space or in feature space), what $\tau$ is, and \textbf{the copy rate of genuinely new data at that $\tau$}.
+
+\subsection{Measurement Methods and Their Pitfalls}\labsubsec{25.6.2}
+\refeq{25.6.1-mem} is a nearest-neighbor search, so the implementation is simple. The pitfalls lie in the interpretation.
+
+\textbf{Pitfall one---without a baseline, ``close'' cannot be read.} Genuine data not used in training is also close to the training set to some degree. That distribution of distances is the scale. Without this control, saying ``the generated sample lies at distance $0.8$ from a training sample'' carries no information.
+
+\textbf{Pitfall two---duplicates in the training data create an illusion.} If the same image occurs many times in the training set, the model generates it often, and those samples are judged copies by definition. This is indeed memorization, but to distinguish ``the model memorized a photo of a particular person'' from ``it learned a common composition,'' one must see whether the copies remain after deduplication.
+
+\textbf{Pitfall three---the choice of distance space.} Pixel distance is vulnerable to brightness shifts, and feature distance inherits the biases of the feature extractor (the same problem as in \refsubsec{25.3.7}).
+
+\begin{lstlisting}[caption={A copy check and the control that makes it interpretable}, language=Python, style=kaolstplain, captionpos=t]
+def nn_dist(G, R, block=256):
+    G = G.reshape(len(G), -1); R = R.reshape(len(R), -1)
+    out = np.empty(len(G))
+    for i in range(0, len(G), block):
+        blk = G[i:i + block, None] - R[None]
+        d = np.linalg.norm(blk, axis=2)
+        out[i:i + block] = d.min(1)
+    return out
+
+def copy_rate(gen, train, holdout, tau):
+    # holdout: real data NEVER used for training.
+    # Its rate is the floor: genuinely new data also
+    # lands this close. Report both or neither.
+    m = float((nn_dist(gen, train) < tau).mean())
+    f = float((nn_dist(holdout, train) < tau).mean())
+    return dict(model=m, floor=f)
+\end{lstlisting}
+
+\begin{algorithm}[!htbp]
+	\caption{A Protocol for Measuring Memorization---Three Sets and One Curve}\labalg{25.6-mem}
+	\KwIn{model $p_\theta$, training set $D$, holdout $H$, distance $d$}
+	\KwOut{the copy-rate curve and everything needed to interpret it}
+	$D_u\leftarrow$ the \textbf{unique} samples of $D$ (deduplicated)
+	\tcp*[r]{first remove the illusion created by duplicates}
+	$G\leftarrow$ $n$ samples from $p_\theta$\;
+	$g\leftarrow d_{\mathrm{NN}}(G, D_u)$;\ \ $h\leftarrow d_{\mathrm{NN}}(H, D_u)$;\ \
+	$e\leftarrow d_{\mathrm{NN}}(D_u, D_u\setminus\{\cdot\})$
+	\tcp*[r]{the third is the self-distance inside the training set}
+	\ForEach{$\tau$ in a grid}{
+		$c_\theta(\tau)\leftarrow\Pr[g<\tau]$;\ \ $c_H(\tau)\leftarrow\Pr[h<\tau]$
+		\tcp*[r]{$c_H$ is the floor; draw the two curves on the same axes}
+	}
+	record the nearest training sample of each generated sample and aggregate by its \textbf{duplication count}
+	\tcp*[r]{\refsubsec{25.6.4}: does the duplication count predict memorization?}
+	\Return the whole $(c_\theta, c_H)$ curves and the copy rate per duplication count
+\end{algorithm}
+
+\subsection{The Principle of Extraction Attacks and the Conditions for Their Success}\labsubsec{25.6.3}
+\refdef{25.6.1-mem} measures the probability that a copy comes out by chance. An extraction attack is a procedure that raises that probability on purpose\sidecite{carlini2023extracting}.
+
+The principle is simple. Giving a conditional generative model exactly the condition (caption or prompt) that was attached to a training example makes the model replay what it learned under that condition. If drawing many times with the same condition yields samples close to one another, they are likely to be memorized data\sidecite{somepalli2023diffusion}.
+
+There are three conditions for success. \textbf{Duplication:} the more times the same data occurs in the training set, the higher the success rate. \textbf{Specificity of the condition:} the more nearly the condition singles out one example, the higher. \textbf{Model capacity:} the more parameters relative to the data, the higher.
+
+Of the three conditions, we test the first directly in \refsubsec{25.6.5}. The other two need scale and lie beyond the experimental range of this book.
+
+\subsection{Duplication and the Probability of Memorization}\labsubsec{25.6.4}
+Why duplication creates memorization is simple from the viewpoint of maximum likelihood. If a sample $x_0$ appears $k$ times in the training set, the objective contains $k\log p_\theta(x_0)$. That is, \textbf{duplication is a weight on the density at that point.} If the model approximates the data distribution well, $p_\theta(x_0)$ should be roughly proportional to $k/N$, and sampling produces it that much more often.
+
+This prediction is testable. If a group with duplication count $k$ takes up $k\cdot m/N$ of the training rows, then the fraction of generated samples whose nearest neighbor lies in that group should be the same.
+
+\begin{exercise}
+	Formalize the argument above. When a unique sample $x_i$ appears $k_i$ times among $N$ training rows, write the probability that a generated sample of a perfect maximum-likelihood model falls near $x_i$, and show that it is $k_i/N$. Then give two conditions under which this prediction \emph{fails}.
+\end{exercise}
+
+\subsection{Confirming That Duplication Creates Memorization}\labsubsec{25.6.5}
+We chose $64$ unique images, divided them into four groups of $16$, and duplicated the groups $1, 2, 4, 16$ times respectively, making $368$ training rows. We trained the same diffusion model on the data with duplicates and on the deduplicated data. The results are shown in \reffig{25.6.5-mem}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH25/25_6_5_memorisation.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.49\textwidth]{images/fig_25_6_5.pdf}
+	\caption[{Confirming That Duplication Creates Memorization}]{(a) The distribution of nearest-neighbor distances and the controls, (b) the copy rate by duplication count, (c) before and after deduplication, (d) the copy-rate curve as a function of the threshold.}
+	\labfig{25.6.5-mem}
+\end{figure*}
+
+\textbf{First, the controls make the scale.} The median nearest-neighbor distance was $1.062$ for the generated samples, $1.640$ for the holdout real data, and $1.705$ inside the training set. That generated samples are \emph{closer} to the training set than genuine data is the evidence of memorization, and without the holdout curve one cannot say whether $1.062$ is large or small.
+
+\textbf{Second, the effect of duplication is clear only at $16$ times.} Taking the $2$nd percentile of the holdout ($\tau=0.895$) as the threshold, the copy rate of the group duplicated $16$ times was $0.498$, while the groups duplicated $1$, $2$, and $4$ times had $0.167$, $0.000$, and $0.074$. Among $1$, $2$, and $4$ times the values are not monotone, so no order can be read.
+
+\textbf{Third---and here the prediction of \refsubsec{25.6.4} mostly held---}the fractions of generated samples whose nearest neighbor lay in each group were $0.045, 0.058, 0.170, 0.728$, and the shares of the training rows were $0.043, 0.087, 0.174, 0.696$. \textbf{The model reproduced the duplication frequencies of the training set almost exactly.} This is the mechanism of memorization---not a special pathology, but what maximum likelihood told the model to do.
+
+\textbf{Fourth, deduplication works.} The overall copy rate dropped from $0.383$ to $0.278$. It did not reach $0$, though. At this scale, with only $64$ images of data, memorization remains even without duplicates.
+
+\textbf{Fifth, the threshold decides the answer.} The three values (with duplicates, deduplicated, holdout) became $0.177/0.060/0.000$ at $\tau=0.6$, $0.448/0.370/0.036$ at $\tau=1.0$, and $0.892/0.840/0.363$ at $\tau=1.5$. \textbf{A single $\tau$ turns ``$18$\% are copies'' into ``$89$\% are copies.''}
+
+\subsection{Memorization Is Not Another Name for Overfitting}\labsubsec{25.6.6}
+This is the most common misconception. The inference ``a model that memorizes is an overfitted model, so if it generalizes well there is no memorization'' does not hold.
+
+The argument of \refsubsec{25.6.4} gives the reason. A model that approximates the data distribution \emph{exactly} must assign a high density to points that are duplicated many times in the training set. That is the correct approximation. And a high density means the point comes out often in sampling. \textbf{Even a model that generalizes perfectly memorizes.}
+
+\refch{CH39} confronts this problem head-on\sidecite{feldman2020does}. What we will see there is a stronger statement---for some kinds of data, memorizing part of the training samples exactly is \emph{necessary for generalization}. Here we settle only the following: memorization is not a symptom of overfitting but \textbf{a logical consequence of approximating the data distribution}, and that is why it is hard to remove without hurting performance.
+
+\subsection{Separating Technical Facts from Normative Judgments}\labsubsec{25.6.7}
+What this section established is a technical fact. Under certain conditions (high duplication, specific conditioning, large capacity, small data), generative models produce near-copies of training samples, and the rate becomes a number only once a threshold is set.
+
+What this fact means for copyright or privacy is \emph{a different kind of question}, and this book does not answer it. Related discussion is in \refch{CH52}, and the principle there is the same: \textbf{do not mix the measurable and normative judgments in the same paragraph.}\marginnote{What this section gives practitioners is a procedure: run \refalg{25.6-mem} before deployment, record the copy-rate curve together with the holdout floor, and put deduplication into the pipeline. Only with that record can one give grounds for whatever judgment is made later.}
+
+In the first chapter of Part 5 we drew a map. We confirmed by measurement that the five families are five answers to the same problem---breaking an intractable distribution into a chain of tractable ones---and that no answer offers the three capabilities of sampling, likelihood, and representation cheaply at the same time.
+
+Yet half of this chapter was not about the map but about \textbf{the ruler}. The measurements tell us why. FID, even measured real against real, ranged from $46.6$ to $2.4$ with the number of samples, gave the same value to two opposite failures, and was halved when the feature extractor was changed. IS gave samples with exactly zero within-class diversity a higher score than the true data. Likelihood put a model whose samples are $99$\% garbage within $0.0022$ bits per dimension of the optimal model.
+
+So what this chapter demands has the same form as the control requirements of Part 4. \textbf{Do not report one number; report alongside it another number that knows what the first cannot see.} Attach precision and recall to FID, the holdout floor to the copy rate, and to bits per dimension whether they come from the exact likelihood or from a lower bound on it.
+
+\begin{center}
+	\decorule
+\end{center}
+
+From \refch{CH26} on we derive the families one at a time: starting from latent variables (\refch{CH26}), then invertible transformations (\refch{CH27}), adversarial learning (\refch{CH28}), score and diffusion (Chapters~\hyperref[ch:CH29]{29}--\hyperref[ch:CH31]{31}), and autoregression (\refch{CH32}). What to ask whenever a chapter meets a new objective has been prepared by \refsec{25.5}: \textbf{Which direction of divergence is this objective? What does it give up when it cannot contain the target?}
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_25_parzen.png}
+	\caption{Emanuel Parzen}
+\end{marginfigure}
+
+\begin{kaobox}[title=Stacking blocks to make a density]
+	The most direct way to estimate a density is to stack a small block on every observed point and add them all up. This is kernel density estimation, which Emanuel Parzen (1929--2016) set out in 1962. The width of a block is called the bandwidth, and that is all one has to choose.
+	
+	This estimator is the simplest density model there is. The density is explicit and normalized, and the likelihood can be computed exactly at any point. But it cannot be used in high dimensions, because the number of samples it needs grows exponentially with the dimension. Today's density models are each a way around this wall.
+\end{kaobox}
+

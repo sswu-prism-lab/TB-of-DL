@@ -1,0 +1,623 @@
+% translated-from: d44eeea chapters/CH27.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Normalizing Flows}\labch{CH27}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}A}{} chain of invertible transformations splits the distribution. Starting from a simple distribution and applying differentiable, invertible transformations several times, one can track exactly how the density changes at each step. If \refch{CH26} introduced latent variables and so created an integral, this chapter takes \textbf{the road that creates no integral}.
+
+The price appears at once. Since the transformations must be invertible, the dimension cannot change, and since a determinant must be computed, the structure is restricted. These two constraints fix the place of flows in the triangle of \refsec{25.2}---they give the exact likelihood cheaply but pay in expressiveness.
+
+This chapter has one character that the other chapters lack: \textbf{flows lost on image generation benchmarks.} Without hiding that fact, we must explain why they are still worth learning. There are two reasons. First, in applications that need an exact density they are still the best. Second---and more importantly---\textbf{the flow matching of Chapter~31 revived the ideas of this chapter.} The concept of the vector field of a continuous-time flow meets diffusion and forms the final narrative of Part 5.
+
+The chapter is organized as follows. \refsec{27.1} sets up the change-of-variables formula and three requirements, and \refsec{27.2} covers how coupling layers satisfy all three. \refsec{27.3} covers the asymmetry of autoregressive flows, \refsec{27.4} the road to continuous time, and \refsec{27.5} why flows lost and where they remain.
+
+\section{The Change-of-Variables Formula and the Jacobian Determinant}\labsec{27.1}
+Everything about flows comes from one formula\sidecite{papamakarios2021normalizing}. This section derives that formula, explains geometrically that the log-determinant (log-det) term is the local change of volume, and states the three requirements the formula imposes on the architecture.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item What does the log-determinant term of the change-of-variables formula mean?
+	\item What three conditions must a flow architecture satisfy?
+	\item Why can a general determinant not be used?
+	\item What happens if the data lie on a low-dimensional manifold?
+\end{enumerate}
+
+\subsection{The Formula and Its Geometry}\labsubsec{27.1.1}
+\begin{theorem}[Change of Variables]\labthm{27.1.1-cov}
+	Let $f:\bbR^d\to\bbR^d$ be a differentiable bijection and $z=f(x)$. If the density of $z$ is $p_Z$, the density of $x$ is
+	\begin{equation}
+		p_X(x)=p_Z(f(x)) \left|\det\frac{\partial f}{\partial x}(x)\right|
+		\labeq{27.1.1-cov}
+	\end{equation}
+	and taking logarithms,
+	\begin{equation}
+		\log p_X(x)=\log p_Z(f(x))+\log\left|\det\frac{\partial f}{\partial x}(x)\right|
+		\labeq{27.1.1-log}
+	\end{equation}
+	%
+\end{theorem}
+
+\begin{proof}
+	It follows from the conservation of probability. For a small region $A$ near $x$ and its image $f(A)$, $\Pr[X\in A]=\Pr[Z\in f(A)]$, so
+	\begin{equation*}
+		\int_Ap_X(x) \opd x=\int_{f(A)}p_Z(z) \opd z
+	\end{equation*}
+	Substituting $z=f(x)$ on the right gives $\opd z=|\det(\partial f/\partial x)| \opd x$, and since $A$ is arbitrarily small, the integrands must be equal.
+\end{proof}\index{change-of-variables formula}\index{normalizing flow}
+
+\textbf{The geometric reading is what matters.} $|\det(\partial f/\partial x)|$ measures by what factor $f$ stretches a small volume near $x$. If the volume grows, the same probability mass spreads more thinly, so the density falls, and that correction is the second term of \refeq{27.1.1-log}. In \refsubsec{27.1.5} we confirm this by measuring the area of a small square directly.
+
+Composing several layers multiplies the Jacobians and adds their logarithms.
+\begin{equation}
+	\log p_X(x)=\log p_Z(z_L)+\sum_{k=1}^{L}\log|\det J_k|,\  z_k=f_k(z_{k-1}),\ z_0=x
+	\labeq{27.1.1-chain}
+\end{equation}
+This additive structure is what makes flows practical: one only has to compute the log-determinant of each layer and add them up.
+
+\subsection{Three Requirements}\labsubsec{27.1.2}
+To use \refeq{27.1.1-chain} in practice, each layer $f_k$ must satisfy three conditions.
+
+\begin{definition}[Three Requirements of a Flow Layer]\labdef{27.1.2-req}
+	\textbf{(Invertibility)} $f_k$ must be a bijection with an inverse. Only then can samples be drawn from the trained model.
+
+	\textbf{(Efficient inverse)} $f_k^{-1}$ must be computable in practice. Existing and being computable are different things.
+
+	\textbf{(Tractable determinant)} $\log|\det J_k|$ must be computable more cheaply than $O(d^3)$.
+\end{definition}
+
+From this section on, every flow architecture is evaluated by these three. \reftab{27.1.2-arch} is a preview of the scorecard.
+
+\begin{table*}[!htbp]
+	\centering
+	\caption[{Three Requirements}]{Flow architectures seen through the three conditions of \refdef{27.1.2-req}. ``Sequential'' means that $d$ sequential operations are needed.}
+	\labtab{27.1.2-arch}
+	\begin{tabular}{lcL{2.6cm}c}
+		\toprule
+		\bfseries Architecture & \bfseries Invertibility & \bfseries Inverse cost & \bfseries Determinant cost \\
+		\midrule
+		General neural network & Not guaranteed & --- & $O(d^3)$ \\
+		Affine coupling (RealNVP) & Guaranteed by structure & $O(1)$ passes & $O(d)$ (triangular) \\
+		MAF & Guaranteed by structure & Sequential, $d$ passes & $O(d)$ (triangular) \\
+		IAF & Guaranteed by structure & $O(1)$ passes & $O(d)$ (triangular) \\
+		Continuous flow (CNF) & Uniqueness for the ODE & Integration backward in time & Hutchinson, $O(d)$ \\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+\subsection{Why a General Determinant Cannot Be Used}\labsubsec{27.1.3}
+The determinant of a $d\times d$ matrix costs $O(d^3)$ by LU decomposition. We already saw in \refsubsec{5.2.6} why building the Jacobian explicitly is forbidden, and here the reason becomes stronger.
+
+A calculation makes it clear. A $32\times32$ color image has $d=3072$, so $d^3\approx2.9\times10^{10}$. This must be done \textbf{for every layer, for every batch element, at every training step}. With a batch of $128$, $32$ layers, and $10^5$ steps, the total count exceeds $10^{19}$ operations.
+
+On top of that there is the cost of building the Jacobian itself. One row of $\partial f/\partial x$ takes one backward pass, so $d$ backward passes are needed.
+
+So every practical flow \textbf{enforces a structure whose determinant is easy}. Triangular matrices (the product of the diagonal entries), diagonal matrices, low-rank updates (the matrix determinant lemma), and conversion to a trace (continuous flows) are all that is known.
+
+\subsection{By Hand in One Dimension}\labsubsec{27.1.4}
+We check \refeq{27.1.1-cov} for $d=1$. Let $z=f(x)=\tanh(x)$ and $z\sim\mathrm{Uniform}(-1,1)$. Since $f'(x)=1-\tanh^2(x)=1-z^2$,
+\begin{equation*}
+	p_X(x)=\tfrac12 (1-\tanh^2(x) )
+\end{equation*}
+To check that it integrates to $1$: $\int\frac12\mathrm{sech}^2(x) dx=\frac12\tanh(x)$, which over $[-\infty,\infty]$ gives $1$.
+
+Whether volume is preserved can also be read off. Since $|f'(x)|\leq1$ holds for all $x$ and $|f'(x)|<1$ for $x\neq0$, this transformation \textbf{shrinks volume everywhere except at the origin.} That is why the infinite real line is squeezed into a finite interval.
+
+\begin{exercise}
+	Write the change of variables for $f(x)=x^3$ and discuss what happens at $x=0$. Then identify which of the three conditions of \refdef{27.1.2-req} breaks for this $f$, and explain how this relates to the numerical stability problem of \refsubsec{27.2.6}.
+\end{exercise}
+
+\subsection{Seeing the Change of Volume}\labsubsec{27.1.5}
+We trained a two-dimensional flow and measured four things. The results are shown in \reffig{27.1.5-cov}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH27/27_1_5_change_of_variables.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_27_1_5.pdf}
+	\caption[{Seeing the Change of Volume}]{(a) The learned density and the data, (b) a Gaussian being deformed into the target, (c) the spatial distribution of the log-determinant, (d) the divergence of the log-density with manifold thickness.}
+	\labfig{27.1.5-cov}
+\end{figure*}
+
+\textbf{First, the log-determinant is exactly the local change of volume.} The log-determinant summed layer by layer and the determinant of the Jacobian built by automatic differentiation agreed to six decimal places (difference $10^{-7}$). And a small square of area $0.0025$ became $0.002696$ after the transformation, a ratio of $1.0783$, which agrees with $\exp(\log|\det J|)=1.0798$ to within 0.14\% (the error of a finite square).
+
+\textbf{Second, invertibility actually holds.} Passing points drawn from the standard normal through the inverse and then forward again gave a maximum error of $1.17\times10^{-5}$, at the level of floating-point error.
+
+\textbf{Third, it learns all three targets.} The mean test log-density was $-1.4714$ nats for moons, $-2.2641$ for ring8, and $-0.5038$ for spiral.
+
+\textbf{Fourth.} The thinner the manifold the data are squeezed onto, the more the log-density diverges. The mean log-density, $-1.887$ at thickness $0.30$, became $+1.438$ at thickness $0.003$, and the mean log-determinant rose from $+0.985$ to $+4.497$. \textbf{The flow keeps shrinking the volume in that direction, trying to raise the density without bound.}
+
+\subsection{A Flow Cannot Change the Dimension}\labsubsec{27.1.6}
+The invertibility of \refdef{27.1.2-req} has an immediate implication. A bijective map must have a domain and codomain of the same dimension, so \textbf{the latent dimension is exactly the data dimension.}
+
+The contrast with the VAE makes the difference clear. A VAE can compress $64$-dimensional data into an $8$-dimensional latent, and in \refsubsec{25.2.4} that latent gave a linear probe accuracy of $0.952$. A flow cannot. That the flow's $64$-dimensional latent in \refsubsec{25.2.4} scored lower than the VAE's on the probe, at $0.835$, is a result of this constraint.
+
+Three practical consequences follow. First, the number of parameters is tightly tied to the data dimension. Second, flows cannot be used in applications whose purpose is compression. Third---and this is what \refsubsec{27.1.7} covers---if the data have low-dimensional structure, a theoretical problem arises.
+
+\subsection{On a Low-Dimensional Manifold the Density Is Undefined}\labsubsec{27.1.7}
+The fourth result of \refsubsec{27.1.5} is the basis of this section.
+
+If the data lie exactly on a $k$-dimensional manifold ($k<d$) in $\bbR^d$, their distribution is not absolutely continuous with respect to Lebesgue measure. That is, \textbf{no density function exists.} A flow is a device for modeling densities, so in this situation it is not well defined.
+
+What actually happens is the measurement of \refsubsec{27.1.5}. Maximum likelihood keeps shrinking the volume in the directions normal to the manifold, trying to raise the log-likelihood without bound, and the numerics become unstable in the process.
+
+If the manifold hypothesis of \refsec{23.6} is true, real data are always close to this situation. This is why the flow literature uses \textbf{dequantization}, adding noise to the data, as standard preprocessing.\sidecite{theis2016note} Adding noise spreads the support over all $d$ dimensions, so a density is defined. And the size of that noise becomes part of the reported bits/dim. \textbf{The likelihoods of two models with different dequantization schemes must not be compared.}
+
+\clearpage
+\section{Coupling Flows: RealNVP and Glow}\labsec{27.2}
+The simplest way to satisfy the three conditions of \refdef{27.1.2-req} at once is the coupling layer. If the coordinates are split in two, with one part passed through unchanged and only the other transformed, the Jacobian becomes triangular and the determinant becomes the product of the diagonal entries. This section proves that structure and covers its limits and practical pitfalls.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item Why is the Jacobian of a coupling layer triangular?
+	\item What do permutations and invertible $1\times1$ convolutions do?
+	\item What can a single coupling layer not do?
+	\item What practical pitfalls are there?
+\end{enumerate}
+
+\subsection{The Affine Coupling Layer and the Triangular Jacobian}\labsubsec{27.2.1}
+\begin{definition}[Affine Coupling Layer]\labdef{27.2.1-coup}
+	Split the coordinates as $x=(x_A,x_B)$\sidecite{dinh2017density} and define
+	\begin{equation}
+		y_A=x_A,\  y_B=x_B\odot\exp (s(x_A) )+t(x_A)
+		\labeq{27.2.1-coup}
+	\end{equation}
+	Here $s$ and $t$ may be arbitrary neural networks.
+\end{definition}\index{coupling layer}\index{RealNVP}
+
+\begin{theorem}[Triangular Jacobian]\labthm{27.2.1-tri}
+	The Jacobian of \refeq{27.2.1-coup} is
+	\begin{equation*}
+		\frac{\partial y}{\partial x}=\begin{pmatrix}I & 0\\ \frac{\partial y_B}{\partial x_A} & \mathrm{diag} (e^{s(x_A)} )\end{pmatrix}
+	\end{equation*}
+	so it is lower triangular, and
+	\begin{equation}
+		\log |\det\frac{\partial y}{\partial x} |=\sum_{j\in B}s_j(x_A)
+		\labeq{27.2.1-logdet}
+	\end{equation}
+	The inverse,
+	\begin{equation}
+		x_A=y_A,\  x_B= (y_B-t(y_A) )\odot\exp (-s(y_A) )
+		\labeq{27.2.1-inv}
+	\end{equation}
+	is computed \textbf{without inverting $s$ and $t$}.
+\end{theorem}
+
+\begin{proof}
+	Since $y_A=x_A$, $\partial y_A/\partial x_A=I$ and $\partial y_A/\partial x_B=0$. For $y_B$, with respect to each coordinate of $x_B$, $\partial y_{B,j}/\partial x_{B,j}=e^{s_j(x_A)}$, and the derivative is $0$ for $j\neq j'$, so that block is diagonal. The lower-left block takes arbitrary values but does not contribute to the determinant of a triangular matrix. So the determinant is the product of the diagonal entries, and taking logarithms gives \refeq{27.2.1-logdet}.
+
+	The inverse comes from solving \refeq{27.2.1-coup} for $x_B$. Since $y_A=x_A$, $s(x_A)$ and $t(x_A)$ can be computed \emph{as they are}, so $s$ and $t$ need not be invertible. \textbf{This is the key design of the coupling layer}: it uses arbitrary neural networks, yet the whole is invertible.
+\end{proof}
+
+\subsection{Permutations and Invertible \boldmath$1\times1$ Convolutions}\labsubsec{27.2.2}
+\refeq{27.2.1-coup} does not change $x_A$ at all. So if the same split is used throughout, half of the coordinates never change. The split must change from layer to layer.
+
+The simplest way is a fixed permutation. If a different permutation is fixed in advance for each layer, all coordinates are transformed in turn. The determinant of a permutation matrix is $\pm1$, so it contributes nothing to the log-determinant.
+
+Glow made this permutation \textbf{learnable}.\sidecite{kingma2018glow} A $1\times1$ convolution along the channels multiplies by a $c\times c$ matrix $W$, where $c$ is the number of channels, and its log-determinant, with $h\cdot w$ pixels, is
+\begin{equation}
+	\log|\det J|=h\cdot w\cdot\log|\det W|
+	\labeq{27.2.2-glow}
+\end{equation}
+Since $c$ is small, $O(c^3)$ is affordable, and an LU-decomposition parameterization makes it $O(c)$. The reading of the $1\times1$ convolution as a linear combination of channels in \refsubsec{11.4.2} is reused here as an invertible transformation.
+
+\subsection{The Limits of a Single Coupling Layer}\labsubsec{27.2.3}
+Here is the price of \refthm{27.2.1-tri}. A single layer cannot touch half of the coordinates, so \textbf{it cannot change the marginal distribution of that half.}
+
+This explains why depth is needed. With two layers every coordinate is transformed once, but the $x_B$ transformed in the first layer received information only from the not-yet-transformed $x_A$. As the layers increase, the interactions between coordinates grow deeper.
+
+Quantitatively, one can view it like this: the `effective interaction depth' of the transformations that $L$ coupling layers can represent is proportional to $L$, and the more complex the dependence between coordinates in the target distribution, the more layers are needed. \refsubsec{27.2.5} measures this on three targets.
+
+\subsection{The Jacobian of a Two-Dimensional Coupling Layer}\labsubsec{27.2.4}
+We check \refthm{27.2.1-tri} by hand for $d=2$, $A=\{1\}$, $B=\{2\}$. Since
+\begin{equation*}
+	y_1=x_1,\  y_2=x_2e^{s(x_1)}+t(x_1)
+\end{equation*}
+we have
+\begin{equation*}
+	J=\begin{pmatrix}1 & 0\\ x_2s'(x_1)e^{s(x_1)}+t'(x_1) & e^{s(x_1)}\end{pmatrix},\  \det J=e^{s(x_1)}
+\end{equation*}
+One can see that however complicated the lower-left entry is, it does not enter the determinant.
+
+\begin{exercise}
+	Compose the layer above twice, swapping the roles in the second layer ($A=\{2\}$, $B=\{1\}$). Find the determinant of the composite Jacobian and check that its logarithm is the sum of the two layers' log-determinants. Then determine when the marginal distribution of $x_1$ first changes.
+\end{exercise}
+
+\subsection{Measuring Depth, Permutations, and Stability Together}\labsubsec{27.2.5}
+We made the number of coupling layers, the presence of permutations, the scale limit, and data-dependent initialization separate knobs and measured each. The results are shown in \reffig{27.2.5-coup}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH27/27_2_5_coupling_depth.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_27_2_5.pdf}
+	\caption[{Measuring Depth, Permutations, and Stability Together}]{(a) Test log-density versus the number of layers, (b) with and without permutations, (c) the scale limit and stability, (d) variation of the result with the initialization batch.}
+	\labfig{27.2.5-coup}
+\end{figure*}
+
+\textbf{First, stacking layers increases expressiveness.} The test log-density on ring8 for $L=1,2,4,8$ was $-3.793$, $-3.799$, $-2.941$, $-2.466$, and on spiral $-2.101$, $-2.007$, $-0.690$, $-0.654$. Both targets improve most in the step $L=2\to4$. That is where, after every coordinate has seen every other once, the interactions begin to deepen.
+
+\textbf{Second, a single coupling layer cannot touch half of the coordinates.} The KS statistics comparing the output of a one-layer flow with the standard normal were $0.1555$ and $0.2602$ for the two coordinates. With two layers they fall to $0.0727$ and $0.0450$. This is the $y_A=x_A$ of \refthm{27.2.1-tri}, observed directly.
+
+\textbf{Third.} In two dimensions \textbf{random permutations did not help.} For $L=1,2,4,8$, the values were $-2.095$, $-2.021$, $-1.158$, $-0.613$ with permutations and $-2.173$, $-1.292$, $-0.598$, $-0.558$ without, so in the middle range the version without permutations was actually better. The reason is clear. At $d=2$ the alternating mask already handles the two coordinates in turn, so an extra permutation has nothing to gain, and a random permutation only breaks that regular alternation. \textbf{The benefit of permutations appears when the dimension is large}; this experiment does not meet that condition.
+
+\textbf{Fourth, the wider the limit $c$ (the looser the limit), the worse.} Raising the $c$ of the $\tanh$ limit through $1.0$, $2.0$, $5.0$ lowered the test log-density to $-0.633$, $-0.654$, $-0.849$, and no setting diverged. That is, at this scale loosening the limit did not pay off in expressiveness. The tightest limit, $c=1.0$, was the best. Neither the price of the limit nor its protection against divergence showed up in this experiment; both emerge in higher dimensions and longer training.
+
+\textbf{Fifth, the initialization batch changes the result.} Changing only the first batch used for ActNorm initialization and fixing all later random numbers gave test log-densities of $-0.5914$, $-0.9652$, $-0.8080$, a range of $0.3738$ nats. \textbf{Everything used in training is the same, yet what the first $64$ samples were changes the result.}
+
+\subsection{Numerical Instability of the Scale Term}\labsubsec{27.2.6}
+The $\exp(s)$ of \refeq{27.2.1-coup} is the root of the problem. A slightly larger $s$ makes the scale factor explode, and since $s$ enters the log-determinant linearly, the loss can push $s$ upward. In the inverse direction it is $\exp(-s)$, which conversely sticks to 0.
+
+The standard remedy is to limit $s$. Setting $s\leftarrow c\tanh(\tilde s)$ confines the scale factor to $[e^{-c},e^{c}]$. The price is expressiveness, but as the fourth result of \refsubsec{27.2.5} shows, that price is not observed at this scale.
+
+This problem is not unique to flows. The same structure appears when the gates of a recurrent network are multiplied in \refsubsec{12.4.1} and when the scales of an autoregressive flow accumulate in \refsubsec{27.3.1}. \textbf{Every structure in which multiplications accumulate carries the risk of exponential explosion and vanishing.}
+
+\subsection{Data-Dependent Initialization and Reproducibility}\labsubsec{27.2.7}
+ActNorm initializes its scale and shift from the mean and variance of the first batch. Unlike batch normalization, it uses no batch statistics during training, so it is safe even with a batch size of $1$.
+
+This design, however, punches a hole in reproducibility: \textbf{which batch comes first becomes part of the result.} The fifth result of \refsubsec{27.2.5} shows how large that is.
+
+So the reproducibility information of a flow model must include even the seed of the initialization batch. We add this item to the list of reproducibility reporting items written down in \refsubsec{53.8.6}. We met the same kind of problem in \refsubsec{8.1.5} (the batch dependence of batch normalization), and the remedy is the same: \textbf{record every random choice that enters the result.}
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{Autoregressive Flows---The Asymmetry Between Sampling and Density Evaluation}\labsec{27.3}
+Coupling layers split the coordinates into two blocks. Pushed to the limit, the split becomes one coordinate at a time, and that is the autoregressive flow. Expressiveness goes up, but a new problem arises---one direction is parallel and the other is sequential. This section derives that asymmetry and measures it.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item How do MAF and IAF differ?
+	\item Why is only one direction sequential?
+	\item What does density distillation gain, and what does it lose?
+	\item Does the autoregressive order change performance?
+\end{enumerate}
+
+\subsection{Two Directions and Their Asymmetry}\labsubsec{27.3.1}
+\begin{definition}[MAF and IAF]\labdef{27.3.1-af}
+	\textbf{MAF} $u_j=(x_j-\mu_j(x_{<j}))\exp(-\alpha_j(x_{<j}))$
+
+	\textbf{IAF} $x_j=u_j\exp(\alpha_j(u_{<j}))+\mu_j(u_{<j})$
+
+	Both\sidecite{papamakarios2017masked, kingma2016improved} have a triangular Jacobian with $\log|\det|=\mp\sum_j\alpha_j$.
+\end{definition}\index{MAF}\index{IAF}
+
+\begin{theorem}[Asymmetry of Direction]\labthm{27.3.1-asym}
+	In MAF, for $x\to u$, $\mu_j,\alpha_j$ are functions of $x_{<j}$ for every $j$ and all of $x$ is given, so it is computed in \textbf{a single forward pass}. Conversely, for $u\to x$, computing $x_j$ requires $x_{<j}$ to be available already, so \textbf{$d$ sequential evaluations} are needed.
+
+	IAF is exactly the opposite: $u\to x$ takes one pass, and $x\to u$ takes $d$.
+
+	So MAF has cheap density evaluation and expensive sampling, and IAF has cheap sampling and expensive density evaluation.
+\end{theorem}
+
+\begin{proof}
+	In the forward direction of MAF the $j$th output depends only on $x_{\leq j}$, so a single masked network\sidecite{germain2015made} can compute $(\mu_j,\alpha_j)$ for all $j$ at once (the same structure as the teacher forcing of \refsubsec{32.4.1}). In the inverse direction, $x_1$ must be obtained first before $\mu_2(x_1)$ can be computed, and only then is $x_2$ obtained. This dependence forms a chain of $d$ steps.
+
+	In IAF, $\mu_j,\alpha_j$ are functions of $u_{<j}$, and $u$ is drawn all at once from the prior, so $u\to x$ is computed in one pass. Computing the density requires recovering $u$ from a given $x$, and that is sequential.
+\end{proof}
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[font=\scriptsize, >=stealth, scale=0.9]
+		\node[font=\scriptsize\bfseries, okBlue] at (1.5,2.7) {MAF};
+		\foreach \i in {0,1,2,3}{
+			\fill[okBlue!25, rounded corners=1pt] (\i*0.75, 2.1) rectangle (\i*0.75+0.6, 2.45);}
+		\draw[->, okBlue, thick] (1.45,2.05) -- (1.45,1.7);
+		\node[okBlue, font=\scriptsize, anchor=west, align=left] at (3.1,1.87) {once\\(parallel)};
+		\foreach \i in {0,1,2,3}{
+			\fill[okBlue!12, rounded corners=1pt] (\i*0.75, 1.3) rectangle (\i*0.75+0.6, 1.65);}
+		\foreach \i in {0,1,2}{
+			\draw[->, okVerm] (\i*0.75+0.6, 1.05) -- (\i*0.75+0.75, 1.05);}
+		\node[okVerm, font=\scriptsize, anchor=west, align=left] at (3.1,1.05) {$d$ times\\(sequential)};
+
+		\node[font=\scriptsize\bfseries, okGreen] at (1.5,0.5) {IAF};
+		\foreach \i in {0,1,2,3}{
+			\fill[okGreen!25, rounded corners=1pt] (\i*0.75, -0.1) rectangle (\i*0.75+0.6, 0.25);}
+		\draw[->, okGreen, thick] (1.45,-0.15) -- (1.45,-0.5);
+		\node[okGreen, font=\scriptsize, anchor=west, align=left] at (3.1,-0.32) {once\\(parallel)};
+		\foreach \i in {0,1,2,3}{
+			\fill[okGreen!12, rounded corners=1pt] (\i*0.75, -0.9) rectangle (\i*0.75+0.6, -0.55);}
+		\node[gray, font=\scriptsize, anchor=west] at (0.0,-1.3) {same network, names reversed};
+	\end{tikzpicture}
+	\caption[{Which Direction the Same Masked Network Is Used in Decides What Is Sequential}]{Which direction the same masked network is used in decides what is sequential. Top: the side where density is cheap; bottom: the side where sampling is cheap.}
+	\labfig{27.3.1-asym}
+\end{marginfigure}
+
+\subsection{Density Distillation}\labsubsec{27.3.2}
+There is an attempt to combine the two advantages.\sidecite{oord2018parallel} Train with MAF to get cheap densities, then transfer that knowledge to an IAF to make sampling cheap.
+
+The procedure is this. First, a teacher MAF is trained by maximum likelihood. Then a student IAF is set up; samples are drawn from the student (cheap, since it is an IAF), and the KL is minimized by comparing the log-density the teacher assigns to those samples with the student's own log-density. The student's density is cheap to compute \emph{for the samples it drew itself}---because it already knows $u$.
+
+The objective is the reverse KL $\kl(q_{\text{student}}\| p_{\text{teacher}})$, which by \refthm{25.5.1-two} has a \textbf{mode-seeking tendency}. That is the price of distillation. The student may drop some of the teacher's modes, and that loss cannot be detected by looking at the student's density alone.
+
+\subsection{Counting Sequential Operations}\labsubsec{27.3.3}
+When $L$ autoregressive layers are stacked, the sequential evaluations add up layer by layer. If one layer takes $d$, then $L$ layers take $L\cdot d$, not $d^L$.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Sequential NFE for $L$ layers and data dimension $d$, in the accounting of \refdef{25.2.2-nfe}.}
+	\labtab{27.3.3-nfe}
+	\begin{tabular}{lll}
+		\toprule
+		\bfseries Architecture & \bfseries Density NFE & \bfseries Sampling NFE \\
+		\midrule
+		MAF & $L$ & $L\cdot d$ \\
+		IAF & $L\cdot d$ & $L$ \\
+		Coupling flow & $L$ & $L$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Note that the coupling flow has $L$ in both columns. \textbf{Coupling layers buy symmetry between the two directions at the price of expressiveness.} Autoregressive flows buy expressiveness and sell symmetry. Which is better depends on whether the application wants densities or samples.
+
+\subsection{Measuring the Asymmetry and the Order Dependence}\labsubsec{27.3.4}
+Using the same masked network in both directions, we measured time and NFE, and we measured performance while varying the autoregressive order. The results are shown in \reffig{27.3.4-af}.\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH27/27_3_4_maf_iaf.ipynb}.}
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_27_3_4.pdf}
+	\caption[{Measuring the Asymmetry and the Order Dependence}]{(a) Density and sampling time versus dimension, (b) the time ratio, (c) bits/dim versus autoregressive order, (d) hardware-independent NFE accounting.}
+	\labfig{27.3.4-af}
+\end{figure*}
+
+\textbf{First, the asymmetry flips exactly symmetrically.} At $d=64$, MAF took $0.86$ ms for density and $33.67$ ms for sampling, and IAF $36.35$ ms for density and $0.85$ ms for sampling. It is the same masked network, and merely reversing the names makes the two numbers trade places.
+
+\textbf{Second, the asymmetry widens in proportion to $d$.} The sampling-to-density time ratio of MAF for $d=4,8,16,32,64$ was $3.4$, $6.5$, $12.0$, $19.4$, $38.9$. This is the $O(d)$ growth predicted by \refthm{27.3.1-asym}.
+
+\textbf{Third, NFE accounting is hardware-independent.} With two layers, MAF takes $2$ evaluations for density and $2d$ for sampling, and IAF the opposite. At $d=64$ this is $2$ against $128$, and these numbers are the same on any device.
+
+\textbf{Fourth, the autoregressive order changes performance greatly.} With the same architecture and the same budget, changing only the order of the coordinates gave test bits/dim of $-0.6993$ for raster, $-2.5819$ for reversed, $-0.1074$ for column-major, $-1.7678$ for random A, and $-1.9438$ for random B.\footnote{The bits/dim here are converted from the \emph{continuous} density after the dequantization of \refsubsec{27.1.7}. The differential entropy of a continuous density can be negative, so bits/dim can be negative too, and these numbers must not be read as discrete code lengths.} \textbf{The range is $2.4745$ bits/dim}, larger than most model improvements. Interestingly, on this data the reversed order was best---filling the $8\times8$ digit images from the bottom up seems to have made the conditionals simpler.
+
+\subsection{An Exact Likelihood Does Not Mean a Cheap One}\labsubsec{27.3.5}
+The sentence ``flows give an exact likelihood'' is true but invites misunderstanding. As \reftab{27.3.3-nfe} shows, density evaluation in IAF is $L\cdot d$ sequential evaluations. With $d=3072$ and $L=8$, that is $24{,}576$.
+
+So the question to ask when choosing a flow is not ``is an exact likelihood needed?'' but \textbf{``in which direction, and how often, is the likelihood needed?''} During training it is needed at every step, for evaluation once each, and for sampling not at all. That usage pattern decides between MAF and IAF.
+
+This is why \refsubsec{25.2.2} told us to count NFE separately for density and for sampling. Lumped into one number, this choice becomes invisible.
+
+\subsection{The Choice of Autoregressive Order Changes Performance}\labsubsec{27.3.6}
+The last result of \refsubsec{27.3.4} is the basis of this section.
+
+In theory the chain rule is exact whatever order is used: $p(x)=\prod_jp(x_j\mid x_{<j})$ holds for any order. With a \emph{model of finite capacity}, however, it is different. Some orders make the conditionals simple and others make them complicated.
+
+\refsec{32.1} takes this problem head-on, and what we will see there is a conclusion with the same structure: the order is a hyperparameter, it must be reported, and it can be chosen to fit the structure of the data.
+
+\clearpage
+\section{Continuous Normalizing Flows and FFJORD}\labsec{27.4}
+What happens if infinitely many layers are stacked and sent to continuous time? The determinant becomes a trace, and the architectural constraints disappear. This section derives that limit and covers how to estimate the trace cheaply and what that costs. This section is the bridge to the flow matching of \refch{CH31}.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item What is the instantaneous change-of-variables formula?
+	\item Why is the Hutchinson estimator unbiased, and what is its variance?
+	\item Why is regularization needed?
+	\item What price remains?
+\end{enumerate}
+
+\subsection{The Instantaneous Change-of-Variables Formula}\labsubsec{27.4.1}
+\begin{theorem}[Instantaneous Change of Variables]\labthm{27.4.1-inst}
+	If $\frac{dx(t)}{dt}=f_\theta(x(t),t)$ with a Lipschitz continuous right-hand side, then along its solution
+	\begin{equation}
+		\frac{d\log p(x(t))}{dt}=-\operatorname{tr} (\frac{\partial f_\theta}{\partial x} (x(t),t ) )
+		\labeq{27.4.1-inst}
+	\end{equation}
+	holds. Therefore
+	\begin{equation}
+		\log p (x(t_1) )=\log p (x(t_0) )-\int_{t_0}^{t_1}\operatorname{tr} (\frac{\partial f_\theta}{\partial x} )dt
+		\labeq{27.4.1-int}
+	\end{equation}
+	%
+\end{theorem}
+
+\begin{proof}[Proof sketch]
+	The Jacobian of a discrete Euler step $x_{k+1}=x_k+h f(x_k)$ is $I+h \partial f/\partial x$. The first-order expansion of the determinant is
+	\begin{equation*}
+		\log |\det(I+hA) |=h \operatorname{tr}(A)+O(h^2)
+	\end{equation*}
+	(with eigenvalues $\lambda_i$, $\sum_i\log(1+h\lambda_i)=h\sum_i\lambda_i+O(h^2)$), and substituting into \refeq{27.1.1-chain} and taking the limit $h\to0$ gives \refeq{27.4.1-inst}. The rigorous proof is Liouville's theorem; see the original papers.
+\end{proof}\index{continuous normalizing flow}
+
+What \refeq{27.4.1-inst} gives is decisive: \textbf{the determinant has turned into a trace.} Without structural constraints a determinant costs $O(d^3)$, but a trace can be estimated in $O(d)$. So \textbf{$f_\theta$ may be any neural network.} Of the three conditions of \refdef{27.1.2-req}, the third disappears, and the first and second are guaranteed instead by the uniqueness of ODE solutions and by integration backward in time.
+
+The neural ODEs of \refsec{9.5}\sidecite{chen2018neural,grathwohl2019ffjord} are used here as generative models. The tools built in that chapter are the key that unlocks the architectural constraints of this chapter.
+
+\subsection{The Hutchinson Trace Estimator}\labsubsec{27.4.2}
+Computing the trace in \refeq{27.4.1-int} exactly requires the $d$ diagonal entries of the Jacobian, each of which takes one backward pass---that is, $O(d)$ backward passes. There is a cheaper way.\sidecite{hutchinson1989stochastic}
+
+\begin{theorem}[Hutchinson Estimator]\labthm{27.4.2-hutch}
+	For any random vector $v$ with $\bbE[vv^{\top}]=I$,
+	\begin{equation}
+		\operatorname{tr}(A)=\bbE_v [v^{\top}Av ]
+		\labeq{27.4.2-hutch}
+	\end{equation}
+	In particular, this holds if the components of $v$ are independent with mean 0 and variance 1 (Rademacher and standard normal variables are the typical choices).
+\end{theorem}
+
+\begin{proof}
+	$\bbE[v^{\top}Av]=\bbE [\sum_{i,j}v_iA_{ij}v_j ]=\sum_{i,j}A_{ij}\bbE[v_iv_j]=\sum_{i,j}A_{ij}\delta_{ij}=\operatorname{tr}(A)$.
+\end{proof}\index{Hutchinson estimator}
+
+The key is that computing $v^{\top}(\partial f/\partial x)v$ takes \textbf{one backward pass}. $v^{\top}(\partial f/\partial x)$ is a vector--Jacobian product, which automatic differentiation provides directly. So the cost of the trace estimate becomes $O(1)$ backward passes, or $O(k)$ with $k$ vectors $v$.
+
+The price is variance. \refeq{27.4.2-hutch} is an identity about an expectation, and with finite samples it fluctuates. That fluctuation goes straight into the gradient.
+
+\subsection{Why Regularization Is Needed}\labsubsec{27.4.3}
+The integral of \refeq{27.4.1-int} must be computed with a numerical solver, and its cost is the NFE. An adaptive solver splits its steps more finely the more complex the trajectory.
+
+The problem is that maximum likelihood does not penalize the complexity of the trajectory at all. Infinitely many vector fields produce the same density, and there is no reason for the one that optimization picks to go straight. The result is an explosion of NFE.
+
+The remedy is to add terms that penalize the trajectory.\sidecite{finlay2020train} Two representative ones are
+\begin{equation}
+	\mathcal{R}_{\text{kin}}=\int_{t_0}^{t_1}\lVert f_\theta(x(t),t)\rVert^2dt,\ 
+	\mathcal{R}_{\text{Jac}}=\int_{t_0}^{t_1} \lVert\partial f_\theta/\partial x \rVert_F^2dt
+	\labeq{27.4.3-reg}
+\end{equation}
+The first is the kinetic energy of the trajectory, and the second is the local variation of the vector field. Both straighten the trajectories.
+
+\textbf{This idea is the seed of \refch{CH31}.} Instead of straightening the trajectories by regularization, what if straight trajectories were made the target from the start? That is flow matching, and rectified flow.
+
+\subsection{The Variance of the Hutchinson Estimator and the Number of Samples}\labsubsec{27.4.4}
+Computing the variance gives grounds for choosing $k$. When $v$ is Rademacher,
+\begin{equation}
+	\operatorname{Var} [v^{\top}Av ]=\sum_{i<j} (A_{ij}+A_{ji} )^2
+	\labeq{27.4.4-var}
+\end{equation}
+(the diagonal entries do not contribute to the variance, since $v_i^2=1$). If $A$ is symmetric, this simplifies to $2\sum_{i\neq j}A_{ij}^2$. For standard normal $v$ the variance is $\lVert A\rVert_F^2+\operatorname{tr}(A^2)$ ($2\lVert A\rVert_F^2$ if symmetric), to which \emph{the diagonal entries also} contribute, and the difference between the two is exactly $2\sum_i A_{ii}^2$. \textbf{That is why Rademacher vectors are preferred.} The Jacobian $A=\partial f_\theta/\partial x$ is generally not symmetric, so the symmetric formulas must not be used as they are.
+
+Averaging $k$ samples shrinks the variance to $1/k$ of its value. The reason $k=1$ is used in practice is that training is already stochastic gradient descent, so one more source of noise can be absorbed; at evaluation time $k$ is increased.
+
+\begin{exercise}
+	Derive \refeq{27.4.4-var} directly for Rademacher $v$. Then show that for standard normal $v$ the variance is $\lVert A\rVert_F^2+\operatorname{tr}(A^2)$, and discuss when the difference between the two becomes large. Also check that for symmetric $A$ the two expressions reduce to $2\sum_{i\neq j}A_{ij}^2$ and $2\lVert A\rVert_F^2$, respectively.
+\end{exercise}
+
+\subsection{Measuring NFE and Regularization}\labsubsec{27.4.5}
+We verified the unbiasedness and variance of the Hutchinson estimator, and measured the trajectory complexity and the required NFE as functions of the regularization strength. The results are shown in \reffig{27.4.5-cnf}.\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH27/27_4_5_cnf_nfe.ipynb}.}
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_27_4_5.pdf}
+	\caption[{Measuring NFE and Regularization}]{(a) The variance of the Hutchinson estimator, (b) what regularization buys and what it sells, (c) error versus the number of solver steps, (d) the NFE needed for a target accuracy.}
+	\labfig{27.4.5-cnf}
+\end{figure*}
+
+\textbf{First, the Hutchinson estimator is unbiased, and its variance shrinks exactly as $1/k$.} For a $d=64$ matrix the variance for $k=1,2,4,8,16,32$ was $60.60$, $29.39$, $15.52$, $7.51$, $3.68$, $1.83$. The bias is of order $10^{-2}$, effectively 0. Comparing Rademacher with standard normal vectors, the Rademacher variance was smaller, as \refeq{27.4.4-var} predicts.
+
+\textbf{Second, the kinetic-energy penalty really does straighten the trajectories.} As $\lambda$ was raised from $0$ to $0.2$, the kinetic energy of the trajectories decreased monotonically: $12.842$, $5.172$, $3.988$, $2.470$.
+
+\textbf{Third.} \textbf{Regularization did not reduce the required NFE.} The number of solver steps needed to bring the log-density estimation error below $0.05$ nats was smallest at $\lambda=0$, at $8$ (NFE $32$); it was $64$ (NFE $256$) at $\lambda=0.01$ and $0.05$, and $32$ (NFE $128$) at $\lambda=0.2$. The order of the kinetic energies and the order of the required NFE do not match.
+
+This result can be read in two ways, and this experiment alone cannot decide between them. One is that the scale---$2$ dimensions and $1{,}000$ steps---was too small for the NFE explosion reported in the literature to occur at all. The other is that in this experiment regularization worked not as an NFE regulator but as a \emph{stabilizer}. Indeed, raising $\lambda$ \emph{improved} the test log-density from $-10.897$ to $-4.447$. That regularization improved the likelihood is a sign that training without it did not go well. \textbf{Either way, one cannot write that ``regularization reduces NFE'' was confirmed at this scale.}
+
+\textbf{Fourth, merely changing the seed of the trace estimate makes the result waver.} With the same model, the same data, and the same solver, changing only the Hutchinson seed gave a standard deviation of $0.0077$ and a range of $0.0315$ nats in the log-density estimate. At evaluation it is this much, but \textbf{during training this noise enters the gradient at every step.}
+
+\subsection{The Variance of the Trace Estimate Shakes Training}\labsubsec{27.4.6}
+The last result of \refsubsec{27.4.5} is the basis of this section.
+
+The mechanism is this. The estimator of \refeq{27.4.2-hutch} sits inside the loss, so its variance becomes the variance of the loss and then of the gradient. And unlike minibatch noise, this noise \textbf{arises even on the same data}: evaluating the same batch twice gives different values.
+
+There are three practical remedies. At evaluation time, increase $k$. During training, draw a new $v$ for each sample but \textbf{keep that $v$ fixed during the ODE integration of that sample}\sidecite{grathwohl2019ffjord}. Do not share one $v$ across the batch, because the noise of the samples would then lean in the same direction and the variance of the batch mean would actually grow. And in the final report, \textbf{state $k$ and the solver settings}; without them, bits/dim cannot be reproduced.
+
+\subsection{The Nondeterminism of Adaptive Solvers}\labsubsec{27.4.7}
+An adaptive solver changes its step size according to its error estimate. So even with the same model and the same input, \textbf{the number of steps differs from run to run, and the results differ slightly too.} When Hutchinson noise enters the error estimate, this nondeterminism grows.
+
+We met the same problem for neural ODEs in \refsubsec{9.6.5}, and \refch{CH53} treats reproducibility systematically. What to settle here is the reporting rule: \textbf{results for continuous flows must state the solver type, the tolerances, and the distribution of the observed NFE.} A fixed-step solver removes the nondeterminism but loses the accuracy guarantee.
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{Why Flows Did Not Win}\labsec{27.5}
+Why was the family that gives an exact likelihood cheaply pushed out of image generation? This section organizes the answer around three structural constraints, measures it with an equal budget, and identifies where flows nevertheless remain. It also previews how \refch{CH31} revived these ideas.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item What does each of the three constraints prevent?
+	\item How far behind are flows with the same budget?
+	\item In which applications are flows still the best?
+	\item What must accompany the judgment that flows ``lost''?
+\end{enumerate}
+
+\subsection{Three Constraints}\labsubsec{27.5.1}
+The three conditions of \refdef{27.1.2-req} become, as they stand, three constraints.
+
+\textbf{Constraint one---invertibility restricts the architecture.} Each layer must be a bijection, so arbitrary neural networks cannot be used. Coupling layers cannot touch half of the coordinates (\refsubsec{27.2.3}), and autoregressive flows are sequential in one direction (\refthm{27.3.1-asym}). The family of functions they can represent is narrower than that of an unconstrained network with the same number of parameters.
+
+\textbf{Constraint two---the dimension cannot change.} The latent dimension equals the data dimension (\refsubsec{27.1.6}), so the number of parameters is tightly tied to the data dimension, and for data on a low-dimensional manifold the density is not well defined (\refsubsec{27.1.7}).
+
+\textbf{Constraint three---the cost of the determinant.} The log-determinant must be tracked at every layer, so training is more expensive for the same number of parameters. Continuous flows eased this constraint with the trace but acquired solver cost and estimator variance in its place (\refsec{27.4}).
+
+\subsection{Quantifying the Loss of Expressiveness}\labsubsec{27.5.2}
+There is a way to measure the size of constraint one: compare the performance of constrained and unconstrained models with the same parameter budget.
+
+\refsubsec{27.2.5} is a miniature version of this. Adding coupling layers raises performance, and that rise is precisely ``the cost of compensating for the structural constraint with depth.'' The more complex the target, the more layers were needed.
+
+\refsubsec{27.5.4} is the full-scale measurement: a flow, a diffusion model, and an autoregressive model are matched in parameter count and trained on the same data.
+
+\subsection{Where Flows Nevertheless Remain}\labsubsec{27.5.3}
+In three applications flows are still competitive.
+
+\textbf{Posterior approximation in variational inference:} In \refsec{26.2} we took $q_\phi(z\mid x)$ to be a diagonal Gaussian. With a flow, one gets a much more expressive posterior and the gap shrinks.\sidecite{rezende2015variational} IAF was designed for this use\sidecite{kingma2016improved}---sampling is cheap, and the density of its own samples comes free.
+
+\textbf{Boltzmann generators\sidecite{noe2019boltzmann}:} In the problem of sampling from the Boltzmann distribution $p(x)\propto e^{-U(x)/(k_BT)}$ of a physical system, a flow gives an exact density, so importance weighting can correct the bias exactly. This is a setting that demands \emph{unbiased} estimates, and models that only approximate the density cannot take the place of flows here.
+
+\textbf{Simulation-based inference\sidecite{cranmer2020frontier}:} A flow approximates the posterior distribution of a simulator whose likelihood cannot be computed. Here too what is needed is a density, not samples.
+
+The three applications have something in common: \textbf{the density itself is the final product, not samples.} The practice of ranking families by sample quality makes these places invisible.
+
+\subsection{Competing on the Same Budget}\labsubsec{27.5.4}
+We matched parameter counts and trained the three families on the same data with the same number of steps. The results are shown in \reffig{27.5.4-cmp}.\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH27/27_5_4_budget_comparison.ipynb}.}
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_27_5_4.pdf}
+	\caption[{Competing on the Same Budget}]{(a) NFE versus FID, (b) bits/dim of the two families that give an exact likelihood, (c) training cost, (d) the distribution of log-likelihoods in out-of-distribution detection.}
+	\labfig{27.5.4-cmp}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[{Competing on the Same Budget}]{Three families with matched parameter counts, on the same data with the same number of steps. The bits/dim of diffusion were not measured here---not because they cannot be computed, but because they require integrating the probability flow ODE (\refsubsec{25.1.5}).}
+	\labtab{27.5.4-cmp}
+	\begin{tabular}{llL{1.5cm}C{1.3cm}l}
+		\toprule
+		\bfseries Family & \bfseries Parameters & \bfseries bits/dim & \bfseries Sample NFE & \bfseries FID \\
+		\midrule
+		Flow & 593{,}920 & \bfseries $-2.204$ & \bfseries 1 & 20.70 \\
+		Autoregressive & 583{,}619 & $3.760$ & 64 & 35.58 \\
+		Diffusion & 533{,}493 & ODE required & 100 & \bfseries 17.64 \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\textbf{First, diffusion leads in sample quality.} The FID was $17.64$ for diffusion, $20.70$ for the flow, and $35.58$ for the autoregressive model. The differences are not large, but the order matches the narrative of the literature. Even with its NFE cut to $10$, diffusion reaches an FID of $21.00$, close to the flow.
+
+\textbf{Second, on the likelihood axis the flow won.} The test bits/dim was $-2.204$ for the flow and $3.760$ for the autoregressive model. The two values are on the same scale: both are continuous densities in logit space with the Jacobian of the transformation added, measured on the raw-data scale. We also note that this version, widened to match the parameter count, was actually worse than the smaller version of the same architecture (\reftab{25.2.4-four}, $-0.653$). On this data, a two-layer masked-MLP autoregressive model was much weaker than eight coupling layers. \textbf{The generalization ``autoregressive models are strong on likelihood'' does not hold unless the architecture and scale are stated.}
+
+\textbf{Third, the training costs differ.} For the same number of steps, the flow took $64.7$ s, the autoregressive model $22.7$ s, and diffusion $15.6$ s. \textbf{The flow is $4.1$ times as expensive as diffusion}, because it must track the log-determinant at every layer and keep the computational graph for the backward pass.
+
+\textbf{Fourth, where a density is needed, the flow is the best.} On the task of detecting noise-added out-of-distribution samples by log-likelihood (an easy case; the warning of \refsubsec{25.1.2} that likelihood-based detection often works backward in high dimensions still stands), the AUROC was $1.000$ for the flow and $0.998$ for the autoregressive model. \textbf{Both produce these values in a single forward pass.} Doing the same with diffusion requires integrating the probability flow ODE, at a cost of around NFE $100$.
+
+\subsection{``Lost'' on Which Benchmark?}\labsubsec{27.5.5}
+Summarizing the results of \refsubsec{27.5.4} as ``flows lost'' is only half right. Precisely, \textbf{they lost on the sample-quality axis.} On the likelihood axis they won, and in out-of-distribution detection both models were nearly perfect.
+
+This distinction matters for the same reason as the principle set up in \refsec{25.3}: ranking by one metric makes the axes that metric cannot see disappear. As the generative-model literature organized itself around FID, the perspective of applications that need densities became less visible.
+
+So the first question to ask when choosing a family is not ``which is better?'' but \textbf{``is the product of my application samples or a density?''}
+
+\subsection{Chapter~31 Revived Flows}\labsubsec{27.5.6}
+Two concepts built in \refsec{27.4} carry over to Chapter~31.
+
+First, \textbf{the continuous-time vector field}. The $f_\theta(x,t)$ of \refeq{27.4.1-inst} becomes, as it is, the object of learning in \refch{CH31}. The difference is the objective---instead of maximum likelihood, one \emph{regresses onto the vector field of a predetermined probability path}. Then there is no need to compute the log-determinant, and the two prices of \refsec{27.4} (solver cost and estimator variance) disappear from the training stage.
+
+Second, \textbf{straightening the trajectories}. If the kinetic-energy penalty of \refeq{27.4.3-reg} was an attempt to straighten the trajectories, rectified flow takes straight paths as its target from the start. Straight trajectories integrate with few NFE, so the sampling-cost axis of the triangle of \refsec{25.2} improves.
+
+Third---and this is the nodal point of the narrative of Part 5---\textbf{the unification with diffusion}. What we will see in \refch{CH31} is that diffusion models too are an instance of flow matching with a particular probability path. This is where the tools of \refch{CH27} meet the subjects of Chapters~\hyperref[ch:CH29]{29}--\hyperref[ch:CH30]{30}, and so the statement ``flows lost'' is not accurate in time either.
+
+We split the distribution along the axis of a chain of invertible transformations. What we gained was the ability to compute the exact log-likelihood in a single forward pass; the price was architectural constraints and a fixed dimension.
+
+One structure was confirmed again and again in this chapter: \textbf{to buy tractability, one must sell structure.} Coupling layers let half of the coordinates pass through to make the determinant cheap (\refsubsec{27.2.3}), autoregressive flows bought expressiveness and sold the symmetry between the two directions (\refthm{27.3.1-asym}), and continuous flows bought architectural freedom and took on solver cost and estimator variance (\refsec{27.4}).
+
+And the measurements showed the size of those prices. A single coupling layer produced outputs that deviated strongly from the standard normal for half of the coordinates (KS statistics $0.16$ and $0.26$), the sampling time of the autoregressive flow at $d=64$ was $38.9$ times its density-evaluation time, and with the same parameter budget the training time of the flow was $4.1$ times that of diffusion.
+
+Still, there are two reasons to learn this chapter. First, in applications whose product is a density, flows are still the best: on easy, noise-added out-of-distribution detection they reached an AUROC of $1.000$ in a single forward pass. Second, the continuous-time vector field of \refsec{27.4} comes back to life in \refch{CH31}.
+
+\begin{center}
+	\decorule
+\end{center}
+
+The next chapter gives up the density altogether. It only produces samples, and trains them, with the help of another network, until they cannot be told apart from real ones. What remains and what becomes hard once the likelihood is gone is the subject of \refch{CH28}.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_27_jacobi.jpg}
+	\caption{Carl Gustav Jacob Jacobi}
+\end{marginfigure}
+
+\begin{kaobox}[title=When one determinant rules the design]
+	How does a density change when a random variable is transformed? The Jacobian determinant tells us. It is the number that measures how much the transformation stretches or shrinks space, and the density is divided or multiplied by that much. Flow models use only transformations whose determinants are cheap; that is how coupling layers and autoregressive flows came about. They gave up expressiveness and chose tractability.
+	
+	Carl Gustav Jacob Jacobi (1804--1851) was the one who treated this determinant systematically. He was also famous for his lectures: unusually for German universities of the time, he taught what he had just discovered. He created a format in which he worked on open problems together with his students, and today's research seminar is thought to have come from it.
+	
+	He had a clear view of the purpose of mathematics. When Fourier said that mathematics should serve to explain natural phenomena, Jacobi replied: ``The sole purpose of mathematics is the honor of the human mind.''
+\end{kaobox}

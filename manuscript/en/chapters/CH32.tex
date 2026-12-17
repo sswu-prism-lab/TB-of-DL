@@ -1,0 +1,926 @@
+% translated-from: d44eeea chapters/CH32.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Autoregressive Generation}\labch{CH32}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}T}{he} oldest answer comes last. Autoregression starts from a single law, the chain rule of probability, and that law is always exact: no approximation, no lower bound, no discriminator. \textbf{Even so, this chapter carries more warnings than any other in Part 5.}
+
+The reason lies in the honesty of autoregression. Because the likelihood is exact, the training signal is clean, and so the problems are pushed outside the model: in which order to factorize (\refsec{32.1}), what to treat as a single token (\refsec{32.2}), and how to draw from the learned distribution (\refsec{32.3}). These three appear nowhere in the objective, yet they change the results greatly. \textbf{Much of what is actually discussed when the performance of an autoregressive model is discussed is not the model.}
+
+The remaining sections follow from that observation. The problem that training and inference take place under different conditions (\refsec{32.4}), techniques for parallelizing sequential generation (\refsec{32.5}), and methods for enforcing a grammar on the output (\refsec{32.6}) are all work that ``leaves the model as it is and fixes what surrounds it.''
+
+And \refsec{32.7} closes Part 5. It shows that autoregression and diffusion are not different families but \textbf{one framework differing in the order in which information is revealed}, and returns to the first sentence of \refch{CH25}.
+
+\section{Chain-Rule Factorization and Order Dependence}\labsec{32.1}
+We start from the simplest thing, and see how that simplicity hides a choice.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item Why is the chain-rule factorization always exact?
+	\item Then why does the order change performance?
+	\item How does it relate to any-order models?
+	\item What does the choice of order assume?
+\end{enumerate}
+
+\subsection{An Exact Factorization, Different Difficulties}\labsubsec{32.1.1}
+\begin{definition}[Autoregressive Factorization]\labdef{32.1.1-ar}
+	For a permutation $\pi$,
+	\begin{equation}
+		p(x)=\prod_{k=1}^{d}p(x_{\pi(k)}| x_{\pi(1)},\dots,x_{\pi(k-1)})
+		\labeq{32.1.1-chain}
+	\end{equation}
+	and this equality holds for \textbf{every} $\pi$.
+\end{definition}\index{autoregressive model}
+
+\refeq{32.1.1-chain} follows from the definition of probability, so it is not an approximation. The ELBO of \refch{CH26} was a lower bound, the GAN of \refch{CH28} did not compute the likelihood at all, and the diffusion of \refch{CH29} was a weighted lower bound. Here it is an equality.
+
+Then the order should not matter. \textbf{For an infinite-capacity model, it does not.} With finite capacity, things are different.
+
+\begin{proposition}[Finite Capacity and Order]\labprop{32.1.1-cap}
+	Suppose a model family $\mathcal{F}$ incurs an error $\epsilon_k^{(\pi)}$ when approximating each conditional. Then
+	\begin{equation}
+		\kl(p\,\|\,p_\theta^{(\pi)})=\sum_{k=1}^{d}\bbE[\kl(p(x_{\pi(k)}| x_{\pi(<k)})\,\|\,p_\theta(x_{\pi(k)}| x_{\pi(<k)}))]
+		\labeq{32.1.1-decomp}
+	\end{equation}
+	and the size of each term depends on $\pi$.
+\end{proposition}
+
+\refeq{32.1.1-decomp} is the answer. \textbf{The total error is the sum of the approximation errors of the conditionals, and some orders produce conditionals that are easy to approximate while others produce hard ones.}
+
+What makes a conditional easy? When the conditioning variables are strongly associated with the prediction target, and that association matches the inductive bias of the model. This is why raster order works well for images\sidecite{oord2016pixel}: the preceding pixels are spatially close, and the correlations of natural images are local. In the measurements of \refsubsec{32.1.4}, the correlation between the locality of the order (the mean distance between consecutively visited pixels) and bits/pixel was $+0.88$, and the fixed random order was the worst at every capacity.
+
+\subsection{Any-Order Models}\labsubsec{32.1.2}
+Instead of choosing one order, we can also learn \emph{all} orders\sidecite{uria2016neural}. The objective is the expectation over permutations.
+\begin{equation}
+	\mathcal{L}_{\text{AO}}=\bbE_{\pi\sim U(S_d)}\left[-\sum_{k}\log p_\theta(x_{\pi(k)}| x_{\pi(<k)})\right]
+	\labeq{32.1.2-ao}
+\end{equation}
+
+We already met this in \refthm{30.5.2-mask}: \textbf{the objective of masked diffusion is exactly \refeq{32.1.2-ao}.} So any-order autoregressive models and masked diffusion models are one thing under two names.
+
+There is a price. A single network has to handle all $d!$ orders, so its likelihood tends to be worse than that of a fixed-order model. This is because a single network divides its capacity among many orders, and it is separate from the looseness of the bound expressed by the Jensen inequality of \refeq{30.5.2-jensen}. What is gained is filling in arbitrary positions and parallel decoding.
+
+\subsection{The Complexity an Order Creates}\labsubsec{32.1.3}
+Let us check this by working an exercise.
+\begin{exercise}
+	Let three binary variables $(a,b,c)$ satisfy $c=a\oplus b$ (exclusive or), with $a,b$ uniform and independent.
+	\begin{enumerate}
+		\item Write all three conditionals in the order $(a,b,c)$. How many parameters does each need?
+		\item Do the same in the order $(c,a,b)$.
+		\item If each conditional is approximated by a model that ``looks only at the immediately preceding variable,'' which of the two orders has the advantage?
+		\item How does the answer change if the three variables satisfy $c=a$ instead of $c=a\oplus b$?
+		\item Combining the answers to items 3 and 4, write in one sentence what a ``good order'' depends on in the data.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Changing the Order in Images}\labsubsec{32.1.4}
+We train autoregressive models on $8\times8$ digit images in four orders, compare bits/pixel, and check whether the gap narrows as the capacity grows\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH32/32_1_4_orderings.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_32_1_4.pdf}
+	\caption[The Effect of Order]{(a) Four orders. (b) The same data and the same budget, yet the performance diverges. (c) As capacity grows, the gap narrows. (d) Local orders are easier to learn.}
+	\labfig{32.1.4-order}
+\end{figure*}
+
+Here are the measurements. At width $96$, the test bits/pixel of the four orders were raster $0.625$, spiral $0.652$, column-major $0.653$, and fixed random $0.702$. \textbf{Learning the same joint distribution with the same budget, the order alone makes a $12.3$\% difference.} At width $48$ the difference was $22.8$\%. \textbf{The smaller the capacity, the more the order matters.}
+
+\subsection{The Choice of Order Is an Inductive Bias}\labsubsec{32.1.5}
+\begin{dlcaution}
+	The order is not a hyperparameter but an \textbf{inductive bias}. And data with a natural order are rarer than one might think.
+\end{dlcaution}
+
+Data with a time axis (speech, sensor signals, text) have a natural order, because their causal structure fixes the direction.
+
+Far more data do not. Pixels of an image, atoms of a molecule, elements of a set, and rows of a table have no fixed order. We \emph{choose} one, and that choice plants in the model the assumption that ``information flows in this direction.''
+
+\textbf{The viewpoint of Part 3 pays off here.} In \refsec{18.2} we saw that equivariant structure plants the symmetries of the data in the architecture. Choosing an order is the opposite: \textbf{it breaks a symmetry that is there}. A set has permutation symmetry, and choosing an order makes that symmetry disappear. That is why autoregressive models face a fundamental awkwardness with permutation-invariant data.
+
+\subsection{An Exact Factorization Does Not Guarantee Performance}\labsubsec{32.1.6}
+\begin{dlcaution}
+	The fact that ``the chain rule is always exact'' does not imply that ``the order does not matter.'' \reffig{32.1.4-order}(b) is the counterexample.
+\end{dlcaution}
+
+This confusion has a form we have met several times in this book. In \refsubsec{27.1.1} we saw that even though the change-of-variables formula is exact, expressiveness is bound to the architecture, and in \refsubsec{26.2.1} we saw that even though the ELBO identity is exact, the family of inference distributions determines the gap. \textbf{Mathematical exactness says nothing about learnability.}
+
+\clearpage
+
+\section{What the Tokenizer Decides in Advance}\labsec{32.2}
+Autoregressive models handle sequences of discrete tokens. Then what is a token? The answer to this question is fixed before the model is trained, and that answer largely determines what the model can do.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item What does each of BPE and the unigram LM optimize?
+	\item What does the tokenizer decide?
+	\item How do token boundaries limit capabilities?
+	\item Where should one look first when diagnosing a failure?
+\end{enumerate}
+
+\subsection{Two Algorithms and Their Objectives}\labsubsec{32.2.1}
+\textbf{Byte pair encoding} (BPE) comes from a compression algorithm\sidecite{sennrich2016neural}. Starting from characters, it repeatedly merges \emph{the most frequent adjacent pair}, and it stops when it reaches the target vocabulary size.
+
+\begin{algorithm}[!htbp]
+	\caption{Learning a BPE Vocabulary}
+	\labalg{32.2-bpe}
+	\KwIn{corpus $\mathcal{C}$, target vocabulary size $K$}
+	\KwOut{a sequence of merge rules}
+	$V\leftarrow$ all characters appearing in $\mathcal{C}$\;
+	$\mathcal{M}\leftarrow[\,]$\;
+	\While{$|V|<K$}{
+		$(a,b)\leftarrow\arg\max_{(a,b)}\mathrm{count}(ab)$\tcp*{the most frequent adjacent pair}
+		$V\leftarrow V\cup\{ab\}$;\quad $\mathcal{M}.\mathrm{append}((a,b))$\;
+		replace every $ab$ in $\mathcal{C}$ with a new symbol\;
+	}
+	\Return{$\mathcal{M}$}\;
+\end{algorithm}
+
+What \refalg{32.2-bpe} optimizes is a \textbf{greedy compression rate}: at each step it picks the \emph{most frequent} adjacent pair. Since occurrences of pairs can overlap, the most frequent pair is not always the pair that shortens the sequence the most; frequency is a proxy for the reduction in length. A global optimum is not guaranteed, and the order of merges determines the result.
+
+The \textbf{unigram LM} starts from a probability model\sidecite{kudo2018subword}. Beginning with a large candidate vocabulary, it maximizes the likelihood of a unigram model that assigns a probability to each piece, and repeatedly removes the pieces whose removal costs the least likelihood. What it optimizes is the \textbf{corpus likelihood}.
+
+The two objectives differ, so the results differ too. BPE tends to keep frequent strings whole, while the unigram model keeps pieces that are probabilistically useful. \textbf{Neither optimizes `units of meaning.'}
+
+\subsection{What the Tokenizer Decides}\labsubsec{32.2.2}
+\begin{table*}[!htbp]
+	\centering
+	\caption[What the Tokenizer Decides]{What is already decided before model training begins. None of it is easy to change later.}
+	\labtab{32.2.2-decides}
+	\begin{tabular}{L{2.2cm}L{3.3cm}L{3.0cm}}
+		\toprule
+		\bfseries What is decided &\bfseries What it affects &\bfseries Where it causes problems \\
+		\midrule
+		Vocabulary size & parameters in the embedding and output layers & budget allocation in small models \\
+		Sequence length & attention cost $O(L^2)$ & effective capacity of the context window \\
+		Handling of rare words & representation of rare concepts & proper nouns, technical terms \\
+		Number representation & digit alignment & arithmetic (\refsubsec{32.2.5}) \\
+		Compression rate per language & number of tokens for the same content & multilingual fairness and cost \\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+The last row deserves a note. With a tokenizer trained mainly on English, the number of tokens needed to express the same content varies greatly from language to language. Under per-token billing that is directly a difference in cost, and with a fixed context window it is a difference in effective context length. \textbf{An imbalance in compression becomes an imbalance in access.} We return to this as a matter of fairness in \refsec{51.3}.
+
+\subsection{Token Boundaries Cut Off Capabilities}\labsubsec{32.2.3}
+There are famous cases of language models failing: they cannot count the letters of a word, they get multi-digit addition wrong, and they struggle with character-level manipulation. These failures are often interpreted as limits of the architecture.
+
+\textbf{Much of it is a problem of token boundaries.} If a word is a single token, the model cannot see the characters inside it; it sees only one embedding vector. To count letters, that information would have to be compressed into the embedding, and there is no guarantee that it will be. Spelling information can sometimes be partially read out of token embeddings by probes, so the information is not blocked in principle, but the training signal is indirect, and there is no basis for expecting that information to suffice for counting letters.
+
+Arithmetic is more structural\sidecite{lee2024digit}. If a three-digit number is a single token, $472$ and $473$ have no relation in the embedding space, and even when the number is split into digits, \textbf{the direction of carrying and the direction of generation disagree}. \refsubsec{32.2.5} puts numbers on this: with the same network and the same data, the exact-match accuracy on three-digit addition was $0.168$ for digit-wise forward order, $0.9995$ for digit-wise reversed order, and $0.012$ for chunks.
+
+\begin{figure}[!htbp]
+	\centering
+	% coordinates as they are: 7.7cm x 3.7cm (within \Wtext=10cm); no scale.
+	% 472+139=611: ones 2+9=11 (carry), tens 7+3+1=11 (carry), hundreds 4+1+1=6.
+	% if the sum is fixed to four digits, the first token = the last carry (the 0 of 0611).
+	\begin{tikzpicture}[
+		tok/.style  = {draw, rounded corners=2pt, minimum height=0.55cm,
+			minimum width=0.55cm, inner sep=1pt, font=\small},
+		ar/.style   = {-{Stealth[length=1.8mm]}, line width=0.9pt},
+		alab/.style = {font=\scriptsize, inner sep=1.5pt},
+		ttl/.style  = {font=\scriptsize, inner sep=0pt, anchor=south west}]
+		
+		% ================= top: digit-wise tokenization =================
+		\begin{scope}
+			\node[ttl] at (-0.275,1.12) {digit-wise tokenization};
+			
+			\foreach \d/\i in {4/0, 7/1, 2/2}
+			{\node[tok, fill=okSky!22] at (0.65*\i,0) {\d};}
+			\node[tok, fill=gray!12] at (1.95,0) {$+$};
+			\foreach \d/\i in {1/0, 3/1, 9/2}
+			{\node[tok, fill=okSky!22] at (2.6+0.65*\i,0) {\d};}
+			\node[tok, fill=gray!12] at (4.55,0) {$=$};
+			\node[tok, fill=okOrange!25, draw=okVerm, line width=0.9pt] at (5.20,0) {0};
+			\foreach \d/\i in {6/1, 1/2, 1/3}
+			{\node[tok, fill=okOrange!25] at (5.2+0.65*\i,0) {\d};}
+			
+			\draw[ar, okVerm]  (4.925,0.58)  -- (7.425,0.58);
+			\node[alab, okVerm, anchor=south] at (6.175,0.68) {generation direction};
+			\draw[ar, okGreen] (7.425,-0.58) -- (4.925,-0.58);
+			\node[alab, okGreen!60!black, anchor=north] at (6.175,-0.68) {carry direction};
+		\end{scope}
+		
+		% ================= bottom: chunk tokenization =================
+		\begin{scope}[yshift=-2.0cm]
+			\node[ttl] at (-0.275,0.45) {chunk tokenization};
+			
+			\node[tok, fill=okSky!22, minimum width=1.3cm]    at (0.375,0) {472};
+			\node[tok, fill=gray!12]                          at (1.42,0)  {$+$};
+			\node[tok, fill=okSky!22, minimum width=1.3cm]    at (2.465,0) {139};
+			\node[tok, fill=gray!12]                          at (3.51,0)  {$=$};
+			\node[tok, fill=okOrange!25, minimum width=1.3cm] at (4.555,0) {611};
+		\end{scope}
+	\end{tikzpicture}
+	\caption[Token Boundaries and Carrying]{Even with digit-wise tokenization, the direction of generation (from the left) and the direction of carrying (from the right) disagree. If the sum is fixed to four digits, the first token (vermilion border) is the carry itself: whether it is $0$ or $1$ depends on the entire carry chain starting from the far right, and in $472+139$ that chain contains two carries. The chain actually reaches the first token, however, only in the rare cases where the higher digits sum to exactly 9, so in most cases the first token is determined by the sizes of the two numbers alone. In the measurements (\refsubsec{32.2.5}), what broke the forward order was not the first token but the least significant digit, written last. Chunk tokenization removes the direction problem but loses compositionality, so it has no basis for predicting an answer it has never seen.}
+	\labfig{32.2.3-carry}
+\end{figure}
+
+\subsection{Checking Different Segmentations of the Same Sentence}\labsubsec{32.2.4}
+Let us check this by working an exercise.
+\begin{exercise}
+	\begin{enumerate}
+		\item Choose a short Korean sentence and an English sentence with the same meaning, segment both with two public tokenizers, and compare the numbers of tokens.
+		\item Compute the ratio of the token counts for the two languages, and describe what it means for the context window and cost.
+		\item Check how the number ``$1234567$'' is split by each tokenizer.
+		\item How does the result of item 3 connect to the experiment of \refsubsec{32.2.5}?
+		\item Find an example in which the same word is segmented differently at the beginning of a sentence and in the middle. (It is common for a leading space to be part of the token.)
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Number Tokenization and Arithmetic}\labsubsec{32.2.5}
+We train three-digit addition with the same model and the same data, changing only the tokenization of numbers. We compare three conditions: digit-wise, chunk, and reversed output\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH32/32_2_5_number_tokens.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_32_2_5.pdf}
+	\caption[The Effect of Number Tokenization]{(a) Same model, same data, yet the tokenization decides the accuracy. (b) The forward order breaks down at the digit \emph{written last}. (c) With more digits both schemes break down, but the reversed order holds out longer. (d) What the tokenizer decided in advance.}
+	\labfig{32.2.5-num}
+\end{figure*}
+
+This experiment has one result that differed from expectations, and we report it as it is. In forward order, the hardest digit was not the most significant but the \textbf{least significant} (per-digit accuracy under teacher forcing: $0.999/0.985/0.936/0.181$). Thinking about why, it makes sense. The higher digits are almost determined by the \emph{magnitudes} of the two operands alone, so the network approximates them easily, while the least significant digit requires the exact modular sum of two digits. And forward order writes that hard digit \emph{last}, while carrying starts exactly at that digit. Writing in reverse puts the hard digit first, after which carrying becomes a local rule (in reversed order, the per-digit accuracy was at least $0.999$ for all four digits).
+
+\subsection{Checking the Tokenizer}\labsubsec{32.2.6}
+\begin{dlcaution}
+	Before concluding that a model's failure is a limit of the architecture or scale, one must first check \textbf{whether the input representation makes the task possible}.
+\end{dlcaution}
+
+We made a diagnosis of the same form in \refsubsec{22.4.2}: the moment something is bundled into one unit, the structure \emph{within} the unit becomes invisible to the model and only the relations \emph{between} units remain, so deciding the unit is deciding an inductive bias. \textbf{In both cases, it was not ``the model cannot do it'' but ``the information is not in the input.''}
+
+We set the order of diagnosis as a convention.
+
+\begin{dlconvention}
+	When diagnosing a failure of a generative model, follow this order. (1) Does the input representation contain the information the task needs (tokenizer, resolution, preprocessing)? (2) Does the training data contain examples of the task? (3) Can the decoding strategy reveal the capability (\refsec{32.3})? (4) Only then discuss architecture and scale. This book does not treat as a conclusion any discussion of architecture that has not checked the first three.
+\end{dlconvention}
+
+\subsection{The Tokenizer and the Domain}\labsubsec{32.2.7}
+\begin{dlcaution}
+	A tokenizer is trained to fit the pretraining corpus. When the domain changes, the compression rate drops, and that leads directly to losses in cost and effective context length.
+\end{dlcaution}
+
+Code, chemical formulas, genome sequences, and minority languages differ from the statistics of general corpora. If the token count multiplies on such data, the content that fits into the same context window shrinks by the same factor.
+
+It is also hard to change. Replacing the tokenizer makes the embedding matrix meaningless, so it amounts to retraining. \textbf{The choice of tokenizer is one of the hardest decisions to reverse, and yet one of the least discussed early in a project.}
+
+\clearpage
+
+\section{Decoding Strategies}\labsec{32.3}
+The model gives a distribution. How should we draw from it? This section makes one claim: \textbf{that is not a problem of the model but a problem of evaluation.}
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item What does each strategy do?
+	\item What is the beam search paradox?
+	\item How do temperature, top-$k$, and top-$p$ differ from one another?
+	\item Why must the strategy be specified?
+\end{enumerate}
+
+\subsection{The Maximum Likelihood Sequence Is Not a Good Sequence}\labsubsec{32.3.1}
+Greedy decoding picks the most probable token at each time step. Beam search keeps the top $B$ partial sequences to find a better complete sequence. Both are attempts to approach $\arg\max_x p_\theta(x)$.
+
+But should that be the goal?
+
+\begin{dlcaution}
+	\textbf{The beam search paradox}: widening the beam finds sequences with higher model likelihood, but the quality of those sequences actually gets worse\sidecite{stahlberg2019nmt}.
+\end{dlcaution}
+
+The reason lies in the geometry of high-dimensional distributions. The mode is not a typical sample. If $d$ independent Bernoulli variables each have $p=0.6$, the mode is the sequence ``all 1s,'' but its probability is $0.6^d$, exponentially small, and actual samples have about 60\% ones. \textbf{The single point of highest probability and the region where the probability mass is concentrated are in different places.}
+
+The experiment of \refsubsec{32.3.5} puts numbers on this. On a hidden Markov source, the model log-likelihood of the mode sequence is $-0.774$ per token, \emph{higher than that of real data} (the data have $-1.503$), yet its KL to the 3-gram distribution is $850.6$ times worse ($2.637$ versus $0.0031$). The fraction of distinct 3-grams is $0.0007$, far below the real data's $0.0095$, close to repeating the same string. The self-overlap is $1.000$. \textbf{``The most probable output'' is not a typical sample of the distribution the model actually represents.}
+
+There is a case in machine translation where this phenomenon appeared in the extreme: with exhaustive search, the \emph{empty string} was the maximum likelihood output for a substantial fraction of inputs. Beam search worked well not because the search was exact but \textbf{because it was inexact}.
+
+One caveat. Widening the beam does not always change the result. On a source with strong self-transitions, like the target of \refsubsec{32.3.5}, greedy decoding already finds the mode sequence, so the outputs at beam widths $1$ and $16$ are the same. \textbf{The essence of the paradox lies not in the width of the beam but in ``taking maximum likelihood as the goal'' itself.}
+
+\subsection{The Geometry of Temperature, Top-$k$, and Top-$p$}\labsubsec{32.3.2}
+The sampling strategies reshape the distribution.
+
+\textbf{Temperature} $T$ divides the logits by $T$. As seen in \refsec{2.4}, as $T\to0$ the distribution concentrates on the mode, and as $T\to\infty$ it becomes uniform. Viewing the probability vector as a point on the simplex, temperature is an operation that pushes that point toward a vertex or pulls it toward the center.
+
+\textbf{Top-\boldmath$k$} keeps only the top $k$ and renormalizes. Since the number kept is fixed, it holds on to an unnecessary tail when the distribution is peaked and cuts too much when it is flat.
+
+\textbf{Top-\boldmath$p$} (nucleus sampling) keeps tokens until the cumulative probability reaches $p$\sidecite{holtzman2020curious}. Since the number kept varies with the shape of the distribution, it fixes the problem of top-$k$.
+
+\begin{lstlisting}[language=Python, caption={Three knobs---code that reshapes the logits}, label={lst:32-3-dec}]
+def reshape_logits(logits, temp=1.0, top_k=0, top_p=0.0):
+    logits = logits / max(temp, 1e-6)
+    if top_k > 0:
+        kth = logits.topk(top_k, dim=-1).values[:, -1:]
+        logits = logits.masked_fill(logits < kth, -1e9)
+    if top_p > 0:
+        s, idx = logits.sort(descending=True, dim=-1)
+        p = torch.softmax(s, -1)
+        drop = p.cumsum(-1) - p > top_p
+        s = s.masked_fill(drop, -1e9)
+        logits = torch.full_like(logits, -1e9).scatter(1, idx, s)
+    return logits
+\end{lstlisting}
+
+\subsection{Repetition Penalties and Their Side Effects}\labsubsec{32.3.3}
+Autoregressive models exhibit a failure mode of repeating the same phrase\sidecite{holtzman2020curious}. A common response is to lower the logits of tokens that have already appeared.
+
+The side effects are clear. Tokens that legitimately should repeat (particles, articles, names, variable names in code) are suppressed too. \textbf{A penalty hides the symptom; it does not give the correct distribution.} And the strength of the penalty becomes one more unreported hyperparameter.
+
+\subsection{Tracing Decoding}\labsubsec{32.3.4}
+Let us check this by working an exercise.
+\begin{exercise}
+	Let the vocabulary be $\{A,B,C\}$ and the conditionals at the two time steps be as follows:
+	$p(\cdot)=(0.5,0.3,0.2)$, and $p(\cdot| A)=(0.1,0.8,0.1)$, $p(\cdot| B)=(0.6,0.2,0.2)$, $p(\cdot| C)=(0.4,0.3,0.3)$.
+	\begin{enumerate}
+		\item Compute the probabilities of all nine sequences of length 2.
+		\item What is the result of greedy decoding, and what is its probability?
+		\item What is the result of beam width 2? Is it the same as the maximum likelihood sequence?
+		\item Compute the distribution of the first token at $T=0.5$ and $T=2$.
+		\item What is the candidate set for the first token at top-$p=0.8$?
+	\end{enumerate}
+\end{exercise}
+
+\subsection{The Diversity--Quality Curve}\labsubsec{32.3.5}
+We sweep strategies and parameters on a hidden Markov source whose true distribution is known, measuring quality and diversity together. Because the true distribution is known, `plausibility' can be scored exactly\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH32/32_3_5_decoding.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_32_3_5.pdf}
+	\caption[{The Diversity--Quality Curve}]{Decoding strategies. (a) The beam search paradox---the model likelihood and the true likelihood move in opposite directions. (b) The three knobs move along the same frontier. (c) The ranking by distributional agreement is different again. (d) The KL is smallest where the diversity matches the true value.}
+	\labfig{32.3.5-dec}
+\end{figure*}
+
+\subsection{The Decoding Strategy Is Part of the Evaluation}\labsubsec{32.3.6}
+\begin{dlcaution}
+	The same model receives very different scores depending on the decoding strategy. \textbf{A report of generation quality that does not specify the strategy and its parameters cannot be reproduced.}
+\end{dlcaution}
+
+\reffig{32.3.5-dec} shows the range. For a single model, the 3-gram KL swings \textbf{$529$-fold}, from $0.0055$ to $2.906$, depending on the strategy. Worse, the ranking flips depending on the metric. The best by true log-likelihood is greedy decoding ($-0.812$), yet that strategy's distributional agreement is the worst. The best by distributional agreement is temperature $1.0$, which draws from the model distribution as it is (as one would expect), and it yields exactly the same diversity as the true data ($0.0038$).
+
+This problem has the same structure as the `best checkpoint' bias of \refsubsec{28.7.4}: leave one degree of freedom open, choose it in favor of the result, and do not report that degree of freedom. \textbf{This is the fourth time we meet this form of trap in Part 5}: the loss weighting (\refsubsec{29.3.6}), the best checkpoint (\refsubsec{28.7.4}), the $k$ of CD (\refsubsec{29.5.7}), and the decoding strategy.
+
+\subsection{Deterministic Decoding Reduces Diversity to Zero}\labsubsec{32.3.7}
+\begin{dlcaution}
+	Greedy and beam decoding always give the same output for the same input. In that setting, measuring `diversity' is meaningless, and conversely, using deterministic decoding on a task evaluated by a diversity metric scores zero.
+\end{dlcaution}
+
+What matters is what is being measured. For tasks with narrow correct answers, such as translation or summarization, deterministic decoding is reasonable; for tasks whose purpose is diversity, such as creative writing or data augmentation, it is not. \textbf{The decoding strategy should follow from the nature of the task, and the reason should be written in the report.}
+
+\clearpage
+\section{Exposure Bias and Teacher Forcing}\labsec{32.4}
+During training the model sees true prefixes. During generation it sees prefixes it made itself. That the two conditions differ is the subject of this section.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item What exactly is exposure bias?
+	\item How do errors accumulate?
+	\item What are the mitigations, and what do they cost?
+	\item How big is this problem?
+\end{enumerate}
+
+\subsection{The Mismatch Between Training and Inference}\labsubsec{32.4.1}
+\begin{definition}[Teacher Forcing and Exposure Bias]\labdef{32.4.1-tf}
+	In training, having the condition $x_{<t}$ of $\log p_\theta(x_t| x_{<t})$ come from the data is called \textbf{teacher forcing}. In inference, $x_{<t}$ is the model's own output, and the performance degradation that comes from the difference between the two conditioning distributions is called \textbf{exposure bias}.
+\end{definition}\index{exposure bias}\index{teacher forcing}
+
+Stated precisely, the problem is this: the model learned $q(\cdot| h)$ only for $h\sim p_{\text{data}}$, but in inference it is evaluated at $h\sim p_\theta$. \textbf{The training distribution and the test distribution differ.} It is a form of distribution shift (\refsec{49.1}), unusual in that the model itself creates the shift.
+
+\subsection{Accumulation of Errors}\labsubsec{32.4.2}
+The intuitive argument goes like this. Suppose that at time $t$ the model draws, with probability $\epsilon$, a token that ``rarely occurs in the data.'' Then the condition at $t+1$ is a prefix almost never seen during training, and there the model's prediction gets worse. The effect accumulates.
+
+\begin{proposition}[An Upper Bound on Accumulation---Sketch]\labprop{32.4.2-acc}
+	Suppose the conditional error at each time step is at most $\epsilon$ in total variation distance and the model is $l$-Lipschitz (in this chapter $L$ is the sequence length and $T$ the temperature, so we write the Lipschitz constant as a lowercase $l$). If $l\leq1$ (nonexpansive), the total error of a sequence of length $L$ is bounded by $O(\epsilon L)$. If $l>1$, the bound given by the same argument is $O(\epsilon\, l^{L})$, exponential.
+\end{proposition}
+
+What \refprop{32.4.2-acc} says is that \textbf{whether the accumulation is linear or exponential depends on the stability of the model}. A well-trained model can have the property of returning toward the data even from a deviated prefix (contraction), and then the accumulation is close to linear.
+
+\subsection{Mitigations}\labsubsec{32.4.3}
+\textbf{Scheduled sampling} puts the model's prediction into the prefix in place of the true token with probability $\epsilon_t$ during training\sidecite{bengio2015scheduled}. $\epsilon_t$ is raised gradually from 0\footnote{\refalg{32.4-ss} is not the original procedure but a \textbf{parallel approximation}. The original procedure of Bengio et al.\ proceeds sequentially, one token at a time, and at each step uses as the next input either the true token or the token \emph{it has itself generated up to that step}. Here the predictions obtained in one pass from the teacher-forced prefix are mixed in independently per position, so the mixed prefix is not the model's actual generation trajectory. It is an implementation compromise to keep training parallel.}.
+
+\textbf{Sequence-level training} takes the score of the completed sequence as its objective instead of the per-token likelihood\sidecite{ranzato2016sequence}. Since it trains directly on self-generated prefixes there is no mismatch, but handling a non-differentiable score requires reinforcement learning, and the variance is large.
+
+\textbf{Reinforcement learning fine-tuning} narrows the same gap in that it trains on self-generated output. In large language models, however, the purpose of this mainstream method is not exposure bias but alignment, which we cover in \refch{CH55}.
+
+\begin{algorithm}[!htbp]
+	\caption{Scheduled Sampling}
+	\labalg{32.4-ss}
+	\KwIn{data $\mathcal{D}$, maximum mixing rate $\epsilon_{\max}$, number of steps $K$}
+	\KwOut{the trained $\theta$}
+	\For{$k\leftarrow1$ \KwTo $K$}{
+		$x\sim\mathcal{D}$;\quad $\epsilon\leftarrow\epsilon_{\max}\cdot\min(1,\,2k/K)$\;
+		$\hat x\leftarrow$ predictions of the current model (gradient blocked)\;
+		$m_i\sim\mathrm{Bernoulli}(\epsilon)$;\quad $\tilde x_i\leftarrow m_i\,\hat x_i+(1-m_i)\,x_i$\;
+		$\mathcal{L}\leftarrow-\sum_t\log p_\theta(x_t|\tilde x_{<t})$\tcp*{the target is still the true token}
+		$\theta\leftarrow\theta-\eta\,\nabla_\theta\mathcal{L}$\;
+	}
+	\Return{$\theta$}\;
+\end{algorithm}
+
+\subsection{Accumulation in a Markov Chain}\labsubsec{32.4.4}
+Let us check this by working an exercise.
+\begin{exercise}
+	In a chain with two states $\{0,1\}$, let the true transition be $P$ and suppose the model has learned $\hat P=P+E$ ($E$ is a small perturbation with zero row sums).
+	\begin{enumerate}
+		\item Expand the difference between the distributions of the two chains after $t$ steps to first order in $E$.
+		\item How does the second eigenvalue $\lambda_2$ of $P$ appear in the growth of that difference?
+		\item How does the accumulation behave in the case $|\lambda_2|<1$ and in the case $=1$?
+		\item Connect the answer to item 3 with the Lipschitz condition of \refprop{32.4.2-acc}.
+		\item Can one conclude that exposure bias is small in a fast-mixing chain?
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Degradation with Length}\labsubsec{32.4.5}
+On a source whose true conditionals are known in closed form, we measure the per-step KL under teacher forcing and under free generation together. The gap between the two curves is exactly the exposure bias\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH32/32_4_5_exposure_bias.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_32_4_5.pdf}
+	\caption[Exposure Bias]{(a) The difference between the two conditions is the exposure bias. (b) As capacity grows, the gap narrows. (c) The two errors shrink together. (d) The effect of scheduled sampling and its cost.}
+	\labfig{32.4.5-exp}
+\end{figure*}
+
+\subsection{The Debate over Its Size}\labsubsec{32.4.6}
+\begin{dlcaution}
+	That exposure bias is real is agreed upon. \textbf{How much its size matters in practice is not.}
+\end{dlcaution}
+
+The case that the problem is large goes like this. Quality is observed to degrade toward the end of long generations, and repetition collapse is interpreted as its extreme form.
+
+The case that it is small is also clear. First, large models fit the conditionals very well, so the probability of deviating is low to begin with. Second, much of the observed degradation is explained not by exposure bias but by the decoding strategy (\refsec{32.3}) or by problems of context length. Third, mitigations such as scheduled sampling have not shown consistent gains at scale.
+
+\reffig{32.4.5-exp}(b)--(c) give data for reconciling the two positions. In the measurements, the gap was $1.8\times10^{-4}$ at width $24$, $1\times10^{-5}$ at width $48$, and $2\times10^{-5}$ at width $96$. \textbf{The gap is real, but it was more than an order of magnitude smaller than the teacher-forcing error ($2.4\times10^{-3}$\,--\,$3.3\times10^{-3}$), and after dropping sharply from width $24$ to $48$ it plateaued.} At width $96$ it even rose slightly, so it does not decrease monotonically with capacity. Under free generation, the ratio of the error at the end to that at the beginning also fell, $3.25\to2.05\to1.74$, so the slope of the accumulation itself flattens.
+
+So ``the total error decreased, and exposure bias, part of it, decreased too'' is a more accurate statement than ``capacity fixed exposure bias.'' And at least in this well-specified small-scale setting, \textbf{exposure bias was not the main source of error.}
+
+To summarize what is agreed: exposure bias is real, it is larger the worse the model, and its mitigations cost something else. What is not agreed is whether it is the main bottleneck in large models.
+
+\subsection{The Asymmetry Foreshadowed in Chapter~13}\labsubsec{32.4.7}
+In \refsubsec{13.5.6} we foreshadowed the training--inference asymmetry of the transformer: training processes all positions in parallel, while inference is sequential, one token at a time. Back then it was a problem of \emph{computation}.
+
+In this section the same asymmetry has appeared as a problem of \emph{statistics}. Parallel training is possible because the conditions are true data, and because the conditions are true data, exposure bias arises. \textbf{A single design decision created a computational gain and a statistical cost at the same time.}
+
+The same experiment also shows the reality of the mitigations. Scheduled sampling \emph{raised} the KL under free generation from $0.00350$ to $0.00439$ and merely erased the gap, from $1.8\times10^{-4}$ to $-2\times10^{-5}$. The teacher-forcing condition also worsened, from $0.00332$ to $0.00442$. \textbf{It made the two conditions equal, but both got worse}: the price of blurring the training distribution. Reports that scheduled sampling did not show consistent gains at scale reflect this structure.
+
+\refsec{32.5} attacks the computational side of the asymmetry, and \refsec{32.7} gives a view that sidesteps both problems together.
+
+\clearpage
+\section{Speculative Decoding and Parallel Verification}\labsec{32.5}
+Autoregressive generation requires one network call per token. The techniques of this section reduce that number while \textbf{preserving the distribution exactly}. That it is not an approximation is the key point.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item What is the structure of speculative decoding?
+	\item Why is the distribution preserved exactly?
+	\item What is the expected speedup a function of?
+	\item Where does the speedup come from?
+\end{enumerate}
+
+\subsection{Draft and Verification}\labsubsec{32.5.1}
+The idea is simple. A small, fast \textbf{draft model} $q$ proposes $k$ tokens autoregressively, and a large, slow \textbf{target model} $p$ scores those $k+1$ positions \emph{in a single forward pass}\sidecite{leviathan2023fast,chen2023accelerating}.
+
+\begin{algorithm}[!htbp]
+	\caption{Speculative Decoding---One Round}
+	\labalg{32.5-spec}
+	\KwIn{target $p$, draft $q$, prefix $x_{<t}$, draft length $k$}
+	\KwOut{at least 1 and at most $k+1$ new tokens}
+	\For{$j\leftarrow0$ \KwTo $k-1$}{
+		$\tilde x_{t+j}\sim q(\cdot| x_{<t},\tilde x_{t:t+j})$\tcp*{draft: $k$ sequential calls}
+	}
+	compute $p(\cdot| x_{<t}),\dots,p(\cdot| x_{<t},\tilde x_{t:t+k})$ \textbf{at once}\;
+	\For{$j\leftarrow0$ \KwTo $k-1$}{
+		$r\sim U[0,1]$\;
+		\uIf{$r<\min(1,\ p(\tilde x_{t+j})/q(\tilde x_{t+j}))$}{
+			accept $\tilde x_{t+j}$\;
+		}
+		\Else{
+			$x_{t+j}\sim\mathrm{norm}[\max(0,\ p-q)]$\tcp*{residual distribution}
+			\Return{the accepted tokens $+\ x_{t+j}$}\;
+		}
+	}
+	$x_{t+k}\sim p(\cdot| x_{<t},\tilde x_{t:t+k})$\tcp*{if all are accepted, one more for free}
+	\Return{$\tilde x_{t:t+k}+x_{t+k}$}\;
+\end{algorithm}
+
+\begin{lstlisting}[language=Python, caption={The acceptance--rejection rule---these six lines preserve the distribution}, label={lst:32-5-spec}]
+def accept_or_resample(p_row, q_row, tok, rng):
+    # p_row, q_row: target and draft distributions at this position.
+    if rng.random() < min(1.0, p_row[tok] / max(q_row[tok], 1e-12)):
+        return tok, True                    # accept the draft token
+    resid = (p_row - q_row).clamp(min=0.0)  # what the draft under-weighted
+    resid = resid / resid.sum().clamp(min=1e-12)
+    return torch.multinomial(resid, 1).item(), False
+\end{lstlisting}
+
+The last line of \refalg{32.5-spec} is where this technique gains. If all $k$ are accepted, \textbf{the token at position $k+1$ comes for free}, because the target model has already computed that position.
+
+\subsection{Preserving the Distribution}\labsubsec{32.5.2}
+\begin{theorem}[Exactness of the Acceptance--Rejection Rule]\labthm{32.5.2-exact}
+	The distribution of the token output at each position of \refalg{32.5-spec} is exactly $p$. It is not an approximation.
+\end{theorem}
+
+\begin{proof}
+	It suffices to look at a single position (the rest follows by induction). The draft proposes $\tilde x\sim q$, which is accepted with probability $\min(1,p(\tilde x)/q(\tilde x))$. If it is rejected, a new token is drawn from $\mathrm{norm}[\max(0,p-q)]$.
+
+	We compute, for any $x$, the probability that the final output is $x$. There are two paths.
+
+	\emph{Path 1. Proposed and accepted.}
+	\begin{equation}
+		q(x)\cdot\min\left(1,\frac{p(x)}{q(x)}\right)=\min(q(x),\,p(x))
+		\labeq{32.5.2-p1}
+	\end{equation}
+
+	\emph{Path 2. Rejected, then drawn from the residual.} The probability of rejection is
+	\begin{equation}
+		\beta=\sum_{y}q(y)\left[1-\min(1,\frac{p(y)}{q(y)})\right]=\sum_y[q(y)-\min(q(y),p(y))]
+		\labeq{32.5.2-beta}
+	\end{equation}
+	and since $\sum_yq(y)=\sum_yp(y)=1$,
+	\begin{equation}
+		\beta=1-\sum_y\min(q(y),p(y))=\sum_y\max(0,\,p(y)-q(y))
+		\labeq{32.5.2-beta2}
+	\end{equation}
+	Here the last equality comes from summing $\max(0,p-q)=p-\min(p,q)$. The residual distribution is
+	\begin{equation}
+		\mathrm{norm}[\max(0,p-q)](x)=\frac{\max(0,\,p(x)-q(x))}{\beta}
+		\labeq{32.5.2-res}
+	\end{equation}
+	so the probability of path 2 is $\beta\cdot\max(0,p(x)-q(x))/\beta=\max(0,p(x)-q(x))$.
+
+	Adding the two paths,
+	\begin{equation}
+		\min(q(x),p(x))+\max(0,\,p(x)-q(x))=p(x)
+		\labeq{32.5.2-sum}
+	\end{equation}
+	Indeed, if $p(x)\leq q(x)$ the left-hand side is $p(x)+0$, and if $p(x)>q(x)$ it is $q(x)+(p(x)-q(x))=p(x)$.
+\end{proof}\index{speculative decoding}
+
+The two-case analysis of \refeq{32.5.2-sum} is the whole proof. \textbf{The residual distribution is designed to make up exactly ``as much as the draft underestimated.''}
+
+Why does this property matter? Other acceleration techniques (quantization, pruning, distillation) all change the model, so the output distribution changes. Speculative decoding \textbf{draws from the same distribution of the same model with fewer calls.} The quality degradation is zero in principle.
+
+\subsection{Expected Speedup}\labsubsec{32.5.3}
+\begin{proposition}[Expected Tokens per Round]\labprop{32.5.3-speed}
+	If the acceptance probability at each position is independently $a$, the expected number of tokens obtained in one round is
+	\begin{equation}
+		\bbE[\text{tokens}]=\frac{1-a^{k+1}}{1-a}
+		\labeq{32.5.3-exp}
+	\end{equation}
+	%
+\end{proposition}
+
+\begin{proof}
+	The probability that the first $j$ are accepted and the token at position $j+1$ is rejected is $a^j(1-a)$, and then we get $j+1$ tokens ($j<k$). If all are accepted, which happens with probability $a^k$, we get $k+1$ tokens. The expectation is
+	\begin{equation*}
+		\sum_{j=0}^{k-1}a^j(1-a)(j+1)+a^k(k+1)=\sum_{j=0}^{k}a^j=\frac{1-a^{k+1}}{1-a}
+	\end{equation*}
+	where the middle equality is verified by rearranging partial sums.
+\end{proof}
+
+\refeq{32.5.3-exp} gives a design guideline. With $a=0.8$, the expected number of tokens is $3.36$ at $k=4$ and $4.33$ at $k=8$. \textbf{As $k$ increases, the gain saturates at $1/(1-a)$.} If the acceptance rate is low, a large $k$ is wasteful.
+
+\subsection{Computing the Expected Number of Tokens}\labsubsec{32.5.4}
+Let us check this by working an exercise.
+\begin{exercise}
+	\begin{enumerate}
+		\item Derive \refeq{32.5.3-exp} directly.
+		\item Check the limits $a\to1$ and $a\to0$.
+		\item If the cost of the draft model is $c$ times that of the target and one call of the target costs 1, what is the total cost per round? Write the cost per token as a function of $k$.
+		\item Minimize the result of item 3 over $k$ to find the condition for the optimal $k$.
+		\item What is the optimal $k$ for $a=0.8$, $c=0.1$?
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Measuring the Actual Speedup}\labsubsec{32.5.5}
+We vary the draft model size and $k$ and measure the acceptance rate and the speedup. And we score the same experiment with \textbf{two cost models} (bandwidth-bound and compute-bound)\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH32/32_5_5_speculative.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_32_5_5.pdf}
+	\caption[The Speedup of Speculative Decoding]{(a) The larger the draft model, the higher the acceptance rate. (b) The speedup when bandwidth-bound. (c) When compute-bound, the gain disappears. (d) The theoretical curve of \refeq{32.5.3-exp} and the measurements.}
+	\labfig{32.5.5-spec}
+\end{figure*}
+
+First we check \refthm{32.5.2-exact}. The 3-gram KL between the outputs of speculative decoding and of ordinary decoding was $0.0197$ at $k=2$ and $0.0169$ at $k=4$, and \textbf{the KL between two runs of ordinary decoding with different seeds was $0.0176$}. The values are on the same scale: the distribution was preserved.
+
+The speedup is as follows. To draw a sequence of length $24$, ordinary decoding calls the target model $24$ times. Speculative decoding reduced this to $12.8$ calls at $k=1$ and $3.5$ at $k=8$: \textbf{$1.88$ to $6.86$ times} faster by the bandwidth measure. The acceptance rate was higher for larger draft models ($0.869$ at width $16$ versus $0.987$ at width $64$, at $k=4$).
+
+\subsection{The Speedup Comes from Memory Bandwidth}\labsubsec{32.5.6}
+\begin{dlcaution}
+	Speculative decoding \textbf{does not reduce computation}; if anything, it increases it. What it reduces is the number of times the target model's weights are read from memory. In a situation that is already compute-bound, there is no gain.
+\end{dlcaution}
+
+Autoregressive generation with batch size 1 is an extremely bandwidth-bound workload. Every token requires reading the weights of the entire model, but the computation done with those weights is only a few vector--matrix products. In the language of \refsec{53.3}, \textbf{the arithmetic intensity is very low.}
+
+Speculative decoding changes that situation. Processing $k+1$ positions at once performs $k+1$ times the computation with the same weight reads, so the arithmetic intensity goes up. \textbf{The gain is, in essence, ``using compute units that were idle anyway.''}
+
+So there is no reason to use it when the batch is large and the compute units are already saturated. \reffig{32.5.5-spec}(c) shows that case. \textbf{Measured by total computation, the same experiment gives a speedup below $1$ in every setting} ($0.94$ down to $0.57$). A setting that was $6.86$ times faster by the bandwidth measure is $0.60$ times by the compute measure, that is, a loss. We return to this from a systems viewpoint in \refsec{54.7}.
+
+\subsection{Preserving the Distribution Does Not Mean Reproducibility}\labsubsec{32.5.7}
+\begin{dlcaution}
+	\refthm{32.5.2-exact} says that the \textbf{distributions} are the same, not that the \textbf{samples} are. Even with the same random seed, speculative decoding and ordinary decoding give different outputs.
+\end{dlcaution}
+
+The reason is that they consume random numbers differently. Speculative decoding uses random numbers for drafting, acceptance decisions, and residual sampling, while ordinary decoding uses one per position. There is no reason for the two procedures to give the same result from the same seed.
+
+This has a practical implication. A regression test that compares output strings directly fails every time speculative decoding is switched on or off. \textbf{It must be replaced by distribution-level verification (comparisons of statistics, quality metrics over many samples).}
+
+\clearpage
+
+\section{Constrained Decoding and Grammar Enforcement}\labsec{32.6}
+Sometimes the output must be JSON, must follow a given schema, or must use only a particular vocabulary. This section covers how to enforce that, and what the enforcement actually does.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item How is a grammar constraint implemented?
+	\item What distribution does a constraint sample from?
+	\item Why do token boundaries and grammar boundaries disagree?
+	\item What does a constraint guarantee, and what does it not?
+\end{enumerate}
+
+\subsection{Logit Masking}\labsubsec{32.6.1}
+If a grammar is compiled into a finite-state machine, the set of next symbols allowed in each state is determined. Setting the logits of tokens outside that set to $-\infty$ makes grammar violations impossible at the source\sidecite{willard2023efficient}.
+
+\begin{algorithm}[!htbp]
+	\caption{FSM-Based Constrained Decoding}
+	\labalg{32.6-constrain}
+	\KwIn{model $p_\theta$, FSM $(\mathcal{S},\delta,s_0,F)$, token $\to$ allowed-set map}
+	\KwOut{a sequence that conforms to the grammar}
+	$s\leftarrow s_0$;\quad $x\leftarrow[\,]$\;
+	\While{$s\notin F$}{
+		$\ell\leftarrow p_\theta(\cdot| x)$'s logits\;
+		$A\leftarrow\{v:\delta(s,v)\text{ is defined}\}$\tcp*{allowed tokens}
+		$\ell_v\leftarrow-\infty$ for $v\notin A$\tcp*{this is all there is to the constraint}
+		$v\sim\mathrm{softmax}(\ell)$;\quad $x.\mathrm{append}(v)$;\quad $s\leftarrow\delta(s,v)$\;
+	}
+	\Return{$x$}\;
+\end{algorithm}
+
+\begin{lstlisting}[language=Python, caption={Logit masking---all there is to the constraint}, label={lst:32-6-mask}]
+def masked_logits(logits, state, fsm):
+    # Tokens the grammar cannot accept get -inf, so they cannot be drawn.
+    allowed = fsm.allowed_tokens(state)     # precomputed per state
+    mask = torch.zeros_like(logits, dtype=torch.bool)
+    mask[:, allowed] = True
+    return logits.masked_fill(~mask, float('-inf'))
+\end{lstlisting}
+
+Context-free grammars can be handled the same way: maintain the parser's state (including its stack) and compute the possible next symbols at each point. The cost is the problem; in practice one approximates with an FSM or uses an incremental parser.
+
+\subsection{A Constraint Is Not Conditioning}\labsubsec{32.6.2}
+\begin{dlcaution}
+	Constrained decoding does \textbf{not} draw from $p(x| x\text{ conforms to the grammar})$. It truncates and renormalizes locally at each position, and the two distributions differ.
+\end{dlcaution}
+
+Here is what the difference consists of. The true conditional is
+\begin{equation}
+	p(x| x\in G)=\frac{p(x)\,\bbone[x\in G]}{\sum_{y\in G}p(y)}
+	\labeq{32.6.2-cond}
+\end{equation}
+where the denominator is a sum over \emph{entire sequences}. Constrained decoding instead uses
+\begin{equation}
+	\tilde p(x)=\prod_t\frac{p(x_t| x_{<t})\,\bbone[x_t\in A(x_{<t})]}{\sum_{v\in A(x_{<t})}p(v| x_{<t})}
+	\labeq{32.6.2-local}
+\end{equation}
+normalizing locally at each time step.
+
+The two expressions differ in \textbf{how they treat tokens that are ``allowed now but lead to a dead end later.''} \refeq{32.6.2-cond} gives such tokens no mass, but \refeq{32.6.2-local} does. As a result, constrained decoding often wanders into narrow alleys that the grammar permits.
+
+The \emph{size} of the difference depends on the grammar. With the grammar of \refsubsec{32.6.5}, the distribution of constrained decoding that also checks reachability was indistinguishable, within sampling error, from the true conditional obtained by rejection sampling (2-gram KL ratio $0.7$). \textbf{Different in principle and measurably different are separate matters, and in this case only the former holds.} For grammars where one step of lookahead suffices, local truncation is close to conditioning, and the more deeply the constraints are entangled, the farther apart the two get.
+
+\begin{remark}[Why Lookahead Is Needed]\labremark{32.6.2-look}
+	To obtain \refeq{32.6.2-cond} exactly, one must know for each candidate token whether ``a grammatical completion exists after this token,'' and further the total probability of those completions. The former is cheap with reachability analysis on the FSM, but the latter is essentially an exhaustive search. That is why constrained decoding in practice stays with \refeq{32.6.2-local}.
+\end{remark}
+
+\subsection{Token Boundaries and Grammar Boundaries}\labsubsec{32.6.3}
+A grammar is defined in characters, while the model generates in tokens. Since one token holds several characters, the two boundaries disagree.
+
+Concretely, the following happens. The grammar allows only \texttt{"} as the next character, but the vocabulary has several tokens that \emph{start} with that character, such as \texttt{",} or \texttt{"\}}. Deciding which to allow requires unpacking each token into characters and advancing the FSM several steps.
+
+This computation can be done in advance: tabulate reachability and the next state for each (FSM state, token) pair. With a large vocabulary the table is large, but it only needs to be built once.
+
+\textbf{This connects to \refsec{32.2}.} If the tokenizer does not respect the structure of the grammar, this table becomes complicated, and in some grammar states very few tokens are allowed, which degrades generation quality.
+
+\subsection{The FSM of a JSON Grammar}\labsubsec{32.6.4}
+Let us check this by working an exercise.
+\begin{exercise}
+	Consider a grammar that allows only the form \texttt{\{"k": [n, n, n]\}} ($n$ is a single digit).
+	\begin{enumerate}
+		\item Draw the FSM of this grammar and count its states.
+		\item List the set of characters allowed in each state.
+		\item If the vocabulary has the tokens \texttt{\{"} and \texttt{", }, how does the state transition table change?
+		\item If the grammar is extended to be context-free (allowing nesting), can it be represented by an FSM?
+		\item What data structure is needed in item 4?
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Validity and Correctness}\labsubsec{32.6.5}
+We compare decoding with and without the constraint on a minimal task in which form and content are separated. The key design point of this experiment is to measure the fraction of valid outputs and the content accuracy separately\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH32/32_6_5_constrained.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_32_6_5.pdf}
+	\caption[Constrained Decoding]{(a) A constraint guarantees validity. (b) It does not guarantee correctness. (c) Well-formed wrong answers increase. (d) A constraint is not conditioning.}
+	\labfig{32.6.5-con}
+\end{figure*}
+
+\subsection{Validity Is Guaranteed, Correctness Is Not}\labsubsec{32.6.6}
+\begin{dlcaution}
+	A constraint guarantees that the output \textbf{parses}. It does not guarantee that its content is \textbf{correct}. And outputs that format errors would have filtered out now survive as well-formed wrong answers.
+\end{dlcaution}
+
+The measurements of \refsubsec{32.6.5} put numbers on this. With the grammar set to `format + three values summing to $12$', the valid fraction of the undertrained model goes $0.491\to1.000$ with the reachability constraint, but \textbf{the content accuracy only goes $0.215\to0.427$.} Moreover, this increase is the share contributed by the additional valid outputs: taking only valid outputs as the denominator, the accuracy actually goes down, from $0.215/0.491=0.438$ to $0.427$. For the well-trained model, the valid fraction goes $0.997\to1.000$ and the accuracy $0.3957\to0.3973$, practically unchanged. \textbf{What a constraint raises is only the format, and when the format is already mostly right, it raises nothing.}
+
+This is dangerous in practice because \textbf{automatic validators usually check only the format}. If a pipeline uses ``JSON parsed successfully'' as its success signal, then once constrained decoding is switched on, the success rate becomes 100\% while the actual error rate can even go up.
+
+\textbf{This is the last entry in the misconceptions of Part 5.} Constrained decoding is a technique that guarantees format, and the moment format and content are confused, that guarantee turns into false reassurance.
+
+\subsection{Greedy Constraints Fall into Dead Ends}\labsubsec{32.6.7}
+\begin{dlcaution}
+	The local truncation of \refeq{32.6.2-local} does not look ahead. A token allowed now may be chosen even though no grammatical completion exists after it.
+\end{dlcaution}
+
+\refsubsec{32.6.5} shows how real this risk is. A naive implementation that checks only token types had \textbf{a valid output fraction of $0.491$} with the undertrained model: half fell into dead ends. The belief that ``with a constraint in place, the format is guaranteed'' was broken outright. Checking reachability as well brings it to $1.000$.
+
+With an FSM, this can be prevented by reachability analysis: forbid in advance any transition into a state from which no accepting state can be reached. When a context-free grammar or a length limit is also in play, that analysis becomes expensive.
+
+The alternative is backtracking: on reaching a dead end, return to an earlier choice and pick a different token. It is exact, but its cost is unpredictable and exponential in the worst case. \textbf{In practice, the convention is to prevent what reachability analysis can prevent and to handle the rest by retrying; what matters is to use it knowing that it is not a complete solution.}
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{Autoregression and Diffusion in One Framework}\labsec{32.7}
+This is the last section of Part 5. We have seen six families so far, and we now show that the last two (diffusion and autoregression) are in fact one. Then we return to the first sentence of \refch{CH25}.
+
+After reading this section, the reader should be able to answer the following four questions.
+\begin{enumerate}
+	\item What axis connects the two families?
+	\item How does the structure of computation differ?
+	\item Where do they intersect?
+	\item What does the unified view give, and what does it not give?
+\end{enumerate}
+
+\subsection{The Order of Revealing Information}\labsubsec{32.7.1}
+The two families can be tied together in one sentence: \textbf{generation is going from a state of knowing nothing to a state of knowing everything, and deciding in what order to pass through what lies in between.}
+
+Autoregression passes through \textbf{in order of position}. At step $k$, the first $k$ positions are fully determined and the rest are fully undetermined.
+
+Diffusion passes through \textbf{in order of noise level}. At time $t$, every position is equally, partially determined.
+
+\begin{figure*}[!htbp]
+	\centering
+	% coordinates as they are: 13.5cm x 3.3cm (within \Wfull=15cm); no scale.
+	% color = amount of information: gray!22 (unknown) -> okOrange!70 (known). The two middle colors are
+	% linear interpolations at 1/3 and 2/3 between the two end colors (okOrange!61!gray!38, okOrange!86!gray!54).
+	% the first and last rows of both panels have the same colors = same starting point, same destination.
+	\begin{tikzpicture}[
+		alab/.style = {font=\scriptsize, inner sep=1.5pt},
+		ttl/.style  = {font=\bfseries\small, inner sep=0pt, anchor=south west},
+		ar/.style   = {-{Stealth[length=2mm]}, okVerm, line width=0.9pt}]
+		
+		% ================= left: autoregression =================
+		\begin{scope}
+			\node[ttl] at (-0.93,2.88) {Autoregression---by position};
+			\foreach \y/\k in {2.16/0, 1.44/2, 0.72/4, 0/6} {
+				\node[alab, anchor=east] at (-0.18,\y+0.25) {$k=\k$};
+				\foreach \i in {0,...,5} {
+					\ifnum\i<\k
+					\fill[okOrange!70] (0.62*\i,\y) rectangle ++(0.50,0.50);
+					\else
+					\fill[gray!22]     (0.62*\i,\y) rectangle ++(0.50,0.50);
+					\fi
+				}
+			}
+			\draw[ar] (3.90,2.41) -- (3.90,0.25);
+			\node[alab, anchor=west, align=left] at (4.08,1.33) {positions\\fixed\\one\\by one};
+		\end{scope}
+		
+		\draw[black!45, densely dashed] (5.35,-0.10) -- (5.35,3.15);
+		
+		% ================= right: diffusion =================
+		\begin{scope}[xshift=7.10cm]
+			\node[ttl] at (-1.23,2.88) {Diffusion---by noise level};
+			\foreach \y/\c in {2.16/gray!22, 1.44/okOrange!61!gray!38,
+				0.72/okOrange!86!gray!54, 0/okOrange!70} {
+				\foreach \i in {0,...,5}
+				\fill[\c] (0.62*\i,\y) rectangle ++(0.50,0.50);
+			}
+			\node[alab, anchor=east] at (-0.18,2.41) {$t=T$};
+			\node[alab, anchor=east] at (-0.18,1.69) {$t=2T/3$};
+			\node[alab, anchor=east] at (-0.18,0.97) {$t=T/3$};
+			\node[alab, anchor=east] at (-0.18,0.25) {$t=0$};
+			\draw[ar] (3.90,2.41) -- (3.90,0.25);
+			\node[alab, anchor=west, align=left] at (4.08,1.33) {all positions\\sharpen\\gradually};
+		\end{scope}
+	\end{tikzpicture}
+	\caption[Two Orders of Revealing Information]{The two families differ in the order in which they reveal information. The darkness of a cell is how much is known about that position. Autoregression takes position as its axis and determines one cell completely at a time; diffusion takes the noise level as its axis and sharpens all positions together. The starting point (all gray) and the destination (all orange) are the same; the paths between them differ.}
+	\labfig{32.7.1-reveal}
+\end{figure*}
+
+This view is useful because it \textbf{lets us imagine intermediate points}. Giving each position its own noise level creates an infinite spectrum between the two families, and such models have in fact been proposed\sidecite{wu2023ardiffusion,chen2024diffusionforcing}. On one side is text diffusion that varies the number of denoising steps by position so that tokens on the left are determined first; on the other is a construction that gives each token an independent noise level, making next-token prediction and full-sequence diffusion the two ends of one framework.
+
+\subsection{Masked Diffusion Is the Bridge}\labsubsec{32.7.2}
+We already proved it in \refthm{30.5.2-mask}: the objective of masked diffusion is the likelihood of any-order autoregression, and if one token is committed per step ($k=1$), the two procedures coincide exactly.
+
+So the three models lie on one line:
+\begin{equation*}
+	\begin{split}
+		&\underbrace{\text{fixed-order AR}}_{\text{one order, NFE}=L}\ \longrightarrow\ \underbrace{\text{any-order AR}}_{\text{all orders, NFE}=L}\\
+		&\qquad=\ \underbrace{\text{masked diffusion}(k{=}1)}_{\text{all orders, NFE}=L}\ \longrightarrow\ \underbrace{\text{masked diffusion}(k{>}1)}_{\text{all orders, NFE}<L}
+	\end{split}
+\end{equation*}
+
+Toward the left the likelihood is better; toward the right it is faster. \textbf{The trade-off in between is what we measured in \refsec{30.5}.}
+
+\subsection{The Structure of Computation}\labsubsec{32.7.3}
+The axes of cost differ.
+
+\textbf{Autoregression}: NFE $=L$, fixed. The longer the sequence, the slower it is. In exchange, each step is exact conditioning, so there is no loss of quality. And thanks to the KV cache, the cost per step is low.
+
+\textbf{Diffusion}: NFE $=S$, selectable. If $S\ll L$ it is much faster, but it pays the price of the independence assumption of \refsubsec{30.5.7}. And since it recomputes the entire sequence at every step, the cost per step is high.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[{The Structure of Computation}]{The computational structure of the two families; $L$ is the sequence length and $S$ is the number of diffusion steps. The last column decides the practical choice.}
+	\labtab{32.7.3-cost}
+	\begin{tabular}{lL{1.4cm}L{2.2cm}L{2.1cm}}
+		\toprule
+ &\bfseries NFE &\bfseries Cost per step &\bfseries Parallelism \\
+		\midrule
+		Autoregression & $L$ (fixed) & low (KV cache) & none across steps \\
+		Masked diffusion & $S$ (chosen) & high (recomputes everything) & $L/S$ within a step \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\subsection{Finding the Crossover}\labsubsec{32.7.4}
+Let us check this by working an exercise.
+\begin{exercise}
+	Let the cost per step of autoregression be $c_{\text{ar}}$ and that of diffusion be $c_{\text{df}}$.
+	\begin{enumerate}
+		\item Write the total costs of the two schemes in terms of $L$ and $S$.
+		\item Solve for the condition on $S$ under which diffusion is cheaper.
+		\item Explain why $c_{\text{ar}}\ll c_{\text{df}}$ when there is a KV cache.
+		\item To match quality, how must $S$ depend on $L$? (Refer to \refsubsec{30.5.7}.)
+		\item If the answer to item 4 is $S\propto L^{1/2}$, where is the crossover?
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Same Data, Two Approaches}\labsubsec{32.7.5}
+We train autoregression and masked diffusion on the same discrete source, compare quality against NFE, and measure whether there is a crossover depending on the sequence length and, if so, how it moves\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH32/32_7_5_ar_vs_diffusion.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_32_7_5.pdf}
+	\caption[Comparing the Two Approaches]{(a) The stars are autoregression (NFE $=L$). (b) The dashed lines are autoregression at the same length. (c) The KL ratio relative to autoregression at $L=48$; it reaches $1$ (dashed line) at no NFE. (d) The KL ratio at the best NFE grows with length.}
+	\labfig{32.7.5-arvd}
+\end{figure*}
+
+We report the results as they are. \textbf{In this setting, masked diffusion did not reach the quality of autoregression at any NFE.} At $L=16$, the 3-gram KL of autoregression was $0.0095$, while masked diffusion had $0.0386$ even at NFE $=L$, and at $L=48$ the gap actually widened, $0.0031$ versus $0.106$. Masked diffusion also improves monotonically as the NFE increases ($0.127\to0.039$ for NFE $1\to16$ at $L=16$), but it does not reach the autoregression line. The KL ratio relative to autoregression at the best NFE is $4.1$, $18$, and $34$ times for $L=16,32,48$. When \refsubsec{32.7.2} said that the two procedures coincide at $k=1$, it meant that the structure of the generation procedure is the same, not that the quality of the two trained models is the same. The gap that remains even at NFE $=L$ ($k=1$) is that difference.
+
+When a single network has to handle $d!$ orders, its capacity is divided and its likelihood tends to be worse. The Jensen inequality of \refeq{30.5.2-jensen} speaks only to the looseness of the bound; it does not give the size of this gap. The gap observed here probably also reflects the training budget and the choice of commitment order (confidence first). \textbf{For the benefit ``diffusion is fast because it is parallel'' to be realized, the quality must first reach that of autoregression, and in this experiment that premise did not hold.}
+
+\subsection{The Unified View Is an Explanation, Not a Prescription}\labsubsec{32.7.6}
+\begin{dlcaution}[title=Principle]
+	\textbf{The unified view organizes the options but does not make the choice for you.} Since this is the third time this book makes the same caution, we promote it here to a principle.
+\end{dlcaution}
+
+Let us put the three appearances side by side. In \refsubsec{18.8.5} we viewed convolution, attention, and graph neural networks as one message-passing framework; in \refsubsec{31.5.7} we viewed diffusion, flow matching, and normalizing flows as one path-design framework; and here we view autoregression and diffusion as one framework of `revealing information.'
+
+In all three cases, what the unification gave was the same: \textbf{it separated out what is genuinely different}. Before unification, `transformers versus convolutions', `diffusion versus flow matching', and `autoregression versus diffusion' look like contests between methodologies. After unification, each contest reduces to differences in a few concrete knobs, and those knobs can be adjusted independently.
+
+And in all three cases, what the unification did not give was also the same: \textbf{where to set each knob is decided by the data, the budget, and the requirements.} Even after learning the unified view, experiments are still needed. What changes is \emph{knowing what to experiment on}.
+
+We write the first sentence of \refch{CH25} again.
+
+\begin{dlconvention}[notitle]
+	\textbf{Every generative model is a different answer to a single question: how should an intractable distribution be broken into a chain of tractable ones?}
+\end{dlconvention}
+
+After eight chapters, each term of that sentence has become a concrete object.
+
+\textbf{VAEs} (\refch{CH26}) break it with latent variables. The pieces are the encoder and the decoder, and the price is a lower bound and its gap. \textbf{Normalizing flows} (\refch{CH27}) break it into a chain of invertible transformations. Each piece must have a computable Jacobian, and the price is architectural constraint. \textbf{GANs} (\refch{CH28}) do not break it at all but approach it indirectly through a discriminator. The price is the absence of a validation loss.
+
+\textbf{Diffusion} (Chapters~\hyperref[ch:CH29]{29}--\hyperref[ch:CH30]{30}) breaks it by noise level. Each piece is a tiny denoising problem, and that is what made training stable. The price is the sequential nature of sampling, and all of \refch{CH30} was work to cut that price. \textbf{Flow matching} (\refch{CH31}) breaks the same thing in different coordinates: raising the path to a design target lets us choose the shape of the pieces. \textbf{Autoregression} (\refch{CH32}) breaks it by position. The pieces are exact conditionals, so the likelihood is exact, and the price is the choice of order and sequentiality.
+
+The six answers each pay with something different. And one thing was confirmed again and again in this part: \textbf{no answer maximizes the three demands (sample quality, diversity, sampling speed; \refsec{25.2}$\cdot$\refsec{25.4}) at once, and the most common way to hide that fact is to report only one metric.}
+
+\begin{center}
+	\decorule
+\end{center}
+
+Part 5 was a part about computation and, at the same time, a part about measurement. If Tweedie's identity (\refthm{29.3.1-tweedie}) and conditional flow matching (\refthm{31.2.1-cfm}) are the most beautiful computations of this part, the separation of likelihood and perceptual quality (\refprop{25.3.3-decouple}) and the separation of precision and recall (\refsec{25.4}) are its most important habits. \textbf{Computation tells us what is possible; measurement tells us what actually happened.} Neither alone is enough to handle generative models.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_32_markov.jpg}
+	\caption{Andrey Markov}
+\end{marginfigure}
+
+\begin{kaobox}[title=Twenty thousand letters counted by hand]
+	In 1913, Andrey Markov (1856--1922) opened Pushkin's \emph{Eugene Onegin} and began counting letters. He marked the first 20,000 letters as consonants or vowels and counted how often each combination of two consecutive letters occurred. There were no computers, so everything was done by hand.
+	
+	The result was this: if the preceding letter was a vowel, the probability that the next was a vowel was low, and if it was a consonant, high. The letters were not independent. This was the first instance of a character-level language model, and it is the ancestor of the autoregressive generation we deal with today.
+		
+	Markov's reason for the experiment was not linguistic analysis. In Russia at the time there was a mathematician named Pavel Nekrasov who claimed that events must be independent for the law of large numbers to hold, and who drew a metaphysical conclusion from this: since social statistics show regularities, human actions are independent, and therefore free will exists.
+	
+	Markov set out to show that this was mathematically wrong. The law of large numbers holds even without independence, and \emph{Onegin} was the evidence: although the letters were clearly entangled with one another, their frequencies converged stably.
+	
+	Thirty-five years later, Shannon performed the same experiment in English. Opening a book at a random page to pick letters, he generated sentences of increasing order. The result, that the text came closer to real English as the order rose, was the same as Markov's.
+\end{kaobox}
