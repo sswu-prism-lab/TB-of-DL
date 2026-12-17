@@ -1,0 +1,1221 @@
+% translated-from: d44eeea chapters/CH51.tex
+\providecommand{\rqctrl}{\textcolor{okBlue}{\textbf{[Control]}}}
+\providecommand{\rqspec}{\textcolor{okGreen!65!black}{\textbf{[Specification]}}}
+\providecommand{\rqint}{\textcolor{okVerm}{\textbf{[Intervention]}}}
+
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Fairness and Bias}\labch{CH51}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}T}{his} chapter is the only one in this book that confronts head-on \textbf{a question that technology cannot answer}. The five preceding chapters asked ``what is true?'' Here ``what is right?'' mixes in, and the moment the two are confused, the discussion collapses.
+
+So this chapter keeps one discipline to the end. \textbf{It separates technical facts from normative judgments, paragraph by paragraph.} What a metric means, which metrics cannot hold at the same time, and what an intervention changes are answered by computation. \emph{Which metric should be chosen} is not answered by computation, and this chapter does not answer that question.
+
+The principle of measurement is the same as in \refch{CH50}: \textbf{we measure only where the true value is known.} Because we generate the data ourselves, we know the true qualification $U$, we know how the observed label $Y$ departs from $U$, and we know the true posterior probability $P(Y=1\mid x,a)$ analytically. On that basis we decide whether ``the metrics disagreeing'' is a defect of the model or a property of the problem setting.
+
+The order is as follows. We define the metrics (\refsec{51.1}), prove that they cannot hold simultaneously (\refsec{51.2}), trace where bias comes in (\refsec{51.3}), divide mitigation techniques into three stages (\refsec{51.4}), deal with the worst group (\refsec{51.5}), and finally look at where fairness collides with other goals (\refsec{51.6}).
+
+\begin{kaobox}[title=The sentence that runs through this chapter]
+	\textbf{Fairness is not a single property but several mutually exclusive demands, and which of them to choose is decided not by technology but by policy.} What this chapter provides is \emph{a tool for measuring the price of that choice precisely}, not the choice itself.
+\end{kaobox}
+
+\section*{A Map of This Chapter}
+\addcontentsline{toc}{section}{A Map of This Chapter}
+
+\begin{figure*}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.86, font=\scriptsize,
+		q/.style={draw, rounded corners=3pt, minimum width=30mm, minimum height=9mm,
+			align=center, font=\scriptsize\bfseries},
+		m/.style={draw, rounded corners=2pt, minimum width=29mm, minimum height=7mm,
+			align=center, font=\scriptsize}]
+		\node[q, fill=okSky!15, draw=okSky!70] (q1) at (0,0) {What do we call fair?};
+		\node[q, fill=okVerm!15, draw=okVerm!70] (q2) at (4.6,0) {Why not all at once?};
+		\node[q, fill=okYellow!25, draw=okYellow!80!black] (q3) at (9.2,0) {Where did it come from?};
+		\node[q, fill=okGreen!15, draw=okGreen!70] (q4) at (13.8,0) {What do we give up?};
+		\node[m, fill=okSky!7] (m1) at (0,-1.3) {\refsec{51.1}: three families};
+		\node[m, fill=okVerm!7] (m2) at (4.6,-1.3) {\refsec{51.2}: incompatibility};
+		\node[m, fill=okYellow!12] (m3) at (9.2,-1.3) {\refsec{51.3}: six sources};
+		\node[m, fill=okGreen!7] (m4) at (13.8,-1.3) {\refsec{51.4}: mitigation stages};
+		\node[m, fill=okYellow!12] (m5) at (9.2,-2.25) {\refsec{51.5}: worst group};
+		\node[m, fill=okGreen!7] (m6) at (13.8,-2.25) {\refsec{51.6}: clashing axes};
+		\foreach \a/\b in {q1/m1,q2/m2,q3/m3,q4/m4} {\draw[-{Latex[length=1.6mm]}, gray!60] (\a) -- (\b);}
+		\draw[-{Latex[length=1.6mm]}, gray!60] (m3) -- (m5);
+		\draw[-{Latex[length=1.6mm]}, gray!60] (m4) -- (m6);
+		\node[draw, rounded corners=2pt, fill=gray!8, font=\scriptsize, align=center,
+			text width=118mm, anchor=north] at (6.9,-3.05)
+			{The answer to the second question governs all the rest --- \textbf{since the three metrics cannot hold at the same time,}
+ the third and fourth questions can be answered only in the form \emph{which one shall we give up?}};
+	\end{tikzpicture}
+	\caption[The Four Questions of This Chapter]{The four questions that the single word ``fairness'' points to, and the section that deals with each.}
+	\labfig{51.0-map}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[The Three Families at a Glance]{The three families covered in this chapter. The measured values come from the notebooks in the text.}
+	\labtab{51.0-master}
+	\footnotesize\setlength{\tabcolsep}{3pt}
+	\begin{tabular}{@{}L{19.3mm}L{35.2mm}L{18.3mm}L{10.5mm}L{15mm}@{}}
+		\toprule
+		\bfseries Family & \bfseries Condition & \bfseries Other names & \bfseries Value & \bfseries Premise \\
+		\midrule
+		independence & $\hat Y\mathrel{\perp\mkern-10mu\perp} A$ & demographic parity & $0.2772$ & base-rate differences are unjust \\
+		separation & $\hat Y\mathrel{\perp\mkern-10mu\perp} A\mid Y$ & equalized odds, equal opportunity & $0.0089$ & the label $Y$ is legitimate \\
+		sufficiency & $Y\mathrel{\perp\mkern-10mu\perp} A\mid\hat Y$ & predictive parity, calibration & $0.0584$ & a score must mean the same in every group \\
+		\midrule
+		individual & $|f(x)-f(x')|\leq L\,d(x,x')$ & Lipschitz fairness & varies with the metric & a similarity metric is given \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+
+
+\section{What Should We Call Fair?}\labsec{51.1}
+This section deals only with definitions. Yet writing the definitions down precisely already accomplishes half of this chapter. \textbf{Most of the confusion comes from calling different things by the same name.}
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Exactly what conditions are the three families?
+	\item What normative position does each metric presuppose?
+	\item What does individual fairness demand?
+\end{enumerate}
+
+\subsection{Precise Definitions of the Three Families}\labsubsec{51.1.1}
+Consider four random variables: the protected attribute $A$, the true outcome $Y$, the prediction $\hat Y$, and the score $S$. Each of the three families is a single \textbf{conditional independence statement} among these four.
+
+\begin{definition}[The Three Families]\labdef{51.1.1-three}
+	\begin{align}
+		\text{independence}&:\ \hat Y\mathrel{\perp\mkern-10mu\perp} A, \labeq{51.1.1-ind}\\
+		\text{separation}&:\ \hat Y\mathrel{\perp\mkern-10mu\perp} A\mid Y, \labeq{51.1.1-sep}\\
+		\text{sufficiency}&:\ Y\mathrel{\perp\mkern-10mu\perp} A\mid \hat Y. \labeq{51.1.1-suf}
+	\end{align}
+	In binary classification these are equivalent, respectively, to equality across groups of $\Pr(\hat Y{=}1\mid A{=}a)$, of $(\mathrm{TPR}_a,\mathrm{FPR}_a)$, and of $(\mathrm{PPV}_a,\mathrm{NPV}_a)$.
+\end{definition}\index{protected attribute}
+
+\sidecite{barocas2023fairness,hardt2016equality}
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95, font=\scriptsize,
+		n/.style={draw, circle, minimum size=7mm, font=\scriptsize, inner sep=0pt}]
+		\begin{scope}
+			\node[n, fill=okSky!20] (a1) at (0,0) {$A$};
+			\node[n, fill=gray!12] (h1) at (1.5,0) {$\hat Y$};
+			\draw[-{Latex[length=1.4mm]}, okVerm, thick] (a1) -- (h1)
+				node[midway, above, font=\scriptsize, text=okVerm] {$\times$};
+			\node[font=\scriptsize, below=5mm] at (0.75,-0.2) {\textbf{independence}};
+			\node[font=\scriptsize, align=center, text width=26mm, below=8mm] at (0.75,-0.2)
+				{selection rates must be equal};
+		\end{scope}
+		\begin{scope}[xshift=38mm]
+			\node[n, fill=okSky!20] (a2) at (0,0) {$A$};
+			\node[n, fill=gray!12] (h2) at (1.5,0) {$\hat Y$};
+			\node[n, fill=okGreen!20] (y2) at (0.75,1.1) {$Y$};
+			\draw[-{Latex[length=1.4mm]}, gray!60] (y2) -- (a2);
+			\draw[-{Latex[length=1.4mm]}, gray!60] (y2) -- (h2);
+			\draw[-{Latex[length=1.4mm]}, okVerm, thick] (a2) -- (h2)
+				node[midway, above, font=\scriptsize, text=okVerm] {$\times$};
+			\node[font=\scriptsize, below=5mm] at (0.75,-0.2) {\textbf{separation}};
+			\node[font=\scriptsize, align=center, text width=26mm, below=8mm] at (0.75,-0.2)
+				{once $Y$ is known, error rates must be equal};
+		\end{scope}
+		\begin{scope}[xshift=76mm]
+			\node[n, fill=okSky!20] (a3) at (0,0) {$A$};
+			\node[n, fill=okGreen!20] (y3) at (1.5,0) {$Y$};
+			\node[n, fill=gray!12] (h3) at (0.75,1.1) {$\hat Y$};
+			\draw[-{Latex[length=1.4mm]}, gray!60] (h3) -- (a3);
+			\draw[-{Latex[length=1.4mm]}, gray!60] (h3) -- (y3);
+			\draw[-{Latex[length=1.4mm]}, okVerm, thick] (a3) -- (y3)
+				node[midway, above, font=\scriptsize, text=okVerm] {$\times$};
+			\node[font=\scriptsize, below=5mm] at (0.75,-0.2) {\textbf{sufficiency}};
+			\node[font=\scriptsize, align=center, text width=26mm, below=8mm] at (0.75,-0.2)
+				{equal scores must mean the same thing};
+		\end{scope}
+	\end{tikzpicture}
+	\caption[The Three Families Are Three Conditional Independences]{The red $\times$ is the demand that ``this dependence must not exist.'' Since the conditioning variables differ, the three demands are different things.}
+	\labfig{51.1.1-three}
+\end{figure}
+
+\textbf{The three conditions differ only in the one variable they condition on.} And that one variable decides everything. As \refsec{51.2} shows, no two of the three usually hold at the same time.
+
+\subsection{The Normative Position Each Metric Presupposes}\labsubsec{51.1.2}
+Choosing a metric looks like a technical choice, but it is not. \textbf{Each metric already contains an answer to ``what counts as a legitimate difference?''}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Choosing a Metric Is a Value Judgment]{What each family presupposes to be true, and the problem that arises when that premise is wrong.}
+	\labtab{51.1.2-norm}
+	\small\setlength{\tabcolsep}{3.5pt}
+	\begin{tabular}{@{}L{21.5mm}L{36mm}L{39mm}@{}}
+		\toprule
+		\bfseries Family & \bfseries What it presupposes & \bfseries If the premise is wrong \\
+		\midrule
+		independence & base-rate differences between groups are the product of an \emph{unjust} history & it erases even legitimate differences, rejecting qualified people \\
+		separation & the observed label $Y$ is a \emph{legitimate} measure of qualification & it reproduces biased labels as they are (\refsubsec{51.3.3}) \\
+		sufficiency & the same score should mean the same thing, and that is enough & it lets base-rate differences pass straight through \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Reading the three rows side by side reveals the structure. \textbf{Independence distrusts $Y$, separation trusts $Y$, and sufficiency asks only what $\hat Y$ means.} The recidivism-prediction debate (\refsubsec{51.2.7}) was exactly a clash of these three positions.
+
+\subsection{Individual Fairness and the Similarity Metric It Requires}\labsubsec{51.1.3}
+The three above are all \emph{group} statistics. A demand at the level of individuals is written differently: ``treat similar people similarly.''
+
+\begin{definition}[Lipschitz Fairness\sidecite{dwork2012fairness}]\labdef{51.1.3-ind}
+	For a similarity metric $d$ and a constant $L$, if a score function $f$ satisfies
+	\begin{equation}
+		\big|f(x)-f(x')\big|\ \leq\ L\,d(x,x')\quad\text{for all } x,x'
+		\labeq{51.1.3-lip}
+	\end{equation}
+	it is said to be \emph{individually fair} with respect to $(d,L)$.
+\end{definition}\index{Lipschitz fairness}\index{individual fairness}
+
+The definition is clean, but in exchange the question \textbf{where does $d$ come from?} is left entirely open. And this question is not a technical one. Fixing $d$ means fixing ``what counts as a relevant difference,'' and that is precisely the original question. \refsubsec{51.1.5} shows this circularity in numbers.
+
+\subsection{Computing Each Metric from the Confusion Matrix}\labsubsec{51.1.4}
+With one confusion matrix per group, all three families can be read off. We fix the notation: in group $a$ we write the true positives $\mathrm{TP}_a$, false positives $\mathrm{FP}_a$, false negatives $\mathrm{FN}_a$, true negatives $\mathrm{TN}_a$, and the total $n_a$.
+
+\begin{equation}
+	\text{selection rate}=\frac{\mathrm{TP}_a+\mathrm{FP}_a}{n_a},\quad
+	\mathrm{TPR}_a=\frac{\mathrm{TP}_a}{\mathrm{TP}_a+\mathrm{FN}_a},\quad
+	\mathrm{PPV}_a=\frac{\mathrm{TP}_a}{\mathrm{TP}_a+\mathrm{FP}_a}.
+	\labeq{51.1.4-defs}
+\end{equation}
+
+The base rate is $p_a=(\mathrm{TP}_a+\mathrm{FN}_a)/n_a$. \textbf{Since the three metrics come from the same four numbers, they cannot be independent of one another}. This is the seed of \refsec{51.2}.\index{base rate}
+
+\subsection{Evaluating the Same Model with the Three Metrics Splits the Verdict}\labsubsec{51.1.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH51/51_1_5_three_criteria.ipynb}.} The two groups differ \textbf{only in their base rates}. The feature noise, the signal direction, and the label distortion are all the same.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_51_1_5.pdf}
+	\caption[One Model, Three Report Cards]{(a) The four statistics of the same model differ between the groups. (b) At no common threshold do the three violations become $0$ together. (c) Sufficiency nearly holds on average (bin by bin, the gap reaches $0.2102$). (d) What to make $0$ --- that choice determines the rest.}
+	\labfig{51.1.5-fig}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[One Model, Four Numbers]{$n=12\,000$. The mean absolute difference between the trained model and the true posterior probability is $0.0259$.}
+	\labtab{51.1.5-verdict}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}ccccccc@{}}
+		\toprule
+		\bfseries Group & \bfseries Base & \bfseries Selection & \bfseries TPR & \bfseries FPR & \bfseries PPV & \bfseries Accuracy \\ & \bfseries rate & \bfseries rate & & & & \\
+		\midrule
+		$0$ & $0.3475$ & $0.3631$ & $0.9507$ & $0.0502$ & $0.9098$ & $0.9501$ \\
+		$1$ & $0.6553$ & $0.6403$ & $0.9460$ & $0.0591$ & $0.9682$ & $0.9442$ \\
+		\midrule
+		violation & --- & $\mathbf{0.2772}$ & \multicolumn{2}{c}{$0.0089$} & $0.0584$ & --- \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Independence is badly violated at $0.2772$, separation essentially holds at $0.0089$, and sufficiency stands at $0.0584$. \textbf{The same model receives entirely different verdicts depending on the metric.} And since this model is nearly identical to the true posterior probability, \emph{this is not something a better model could fix.}
+
+\begin{kaobox}[title=What the measurement overturned --- sufficiency looks different at different resolutions]
+	Looking only at the PPV gap of $0.0584$, sufficiency seems nearly to hold. But dividing the scores into eight bins and comparing the actual positive rate of each group gives a maximum difference of \textbf{$0.2102$}. The two numbers are metrics of the same family, but \emph{at different resolutions}. PPV is a value smeared by a single threshold, whereas the bin-by-bin comparison asks whether the meaning is the same over the whole range of scores. \textbf{Claiming ``calibrated'' on the strength of a single threshold-level PPV is like measuring ECE with a single bin} (\refsubsec{50.6.1}).
+\end{kaobox}
+
+Even if group-specific thresholds may be chosen freely, things do not improve.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Each Metric Demands Different Thresholds]{The other quantities, measured at the pair of group-specific thresholds that minimizes each metric.}
+	\labtab{51.1.5-thr}
+	\small\setlength{\tabcolsep}{3.2pt}
+	\begin{tabular}{@{}L{22mm}cccccc@{}}
+		\toprule
+		\bfseries Enforced & \bfseries $t_0$ & \bfseries $t_1$ & \bfseries $|\Delta$selection$|$ & \bfseries $|\Delta$TPR$|$ & \bfseries $|\Delta$PPV$|$ & \bfseries Accuracy \\
+		\midrule
+		common threshold $0.5$ & $0.500$ & $0.500$ & $0.2772$ & $0.0047$ & $0.0584$ & $\mathbf{0.9472}$ \\
+		independence & $0.121$ & $0.961$ & $\mathbf{0.0002}$ & $0.2931$ & $0.2457$ & $0.8406$ \\
+		equal opportunity & $0.606$ & $0.601$ & $0.2768$ & $\mathbf{0.0000}$ & $0.0459$ & $0.9448$ \\
+		equalized odds & $0.726$ & $0.740$ & $0.2685$ & $0.0001$ & $0.0329$ & $0.9359$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The second row is the most expensive. Enforcing independence drops accuracy, $0.9472\to0.8406$, and makes $|\Delta$TPR$|$ jump to $0.2931$. Individual fairness, meanwhile, depends entirely on the metric. On the same data and the same model, the mean score difference of ``similar pairs'' is $0.0678$ with the Euclidean metric, $0.0056$ using only the signal coordinates, and $0.1298$ after whitening. \textbf{A $23$-fold difference comes from the choice of metric alone.} These three numbers, however, are not the same set of pairs measured in different ways. Changing the metric changes the very set of pairs selected as ``similar,'' so all three compare different populations of pairs.
+
+\subsection{The Definition of the Protected Attribute Is Itself a Social Construct}\labsubsec{51.1.6}
+So far we have talked about $A$ as a binary variable. In reality, that binarization is itself a decision. None of these is written in the data: the boundaries of the categories, multiple membership, change over time, or the difference between self-report and observation.
+
+\textbf{So ``what to take as $A$'' already influences the conclusions of the analysis.} \refsubsec{51.5.7} meets the same problem again in the form of group partitioning.
+
+\subsection{What This Chapter Provides and What It Does Not}\labsubsec{51.1.7}
+\begin{kaobox}[title=Reporting discipline]
+	Technical fact: the three conditions of \refdef{51.1.1-three} are precisely defined and computable, and \refsec{51.2} proves that they cannot hold simultaneously.\\[3pt]
+	Normative statement: so this chapter does not answer \emph{which one should be chosen}. The sentence ``this model is fair'' does not stand unless it says which metric, and even when it does, \emph{the grounds for choosing that metric} must be given separately. \rqspec
+\end{kaobox}
+
+\begin{exercise}\labexercise{51.1}
+	Reconstruct the two confusion matrices of \reftab{51.1.5-verdict} ($n_0=6012$, $n_1=5988$). (a) Find the counts in each of the four cells, and reproduce the values in the table with \refeq{51.1.4-defs}. (b) Find the NPV of group $1$, and compute how large the NPV gap is when the PPV gap is $0.0584$. (c) Sufficiency requires PPV and NPV \emph{simultaneously}. Explain, in terms of the base rates, which of the two is violated more on this data, and why.
+\end{exercise}
+
+\marginpar{}\marginpar{}\marginpar{}\marginpar{}%
+\clearpage
+
+
+
+\section{The Incompatibility Theorem}\labsec{51.2}
+This section is the center of the chapter. And the proof is surprisingly short: \textbf{it is nothing more than rearranging definitions.} So there can be no counterexample, and no better algorithm can get around it.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Why can the three metrics not be satisfied simultaneously?
+	\item What exactly are the exceptions?
+	\item What, as a consequence, should practice do?
+\end{enumerate}
+
+\subsection{Statement and Proof of the Theorem}\labsubsec{51.2.1}
+We first establish one identity. It is the root of everything.
+
+\begin{lemma}[Chouldechova's Identity]\lablemma{51.2.1-ident}
+	For any binary classifier and any group, the base rate $p$, the positive predictive value $\mathrm{PPV}$, the false negative rate $\mathrm{FNR}$, and the false positive rate $\mathrm{FPR}$ satisfy
+	\begin{equation}
+		\mathrm{FPR}=\frac{p}{1-p}\cdot\frac{1-\mathrm{PPV}}{\mathrm{PPV}}\cdot(1-\mathrm{FNR})
+		\labeq{51.2.1-ident}
+	\end{equation}
+	No assumption about the data or the model is used\sidecite{chouldechova2017fair}.
+\end{lemma}\index{Chouldechova's identity}
+
+\begin{proof}
+	Let $n$ be the number of samples. Then $\mathrm{TP}=n\,p\,(1-\mathrm{FNR})$ and $\mathrm{FP}=n\,(1-p)\,\mathrm{FPR}$, and by definition
+	\[
+		\frac{1-\mathrm{PPV}}{\mathrm{PPV}}=\frac{\mathrm{FP}}{\mathrm{TP}}
+		=\frac{(1-p)\,\mathrm{FPR}}{p\,(1-\mathrm{FNR})}
+	\]
+	so solving for $\mathrm{FPR}$ gives \refeq{51.2.1-ident}.
+\end{proof}
+
+\begin{theorem}[Separation and Sufficiency Cannot Go Together]\labthm{51.2.1-sepsuf}
+	Suppose the base rates of the two groups differ ($p_0\ne p_1$) and that $\mathrm{FPR}>0$ and $\mathrm{FNR}<1$ in both groups (hence $\mathrm{PPV}<1$). Then predictive parity ($\mathrm{PPV}_0=\mathrm{PPV}_1$) and equalized odds ($\mathrm{FPR}_0=\mathrm{FPR}_1$ and $\mathrm{FNR}_0=\mathrm{FNR}_1$) cannot hold simultaneously.
+\end{theorem}\index{predictive parity}\index{equalized odds}
+
+\begin{proof}
+	Suppose both hold. Applying \refeq{51.2.1-ident} to each group and dividing gives
+	\[
+		\frac{\mathrm{FPR}_0}{\mathrm{FPR}_1}
+		=\frac{p_0/(1-p_0)}{p_1/(1-p_1)}\cdot
+		 \frac{(1-\mathrm{PPV}_0)/\mathrm{PPV}_0}{(1-\mathrm{PPV}_1)/\mathrm{PPV}_1}\cdot
+		 \frac{1-\mathrm{FNR}_0}{1-\mathrm{FNR}_1}.
+	\]
+	By assumption the left-hand side is $1$, and the second and third factors on the right are also $1$, so $p_0/(1-p_0)=p_1/(1-p_1)$ must hold. Since $t\mapsto t/(1-t)$ is strictly increasing on $(0,1)$, this gives $p_0=p_1$, contradicting the assumption. (If $\mathrm{FPR}=0$ or $\mathrm{FNR}=1$, the division is undefined, and in fact the two conditions can then hold together. For example, if $\mathrm{FPR}=0$ and $\mathrm{FNR}=0.1$ in both groups, then $\mathrm{PPV}_0=\mathrm{PPV}_1=1$ and equalized odds also holds, even though the classifier is not perfect. What is needed is not `imperfection' but \emph{that false positives actually occur}.)
+\end{proof}
+
+Sufficiency demands equality at both values $\hat Y=1$ and $\hat Y=0$, that is, equality of $\mathrm{PPV}$ and of $\mathrm{NPV}$, so it is stronger than predictive parity. Since the theorem shows impossibility with $\mathrm{PPV}$ alone, it implies the claim of the title, namely that separation and sufficiency cannot hold together. The escape routes, however, differ. If only $\mathrm{PPV}$ equality is required, it is enough that there be no false positives, as in the example at the end of the proof; but if $\mathrm{NPV}$ equality is required as well, then in that example $\mathrm{NPV}_a=(1-p_a)/(1-p_a+\mathrm{FNR}\,p_a)$ varies with the base rate, so $\mathrm{FNR}=0$ is needed, that is, there must be no errors at all.
+
+\begin{theorem}[Independence and Separation Cannot Go Together Either]\labthm{51.2.1-indsep}
+	If $p_0\ne p_1$, independence (\refeq{51.1.1-ind}) and separation (\refeq{51.1.1-sep}) hold simultaneously only when $\mathrm{TPR}=\mathrm{FPR}$, that is, only when $\hat Y$ carries no information about $Y$.
+\end{theorem}\index{incompatibility of fairness criteria}
+
+\begin{proof}
+	By separation, $\mathrm{TPR}_a\equiv\mathrm{TPR}$ and $\mathrm{FPR}_a\equiv\mathrm{FPR}$. By the law of total probability,
+	\begin{equation}
+		\Pr(\hat Y{=}1\mid A{=}a)=\mathrm{TPR}\cdot p_a+\mathrm{FPR}\cdot(1-p_a)
+		=\mathrm{FPR}+p_a\big(\mathrm{TPR}-\mathrm{FPR}\big).
+		\labeq{51.2.1-tot}
+	\end{equation}
+	Independence requires the left-hand side not to depend on $a$, so $p_0(\mathrm{TPR}-\mathrm{FPR})=p_1(\mathrm{TPR}-\mathrm{FPR})$, and since $p_0\ne p_1$, $\mathrm{TPR}=\mathrm{FPR}$. In that case $\hat Y\mathrel{\perp\mkern-10mu\perp} Y$.
+\end{proof}
+
+\textbf{Note that the two theorems have different structures.} The escape route for separation and sufficiency is \emph{perfect prediction} (or, for predictive parity alone, prediction without false positives), whereas the escape route of \refthm{51.2.1-indsep} is \emph{useless prediction}. This difference shows up in measurement in \refsubsec{51.2.5}.
+
+\subsection{Exceptional Conditions}\labsubsec{51.2.2}
+We gather in one place the escape routes the theorems allow.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[When Do They Hold Together?]{The conditions under which each pair can hold together. None of them can be expected in practice.}
+	\labtab{51.2.2-except}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{24mm}L{34mm}L{34mm}@{}}
+		\toprule
+		\bfseries Pair & \bfseries Escape route & \bfseries What it means \\
+		\midrule
+		separation $\wedge$ sufficiency & $p_0=p_1$ or perfect prediction & the base rates are equal, or the error is $0$ \\
+		independence $\wedge$ separation & $p_0=p_1$ or $\hat Y\mathrel{\perp\mkern-10mu\perp} Y$ & the base rates are equal, or the prediction is meaningless \\
+		independence $\wedge$ sufficiency & $p_0=p_1$ (no other escape route) & the base rates must be equal \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\emph{All} three rows contain $p_0=p_1$. \textbf{The difference in base rates is the source of every conflict in this chapter.} And a difference in base rates is usually a fact about the world that we cannot fix, or the result of a history that ought to be fixed, or something in which the two cannot be told apart.
+
+\subsection{The Practical Implication That a Choice Is Unavoidable}\labsubsec{51.2.3}
+What the theorem says is not ``it is hard'' but \textbf{``it is impossible.''} So the practical question changes. It is not ``how do we make it fair?'' but \textbf{``what do we give up, and on what grounds?''}
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95, font=\scriptsize,
+		n/.style={draw, rounded corners=2.5pt, align=center, font=\scriptsize,
+			text width=26.5mm, minimum height=9mm}]
+		\node[n, fill=gray!10] (q) at (0,0) {do the base rates differ?};
+		\node[n, fill=okGreen!14, draw=okGreen!70] (no) at (3.6,0.95) {no\\all three possible};
+		\node[n, fill=okVerm!14, draw=okVerm!70] (yes) at (3.6,-0.95) {yes\\one must be chosen};
+		\node[n, fill=okSky!12, draw=okSky!60] (c1) at (7.4,0.0) {keep independence\\accuracy $-0.1066$};
+		\node[n, fill=okSky!12, draw=okSky!60] (c2) at (7.4,-1.35) {keep separation\\$|\Delta$selection$|$ $0.2768$};
+		\node[n, fill=okSky!12, draw=okSky!60] (c3) at (7.4,-2.7) {keep sufficiency\\$|\Delta$TPR$|$ $0.0971$};
+		\draw[-{Latex[length=1.6mm]}, gray!60] (q) -- (no);
+		\draw[-{Latex[length=1.6mm]}, gray!60] (q) -- (yes);
+		\foreach \c in {c1,c2,c3} {\draw[-{Latex[length=1.6mm]}, gray!60] (yes) -- (\c);}
+		\node[font=\scriptsize, align=center, text width=52mm, anchor=north] at (3.0,-2.77)
+			{Which of the three branches to choose \textbf{is not decided by the theorem.}
+ All the theorem decides is that \emph{one has no choice but to choose}.};
+	\end{tikzpicture}
+	\caption[What the Theorem Leaves]{The second line of each choice gives the price measured in this chapter (\reftab{51.1.5-thr} and \reftab{51.2.5-force}).}
+	\labfig{51.2.3-choice}
+\end{figure}
+
+\begin{kaobox}[title=Reporting discipline]
+	Technical fact: \refthm{51.2.1-sepsuf} and \refthm{51.2.1-indsep} show that when the base rates differ, separation and sufficiency, and independence and separation, do not hold simultaneously (apart from each theorem's escape route). The pair of independence and sufficiency is treated in \refexercise{51.2}~(a).\\[3pt]
+	Normative statement: so \emph{which one to give up} depends on the context of the application, the cost of errors, and who bears that cost. This is not an engineering decision, and engineers should not make it alone. \rqspec
+\end{kaobox}
+
+\subsection{Checking the Theorem Directly When Base Rates Differ}\labsubsec{51.2.4}
+Let $p_0=0.3$ and $p_1=0.7$, and suppose equalized odds holds ($\mathrm{FNR}=0.1$ and $\mathrm{FPR}=0.05$ in both groups). Solving \refeq{51.2.1-ident} gives
+\[
+	\mathrm{PPV}_a=\Big(1+\frac{1-p_a}{p_a}\cdot\frac{\mathrm{FPR}}{1-\mathrm{FNR}}\Big)^{-1}
+\]
+so $\mathrm{PPV}_0=(1+(0.7/0.3)(0.05/0.9))^{-1}=0.8852$ and $\mathrm{PPV}_1=(1+(0.3/0.7)(0.05/0.9))^{-1}=0.9767$. \textbf{The odds are exactly equal, yet the PPVs are $0.0915$ apart.} Two people who receive the same verdict (a positive prediction) are actually positive with different probabilities depending on their group, and this is not an error but arithmetic.
+
+\subsection{Sweeping the Base-Rate Difference to Confirm It Numerically}\labsubsec{51.2.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH51/51_2_5_impossibility.ipynb}.} We train no model. \textbf{We use the true posterior probability as the score}, starting with the best possible predictor in hand.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_51_2_5.pdf}
+	\caption[Incompatibility]{(a) As the base-rate difference grows, the minimum attainable violation grows. (b) The three violations at a common threshold. (c) The price of making one of them $0$. (d) Perfect prediction rescues separation and sufficiency, but not independence.}
+	\labfig{51.2.5-fig}
+\end{figure*}
+
+We first checked the identity itself. At $p_0=0.301453$, $\mathrm{PPV}_0=0.9330$, and $\mathrm{FNR}_0=0.0977$, the measured value is $\mathrm{FPR}_0=0.0279553478$, and the value given by \refeq{51.2.1-ident} is also $0.0279553478$. \textbf{The maximum difference is $4.163\times10^{-17}$.} That is because the identity is a consequence not of measurement but of definition.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[The Minimum Attainable Violation]{The value obtained by sweeping all group-specific thresholds to make the maximum of the four violations as small as possible. To exclude trivial predictors, the selection rates of both groups were restricted to $[0.05,0.95]$. The three right-hand columns are measured on the \emph{common-threshold} predictor used as the baseline, so they can exceed the minimum joint violation in the second column.}
+	\labtab{51.2.5-floor}
+	\small\setlength{\tabcolsep}{3.5pt}
+	\begin{tabular}{@{}cccccc@{}}
+		\toprule
+		& \multicolumn{2}{c}{\bfseries Group-specific optimum} & \multicolumn{3}{c}{\bfseries Common threshold} \\
+		\cmidrule(lr){2-3}\cmidrule(l){4-6}
+		\bfseries $\Delta$ & \bfseries Minimum joint & \bfseries Accuracy & \bfseries Accuracy & \bfseries $|\Delta$selection$|$ & \bfseries $|\Delta$PPV$|$ \\ & \bfseries violation & & & & \\
+		\midrule
+		$0.00$ & $\mathbf{0.0056}$ & $0.8623$ & $0.9432$ & $0.0109$ & $0.0017$ \\
+		$0.10$ & $0.0426$ & $0.8489$ & $0.9445$ & $0.0963$ & $0.0052$ \\
+		$0.20$ & $0.0857$ & $0.8184$ & $0.9448$ & $0.2048$ & $0.0135$ \\
+		$0.30$ & $0.1381$ & $0.8373$ & $0.9470$ & $0.3116$ & $0.0206$ \\
+		$0.40$ & $0.1937$ & $0.8838$ & $0.9510$ & $0.4171$ & $0.0331$ \\
+		$0.50$ & $\mathbf{0.2396}$ & $0.8614$ & $0.9546$ & $0.5169$ & $0.0461$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+At $\Delta=0$ the minimum joint violation is $0.0056$, essentially $0$, and at $\Delta=0.5$ it is $0.2396$. \textbf{Even with the true posterior probability and freely chosen group-specific thresholds, one cannot go below this value.} And the price of attaining that minimum is accuracy: on average, $0.0955$ of it is given up.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[The Price of Making One of Them $0$]{$\Delta=0.4$. The other quantities, measured at the group-specific thresholds that minimize each metric.}
+	\labtab{51.2.5-force}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{22mm}ccccc@{}}
+		\toprule
+		\bfseries Enforced & \bfseries $|\Delta$selection$|$ & \bfseries $|\Delta$TPR$|$ & \bfseries $|\Delta$FPR$|$ & \bfseries $|\Delta$PPV$|$ & \bfseries Accuracy \\
+		\midrule
+		independence & $\mathbf{0.0051}$ & $0.2504$ & $0.3233$ & $0.4317$ & $0.7954$ \\
+		equal opportunity & $0.3600$ & $\mathbf{0.0000}$ & $0.0064$ & $0.0858$ & $0.9469$ \\
+		equalized odds & $0.3558$ & $0.0002$ & $\mathbf{0.0003}$ & $0.0672$ & $0.9449$ \\
+		predictive parity & $0.4439$ & $0.0971$ & $0.1068$ & $\mathbf{0.0000}$ & $0.9481$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\textbf{No row contains four $0$s.} And the row that enforces independence spreads the others the most, because equalizing the selection rates when the base rates differ requires selecting unqualified people in one group and rejecting qualified people in the other.
+
+\begin{kaobox}[title=What the measurement overturned --- perfect prediction does not rescue independence]
+	We raised the signal strength to check the claim that ``perfect prediction solves everything.'' It was only half right. As the error rate goes from $0.1378$ to $0.0000$, the minimum violation of \emph{separation $\wedge$ sufficiency} vanishes, $0.0147\to0.0000$, but \textbf{over all four metrics it actually grows, from $0.0602$ to $0.4167$.}\\[4pt]
+	The reason fits in one line: \textbf{a perfect predictor selects exactly the base rate in each group.} So $|\Delta$selection rate$|$ is pinned at the base-rate difference of $0.40$, and the more perfect the predictor, the more exactly it sticks to that value. It is just as \refthm{51.2.1-indsep} foretold: the escape route for independence is not perfection but \emph{meaninglessness}. Memorizing the theorem's exceptions in the blurred form ``perfection solves everything'' goes wrong exactly here.
+\end{kaobox}
+
+\subsection{The Theorem Is Not a Failure of Mitigation Techniques}\labsubsec{51.2.6}
+\reftab{51.2.5-floor} was obtained \emph{without any algorithm}. Its values are measured under conditions that no method can surpass: the true posterior probability and freely chosen group-specific thresholds.
+
+\textbf{So the violation that remains is not a defect of the method but a property of the problem setting.} That \reflemma{51.2.1-ident} came not from data but from definitions is the whole of the reason. If a new paper claims to have ``improved the three metrics simultaneously,'' what one should ask about is not the method but \emph{whether the base rates were equal, or whether the predictor had become trivial}. \rqctrl
+
+\subsection{The Structure of the Recidivism-Prediction Debate}\labsubsec{51.2.7}
+A widely known debate is a textbook case of this theorem\sidecite{angwin2016machine,dieterich2016compas}. One side pointed out that \textbf{the false positive rates differ between the groups}, and the other replied that \textbf{predictive parity holds}. The two claims do not refute each other. By \refthm{51.2.1-sepsuf}, \emph{both were bound to be true}\sidecite{chouldechova2017fair,kleinberg2017inherent,pleiss2017fairness}.
+
+\begin{kaobox}[title=Reporting discipline]
+	Technical fact: because the base rates differed, the two metrics could not hold simultaneously, and the figures the two sides reported do not contradict each other.\\[3pt]
+	Normative statement: so the issue in this debate was not statistics but \emph{which metric is right for this application}. This book does not answer that question. But that anyone who tries to answer it must start out knowing both figures is a technical requirement. \rqspec
+\end{kaobox}
+
+\begin{exercise}\labexercise{51.2}
+	Start from \refeq{51.2.1-tot}. (a) Derive, in the same way as \refthm{51.2.1-indsep}, what follows when independence and \emph{sufficiency} hold simultaneously. Hint: decompose $\Pr(Y{=}1\mid A{=}a)$ over $\hat Y$ and use sufficiency. (b) In the last row of \reftab{51.2.5-force}, the thresholds that enforce predictive parity are $(0.641, 0.371)$, giving \emph{the higher threshold to the group with the lower base rate}. Explain how this fits with \refeq{51.2.1-ident}. (c) Even at $\Delta=0$, the minimum joint violation was $0.0056$. Explain where this value comes from, and predict what happens as $n$ grows.
+\end{exercise}
+
+\marginpar{}\marginpar{}\marginpar{}\marginpar{}%
+\clearpage
+
+
+
+\section{Tracing the Sources of Bias}\labsec{51.3}
+A bad metric is a symptom, not a diagnosis. \textbf{To choose a point of intervention, one must pin down the source, and each source can be intervened on at a different stage.}
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How are the sources of bias classified?
+	\item At which stage can each source be intervened on?
+	\item What can be done when the labels themselves are biased?
+\end{enumerate}
+
+\subsection{A Classification of Sources}\labsubsec{51.3.1}
+We cut the path from the world to deployment into six segments and give a name to the distortion that can enter at each\sidecite[-0.5cm]{suresh2021framework,mehrabi2021survey}. The first five enter through the training data and the training rule; the last, deployment bias, enters after training is over, as the distribution shifts. The experiment of \refsubsec{51.3.5} injects the first five one at a time.
+
+\begin{figure*}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.86, font=\scriptsize,
+		s/.style={draw, rounded corners=2pt, minimum width=15mm, minimum height=7mm,
+			align=center, font=\scriptsize, fill=gray!8},
+		b/.style={draw, rounded corners=2pt, align=center, font=\scriptsize,
+			text width=17mm, minimum height=10mm}]
+		\node[s] (w) at (0,0) {world};
+		\node[s] (d) at (2.3,0) {collection};
+		\node[s] (m) at (4.6,0) {measurement};
+		\node[s] (l) at (6.9,0) {label};
+		\node[s] (f) at (9.2,0) {training};
+		\node[s] (u) at (11.5,0) {deployment};
+		\foreach \a/\b in {w/d,d/m,m/l,l/f,f/u} {\draw[-{Latex[length=1.6mm]}, gray!60] (\a) -- (\b);}
+		\node[b, fill=okVerm!12, draw=okVerm!60] at (0,-1.35) {historical\\base-rate gap};
+		\node[b, fill=okYellow!20, draw=okYellow!80!black] at (2.3,-1.35) {sampling\\uneven rates};
+		\node[b, fill=okSky!12, draw=okSky!60] at (4.6,-1.35) {measurement\\unequal\\noise};
+		\node[b, fill=okPurple!12, draw=okPurple!60] at (6.9,-1.35) {label\\distorted\\proxy};
+		\node[b, fill=okGreen!12, draw=okGreen!60] at (9.2,-1.35) {aggregation\\a single rule};
+		\node[b, fill=gray!14] at (11.5,-1.35) {deployment\\data shift};
+		\node[font=\scriptsize, align=center, text width=110mm, anchor=north] at (5.75,-2.1)
+			{\textbf{An intervention is effective only at the point where the source entered.} A problem on the left cannot be fixed from the right (\refsubsec{51.3.6}).};
+	\end{tikzpicture}
+	\caption[The Six Sources and Where They Enter]{The path data takes from the world to deployment. A different distortion enters at each segment. The first five enter up to training; deployment bias enters after training.}
+	\labfig{51.3.1-pipe}
+\end{figure*}
+
+\subsection{At Which Stage Can One Intervene?}\labsubsec{51.3.2}
+This table is the key output of this section. \textbf{Intervening on a source in the first column anywhere other than at the point named next to it moves only the metric and leaves the problem in place.}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Where to Intervene for Each Source]{The last column is the signature measured in \refsubsec{51.3.5}.}
+	\labtab{51.3.2-inter}
+	\small\setlength{\tabcolsep}{3pt}
+	\begin{tabular}{@{}L{24mm}L{28mm}L{24mm}L{24mm}@{}}
+		\toprule
+		\bfseries Source & \bfseries Effective intervention & \bfseries Ineffective intervention & \bfseries Measured signature \\
+		\midrule
+		historical & a policy decision (what to set as the goal) & modifying the model & $|\Delta$selection$|$ $0.3557$ only \\
+		sampling & collecting more minority-group data, reweighting & post-processing & almost none on its own \\
+		measurement & improving the measurement procedure, group-specific models & adjusting thresholds & accuracy $-0.0717$, $|\Delta$TPR$|$ $0.1385$ \\
+		label & auditing how labels are generated & any model intervention & depends on the direction \\
+		aggregation & group-specific models, interaction terms & reweighting & accuracy $-0.0140$ \\
+		deployment & recalibration, monitoring & constraints at training time & depends on the type of shift \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\subsection{When the Labels Themselves Are Biased}\labsubsec{51.3.3}
+Often the observed label $Y$ is only a \emph{proxy} for what we really want to measure, $U$. ``Performance reviews'' in hiring, ``medical spending'' in health care, and ``rearrest'' in criminal justice are all proxies\sidecite{obermeyer2019dissecting}.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Direction of the Distortion and the Presence of Proxies]{Labels in group $0$ were distorted with probability $0.30$. The model does not receive $A$ as input. Scores are computed against the true qualification $U$.}
+	\labtab{51.3.3-proxy}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{18mm}L{12mm}cccc@{}}
+		\toprule
+		\bfseries Distortion & \bfseries Proxy & \bfseries Group 0 & \bfseries Group 1 & \bfseries $|\Delta$TPR$|$ & \bfseries $|\Delta$selection$|$ \\ & & \bfseries accuracy & \bfseries accuracy & & \\
+		\midrule
+		symmetric noise & none & $0.9441$ & $0.9463$ & $0.0049$ & $0.0003$ \\
+		symmetric noise & present & $0.9429$ & $0.9461$ & $0.0012$ & $0.0025$ \\
+		systematic omission & none & $0.9225$ & $0.9220$ & $0.0014$ & $0.0047$ \\
+		systematic omission & \textbf{present} & $\mathbf{0.8761}$ & $0.9421$ & $\mathbf{0.1687}$ & $\mathbf{0.1102}$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\begin{kaobox}[title=What the measurement overturned --- label bias does not propagate by itself]
+	``If the labels are biased, the model will be biased too'' held in \textbf{only one} of the four rows. Propagation required two conditions \emph{together}.\\[3pt]
+	\textbf{(1) The distortion must be systematic.} Symmetric noise has no direction, so the model absorbs it as noise and learns $U$ as it is ($0.9441$ against $0.9463$).\\[3pt]
+	\textbf{(2) The model must be able to recognize the group.} Without a proxy, the model has no way at all to form group-specific rules, so even systematic distortion becomes global noise ($0.9225$ against $0.9220$).\\[3pt]
+	This also explains why the response ``just remove the protected attribute from the input'' does not work. What has to be removed is not the attribute but \textbf{every proxy}, and in real data that is usually impossible.
+\end{kaobox}
+
+\subsection{The Order for Pinning Down the Source from How the Metrics Move}\labsubsec{51.3.4}
+We fix the order of diagnosis: \textbf{which metric moved $\to$ which source leaves that signature $\to$ where the point of intervention for that source is.}
+
+For example, if only $|\Delta$selection rate$|$ is large and $|\Delta$TPR$|$ is small, this is the first row of \reftab{51.3.2-inter}: the base-rate difference passed straight through, and the model did nothing wrong. Conversely, if $|\Delta$TPR$|$ is large and the accuracy of one group is low, it is measurement bias or aggregation bias, and the two are told apart by a control experiment that \emph{increases the noise}. \rqctrl
+
+\subsection{Injecting Each Source and Measuring the Downstream Metrics Separately}\labsubsec{51.3.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH51/51_3_5_bias_sources.ipynb}.} From a symmetric baseline we turn only one knob at a time. Evaluation is always done against the true qualification $U$ on the undistorted deployment distribution.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_51_3_5.pdf}
+	\caption[Five Sources of Bias]{(a) Each source leaves a different signature on the metrics. (b) Making a metric $0$ versus fixing the problem. (c) Measurement bias raises the Bayes error itself. (d) Each shift breaks a different metric.}
+	\labfig{51.3.5-fig}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Signatures of the Five Sources]{$16\,000$ training and $16\,000$ test samples. Violations are measured against the true qualification.}
+	\labtab{51.3.5-sig}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{24mm}ccccc@{}}
+		\toprule
+		\bfseries Condition & \bfseries Accuracy & \bfseries Worst & \bfseries $|\Delta$selection$|$ & \bfseries $|\Delta$TPR$|$ & \bfseries $|\Delta$PPV$|$ \\ & & \bfseries group & & & \\
+		\midrule
+		baseline (symmetric) & $0.9471$ & $0.9414$ & $0.0019$ & $0.0049$ & $0.0081$ \\
+		historical & $0.9451$ & $0.9428$ & $\mathbf{0.3557}$ & $0.0007$ & $0.0885$ \\
+		sampling & $0.9469$ & $0.9409$ & $0.0020$ & $0.0034$ & $0.0064$ \\
+		measurement & $\mathbf{0.8754}$ & $\mathbf{0.8036}$ & $0.0019$ & $\mathbf{0.1385}$ & $0.1365$ \\
+		label & $0.9472$ & $0.9409$ & $0.0034$ & $0.0049$ & $0.0053$ \\
+		aggregation & $0.9331$ & $0.9313$ & $0.0004$ & $0.0018$ & $0.0040$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Three rows differ from what one would expect. \textbf{Sampling, label, and aggregation bias each leave almost no signature on their own.} For label bias, this is because the two conditions seen in \refsubsec{51.3.3} were not met; for sampling bias, the next table explains.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Sampling Bias Is Quiet on Its Own]{The minority-group sampling rate is fixed at $0.12$. The case where the two groups' optimal rules are the same, and the case where they differ.}
+	\labtab{51.3.5-samp}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}rrcccc@{}}
+		\toprule
+		\bfseries Training & \bfseries Group 0 & \multicolumn{2}{c}{\bfseries Same rule} & \multicolumn{2}{c}{\bfseries Different rules} \\
+		\bfseries size & \bfseries samples & \bfseries Group 0 & \bfseries Group 1 & \bfseries Group 0 & \bfseries Group 1 \\
+		\midrule
+		$300$   & $30$   & $0.9351$ & $0.9407$ & $\mathbf{0.8618}$ & $0.9392$ \\
+		$2000$  & $223$  & $0.9406$ & $0.9466$ & $0.8719$ & $0.9398$ \\
+		$16000$ & $1729$ & $0.9407$ & $0.9459$ & $\mathbf{0.8778}$ & $0.9404$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\textbf{Sampling bias and aggregation bias are quiet apart and bite together.} When the rules are the same, the gap is $0.0056$ even with only $30$ minority-group samples; when the rules differ, $0.0626$ remains even with $1729$. The gap survives more samples because \emph{as long as the sampling ratio stays the same, the relative weight of the two groups in the loss does not change}. Switching the same data to balanced sampling makes $|\Delta$TPR$|$ vanish, down to $0.0018$.
+
+\subsection{Fixing the Model Cannot Fix Bias in the Data}\labsubsec{51.3.6}
+We enforced equal opportunity with group-specific thresholds and measured the same quantities again.\index{equal opportunity}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Making a Metric $0$ versus Fixing the Problem]{Before and after forcing $|\Delta$TPR$|$ to zero by post-processing.}
+	\labtab{51.3.6-post}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{24mm}cccc@{}}
+		\toprule
+		\bfseries Condition & \multicolumn{2}{c}{\bfseries $|\Delta$TPR$|$} & \multicolumn{2}{c}{\bfseries Worst group} \\ \cmidrule(lr){2-3}\cmidrule(l){4-5} & \bfseries before & \bfseries after & \bfseries before & \bfseries after \\
+		\midrule
+		baseline & $0.0049$ & $0.0000$ & $0.9414$ & $0.9423$ \\
+		historical & $0.0007$ & $0.0000$ & $0.9428$ & $0.9378$ \\
+		measurement & $0.1385$ & $\mathbf{0.0001}$ & $0.8036$ & $\mathbf{0.7089}$ \\
+		aggregation & $0.0018$ & $0.0000$ & $0.9313$ & $0.9243$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Look at the third row. \textbf{$|\Delta$TPR$|$ became $0$, yet the worst-group accuracy actually fell, from $0.8036$ to $0.7089$.} Moving the threshold for a group about which there is no information only changes the kind of error.
+
+The reason lies in the Bayes error. In the measurement-bias condition of \reftab{51.3.5-sig}, the noise ratio of group $0$ is $1.9$. Raising the noise ratio from $1.0$ to $1.9$ raises the \emph{Bayes} error of group $0$ from $0.0496$ to $0.1980$, while that of group $1$ stays fixed at $0.0541$.\footnote{The theoretical value is $\Phi(-1.6/\sigma)$, which is $0.0548$ at noise ratio $1.0$ and $0.200$ at $1.9$. That the two groups split into $0.0496$ and $0.0541$ at noise ratio $1.0$ is the sampling error of the roughly $8000$ test samples per group.} The trained model's error on group $0$ is $0.1975$, pinned to the Bayes error (and consistent with the worst-group error $1-0.8036=0.1964$ in \reftab{51.3.5-sig}), and raising the noise ratio further to $2.4$ tells the same story: Bayes error $0.2506$, model error $0.2514$. \textbf{The model is already doing its best.} The point of intervention is not the model but the measurement stage.
+
+\subsection{The Tension That Measuring Bias Requires Collecting Protected Attributes}\labsubsec{51.3.7}
+Every table in this section can be made only if $A$ is known. \textbf{To measure fairness, one must collect protected attributes, and collecting protected attributes is itself a privacy risk.}
+
+And this tension cannot be avoided. Without collecting them, gaps cannot be discovered; collecting them creates the risk that the data will be used for other purposes. \refch{CH52} deals with the other side of this tension, and \refsubsec{51.6.2} puts the two goals into the same experiment.
+
+\begin{kaobox}[title=Norm 1 set by this section]
+	\textbf{When reporting a fairness gap, state together (1) which metric, (2) which source is suspected and on what grounds, and (3) the stage at which one intervened.} \rqspec\ Reporting a metric alone cannot pin down the source, and without pinning down the source, intervention erases only the symptom.
+\end{kaobox}
+
+\begin{exercise}\labexercise{51.3}
+	In \reftab{51.3.5-sig}, the historical-bias row has $|\Delta$selection$|$ $0.3557$ but $|\Delta$TPR$|$ only $0.0007$. (a) Use \refeq{51.2.1-tot} to show that this combination is inevitable. (b) In the measurement-bias row, $|\Delta$TPR$|$ and $|\Delta$PPV$|$ are both large while $|\Delta$selection$|$ is small. Explain why this signature is distinguishable from that of historical bias. (c) Predict how the signatures will overlap in data where both sources are present \emph{simultaneously}, and design one control experiment that tells them apart. \rqctrl
+\end{exercise}
+
+\marginpar{}\marginpar{}\marginpar{}\marginpar{}%
+\clearpage
+
+
+
+\section{Three Stages of Mitigation}\labsec{51.4}
+Intervention is possible at three points, data, training, and output, and each point requires \textbf{different access rights}. Those rights are the first constraint on choosing a method in practice.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What does each of the three stages require, and what can it do?
+	\item Why is post-processing optimal for certain metrics?
+	\item Where does the price of mitigation show up?
+\end{enumerate}
+
+\subsection{The Three Stages and the Access They Require}\labsubsec{51.4.1}
+\begin{table}[!htbp]
+	\centering
+	\caption[Three Stages]{The last column is the first criterion for choosing a method in practice.}
+	\labtab{51.4.1-three}
+	\small\setlength{\tabcolsep}{3pt}
+	\begin{tabular}{@{}L{24mm}L{26mm}L{23mm}L{27mm}@{}}
+		\toprule
+		\bfseries Stage & \bfseries Representative methods & \bfseries Access required & \bfseries What it cannot do \\
+		\midrule
+		pre-processing\sidecite[2cm]{kamiran2012data,zemel2013learning} & reweighting, resampling, representation transformation & the training data & directly specify the target violation \\
+		in-processing & constraints, penalties, adversarial removal & the training pipeline & be reused when the cost structure changes \\
+		post-processing & group-specific thresholds, score transformation & the scores, and $A$ at inference time & be used in jurisdictions where $A$ may not be used \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95, font=\scriptsize,
+		s/.style={draw, rounded corners=2pt, minimum width=17mm, minimum height=7mm,
+			align=center, font=\scriptsize, fill=gray!8},
+		t/.style={draw, rounded corners=2pt, align=center, font=\scriptsize,
+			text width=24.5mm, minimum height=9mm}]
+		\node[s] (d) at (0,0) {data};
+		\node[s] (m) at (2.85,0) {training};
+		\node[s] (p) at (5.7,0) {score};
+		\node[s] (y) at (8.55,0) {decision};
+		\foreach \a/\b in {d/m,m/p,p/y} {\draw[-{Latex[length=1.6mm]}, gray!60] (\a) -- (\b);}
+		\node[t, fill=okSky!12, draw=okSky!60] at (0,1.5) {\textbf{pre-processing}\\needs training data};
+		\node[t, fill=okYellow!20, draw=okYellow!80!black] at (2.85,1.5) {\textbf{in-processing}\\needs the pipeline};
+		\node[t, fill=okGreen!14, draw=okGreen!70] at (7.1,1.5) {\textbf{post-processing}\\needs $A$ at run time};
+		\foreach \x/\yy in {0/0, 2.85/0} {\draw[-{Latex[length=1.4mm]}, gray!50] (\x,1.1) -- (\x,0.32);}
+		\draw[-{Latex[length=1.4mm]}, gray!50] (7.1,1.1) -- (7.1,0.32);
+		\node[font=\scriptsize, align=center, text width=76mm, anchor=north] at (4.3,-0.58)
+			{\textbf{The arrows do not point left.} An intervention on the right cannot fix a source that entered on the left
+ (\refsubsec{51.3.6}), and an intervention on the left cannot directly specify the target violation (\refsubsec{51.4.5}).};
+	\end{tikzpicture}
+	\caption[Three Points of Intervention]{The access rights each stage requires are the first constraint on choosing a method in practice.}
+	\labfig{51.4.1-points}
+\end{figure}
+
+We write adversarial removal down as an algorithm. What makes this method interesting is that \emph{the way it fails} is informative.
+
+\begin{algorithm}[!htbp]
+	\caption{Adversarial removal (gradient reversal)\sidecite{zhang2018mitigating}}\labalg{51.4.1-adv}
+	\KwIn{data $(x_i,y_i,a_i)$, representation dimension $k$, adversary strength $\lambda$}
+	\KwOut{representation $W$, task head $u$}
+	\Repeat{convergence}{
+		$z_i\leftarrow W^\top x_i$\tcp*{shared representation}
+		$\mathcal L_y\leftarrow\mathrm{BCE}\big(\sigma(u^\top z),y\big)$;\quad
+		$\mathcal L_a\leftarrow\mathrm{BCE}\big(\sigma(v^\top z),a\big)$\;
+		$u\leftarrow u-\eta\nabla_u\mathcal L_y$;\quad
+		$v\leftarrow v-\eta\nabla_v\mathcal L_a$\tcp*{the adversary learns honestly}
+		$W\leftarrow W-\eta\big(\nabla_W\mathcal L_y-\lambda\nabla_W\mathcal L_a\big)$\tcp*{sign reversal}
+	}
+	\KwHyper{$\lambda$, $k$, the adversary's learning rate (\textbf{all three dominate the result, which is not monotone in $\lambda$})}
+	\Return{$(W,u)$, and \textbf{the accuracy of predicting $A$ when the representation is probed again}}
+\end{algorithm}
+
+The last line is the norm. \textbf{Beating the adversary is not the same as erasing the information}; it must always be measured again with a separate probe.\index{adversarial removal}
+
+\subsection{The Optimality of Post-Processing}\labsubsec{51.4.2}
+\begin{proposition}[Optimal Thresholds under a Constraint\sidecite{hardt2016equality,corbettdavies2017algorithmic}]\labprop{51.4.2-post}
+	Suppose the score $S$ is fixed and the decision is determined as a function of $S$ and $A$ alone. Then the rule that maximizes expected accuracy under the equalized-odds constraint is given by group-specific thresholds (with randomization at the threshold if needed).
+\end{proposition}\index{group-specific thresholds}
+
+The intuition is simple. Given the scores, all that can be chosen per group is \emph{where to cut}, and the constraint fixes the relationship between those cut points. \textbf{So post-processing maximizes accuracy \emph{directly} within the allowed violation}, whereas pre-processing and in-processing interventions only push indirectly with a single knob. Let us state the scope. The optimality of \refprop{51.4.2-post} is a statement under the \emph{equalized-odds} constraint, while the table of \refsubsec{51.4.5} draws its curve with $|\Delta$selection$|$, that is, with the independence constraint. That post-processing comes out ahead in that table is a \emph{measurement} under the independence constraint, not a corollary of this proposition.
+
+\subsection{Practical Constraints of Each Stage}\labsubsec{51.4.3}
+The third column of \reftab{51.4.1-three} is in practice the strongest constraint. When the training data cannot be accessed (an external model), when the training pipeline cannot be changed (a pretrained model), and when $A$ cannot be used at inference time (legal constraints, \refsubsec{51.4.6}), one stage is ruled out in each case.
+
+\subsection{Achieving Equal Opportunity with Group-Specific Thresholds}\labsubsec{51.4.4}
+\begin{algorithm}[!htbp]
+	\caption{Optimal group-specific thresholds under a constraint}\labalg{51.4.4-post}
+	\KwIn{validation scores $\{p_i\}$, labels $\{y_i\}$, groups $\{a_i\}$, allowed violation $\tau$}
+	\KwOut{a pair of thresholds $(t_0,t_1)$}
+	build a table of group statistics on a grid $T$\tcp*{selection rate, TPR, FPR, PPV, accuracy}
+	\For{$(t_0,t_1)\in T\times T$}{
+		$\mathrm{pen}\leftarrow$ the between-group difference in the target metric\;
+		\lIf{$\mathrm{pen}\leq\tau$}{add to the candidates and record the overall accuracy}
+	}
+	\KwHyper{$\tau$ and the target metric (\textbf{unless both are stated, one cannot tell which point on the curve it is})}
+	\Return{the candidate pair with the highest accuracy}
+\end{algorithm}
+
+What matters is that $\tau$ is specified \emph{directly} instead of a penalty strength. The penalty strength $\lambda$ is not monotonically related to the resulting violation (\refsubsec{51.4.5}), so it is unsuitable as a value to report.
+
+\subsection{Drawing Fairness--Accuracy Curves with the Three Stages}\labsubsec{51.4.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH51/51_4_5_mitigation.ipynb}.} This data has base rates of $0.30$ against $0.70$ and \textbf{contains proxies for the protected attribute}. The model does not receive $A$ as input, yet $A$ can be predicted from the features alone with accuracy $0.9790$. \textbf{Removing $A$ does not remove $A$.}
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_51_4_5.pdf}
+	\caption[Three Stages of Mitigation]{(a) Post-processing dominates on the fairness--accuracy curve. (b) The probe accuracy of adversarial removal. (c) Reducing one violation raises another. (d) The strongest setting of each method.}
+	\labfig{51.4.5-fig}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Accuracy and Actual Violation for Each Intervention]{The ERM baseline has accuracy $0.9469$ and $|\Delta$selection$|$ $0.3966$. The actual violation is in parentheses and differs from cell to cell.}
+	\labtab{51.4.5-frontier}
+	\small\setlength{\tabcolsep}{3.5pt}
+	\begin{tabular}{@{}L{24mm}L{32mm}L{32mm}@{}}
+		\toprule
+		\bfseries Stage & \bfseries Near violation $0.20$ & \bfseries Near violation $0.06$ \\
+		\midrule
+		pre-processing & $0.9260$ (actual $0.292$, unreachable) & (unreachable) \\
+		in-processing (penalty) & $0.8716$ (actual $0.161$) & $0.7906$ (actual $0.010$) \\
+		in-processing (adversary) & $0.9421$ (actual $0.376$, unreachable) & $0.5038$ (collapse) \\
+		post-processing & $\mathbf{0.8924}$ (actual $0.200$) & $\mathbf{0.8286}$ (actual $0.059$) \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\textbf{Only post-processing reaches the target violation exactly.} Since the actual violation differs from cell to cell, this is not a comparison at equal violation; compared at equal violation (\reftab{51.4.7-cost}), post-processing is higher than the penalty near a violation of $0.01$, while the two hardly differ near $0.16$. Pre-processing, however strongly applied, cannot bring $|\Delta$selection$|$ below $0.2916$: reweighting changes only the weights of the four $(A,Y)$ cells, so its very reach is limited.
+
+\begin{kaobox}[title=What the measurement overturned --- the only place adversarial removal succeeded was where it collapsed]
+	As the adversary strength $\lambda$ was raised from $0$ to $6$, the accuracy of predicting $A$ from the representation \emph{did not decrease}, going $0.9710\to0.9784$. At $\lambda=20$ it reached chance level ($0.5007$) for the first time, and \textbf{at that point the fraction of predictions falling in a single class was $1.0000$.}\\[4pt]
+	That is, in the only setting that succeeded in erasing the protected attribute, predictive ability vanished as well. What was erased was not $A$ but \textbf{the entire representation}. \rqctrl\ And the penalty is not monotone either: $|\Delta$selection$|$ is $0.0100$ at $\lambda=12$ but climbs back to $0.1202$ at $\lambda=40$. \textbf{Reporting $\lambda$ is not reporting the violation.}
+\end{kaobox}
+
+\subsection{Some Jurisdictions Prohibit Group-Specific Thresholds}\labsubsec{51.4.6}
+The optimal solution of \refprop{51.4.2-post} reads $A$ at inference time. But in many jurisdictions, applying different standards according to a protected attribute is itself prohibited.
+
+\textbf{So the technically optimal solution may be infeasible, and what remains then is only pre-processing, with its narrow reach, and unstable in-processing interventions.} This constraint is set not by engineering but by law, and what engineering can do is \emph{to draw the curve under that constraint accurately}.
+
+\subsection{Mitigating One Metric Worsens Others}\labsubsec{51.4.7}
+\begin{table}[!htbp]
+	\centering
+	\caption[The Price of Mitigation]{The three violations viewed together along the post-processing curve.}
+	\labtab{51.4.7-cost}
+	\small\setlength{\tabcolsep}{4.5pt}
+	\begin{tabular}{@{}cccccc@{}}
+		\toprule
+		\bfseries Target $\tau$ & \bfseries Actual $|\Delta$selection$|$ & \bfseries $|\Delta$TPR$|$ & \bfseries $|\Delta$PPV$|$ & \bfseries Accuracy \\
+		\midrule
+		$0.30$ & $0.2997$ & $0.0508$ & $0.1531$ & $0.9298$ \\
+		$0.20$ & $0.1997$ & $0.1656$ & $0.1972$ & $0.8924$ \\
+		$0.12$ & $0.1186$ & $0.1832$ & $0.3304$ & $0.8571$ \\
+		$0.06$ & $0.0588$ & $0.2781$ & $0.3208$ & $0.8286$ \\
+		$0.01$ & $\mathbf{0.0090}$ & $\mathbf{0.2605}$ & $\mathbf{0.4062}$ & $0.8051$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+As $|\Delta$selection rate$|$ is reduced from $0.2997$ to $0.0090$, $|\Delta$TPR$|$ grows, $0.0508\to0.2605$, and so does $|\Delta$PPV$|$, $0.1531\to0.4062$. \textbf{The theorem of \refsec{51.2} appears as it is on the curve of a mitigation technique}. This is not a defect of the method but evidence that the method is working honestly.
+
+\begin{kaobox}[title=Norm 2 set by this section]
+	\textbf{When reporting mitigation results, state together (1) the stage and the method, (2) the target violation $\tau$ and what was actually achieved, (3) the violations of the other two families, and (4) the loss of accuracy.} \rqspec\ Reporting only the penalty strength $\lambda$ is the same as not reporting the violation.
+\end{kaobox}
+
+\begin{exercise}\labexercise{51.4}
+	In \reftab{51.4.7-cost}, between $\tau=0.06$ and $\tau=0.01$, $|\Delta$TPR$|$ \emph{decreased}, from $0.2781$ to $0.2605$. (a) Explain why it is not monotone, using the objective function of \refalg{51.4.4-post}. (b) Predict how the table would change if the objective were switched from ``maximize accuracy'' to ``minimize $|\Delta$TPR$|$ subject to $|\Delta$selection$|\leq\tau$.'' (c) What decides which of the two objective functions to use?
+\end{exercise}
+
+\marginpar{}\marginpar{}\marginpar{}\marginpar{}%
+\clearpage
+
+
+
+\section{Subgroup Performance and Worst-Group Optimization}\labsec{51.5}
+All the metrics so far have been \emph{differences in statistics between two groups}. This section looks from another angle: \textbf{how bad is the worst group?} And it shows that this question is the same problem as the shortcut learning of \refch{CH49}.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What does group DRO optimize?
+	\item What can be done when the groups are unknown?
+	\item Where does the degradation of worst-group performance come from?
+\end{enumerate}
+
+\subsection{Formulating Group DRO}\labsubsec{51.5.1}
+For each group $g\in\{1,\dots,G\}$ we define a risk $R_g(\theta)$ and minimize the maximum instead of the average.
+
+\begin{equation}
+	\min_\theta\ \max_{g}\ R_g(\theta)
+	\ =\ \min_\theta\ \max_{q\in\Delta_G}\ \sum_g q_g\,R_g(\theta).
+	\labeq{51.5.1-gdro}
+\end{equation}
+
+The right-hand form gives the algorithm. The inner maximum is over a linear function on the simplex, so it is attained at a vertex, and we track it smoothly with exponentiated gradients.\index{group DRO}
+
+\begin{algorithm}[!htbp]
+	\caption{Group DRO\sidecite{sagawa2020distributionally}}\labalg{51.5.1-gdro}
+	\KwIn{data with group labels $g_i$, group learning rate $\eta_q$, model learning rate $\eta$}
+	\KwOut{$\theta$}
+	$q\leftarrow(1/G,\dots,1/G)$\;
+	\Repeat{convergence}{
+		\lFor{$g=1,\dots,G$}{$\hat R_g\leftarrow$ the mean loss of group $g$}
+		$q_g\leftarrow q_g\exp(\eta_q\hat R_g)$;\quad $q\leftarrow q/\sum_g q_g$\tcp*{weight on the bad groups}
+		$\theta\leftarrow\theta-\eta\sum_g q_g\nabla_\theta\hat R_g$\;
+	}
+	\KwHyper{the group definition, $\eta_q$ (\textbf{the group definition changes the objective function itself}, \refsubsec{51.5.7})}
+	\Return{$\theta$}
+\end{algorithm}
+
+\subsection{When Groups Are Not Given}\labsubsec{51.5.2}
+In practice it is more common for group labels to be missing. The standard response rests on \emph{the assumption that the hard samples are the minority groups}.
+
+\begin{algorithm}[!htbp]
+	\caption{JTT --- two-stage reweighting\sidecite{liu2021just}}\labalg{51.5.2-jtt}
+	\KwIn{data $(x_i,y_i)$, number of first-stage steps $T_1$, upweighting factor $\kappa$}
+	\KwOut{$\theta$}
+	$\theta_1\leftarrow$ trained for only $T_1$ steps\tcp*{deliberately undertrained}
+	$E\leftarrow\{i:\hat y_i(\theta_1)\ne y_i\}$\tcp*{misclassified set = estimated minority group}
+	$w_i\leftarrow\kappa$ if $i\in E$ else $1$\;
+	$\theta\leftarrow$ trained to the end with weights $w$\;
+	\KwHyper{$T_1$, $\kappa$ (\textbf{validating either needs group labels, which are missing --- that is why this method was used})}
+	\Return{$\theta$}
+\end{algorithm}
+
+\subsection{The Same Problem as Shortcut Learning}\labsubsec{51.5.3}
+Carry the shortcut learning of \refch{CH49} over here and it becomes the worst-group problem. The structure is the same: \textbf{the model reads a correlation that holds only in the training distribution, and the samples on which that correlation breaks are the minority groups.}\index{worst-group performance}
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.86, font=\scriptsize,
+		n/.style={draw, rounded corners=2.5pt, align=center, font=\scriptsize,
+			text width=27mm, minimum height=9mm}]
+		\node[n, fill=okYellow!22, draw=okYellow!85!black] (s) at (0,0)
+			{correlation valid\\only in training};
+		\node[n, fill=okVerm!14, draw=okVerm!70] (m) at (4.25,0.9) {the model reads it};
+		\node[n, fill=okSky!14, draw=okSky!70] (g) at (4.25,-0.9) {samples breaking it\\$=$ minority groups};
+		\node[n, fill=gray!12, text width=30mm] (r) at (8.5,0) {worst-group accuracy\\$0.4182$ (below chance)};
+		\draw[-{Latex[length=1.8mm]}, gray!65] (s) -- (m);
+		\draw[-{Latex[length=1.8mm]}, gray!65] (s) -- (g);
+		\draw[-{Latex[length=1.8mm]}, gray!65] (m) -- (r);
+		\draw[-{Latex[length=1.8mm]}, gray!65] (g) -- (r);
+		\node[font=\scriptsize, align=center, text width=70mm, anchor=north] at (4.25,-1.69)
+			{Chapter~49 looked at the upper left and called it a \emph{shortcut}; this chapter looks at the lower left and calls it a \emph{minority group}.
+ \textbf{They are two names for the same phenomenon.}};
+	\end{tikzpicture}
+	\caption[Shortcuts and Minority Groups]{\refsec{49.3} and this section look at the same structure from different angles.}
+	\labfig{51.5.3-link}
+\end{figure}
+
+\subsection{Confirming That the Objective Is a Minimax Problem}\labsubsec{51.5.4}
+That the two forms of \refeq{51.5.1-gdro} are equal follows from $\max_g R_g=\max_{q\in\Delta_G}\sum_g q_gR_g$: the maximum of a linear function over the simplex is attained at a vertex, and a vertex is exactly ``weight $1$ on a single group.''
+
+This is also why $q$ is kept smooth. Using only vertices, the gradient comes from a single group at each step, so it oscillates. The exponentiated gradient of \refalg{51.5.1-gdro} damps that oscillation.
+
+\subsection{Comparing the Worst-Group Performance of ERM and Group DRO}\labsubsec{51.5.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH51/51_5_5_worst_group.ipynb}.} The protected attribute $A$ is tied to $Y$ in the training distribution with correlation $0.8002$, and the last coordinate is a strong proxy for $A$. The groups are the four $(A,Y)$ cells, and the two cells with $A\ne Y$ are the minority groups ($5412/637/562/5389$).
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_51_5_5.pdf}
+	\caption[The Worst Group]{(a) The average and the worst tell different stories. (b) The evaluation distribution overturns the verdict. (c) The stronger the correlation, the further the worst group collapses. (d) What the model reads instead of the core feature.}
+	\labfig{51.5.5-fig}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Four Ways of Training]{``i.i.d.'' uses the same $\rho=0.9$ as training; ``balanced'' uses $\rho=0.5$. The coefficient ratio is $|$shortcut coefficient$|/|$core coefficient$|$.}
+	\labtab{51.5.5-methods}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{22mm}ccccc@{}}
+		\toprule
+		\bfseries Method & \bfseries i.i.d. & \bfseries i.i.d. & \bfseries Balanced & \bfseries Balanced & \bfseries Coefficient \\ & \bfseries mean & \bfseries worst & \bfseries mean & \bfseries worst & \bfseries ratio \\
+		\midrule
+		ERM & $\mathbf{0.9337}$ & $0.4448$ & $0.7047$ & $\mathbf{0.4182}$ & $0.444$ \\
+		reweighting & $0.8413$ & $0.8302$ & $0.8443$ & $0.8329$ & $0.007$ \\
+		group DRO & $0.8385$ & $0.8302$ & $0.8446$ & $0.8319$ & $0.011$ \\
+		JTT (groups unknown) & $0.9196$ & $0.6197$ & $0.7896$ & $0.6179$ & $0.252$ \\
+		\midrule
+		shortcut removed (control) & --- & --- & $0.8452$ & $\mathbf{0.8416}$ & --- \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The coefficient ratio of ERM is $0.444$. \textbf{The shortcut coefficient, which should be zero, comes to nearly half the core coefficient.} As a result, the worst-group accuracy on the balanced distribution is $0.4182$, \emph{below chance level}. Group DRO lowers the coefficient ratio to $0.011$ and raises the worst group to $0.8319$.
+
+The last row is the control. \textbf{A model with the shortcut coordinate removed entirely reaches $0.8416$, almost the same as the $0.8319$ of group DRO}. This one row confirms that the shortcut is the cause of the worst-group degradation. \rqctrl
+
+\begin{table}[!htbp]
+	\centering
+	\caption[The Group Definition Decides the Conclusion]{The same two models scored under four group definitions, all on the balanced test set.}
+	\labtab{51.5.5-split}
+	\small\setlength{\tabcolsep}{5pt}
+	\begin{tabular}{@{}L{20mm}ccc@{}}
+		\toprule
+		\bfseries Group definition & \bfseries ERM worst & \bfseries Group DRO worst & \bfseries Gap \\
+		\midrule
+		$A$ only ($2$ cells) & $0.6955$ & $0.8434$ & $0.1479$ \\
+		$Y$ only ($2$ cells) & $0.6954$ & $0.8419$ & $0.1465$ \\
+		$A\times Y$ ($4$ cells) & $\mathbf{0.4182}$ & $0.8319$ & $\mathbf{0.4137}$ \\
+		random ($4$ cells) & $0.7026$ & $0.8387$ & $0.1361$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Splitting by $A$ alone mixes two cells together, so the gap appears as $0.1479$; splitting by $A\times Y$ reveals $0.4137$. \textbf{For the same two models, the size of the gap differs by a factor of nearly three.} Also worth reading is that the random groups ($0.1361$) come out almost the same as the split by $A$ alone ($0.1479$). \emph{Splitting by $A$ alone was not much different from splitting arbitrarily.}
+
+\subsection{Worst-Group Optimization Sacrifices the Average}\labsubsec{51.5.6}
+\begin{table}[!htbp]
+	\centering
+	\caption[The Evaluation Distribution Decides the Trade-Off]{The same four models scored on two distributions.}
+	\labtab{51.5.6-tradeoff}
+	\small\setlength{\tabcolsep}{5pt}
+	\begin{tabular}{@{}L{22mm}ccc@{}}
+		\toprule
+		\bfseries Method & \bfseries i.i.d. & \bfseries Balanced & \bfseries Loss in \\ & \bfseries mean & \bfseries mean & \bfseries i.i.d.\ mean \\
+		\midrule
+		ERM & $\mathbf{0.9337}$ & $0.7047$ & --- \\
+		reweighting & $0.8413$ & $0.8443$ & $-0.0924$ \\
+		group DRO & $0.8385$ & $\mathbf{0.8446}$ & $-0.0952$ \\
+		JTT & $0.9196$ & $0.7896$ & $-0.0142$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\textbf{Without stating the evaluation distribution, the trade-off is invisible.} On the i.i.d.\ distribution ERM, at $0.9337$, beats the $0.8385$ of group DRO; on the balanced distribution it is the reverse, $0.7047$ against $0.8446$. \emph{For the same two models, the verdict on which is better flips.}
+
+The method for unknown groups also finds its place here. The misclassified set of JTT's first stage captures the actual minority groups with precision $0.7667$ and recall $0.5538$. As a result, its worst group is $0.6179$, between ERM ($0.4182$) and group DRO ($0.8319$). \textbf{Even without group labels it recovers about half, but the assumption the method rests on cannot be checked}: checking it requires group labels, and the method was used precisely because there were none.
+
+\subsection{How the Groups Are Split Decides the Conclusion}\labsubsec{51.5.7}
+Sweeping $\rho$ shows that the shortcut and the worst group are two axes of the same curve.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Agreement Probability and the Worst Group]{We swept the probability $\rho=\Pr[A=Y]$ that $A$ and $Y$ agree in the training distribution (the Pearson correlation is $2\rho-1$). Evaluation is on the balanced distribution.}
+	\labtab{51.5.7-rho}
+	\small\setlength{\tabcolsep}{5pt}
+	\begin{tabular}{@{}ccccc@{}}
+		\toprule
+		\bfseries $\rho$ & \bfseries Minority & \bfseries ERM & \bfseries DRO & \bfseries ERM coefficient \\ & \bfseries fraction & \bfseries worst & \bfseries worst & \bfseries ratio \\
+		\midrule
+		$0.50$ & $0.4904$ & $0.8358$ & $0.8405$ & $0.014$ \\
+		$0.70$ & $0.2943$ & $0.7119$ & $0.8389$ & $0.167$ \\
+		$0.80$ & $0.1937$ & $0.6046$ & $0.8407$ & $0.272$ \\
+		$0.90$ & $0.0935$ & $0.4244$ & $0.8387$ & $0.435$ \\
+		$0.95$ & $0.0447$ & $\mathbf{0.2735}$ & $0.8372$ & $\mathbf{0.601}$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\textbf{The coefficient ratio and the worst-group accuracy of ERM move in opposite directions.} Group DRO, meanwhile, stays flat at $0.837$--$0.841$ over the whole range of $\rho$. When the group labels are known, the strength of the correlation does not matter.
+
+The same thing happens when rejection is viewed group by group. In the selective prediction of \refsubsec{50.8.7}, rejecting low-confidence samples raises the average accuracy, but the rejections may concentrate on particular groups, or the accuracy of minority groups among the remaining samples may actually fall\sidecite{jones2021selective}. A model that leans on a shortcut is wrong \emph{with confidence} on the minority groups where the shortcut fails, so rejecting the low-confidence samples does not filter out those errors. So the rejection rate and the accuracy at each coverage must also be reported by group.
+
+\begin{kaobox}[title=Norm 3 set by this section]
+	\textbf{When reporting worst-group performance, state together (1) the group definition and the grounds for choosing it, (2) the evaluation distribution, (3) the loss in average performance, and (4), if it was obtained without group labels, the assumption the method rests on.} \rqspec\ A worst-group figure without a stated group definition carries no information.
+\end{kaobox}
+
+\begin{exercise}\labexercise{51.5}
+	In \reftab{51.5.5-split}, the ERM worst group under the random $4$-cell split is $0.7026$. (a) Explain why the worst-group accuracy under a random split is close to the overall accuracy ($0.7047$), and predict what happens as the number of cells grows. (b) If that prediction is that ``the finer the split, the worse the worst group,'' write down one way to \emph{abuse} the worst-group metric and one reporting convention that prevents it. (c) Using \refeq{51.5.1-gdro}, explain why group DRO is nearly independent of $\rho$ in \reftab{51.5.7-rho}.
+\end{exercise}
+
+\marginpar{}\marginpar{}\marginpar{}\marginpar{}%
+\clearpage
+
+
+
+\section{When Fairness Collides with Other Goals}\labsec{51.6}
+Fairness does not stand alone. It competes with accuracy, privacy, and robustness for the same resources, and \textbf{laying out those trade-offs is as far as the job of technology goes.} What to choose is the next question, and not this book's question.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How do the three axes collide?
+	\item Why does privacy protection hurt minority groups more?
+	\item What does causal fairness require?
+\end{enumerate}
+
+\subsection{Trade-Offs among Three Axes}\labsubsec{51.6.1}
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95, font=\scriptsize,
+		n/.style={draw, rounded corners=2.5pt, align=center, font=\scriptsize,
+			text width=23mm, minimum height=9mm}]
+		\node[n, fill=okGreen!14, draw=okGreen!70] (f) at (0,1.5) {fairness\\$|\Delta$TPR$|$};
+		\node[n, fill=okSky!14, draw=okSky!70] (u) at (-2.4,-1.0) {utility\\accuracy};
+		\node[n, fill=okVerm!14, draw=okVerm!70] (p) at (2.4,-1.0) {privacy\\noise multiplier};
+		\draw[{Latex[length=1.8mm]}-{Latex[length=1.8mm]}, gray!65, thick] (f) -- (u)
+			node[midway, left=5mm, font=\scriptsize, align=right, text width=20mm]
+			{\refsubsec{51.4.7}\\lowering $\tau$:\\accuracy $-0.12$};
+		\draw[{Latex[length=1.8mm]}-{Latex[length=1.8mm]}, gray!65, thick] (f) -- (p)
+			node[midway, right=5mm, font=\scriptsize, align=left, text width=20mm]
+			{\refsubsec{51.6.2}\\more noise:\\gap $+0.038$};
+		\draw[{Latex[length=1.8mm]}-{Latex[length=1.8mm]}, gray!65, thick] (u) -- (p)
+			node[midway, below=4.5mm, font=\scriptsize, align=center, text width=32mm]
+			{accuracy $0.9247\to0.8011$};
+	\end{tikzpicture}
+	\caption[The Three Axes Pull on One Another]{Each edge is labeled with a value measured in this chapter. \textbf{Improving any one edge moves the other two.}}
+	\labfig{51.6.1-axes}
+\end{figure}
+
+\subsection{DP Lowers Minority-Group Performance Disproportionately}\labsubsec{51.6.2}
+Per-sample gradient clipping and Gaussian noise \textbf{erase rarely occurring patterns first}\sidecite{bagdasaryan2019differential}. The patterns of minority groups are exactly that.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[The Price of Privacy Is Not Shared Equally]{$2120$ of the $14\,000$ training samples ($15.1\%$) belong to the minority group. Averages over three seeds. $\varepsilon$ is the value at $\delta=10^{-5}$ for \emph{a single query}; composition is not counted.}
+	\labtab{51.6.2-dp}
+	\small\setlength{\tabcolsep}{3.6pt}
+	\begin{tabular}{@{}rrccccc@{}}
+		\toprule
+		\bfseries $\sigma$ & \bfseries $\varepsilon$ & \bfseries Accuracy & \bfseries Group 0 & \bfseries Group 1 & \bfseries Gap & \bfseries $|\Delta$TPR$|$ \\ & \bfseries (one query) & & \bfseries (minority) & \bfseries (majority) & & \\
+		\midrule
+		$0$    & --- & $0.9247$ & $0.9030$ & $0.9464$ & $0.0434$ & $0.0843$ \\
+		$5$    & $0.969$ & $0.9183$ & $0.8924$ & $0.9440$ & $0.0516$ & $0.0754$ \\
+		$12$   & $0.404$ & $0.9057$ & $0.8749$ & $0.9365$ & $0.0616$ & $0.0822$ \\
+		$30$   & $0.161$ & $0.8692$ & $0.8312$ & $0.9071$ & $0.0759$ & $0.1669$ \\
+		$80$   & $0.061$ & $0.8011$ & $\mathbf{0.7605}$ & $0.8417$ & $\mathbf{0.0812}$ & $0.3235$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Raising the noise from $0$ to $80$ moves the minority-group accuracy by $-0.1425$ and the majority-group accuracy by $-0.1047$. \textbf{The minority group is hurt $1.4$ times as much, and the gap widens from $0.0434$ to $0.0812$.} Yet the overall accuracy merely goes down, $0.9247\to0.8011$, so \emph{reporting only the average hides this difference.}
+
+This is where \refsubsec{39.1.2} collides head-on. Memorizing long-tail samples is \emph{necessary} for generalization, and preventing exactly that memorization is the very purpose of DP-SGD. \textbf{Privacy and fairness pull in opposite directions on the same object.} \refsubsec{52.4.6} quantifies this collision.
+
+\subsection{Causal Fairness --- Which Path Is Discrimination?}\labsubsec{51.6.3}
+All the metrics so far have been statements about \emph{association}. The causal view asks a different question\sidecite{kusner2017counterfactual}: \textbf{of the several paths by which $A$ reaches the outcome, which are unjust?}
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95, font=\scriptsize,
+		n/.style={draw, circle, minimum size=8mm, font=\scriptsize, inner sep=0pt}]
+		\node[n, fill=okSky!22] (a) at (0,0) {$A$};
+		\node[n, fill=okYellow!30] (px) at (2.2,1.1) {$X_\mathrm{prox}$};
+		\node[n, fill=okGreen!22] (u) at (2.2,-1.1) {$U$};
+		\node[n, fill=gray!12] (s) at (4.6,0) {$\hat Y$};
+		\draw[-{Latex[length=1.6mm]}, okVerm, thick] (a) -- (px)
+			node[midway, above left=-1mm, font=\scriptsize, text=okVerm] {direct};
+		\draw[-{Latex[length=1.6mm]}, okVerm, thick] (px) -- (s);
+		\draw[-{Latex[length=1.6mm]}, okGreen!60!black, thick] (a) -- (u)
+			node[midway, below left=-1mm, font=\scriptsize, text=okGreen!45!black] {indirect};
+		\draw[-{Latex[length=1.6mm]}, okGreen!60!black, thick] (u) -- (s);
+		\node[font=\scriptsize, align=center, text width=88mm] at (2.3,-2.3)
+			{Removing the proxy coordinate cuts the red path --- the accuracy of predicting $A$ from the features
+ falls to chance level, $0.9047\to0.5007$. \textbf{Yet $|\Delta$selection rate$|$
+ barely changes, $0.2901\to0.2489$.}};
+	\end{tikzpicture}
+	\caption[Two Paths]{Whether to regard the green path as legitimate or unjust is not something the data can answer.}
+	\labfig{51.6.3-causal}
+\end{figure}
+
+\textbf{Even with the direct path cut completely, most of the gap remains.} What remains is the indirect path. The qualification $U$ itself is correlated with the group, and whether to regard that correlation as ``discrimination'' or as a ``legitimate difference'' is precisely the normative choice of \refsubsec{51.1.2}.\index{causal fairness}
+
+One caveat. The direct path could be cut cleanly here only because the proxy had been \emph{concentrated in a single coordinate}. In real data, proxies are scattered over many coordinates, which is why methods like \refalg{51.4.1-adv} become necessary. And how such a method fails we saw in \refsubsec{51.4.5}.
+
+\subsection{Designing Experiments That Quantify the Trade-Offs among Three Goals}\labsubsec{51.6.4}
+The design has three minimum requirements. \textbf{(1)} Measure the three axes simultaneously on the \emph{same} model. \textbf{(2)} Give each axis a control: ERM without intervention for fairness, $\sigma=0$ for privacy, and the unshifted distribution for robustness. \textbf{(3)} Measure combinations separately, because the value of two stacked interventions cannot be predicted from their individual values. \rqctrl
+
+\subsection{A Dashboard That Measures the Three Metrics Together}\labsubsec{51.6.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH51/51_6_5_dashboard.ipynb}.} We measured in a setting where the minority group is small ($15.1\%$) and the group-specific optimal rules also differ ($\mathrm{agg}=0.8$).
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_51_6_5.pdf}
+	\caption[The Three Axes Collide]{(a) The price of privacy is not shared equally. (b) The larger the noise, the wider the group gap. (c) Fairness interventions do not withstand distribution shift. (d) No setting wins on all three axes at once.}
+	\labfig{51.6.5-fig}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Four Settings, Four Axes]{Shifted accuracy is measured on a distribution in which the noise of group $0$ is scaled up by a factor of $2.0$. The two DP rows are single-seed values, and the post-processing thresholds were fitted with test-set labels (box below).}
+	\labtab{51.6.5-dash}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{24mm}ccccc@{}}
+		\toprule
+		\bfseries Setting & \bfseries Accuracy & \bfseries Worst & \bfseries $|\Delta$TPR$|$ & \bfseries Shifted & \bfseries Privacy \\ & & \bfseries group & & \bfseries accuracy & \\
+		\midrule
+		ERM & $\mathbf{0.9240}$ & $0.8826$ & $0.0804$ & $\mathbf{0.8384}$ & no \\
+		post-processing & $0.9104$ & $\mathbf{0.8928}$ & $\mathbf{0.0000}$ & $0.8265$ & no \\
+		DP ($\sigma{=}30$) & $0.9028$ & $0.8381$ & $0.0005$ & $0.8221$ & yes \\
+		DP $+$ post-processing & $0.9181$ & $0.8901$ & $\mathbf{0.0000}$ & $0.8320$ & yes \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\begin{kaobox}[title=What the measurement overturned --- the prices do not add up]
+	We put in the last row expecting that ``stacking two interventions adds up the two prices.'' It did not. The worst group of DP alone is $0.8381$, but \textbf{adding post-processing brings it back up to $0.8901$}. Post-processing partly recovers the group gap that DP created.\\[4pt]
+	The two DP rows of this table, however, are single-seed values. Measured again over six seeds, the $|\Delta$TPR$|$ of DP alone scatters from $0.0005$ to $0.369$ (mean $0.17$) and the worst group from $0.580$ to $0.838$, and the seed in the table was the best seed on both metrics. The direction holds: in all six seeds, adding post-processing raised the worst group. But in three of them, $|\Delta$TPR$|$ stayed above $0.01$ even after post-processing. That DP $+$ post-processing has higher accuracy ($0.9181$) than DP alone is because the DP model's probabilities are pushed to the extremes, so the threshold $0.5$ is not optimal: merely moving a single common threshold to $0.98$ raises accuracy from $0.9028$ to $0.9176$. Since the post-processing thresholds were chosen with test-set labels, the values of the two post-processing rows are optimistic.\\[4pt]
+	So the outcome of a combination cannot be predicted from the outcomes of the individual interventions. \textbf{Each combination must be measured anew.} \rqctrl\ And no row of this table is best on all four axes at once: ERM ranks $1$st in accuracy, post-processing ranks $1$st in worst group, and privacy belongs only to the two rows that use DP.
+\end{kaobox}
+
+We also confirmed that fairness interventions do not buy robustness. Without shift, group-specific thresholds lower $|\Delta$TPR$|$ from $0.0817$ to $0.0021$ (this is the reference measurement of the shift experiment, a different run from the post-processing row of \reftab{51.6.5-dash}), but under a shift with noise ratio $2.5$ (the shifted accuracy of \reftab{51.6.5-dash} was measured at a factor of $2.0$), the values are $0.2856$ against $0.2117$, and \textbf{both collapse.} Adjusted thresholds lose their grounds when the distribution changes (\refsubsec{51.3.5}).
+
+\subsection{Laying Out the Technical Trade-Offs Does Not Settle the Normative Choice}\labsubsec{51.6.6}
+\begin{kaobox}[title=Reporting discipline]
+	Technical fact: \reftab{51.6.5-dash} gives the values of the four settings on the four axes precisely. There is no room for disagreement about which row leads on which axis.\\[3pt]
+	Normative statement: but this table does not answer \emph{which row to deploy}. Answering it requires deciding to whom the loss on each axis falls, whether those losses are comparable, and, if they are not, who has the authority to decide. \textbf{All three are questions outside engineering.} \rqspec
+\end{kaobox}
+
+\subsection{Documentation Is the Minimum Requirement}\labsubsec{51.6.7}
+So what this chapter leaves to practice is not an \emph{answer} but \textbf{a form of record}. The items that model cards\sidecite{mitchell2019model} and datasheets\sidecite{gebru2021datasheets} require (intended use, the subgroups evaluated and their sizes, values per metric, known limitations) are exactly the tables of this chapter.
+
+And the reason a record is the minimum requirement is simple: \textbf{if a choice is unavoidable, all that remains is whether one can say what was chosen.} \refch{CH56} extends this form into an evaluation framework.
+
+\begin{exercise}\labexercise{51.6}
+	In \reftab{51.6.2-dp}, as $\sigma$ goes from $30$ to $80$, $|\Delta$TPR$|$ jumps from $0.1669$ to $0.3235$. (a) Explain why it jumped far more than the accuracy gap ($0.0759\to0.0812$). Hint: as the noise grows, toward which side do the predictions lean? (b) Find which metric one would have to pick to claim here that ``DP improved fairness,'' and write a paragraph on why that claim misleads. (c) \rqspec\ Write, in one line, a reporting convention that prevents such misleading claims.
+\end{exercise}
+
+\clearpage
+
+\section*{Chapter Summary}
+\addcontentsline{toc}{section}{Chapter Summary}
+
+This chapter went from definitions to impossibility, and from impossibility to choice. The three families are three conditional independences that differ only in the one variable they condition on (\refdef{51.1.1-three}), and that one variable decides everything. On data with base rates of $0.3475$ against $0.6553$, the same model simultaneously received an independence violation of $0.2772$, a separation violation of $0.0089$, and a sufficiency violation of $0.0584$. And that model differed from the true posterior probability by only $0.0259$ on average. \textbf{This is not a problem a better model could fix.}
+
+The proof of impossibility is nothing more than rearranging definitions. Chouldechova's identity holds to machine precision ($4.163\times10^{-17}$), and from it the impossibility of separation and sufficiency together follows in two lines. Even with the true posterior probability and freely chosen group-specific thresholds, the minimum joint violation at $\Delta=0.5$ is $0.2396$, and attaining it costs $0.0955$ of accuracy on average. And the exceptions must not be blurred together. \textbf{Perfect prediction rescues separation and sufficiency, but not independence}, because a perfect predictor selects exactly the base rate in each group.
+
+Five sources of bias enter up to training, and their signatures differ. Historical bias leaves only $|\Delta$selection$|$ $0.3557$, while measurement bias wrecks accuracy and $|\Delta$TPR$|$ together. Yet sampling, label, and aggregation bias \emph{left almost no signature on their own}. Label bias propagates only when the distortion is systematic and the model can recognize the group ($|\Delta$TPR$|$ $0.1687$), and sampling bias bites only when the group-specific optimal rules differ. \textbf{An audit that looks at one source at a time misses these combinations.}
+
+Mitigation is possible at three stages, and post-processing dominates the curve. Yet in the only setting where adversarial removal actually erased the protected attribute, the fraction of predictions in a single class was $1.0000$: what was erased was not $A$ but the entire representation. On the worst-group side, the control confirmed that the shortcut is the cause (shortcut removed $0.8416$ against group DRO $0.8319$). Finally, when the three axes were put together, the price of privacy fell on the minority group $1.4$ times as heavily, and the result of stacking two interventions could not be predicted from either alone.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Reporting Protocol for Fairness Claims]{What must accompany each kind of claim.}
+	\labtab{51.7-report}
+	\small
+	\begin{tabular}{@{}L{32mm}L{66mm}@{}}
+		\toprule
+		\bfseries Claim & \bfseries What must be reported with it \\
+		\midrule
+		``this model is fair''
+		& which family, the values of the other two families, and the grounds for choosing that family \rqspec \\
+		``we reduced the gap''
+		& the suspected source and the grounds, the stage of intervention, and the change in the other two families \rqspec \\
+		``we did not use the protected attribute''
+		& the accuracy of predicting $A$ from the features alone --- here it was $0.9790$ \rqctrl \\
+		``we removed it adversarially''
+		& the $A$-prediction accuracy of a separate probe, and the fraction of predictions in a single class \rqctrl \\
+		``this mitigation technique is better''
+		& the target violation $\tau$ and what was actually achieved (not $\lambda$), and the loss of accuracy \rqspec \\
+		``we improved the worst group''
+		& the group definition and its grounds, the evaluation distribution, and the loss in average performance \rqspec \\
+		``it is fair while preserving privacy''
+		& the degradation of each group, reported separately, and directly measured values for the combination \rqctrl \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+One pattern recurred throughout this chapter. \textbf{Making a metric $0$ and fixing the problem kept parting ways.} When $|\Delta$TPR$|$ was made $0$ under measurement bias, the worst group fell from $0.8036$ to $0.7089$; where adversarial removal erased $A$, predictive ability vanished along with it; and where independence was enforced, the other three metrics all grew. A metric is a \emph{proxy} for the goal, and optimizing a proxy improves only the proxy.
+
+\begin{kaobox}[title=Conclusion of Chapter 51]
+	\textbf{Fairness is not a single property but several mutually exclusive demands, and which of them to choose is decided not by technology but by policy.} What this chapter has offered is a tool for measuring the price of that choice precisely. And keeping the measuring of prices apart from the choosing was this chapter's one discipline.
+\end{kaobox}
+
+The next chapter goes to the other side of the wall this chapter kept running into. In \refsubsec{51.3.7} we saw that measuring fairness requires collecting protected attributes, and in \refsubsec{51.6.2} we saw that the measures taken to protect those attributes hurt minority groups more. \refch{CH52} asks what ``protecting'' means exactly, and how far that guarantee reaches.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_51_quetelet.jpg}
+	\caption{Adolphe Quetelet}
+\end{marginfigure}
+
+\begin{kaobox}[title=The Invention of the Average Man]
+	In 1823 Adolphe Quetelet (1796--1874), a young mathematician from Brussels, was sent to Paris to prepare for the founding of an observatory, and came back having learned probability theory along with astronomy. It was the Paris of Laplace and Fourier. Astronomers measured the same star many times and estimated the true value from the distribution of the errors. Quetelet's idea was to aim that theory of errors not at stars but at people.
+
+	In his 1835 \emph{Treatise on Man} he put forward the concept of the average man, \emph{l'homme moyen}, and in his 1846 letters on the theory of probability he showed that the chest circumferences of 5,738 Scottish soldiers follow the astronomers' error curve, that is, the normal distribution. He measured the regularities of groups in everything from height and weight to marriage, crime, and suicide. His observation of 1832 that the weight of adults is proportional to the square of their height is today called the body mass index. That name was given by Ancel Keys in 1972; the original name was the Quetelet index.
+
+	He was especially fascinated by the regularity of crime statistics, and wrote that how many people would commit murder each year could be told in advance, just like births or deaths. Foreseeing individuals from the statistics of groups: here lies the prototype of the recidivism-prediction debate this chapter deals with. The danger began at the same time. The moment the average turns from a description into a norm, individuals who depart from it are treated as errors, and the criticism that a human assembled from the averages of every body part exists nowhere was raised already in his own day.
+
+	When Quetelet took the name ``social physics,'' which Auguste Comte had meant to use, Comte coined a new word, sociology. Quetelet became the first director of the Royal Observatory in Brussels, which opened in 1832, and in 1853 he organized and chaired the first international statistical congress. He suffered a stroke in 1855 but did not give up his research, and he died in Brussels in 1874.
+
+	The fairness metrics of this chapter are all statistics of groups. The power and the danger of measuring people by groups came in through the same door, and the one who opened that door was Quetelet.
+\end{kaobox}

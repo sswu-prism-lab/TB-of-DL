@@ -136,11 +136,11 @@
 |---|---|
 | 이 절이 세우는 규범 N (20) | Norm N set by this section |
 | 서술의 규율 (15) | Reporting discipline |
-| (N)가 이 연습의 목적이다 (12) | The point of this exercise is (N) |
+| (N)가 이 연습의 목적이다 | (N) is the purpose of this exercise (둘이면 "(3) and (6) are the purpose of this exercise". 7부에서 굳은 표기. 처음 표의 "The point of this exercise is (N)"은 쓰이지 않았다) |
 | (N)의 답 | Answer to (N) |
 | 이 장을 관통하는 문장 | The sentence that runs through this chapter |
 | N장의 결론 | Conclusion of Chapter N |
-| 이 장이 남기는 것 / 이 절이 남기는 것 | What this chapter leaves us / What this section leaves us |
+| 이 장이 남기는 것 / 이 절이 남기는 것 / N부가 남기는 것 | What this chapter leaves behind / What this section leaves behind / What Part~N leaves behind (7부에서 굳은 표기) |
 | 한 문장으로 | In one sentence |
 | 여기서 자주 막힌다 | Where readers often get stuck |
 | N부를 닫는 문장 | The sentence that closes Part N |

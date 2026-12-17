@@ -102,6 +102,7 @@ def remove_groups(s, cmd_regex, keep=''):
 
 KOREAN_CMD = re.compile(r'\\korean\s*\{')
 MYCMT = re.compile(r'\\mycmt\s*\{')   # author glosses; dropped in the English edition
+GREEK_TEXT = {'ε': '\\varepsilon', 'δ': '\\delta', 'α': '\\alpha', 'λ': '\\lambda', 'σ': '\\sigma'}   # Unicode Greek letters in Korean running text
 
 
 def math_spans(s):
@@ -270,17 +271,24 @@ def audit(unit, glossary):
             m = norm_math(x[2])
             if m == '\\cdot':
                 continue
-            if re.match(r'\s*[만억](?!큼|\s?되|\s?해도)', t[x[1]:x[1] + 4]) and re.fullmatch(r'[\d.,{}]+', m) and not m.startswith('0.'):
-                continue     # $25$만: English converts the Korean large-number unit (250,000); 만큼 ('as much as'), 만 되어도/만 해도 and a value below 1 such as $0.0107$만 ('only') are not that unit
+            if (re.match(r'\s*[만억](?!큼|\s?되|\s?해도)', t[x[1]:x[1] + 4]) and re.fullmatch(r'[\d.,{}]+', m) and not m.startswith('0.')
+                    and not re.search(r'분의\s*$', t[max(0, x[0] - 4):x[0]])):
+                continue     # $25$만: English converts the Korean large-number unit (250,000); 만큼 ('as much as'), 만 되어도/만 해도, a value below 1 such as $0.0107$만 ('only') and the numerator of a fraction ($5$분의 $1$만, 'only a fifth') are not that unit
             if m.startswith('\\cdot') and m[5:] and not m[5].isalpha():
                 m = m[5:]    # an interpunct fused with the math after it ($\cdot1/\sqrt L$)
             if m.endswith('\\cdot') and m[:-5].strip():
                 m = m[:-5]   # ... or with the math before it ($\cdot\omega_0\cdot$ in a list of words)
             parts = m.split('\\cdot')
-            if len(parts) > 1 and all(re.fullmatch(r'[A-Za-z]', p) for p in parts):
-                out.extend(parts)   # a list of symbols joined by interpuncts ($Q\cdot K\cdot V$ -> $Q$, $K$, and $V$)
+            if len(parts) > 1 and all(re.fullmatch(r'[A-Za-z]|\d+(?:[./]\d+)?', p) for p in parts):
+                out.extend(parts)   # a list of symbols or numbers joined by interpuncts ($Q\cdot K\cdot V$ -> $Q$, $K$, and $V$; $1/2\cdot2/3$ -> $1/2$ and $2/3$)
                 continue
             out.append(m)
+        # a bare Unicode Greek letter in the Korean text (used in titles to keep PDF bookmarks clean);
+        # pdflatex cannot set it, so English writes \texorpdfstring{$\varepsilon$}{epsilon}
+        bare = t
+        for x in sorted(math_spans(t), key=lambda x: -x[0]):
+            bare = bare[:x[0]] + bare[x[1]:]
+        out.extend(GREEK_TEXT[ch] for ch in bare if ch in GREEK_TEXT)
         return out
     km, em = spans_of(k), spans_of(e)
     if len(km) != len(em):

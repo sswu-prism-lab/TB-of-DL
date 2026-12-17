@@ -1,0 +1,1235 @@
+% translated-from: d44eeea chapters/CH46.tex
+\providecommand{\rqctrl}{\textcolor{okBlue}{\textbf{[Control]}}}
+\providecommand{\rqspec}{\textcolor{okGreen!65!black}{\textbf{[Specification]}}}
+\providecommand{\rqint}{\textcolor{okVerm}{\textbf{[Intervention]}}}
+
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Attribution and Explanation}\labch{CH46}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}W}{hen} a model gets something right, the question that follows is almost always the same: \emph{why did it answer that way?} This chapter deals with the tools that try to answer that question, and at the same time measures \textbf{the gap between what those tools claim to answer and what they actually answer}.
+
+Here we set down the sentence that runs through all of Part~8.
+
+\begin{kaobox}[title=What Part 8 sets up]
+	\textbf{Trustworthiness is not a single metric but a set of goals, and stating the trade-offs among them is the minimum requirement.} Interpretation, robustness, uncertainty, fairness, and privacy each measure something different, and places where raising one lowers another appear again and again. This part is a discipline of writing those trade-offs down instead of hiding them. \refsubsec{52.5.7} returns to this sentence.
+\end{kaobox}
+
+This part has one more reporting discipline. \textbf{Technical facts and normative judgments are written in separate paragraphs.} This book says ``what can be done'' and ``what is traded off,'' and leaves ``what ought to be done'' to the reader and the reader's community.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[{Reporting Grades of Part 8}]{The reporting grades of Part~8: what must come with a claim before it can be made. The three markers recur throughout Part~8.}
+	\labtab{46.1.1-grade}
+	\footnotesize
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{21mm}L{40mm}L{33mm}@{}}
+		\toprule
+		\bfseries Marker & \bfseries Meaning & \bfseries Where in this chapter \\
+		\midrule
+		\rqctrl & a claim does not stand unless compared with random and trivial baselines & \refsec{46.7} faithfulness curves \\
+		\rqspec & without stating the choices (baseline, quadrature rule, removal scheme), the result does not reproduce & \refsec{46.2}, \refsec{46.3}, \refsec{46.4} \\
+		\rqint & observation alone does not support the claim; an intervention is needed & \refsubsec{46.4.7} \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The exposition of this chapter rests on one device: \textbf{we build a task whose answer we know.} We place a 3$\times$3 blob in each of the four quadrants of a 16$\times$16 image and set the label \emph{by the sign of the blob in quadrant~0 alone} (the quadrants are numbered Q0--Q3). The other three are distractors. Then the ``correct attribution'' is defined exactly by nine pixels, and attribution methods can be scored not by plausibility but by \emph{hit rate}. Most of the numbers in this chapter come from that task. \refsubsec{46.4.4}, \refsubsec{46.4.5}, and \refsubsec{46.6.5} use other tasks.
+
+The steps are as follows. We start from the simplest family, the gradients (\refsec{46.1}), repair it with axioms (\refsec{46.2}), expose the choice those axioms were hiding (\refsec{46.3}), look at the problem from the viewpoint of allocation theory (\refsec{46.4}), compare tools that differ from architecture to architecture (\refsec{46.5}), treat counterfactuals as another form of explanation (\refsec{46.6}), and in the last two sections set up \textbf{how all of this is to be scored} (\refsec{46.7}, \refsec{46.8}).
+
+
+
+\section{Gradients and Gradient\texorpdfstring{$\times$}{x}Input}\labsec{46.1}
+The first explanation that comes to mind is the derivative. Differentiating the output with respect to the input gives ``how much the prediction changes if this pixel is wiggled,'' and drawing that as a map looks like an explanation. This section records how far that intuition is right and where it begins to collapse. The lesson that will recur throughout this chapter (\emph{the lesson to distinguish what is visually plausible from what is correct}) begins here.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How are attribution, explanation, and interpretation distinguished?
+	\item Gradient attribution gives the coefficients of what?
+	\item What does gradient attribution miss in a saturated regime?
+\end{enumerate}
+
+\subsection{Distinguishing Attribution, Explanation, and Interpretation}\labsubsec{46.1.1}
+If the three words are used interchangeably, one cannot tell what this section is doing. We separate them first.
+
+\begin{definition}[Attribution, Explanation, Interpretation]\labdef{46.1.1-terms}
+	Given a model $f$ and an input $x$,
+	\begin{itemize}
+		\item An \emph{attribution} is a vector $\phi(x)\in\bbR^d$ that allocates the scalar output $f_k(x)$ to the input coordinates. Once the allocation rule is fixed, the answer is unique. The requirement that the shares add up to $f_k(x)$ is not part of this definition; the completeness of \refsubsec{46.1.3} adds it separately.
+		\item An \emph{explanation} is a statement a person can read. An attribution vector is only material for an explanation, not an explanation itself.
+		\item An \emph{interpretation} is the work of translating the internal structure of a model into concepts a person understands. \refch{CH47} deals with it.
+	\end{itemize}
+\end{definition}\index{attribution}
+
+The three levels do not imply one another. Having an attribution vector does not make an explanation, and a plausible explanation does not guarantee that the interpretation is correct. \refsec{46.8} sets up the tests that measure that gap.
+
+\begin{figure*}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95,
+		lay/.style={draw, rounded corners=3pt, minimum height=13mm, minimum width=34mm,
+			align=center, font=\small},
+		note/.style={font=\scriptsize, align=center, text width=36mm}]
+		\node[lay, fill=okSky!12, draw=okSky!70] (a) at (0,0) {\textbf{Attribution}\\\scriptsize the output shared out\\\scriptsize over coordinates};
+		\node[lay, fill=okGreen!12, draw=okGreen!70] (b) at (5.2,0) {\textbf{Explanation}\\\scriptsize a statement a person reads};
+		\node[lay, fill=okPurple!12, draw=okPurple!70] (c) at (10.4,0) {\textbf{Interpretation}\\\scriptsize internal structure as concepts};
+		\draw[-{Latex[length=2mm]}, gray!70] (a) -- (b);
+		\draw[-{Latex[length=2mm]}, gray!70] (b) -- (c);
+		\node[note, anchor=north] at (0,-0.9) {once the rule is fixed, one answer\\[-1pt](\refsec{46.2}, \refsec{46.4})};
+		\node[note, anchor=north] at (5.2,-0.9) {the moment we choose what to show,\\[-1pt]a choice enters};
+		\node[note, anchor=north] at (10.4,-0.9) {a verification procedure must come with it};
+		\draw[-{Latex[length=2mm]}, okVerm, thick, dashed]
+			(c.north) to[out=110, in=70] node[above, font=\scriptsize, okVerm]
+			{\textbf{does not imply} --- an earlier stage can be right while a later one is not} (a.north);
+	\end{tikzpicture}
+	\caption[The Three Levels]{The three levels of attribution, explanation, and interpretation. Moving right, human involvement grows, and the correctness of a stage on the left does not guarantee the stage to its right.}
+	\labfig{46.1.1-terms}
+\end{figure*}
+
+\subsection{Gradient Attribution as the Coefficients of a Local Linear Approximation}\labsubsec{46.1.2}
+Gradient attribution is $\phi_i(x)=\partial f_k/\partial x_i$. One line of Taylor expansion makes precise what this is.
+\begin{equation}
+	f_k(x+\delta)=f_k(x)+\sum_i\frac{\partial f_k}{\partial x_i}\delta_i+O(\lVert\delta\rVert^2)
+	\labeq{46.1.2-taylor}
+\end{equation}
+That is, \textbf{the gradient gives the coefficients of the linear function that stands in for $f_k$ near $x$}. Two caveats hide in this statement. First, it holds only when $\delta$ is small. Second, what ``wiggling $x_i$'' means has not been specified. Wiggling it with the other coordinates fixed and wiggling it along the data distribution are different questions. \refsec{46.4} takes that difference head-on.
+
+Gradient$\times$input is $\phi_i(x)=x_i\,\partial f_k/\partial x_i$. Here too a choice is hidden: \emph{it treats $x_i=0$ as the ``absent'' state}. \refsec{46.3} exposes that choice.
+
+\subsection{The Condition under Which Gradient Times Input Satisfies Completeness}\labsubsec{46.1.3}
+The most basic property one might ask of an attribution is \emph{completeness}: an accounting rule saying that what is allocated must add up to the quantity being explained.
+
+\begin{proposition}[Completeness in Positively Homogeneous Networks]\labprop{46.1.3-approx}
+	If $f$ is a ReLU network without biases, then $f$ is positively homogeneous of degree~1, that is, $f(tx)=tf(x)$ for $t>0$. Then
+	\begin{equation}
+		\sum_i x_i\frac{\partial f_k}{\partial x_i}(x)=f_k(x)=f_k(x)-f_k(0)
+		\labeq{46.1.3-euler}
+	\end{equation}
+	and gradient$\times$input satisfies completeness \emph{exactly}.
+\end{proposition}
+
+\begin{proof}
+	Let $g(t)=f_k(tx)$. By homogeneity $g(t)=tf_k(x)$, so $g'(1)=f_k(x)$. On the other hand, by the chain rule $g'(t)=\sum_ix_i\partial_if_k(tx)$, so at $t=1$ we have $\sum_ix_i\partial_if_k(x)=f_k(x)$. Since there are no biases, $f_k(0)=0$.
+\end{proof}
+
+Note how narrow the condition is. \textbf{A single bias breaks homogeneity, and completeness survives only as an approximation.} In \refsubsec{46.5.4} we confirm by measurement that LRP's conservation breaks for the same reason. The cause is one and the same.
+
+\subsection{The Saturation Problem: An Important Feature with Zero Gradient}\labsubsec{46.1.4}
+The clearest failure of the gradient family is \emph{saturation}. We pin it down with a one-dimensional example whose answer we know.\index{saturation problem}
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[scale=0.86]
+		\draw[->, gray!70] (0,0) -- (3.7,0) node[font=\scriptsize, anchor=north east] {$x$};
+		\draw[->, gray!70] (0,0) -- (0,2.6);
+		\draw[okBlue, very thick] (0,0) -- (1.6,1.7);
+		\draw[okBlue, very thick] (1.6,1.7) -- (3.5,1.7);
+		\node[okBlue, font=\scriptsize, anchor=west] at (2.4,1.95) {$f(x)$};
+		\draw[okVerm, thick, dashed] (1.6,0) -- (1.6,1.7);
+		\node[okVerm, font=\scriptsize, anchor=north] at (1.6,-0.05) {$x=1$};
+		\draw[okGreen!65!black, very thick, -{Latex[length=1.6mm]}] (2.5,0.9) -- (3.3,0.9);
+		\node[okGreen!65!black, font=\scriptsize, anchor=north, align=center]
+			at (2.9,0.85) {gradient $=0$\\attribution is $0$};
+		\draw[decorate, decoration={brace, amplitude=4pt}, okPurple]
+			(0.05,1.85) -- (1.55,1.85);
+		\node[okPurple, font=\scriptsize, anchor=south, align=center] at (0.8,1.95)
+			{gradient lives\\only here};
+	\end{tikzpicture}
+	\caption[Saturation]{$f(x)=1-\mathrm{ReLU}(1-x)$. For $x\geq1$ the value is fixed at 1 and the gradient is 0. Even though that feature decided the prediction, gradient attribution gives 0.}
+	\labfig{46.1.4-sat}
+\end{marginfigure}
+
+Consider $f(x)=1-\mathrm{ReLU}(1-x)$. For $x\geq1$, $f=1$ and $f'=0$. At the input $x=3$, if we ask ``what produced this prediction,'' the answer is plainly $x$: had $x$ been 0, we would have $f=0$. Yet gradient attribution and gradient$\times$input both give 0.
+
+The measurements in \refsubsec{46.1.6} confirm this in a table. At $x=1.0,\,1.5,\,2.0,\,3.0$ alike, gradient$\times$input is exactly $0.000$ and integrated gradients gives $1.000$. And since $f(x)-f(0)=1$, \textbf{the method that satisfies completeness is integrated gradients.} That is the whole motivation for \refsec{46.2}.
+
+\subsection{Checking That the Attribution Vanishes for a One-Dimensional Saturating Function}\labsubsec{46.1.5}
+\begin{exercise}\labexercise{46.1.5}
+	Consider $f(x)=1-\mathrm{ReLU}(1-wx)$ with $w>0$.
+	\begin{enumerate}
+		\item Find $f'(x)$, and show that for $x>1/w$ gradient attribution and gradient$\times$input are both 0.
+		\item Compute by hand the integrated gradients with baseline 0, $\phi(x)=x\int_0^1f'(\alpha x)\,d\alpha$. Check that the answer is $1$ when $x>1/w$.
+		\item Check that completeness $\phi(x)=f(x)-f(0)$ holds exactly for (2) and fails for (1).
+		\item As $x$ moves from the right of $1/w$ to its left, on what interval do the two attributions meet? State the meaning of that interval in one sentence.
+	\end{enumerate}
+\end{exercise}
+
+\begin{kaobox}[title=(4) is the purpose of this exercise]
+	The two methods meet for $x\leq1/w$, that is, on \textbf{the whole unsaturated interval}. There $f$ is linear, so the local linear approximation is a global one and the two attributions agree. \emph{Gradient attribution goes wrong where there is nonlinearity}, and deep learning is a field that is all nonlinearity.
+\end{kaobox}
+
+\subsection{Five Methods Compared on the Same Prediction}\labsubsec{46.1.6}
+We score five methods on a task whose answer we know\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH46/46_1_6_gradient_family.ipynb}.}. The notebook first confirms saturation in one dimension, where the answer is known in closed form, and then measures hit rates on a trained convolutional network.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_46_1_6.pdf}
+	\caption[Five Gradient-Family Methods]{(a) On a saturating function, gradient$\times$input gives 0 and integrated gradients gives 1. (b) Scoring the five methods on a task with a known answer --- the mass ranking and the hit ranking disagree. (c) Mass leaking into the quadrants unrelated to the label. (d) SmoothGrad's noise width moves the score more than the differences between methods.}
+	\labfig{46.1.6-fig}
+\end{figure*}
+
+We scored 400 examples on a network with training accuracy $0.9962$ and test accuracy $0.9810$. The baseline for a uniform attribution is $9/256=0.0352$.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[{Five Methods Compared on the Same Prediction}]{Scoring the five methods. \emph{Mass} is the fraction of the absolute attribution placed on the nine correct pixels, and \emph{hit} is the fraction of the top nine pixels that fall in the correct region. \textbf{The two metrics give different rankings.}}
+	\labtab{46.1.6-score}
+	\footnotesize
+	\setlength{\tabcolsep}{5pt}
+	\begin{tabular}{@{}L{32mm}rrrc@{}}
+		\toprule
+		\bfseries Method & \bfseries Mass & \bfseries Over baseline & \bfseries Hit & \bfseries Mass/hit rank \\
+		\midrule
+		gradient & 0.2909 & 8.3 times & 0.8369 & 5 / 2 \\
+		gradient$\times$input & 0.3387 & 9.6 times & 0.6492 & 4 / 5 \\
+		SmoothGrad & 0.3431 & 9.8 times & \textbf{0.9078} & 3 / 1 \\
+		SmoothGrad$\times$input & \textbf{0.3906} & 11.1 times & 0.7036 & 1 / 3 \\
+		integrated gradients & 0.3782 & 10.8 times & 0.6872 & 2 / 4 \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+There are three things to read.
+
+\textbf{First, every method is more than eight times better than the baseline.} The gradient family is not useless.
+
+\textbf{Second, multiplying by the input raises the mass.} The gradient in the distractor quadrants is not zero, so a pure gradient map leaks there, while multiplying by the input emphasizes the places where the blobs are. The mass leaking into each of the label-irrelevant quadrants Q1--Q3 is $0.016$--$0.026$, and \textbf{the mass leaking into the background is the largest, $0.54$--$0.65$.} That leak, however, may not be the attribution's fault: the model may really be looking at those pixels. \emph{Mixing up properties of the model with properties of the attribution leads one to fix the wrong thing.}
+
+\textbf{Third, and most important, the two metrics nearly reverse each other's rankings.} First in mass (SmoothGrad$\times$input) is third in hits, first in hits (SmoothGrad) is third in mass, and fifth in mass (gradient) is second in hits. \textbf{To say that one method is better, one must first say which metric it is measured by.} \refsubsec{46.7.7} returns to this problem in general form.
+
+\subsection{Distinguishing the Visually Plausible from the Correct}\labsubsec{46.1.7}
+The same notebook sweeps the noise width $\sigma$ of SmoothGrad\sidecite{smilkov2017smoothgrad}. As $\sigma$ goes $0.05\to1.2$, the hit rate rises $0.8517\to0.9758$, a range of $0.1241$. Meanwhile the hit-rate difference \emph{between methods}, gradient versus SmoothGrad, is $0.0708$.
+
+\begin{equation}
+	\frac{\text{range over the hyperparameter sweep}}{\text{difference between methods}}
+	=\frac{0.1241}{0.0708}=1.75
+	\labeq{46.1.7-ratio}
+\end{equation}
+
+\textbf{The hyperparameter moves the score 1.75 times more than the difference between methods.} So the statement ``SmoothGrad is better than the gradient'' does not hold until it is reported with $\sigma$ fixed. \rqspec
+
+Here the attitude of this whole chapter is set. Attribution maps look plausible. When the noise drops and outlines appear, it is easy to feel that ``the explanation has improved.'' But \textbf{when the map becomes smoother as $\sigma$ grows, that is because more averaging was done, not because the model is now better explained.} Telling the two apart requires a task with a known answer or a control, and this chapter keeps using both.
+
+
+\marginpar{}\marginpar{}%
+\clearpage
+
+\section{Integrated Gradients and the Axioms It Satisfies}\labsec{46.2}
+The way to fix the saturation problem is to look not at a single point but at a \emph{path}. Going in a straight line from the baseline to the input and adding up all the gradients along the way brings into the computation the intervals where the gradient was still alive. This section sets up that method, states precisely the axioms it satisfies, and separates by measurement \textbf{what satisfying the axioms guarantees and what it does not}.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How is the completeness axiom proved?
+	\item Is a method useful because it satisfies the axioms?
+	\item Relative to what is completeness a property?
+\end{enumerate}
+
+\subsection{Definition and Proof of the Completeness Axiom}\labsubsec{46.2.1}
+\begin{definition}[Integrated Gradients]\labdef{46.2.1-ig}
+	For a baseline $b$ and an input $x$,
+	\begin{equation}
+		\mathrm{IG}_i(x;b)=(x_i-b_i)\int_0^1\frac{\partial f_k}{\partial x_i}\bigl(b+\alpha(x-b)\bigr)\,d\alpha
+		\labeq{46.2.1-ig}
+	\end{equation}
+	is called \emph{integrated gradients}\sidecite{sundararajan2017axiomatic}.
+\end{definition}\index{integrated gradients}
+
+\begin{theorem}[Completeness]\labthm{46.2.1-complete}
+	If $f_k$ is absolutely continuous on the straight line joining the baseline and the input, then
+	\begin{equation}
+		\sum_{i=1}^d\mathrm{IG}_i(x;b)=f_k(x)-f_k(b)
+		\labeq{46.2.1-complete}
+	\end{equation}
+	holds.
+\end{theorem}\index{completeness}
+
+\begin{proof}
+	Let $g(\alpha)=f_k\bigl(b+\alpha(x-b)\bigr)$. By the chain rule
+	\[
+		g'(\alpha)=\sum_i(x_i-b_i)\frac{\partial f_k}{\partial x_i}\bigl(b+\alpha(x-b)\bigr)
+	\]
+	and by the fundamental theorem of calculus $\int_0^1g'(\alpha)\,d\alpha=g(1)-g(0)=f_k(x)-f_k(b)$. Exchanging the order of sum and integral on the left side gives $\sum_i\mathrm{IG}_i(x;b)$.
+\end{proof}
+
+That the proof is two lines long matters. \textbf{Completeness is not a deep property but another name for the fundamental theorem of calculus.} And nowhere in those two lines is there anything saying ``this attribution is correct.'' Only that the books balance.
+
+\begin{algorithm}[!htbp]
+	\caption{Integrated gradients (midpoint rule)}\labalg{46.2.1-ig}
+	\KwIn{model $f$, target class $k$, input $x$, baseline $b$, number of steps $m$}
+	\KwOut{attribution vector $\phi$, completeness error $e$}
+	$G\leftarrow 0$\;
+	\For{$j=1$ \KwTo $m$}{
+		$\alpha\leftarrow(j-1/2)/m$ \tcp*{midpoint rule}
+		$G\leftarrow G+\nabla_xf_k\bigl(b+\alpha(x-b)\bigr)$\;
+	}
+	$\phi\leftarrow(x-b)\odot G/m$\;
+	$e\leftarrow\bigl|\textstyle\sum_i\phi_i-(f_k(x)-f_k(b))\bigr|/|f_k(x)-f_k(b)|$\;
+	\KwHyper{$m$, the quadrature rule, the baseline $b$ (all three must be reported)}
+	\Return{$\phi$, $e$}
+\end{algorithm}
+
+The completeness error $e$ of \refalg{46.2.1-ig} is a relative error, so it is undefined at a query point where $f_k(x)=f_k(b)$. In that case, do not divide by the denominator; report the absolute error $\bigl|\sum_i\phi_i-(f_k(x)-f_k(b))\bigr|$ itself. We write this error as $e$ rather than $\varepsilon$ because the LRP of \refsubsec{46.5.1} uses $\varepsilon$ as a stabilizing constant. When reading ``increasing $\varepsilon$ increases the conservation error'' in \refsubsec{46.5.4}, a clash of the two symbols would make the sentence collapse.
+
+\subsection{Precise Statements of the Remaining Axioms}\labsubsec{46.2.2}
+The literature lists four axioms. We state them precisely.
+
+\textbf{Sensitivity}. If $x$ and $b$ differ in only one coordinate and $f_k(x)\ne f_k(b)$, then the attribution of that coordinate is nonzero. \emph{Gradient attribution violates this}. The saturation of \refsubsec{46.1.4} is exactly the counterexample.
+
+\textbf{Implementation invariance}. If two networks compute the same function on every input, their attributions are the same. Methods that look into the internal structure can violate this.
+
+\textbf{Symmetry}. If a function is unchanged when two coordinates are swapped, and the two coordinates have equal input values and equal baseline values, then their attributions are equal.
+
+\textbf{Linearity}. If $f=af_1+bf_2$, then the attribution is $a\phi_1+b\phi_2$.
+
+\subsection{The Value and Limits of the Axiomatic Approach}\labsubsec{46.2.3}
+Axioms give two things. \emph{One is the power to catch counterexamples}: the sensitivity axiom pinpoints exactly the saturation failure of gradient attribution. \emph{The other is a language for discussion}: replacing ``this method is better'' with ``this method satisfies this axiom'' turns it into a verifiable statement.
+
+There are also two things they do not give. \textbf{First, they do not give uniqueness.} Using a path other than the straight line keeps completeness intact and gives a different answer. \textbf{Second, they do not give correctness.} The books balancing and the answer being right are different things. The next two subsections show this in numbers.
+
+\subsection{Computing the Values This Method Gives on a Linear Model}\labsubsec{46.2.4}
+\begin{exercise}\labexercise{46.2.4}
+	Consider a linear model $f(x)=w^\top x+\beta$.
+	\begin{enumerate}
+		\item Compute \refeq{46.2.1-ig} directly and show that $\mathrm{IG}_i(x;b)=w_i(x_i-b_i)$.
+		\item Check completeness.
+		\item Show that with the baseline $b=0$ it coincides with gradient$\times$input. What changes with $b=\bbE[x]$?
+		\item Check that when two features are perfectly correlated and $w_1=w_2$, integrated gradients gives them the same value. Decide whether that means ``the two features are equally important.''
+	\end{enumerate}
+\end{exercise}
+
+\begin{kaobox}[title=(4) is the purpose of this exercise]
+	Integrated gradients gives the two features the same value. But that is only \emph{a consequence of the symmetry axiom}; it does not mean ``neither can be done without.'' Deleting one leaves the prediction unchanged, because the other carries the same information. \textbf{Allocation and necessity are different concepts}, and \refsec{46.4} makes this distinction much sharper.
+\end{kaobox}
+
+\subsection{Measuring the Completeness Error against the Number of Integration Steps}\labsubsec{46.2.5}
+Completeness is an identity that holds in the limit. With finitely many steps, a quadrature error remains\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH46/46_2_5_ig_completeness.ipynb}.}. The notebook measures, in turn, the number of steps, the quadrature rule, and implementation invariance.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_46_2_5.pdf}
+	\caption[Completeness Error]{(a) Convergence of the completeness error --- the measured slope is $-0.997$, not the theoretical $-2$. (b) The left-endpoint, midpoint, and trapezoidal rules differ by orders of magnitude at the same number of steps. (c) Satisfying the axiom better leaves the hit rate on the correct answer unchanged. (d) One integrated-gradients map.}
+	\labfig{46.2.5-fig}
+\end{figure*}
+
+\textbf{One expectation missed.} The midpoint rule is $O(1/m^2)$ for a smooth integrand. Yet the measured slope was $-0.997$, that is, $O(1/m)$. The cause is clear: \textbf{in a ReLU network the path passes through kinks, so the integrand is only piecewise smooth.} This is not an implementation defect but a property of the object, and it means that the calculation ``we used the midpoint rule, so doubling $m$ cuts the error by four'' does not hold in deep learning.
+
+The differences between quadrature rules are large. At $m=16$ the left-endpoint rule gives $0.0371$, the midpoint rule $0.0086$, and the trapezoidal rule $0.0196$. \textbf{Under the same name ``IG'' hides an error difference of more than a factor of four.} \rqspec
+
+Implementation invariance was checked on an equivalent implementation whose last layer was scaled up threefold. After normalization the cosine is $1.000000$ and the rank correlation $1.000000$. This, however, is the easiest case of what the axiom demands.
+
+\subsection{An Attribution Relative to the Baseline}\labsubsec{46.2.6}
+The right side of \refeq{46.2.1-complete} is not $f_k(x)$ but $f_k(x)-f_k(b)$. \textbf{What integrated gradients explains is not the prediction itself but the increment of the prediction over the baseline.}
+
+This is not a minor caveat but a constraint built into the definition of the method. Changing $b$ changes the very quantity being explained. One thinks one has asked ``why was this image classified as a cat,'' but what was actually answered is ``why is this image more cat-like \emph{than a black screen}.'' The two questions differ, and $b$ decides which was asked. Hence the next section.
+
+\subsection{Methods That Satisfy the Same Axioms and Give Different Answers}\labsubsec{46.2.7}
+The most valuable line in \refsubsec{46.2.5} is this: raising the steps $8\to128$ improves the completeness error $14.1$-fold, while the hit rate on the correct answer changes by $-0.0011$. \textbf{Satisfying the axiom fourteen times better does not hit more of the correct pixels.}
+
+And the lack of uniqueness can be seen in concrete examples. Using another path instead of the straight one keeps completeness, implementation invariance, and linearity all intact and yields a different attribution. The Shapley-value family also satisfies its own axioms while giving answers different from integrated gradients. \textbf{The set of methods that satisfy the axioms is large, and the axioms do not decide which one to pick from it.}
+
+
+\marginpar{}\marginpar{}%
+\clearpage
+
+\section{The Choice of Baseline Changes the Result}\labsec{46.3}
+What the previous section leaves is a single question: \emph{what is the absent state?} Integrated gradients starts by taking the answer to that question as $b$, and changing $b$ changes the very thing being explained. This section measures how large that choice is and shows that it is not a hyperparameter but \emph{part of the question}.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What question does a baseline pose?
+	\item What does each of the common choices answer?
+	\item Is there a neutral baseline?
+\end{enumerate}
+
+\subsection{Formalizing the Counterfactual Question ``What Is the Absent State?''}\labsubsec{46.3.1}
+\begin{definition}[Baseline]\labdef{46.3.1-base}
+	In attribution, a \emph{baseline} is an input $b$ representing ``the state without the feature,'' and an attribution is always the answer to the counterfactual question
+	\begin{equation}
+		\text{``If }x\text{ had been }b\text{, how different would the prediction be?''}
+		\labeq{46.3.1-cf}
+	\end{equation}
+	split coordinate by coordinate.
+\end{definition}\index{baseline}
+
+Written this way, two things become clear. First, \textbf{there is no attribution without a baseline.} Gradient$\times$input also uses $b=0$, and even gradient attribution uses the implicit reference ``an infinitesimal perturbation near $x$.'' Second, \textbf{choosing $b$ is choosing the question.} The answer changes not because the method is unstable but because a different question was asked.
+
+\begin{figure*}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.92,
+		bx/.style={draw, rounded corners=2pt, minimum width=25mm, minimum height=9mm,
+			align=center, font=\scriptsize},
+		q/.style={font=\scriptsize, align=center, text width=27mm}]
+		\node[bx, fill=okBlue!12, draw=okBlue!70] (z) at (0,0) {zero $b=0$};
+		\node[bx, fill=okSky!12, draw=okSky!70] (bl) at (3.6,0) {blur};
+		\node[bx, fill=okGreen!12, draw=okGreen!70] (mn) at (7.2,0) {data mean};
+		\node[bx, fill=okVerm!12, draw=okVerm!70] (rd) at (10.8,0) {random image};
+		\node[q, anchor=north] at (0,-0.65) {``what if there\\were no signal?''};
+		\node[q, anchor=north] at (3.6,-0.65) {``what if only local\\structure were absent?''};
+		\node[q, anchor=north] at (7.2,-0.65) {``what if it were\\a typical image?''};
+		\node[q, anchor=north] at (10.8,-0.65) {``what if it were\\another image?''};
+		\draw[decorate, decoration={brace, amplitude=5pt, mirror}, okPurple]
+			(-1.4,-2.1) -- (12.2,-2.1);
+		\node[okPurple, font=\small, anchor=north, align=center] at (5.4,-2.35)
+			{\textbf{These are four different questions.} The answers differ not because the method is unstable};
+		\node[font=\scriptsize, anchor=south, align=center, okVerm] at (5.4,0.75)
+			{minimum rank correlation \textbf{0.41} --- more than twice as low as when the method is changed (minimum 0.87)};
+	\end{tikzpicture}
+	\caption[The Baseline Is a Question]{The four commonly used baselines and the counterfactual question each poses. The numbers are the measurements of \refsubsec{46.3.5}.}
+	\labfig{46.3.1-base}
+\end{figure*}
+
+\subsection{The Common Choices and the Different Questions Each Answers}\labsubsec{46.3.2}
+\begin{table}[!htbp]
+	\centering
+	\caption[{The Common Choices and the Different Questions Each Answers}]{Four baselines. The last column is the measurement of \refsubsec{46.3.5} (mass on the nine correct pixels / completeness error).}
+	\labtab{46.3.2-base}
+	\footnotesize
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{16mm}L{31mm}L{25mm}r@{}}
+		\toprule
+		\bfseries Baseline & \bfseries Question it answers & \bfseries Risk & \bfseries Mass / error \\
+		\midrule
+		zero & what if there were no signal & structurally erases features whose value is 0 & 0.3797 / 0.0023 \\
+		blur & what if only local structure were absent & the blur width is one more knob & 0.3424 / 0.0064 \\
+		data mean & what if it were a typical image & the mean itself is an image not in the data & 0.3830 / 0.0033 \\
+		random & what if it were another image & the answer changes from run to run & 0.3932 / 0.0243 \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The last column of the table shows that mass alone cannot tell the four apart: the masses are bunched at $0.34$--$0.39$. \textbf{The difference lies not in the averages but in the shape of the maps.}
+
+\subsection{Reducing Arbitrariness by Averaging over a Distribution of Baselines}\labsubsec{46.3.3}
+If picking a single baseline is arbitrary, one can draw baselines from a distribution and average. The quantity
+\begin{equation}
+	\mathrm{EG}_i(x)=\bbE_{b\sim\mathcal{D},\,\alpha\sim U(0,1)}
+		\Bigl[(x_i-b_i)\frac{\partial f_k}{\partial x_i}\bigl(b+\alpha(x-b)\bigr)\Bigr]
+	\labeq{46.3.3-eg}
+\end{equation}
+is called \emph{expected gradients}\sidecite{erion2021improving}. Completeness holds for $f_k(x)-\bbE_b[f_k(b)]$. That is, \textbf{the baseline has not been removed; it has been replaced by the data distribution.}
+
+\subsection{An Argument That a Particular Baseline Cannot Explain a Particular Object}\labsubsec{46.3.4}
+\begin{exercise}\labexercise{46.3.4}
+	The saying ``a black-pixel baseline cannot explain black objects'' is often quoted. Let us make it precise.
+	\begin{enumerate}
+		\item Show from \refeq{46.2.1-ig} that the attribution of a coordinate with $x_i=b_i$ is exactly 0.
+		\item State in one sentence how this differs from ``a small feature value gets a small attribution.''
+		\item Predict what happens to the attribution mass under the baseline $b=0$ when the sign of the blob is flipped from $+a$ to $-a$.
+		\item Compare the prediction of (3) with the measurement in \refsubsec{46.3.5}. If they disagree, what did you get wrong?
+	\end{enumerate}
+\end{exercise}
+
+\begin{kaobox}[title=(4) is the purpose of this exercise]
+	The common prediction is that ``a negative blob is at a disadvantage,'' but the measured ratio is $0.98$, almost 1. This is because $+a$ and $-a$ are at \emph{the same distance} from the baseline 0, so $|x_i-b_i|$ is the same. \textbf{The problem is not the sign but coincidence.} The moment a feature value equals the baseline, the attribution drops to 0 not by degrees but all at once.
+\end{kaobox}
+
+\subsection{Measuring How the Attribution Map Changes with the Baseline}\labsubsec{46.3.5}
+The same model, the same method, four baselines\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH46/46_3_5_baseline_choice.ipynb}.}. The notebook measures the differences between baselines with the same ruler as the differences between methods.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_46_3_5.pdf}
+	\caption[The Effect of the Baseline]{(a) Scoring the four baselines. (b) Rank correlations between pairs of baselines --- the random baseline sits near $0.41$ with the other three. (c) The sign of the blob alone creates no asymmetry. (d) Expected gradients becomes reproducible as the number of references grows, but a single-baseline attribution gives a different map on every run.}
+	\labfig{46.3.5-fig}
+\end{figure*}
+
+The key numbers are two lines.
+
+\begin{equation}
+	\min_{\text{baseline pairs}}\rho=0.4064,
+	\quad
+	\min_{\text{method pairs}}\rho=0.8680
+	\labeq{46.3.5-cmp}
+\end{equation}
+
+\textbf{Changing the baseline shakes the map more than changing the method. The minimum rank correlation is more than twice as low, and measured by the disagreement $1-\rho$ the gap is more than fourfold.} So the comparison ``integrated gradients is better than gradient$\times$input'' holds only after the baseline is fixed. \rqspec
+
+The second number is reproducibility. Drawing a single random baseline gives a rank correlation of only $0.2758$ between two runs on the same data and the same model. For expected gradients, increasing the reference samples $2\to64$ raises it $0.2839\to0.8926$. \textbf{Arbitrariness can be reduced by averaging, but not for free}: 64 references mean 64 times the gradient computations.
+
+The third is the result promised in \refsubsec{46.3.4}. Flipping the sign of the blob left the mass ratio near 1, at $0.91$--$0.98$. But when the pixel values in the correct region were made \emph{equal} to the baseline (zero), the attribution mass became $0.000000$. \textbf{The ``black baseline'' problem is not a matter of degree but all-or-nothing.}
+
+\subsection{The Irreproducibility of Results That Do Not Report the Baseline}\labsubsec{46.3.6}
+We bundle the three numbers above into one protocol.
+
+\begin{kaobox}[title=Minimum reporting items for attribution results]
+	\textbf{The baseline} $b$ (its definition and how it was generated); \textbf{the number of integration steps and the quadrature rule}; \textbf{the scalar being explained} (logit or probability, and which class); \textbf{post-processing} (whether absolute values were taken, how channels were combined). If even one of the four is missing, the same picture cannot be produced again.
+\end{kaobox}
+
+This list follows directly from \refsubsec{46.2.5} (quadrature rules differ fourfold) and \refsubsec{46.3.5} (the baseline shakes the map twice as much as the method). It is not an additional demand but a request to \emph{write down what has already been measured}.
+
+\subsection{That There Is No Neutral Baseline}\labsubsec{46.3.7}
+The attempt to find a ``neutral'' baseline is a wrong question. As \refdef{46.3.1-base} says, a baseline is a counterfactual question, and \textbf{there is no such thing as a neutral question.}
+
+A zero baseline posits ``a state with no signal at all,'' and for natural images that state is a black screen, which is not in the data distribution. The data mean looks as if it were inside the distribution, but in fact it is a blurry average that resembles no image. A random image is inside the distribution, but which image is drawn changes the answer.
+
+So the practical rule is a single one: \textbf{do not choose a baseline; choose the question, use the baseline that fits it, and write the question down with the result.} The reproducible statement is not ``this pixel contributed to the prediction'' but ``this pixel raised the prediction by this much \emph{relative to the data mean}.''
+
+
+\marginpar{}\marginpar{}%
+\clearpage
+
+\section{SHAP and Shapley Values}\labsec{46.4}
+Cooperative game theory has an old problem, ``how should a gain produced together by several players be divided,'' and that problem has a unique answer satisfying four axioms. Putting attribution into that framework brings a strong guarantee with it. This section deals with what exactly that guarantee is and with \textbf{what has to be decided first for the guarantee to hold}.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item From which axioms does the uniqueness of Shapley values come?
+	\item Why does it matter how feature removal is defined?
+	\item What do the axioms guarantee?
+\end{enumerate}
+
+\subsection{The Axiomatic Definition and the Uniqueness Theorem}\labsubsec{46.4.1}
+Suppose we are given a set of $d$ features $N=\{1,\dots,d\}$ and a \emph{value function} $v:2^N\to\bbR$, where $v(S)$ is ``the prediction when only the features in $S$ are known.''
+
+\begin{definition}[Shapley Value]\labdef{46.4.1-shapley}
+	\begin{equation}
+		\phi_i(v)=\sum_{S\subseteq N\setminus\{i\}}
+			\frac{|S|!\,(d-|S|-1)!}{d!}\bigl[v(S\cup\{i\})-v(S)\bigr]
+		\labeq{46.4.1-shapley}
+	\end{equation}
+	is called the \emph{Shapley value} of feature $i$\sidecite{shapley1953value,lundberg2017unified}.
+\end{definition}\index{Shapley value}
+
+\begin{theorem}[Uniqueness]\labthm{46.4.1-unique}
+	\refeq{46.4.1-shapley} is the only allocation that satisfies all four of the following axioms.
+	\begin{itemize}
+		\item \textbf{Efficiency} $\sum_i\phi_i=v(N)-v(\varnothing)$
+		\item \textbf{Symmetry} If $v(S\cup\{i\})=v(S\cup\{j\})$ for all $S$, then $\phi_i=\phi_j$
+		\item \textbf{Dummy} If $v(S\cup\{i\})=v(S)$ for all $S$, then $\phi_i=0$
+		\item \textbf{Additivity} $\phi_i(v+w)=\phi_i(v)+\phi_i(w)$
+	\end{itemize}
+\end{theorem}
+
+\begin{proof}[Proof (sketch)]
+	By additivity it suffices to split $v$ into a basis. For $T\subseteq N$, the unanimity games $u_T$, which pay 1 if all of $T$ is held and 0 otherwise, form a basis of the space of games. On $u_T$, the symmetry and dummy axioms make the shares outside $T$ zero and the shares inside $T$ equal, and efficiency pins that common value at $1/|T|$. Writing an arbitrary $v$ as a linear combination of the $u_T$ and using additivity gives \refeq{46.4.1-shapley}.
+\end{proof}
+
+\textbf{The power of this theorem is conditional.} Uniqueness means something only once $v$ is given. And in deep learning $v$ is not given; we have to decide it.
+
+\subsection{Exponential Computational Cost and the Different Assumptions of the Approximations}\labsubsec{46.4.2}
+\refeq{46.4.1-shapley} sweeps over $2^{d-1}$ subsets. With $d=256$ the computation is impossible. There are three families of approximations, and \textbf{the three assume different things.}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[{Exponential Computational Cost and the Different Assumptions of the Approximations}]{The SHAP family of approximations. The last column is the point of this section --- each approximation rests on a different premise, so the answers differ too.}
+	\labtab{46.4.2-approx}
+	\footnotesize
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{20mm}L{30mm}L{35mm}@{}}
+		\toprule
+		\bfseries Name & \bfseries Method & \bfseries Premise \\
+		\midrule
+		KernelSHAP & estimates Shapley values by weighted least-squares regression & independent features (marginal removal) \\
+		TreeSHAP & computes exactly along the tree structure & the model is a tree ensemble \\
+		DeepSHAP & propagates DeepLIFT rules layer by layer & layerwise linear approximation is valid \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\begin{algorithm}[!htbp]
+	\caption{KernelSHAP (sketch)}\labalg{46.4.2-kshap}
+	\KwIn{model $f$, input $x$, reference data $\mathcal{R}$, number of samples $M$}
+	\KwOut{attribution $\phi$}
+	\For{$m=1$ \KwTo $M$}{
+		draw a mask $z_m\in\{0,1\}^d$ from the Shapley kernel\;
+		$v_m\leftarrow$ evaluate the value function (one of the two definitions below)\;
+	}
+	$\phi\leftarrow$ least squares with weights $\pi(z)$, $\min_\phi\sum_m\pi(z_m)(v_m-\phi^\top z_m-\phi_0)^2$\;
+	\KwHyper{$M$, the reference data, \textbf{the definition of the value function} (the last changes the result the most)}
+	\Return{$\phi$}
+\end{algorithm}
+
+\subsection{Two Definitions of Feature Removal and the Difference the Choice Makes}\labsubsec{46.4.3}
+What does ``leaving out feature $i$'' mean? There are two definitions.
+
+\begin{definition}[Two Value Functions]\labdef{46.4.3-remove}
+	\begin{align}
+		v^{\text{marginal}}(S)&=\bbE_{x'\sim\mathcal{D}}\bigl[f(x_S,x'_{\bar S})\bigr]\labeq{46.4.3-marg}\\
+		v^{\text{conditional}}(S)&=\bbE\bigl[f(X)\mid X_S=x_S\bigr]\labeq{46.4.3-cond}
+	\end{align}
+	The first asks ``what if the model did not look at those features,'' and the second ``what if those features had not been observed.''
+\end{definition}\index{marginal value function}\index{conditional value function}
+
+The marginal version swaps the missing coordinates in from the reference data; it treats the features as if they were independent. The conditional version fills in the missing coordinates with the expectation conditioned on the observed ones; it respects the correlations in the data.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95,
+		nd/.style={draw, circle, minimum size=6mm, font=\scriptsize, inner sep=0pt}]
+		\node[font=\small, anchor=west] at (-0.3,2.4) {\textbf{Marginal removal}};
+		\node[nd, fill=okBlue!25] (a0) at (0.6,1.6) {$z_0$};
+		\node[nd, fill=gray!12] (a1) at (1.8,1.6) {$z_1$};
+		\draw[gray!60] (a0) -- (a1);
+		\node[font=\scriptsize, anchor=west, align=left] at (2.6,1.6)
+			{$z_1$ is swapped in from\\[-1pt]the reference data (correlation ignored)};
+		\node[font=\scriptsize, okBlue, anchor=west] at (0.2,0.85)
+			{$\Rightarrow$ the share of a feature the model does not use $=\mathbf{0}$};
+		\node[font=\small, anchor=west] at (-0.3,0.1) {\textbf{Conditional removal}};
+		\node[nd, fill=okVerm!25] (b0) at (0.6,-0.7) {$z_0$};
+		\node[nd, fill=okVerm!12] (b1) at (1.8,-0.7) {$z_1$};
+		\draw[okVerm, thick] (b0) -- (b1);
+		\node[font=\scriptsize, anchor=west, align=left] at (2.6,-0.7)
+			{$z_1$ is filled with the conditional\\[-1pt]expectation (correlation respected)};
+		\node[font=\scriptsize, okVerm, anchor=west] at (0.2,-1.45)
+			{$\Rightarrow$ a feature the model does not use also gets a share};
+		\draw[gray!50, dashed] (-0.4,0.45) -- (8.6,0.45);
+	\end{tikzpicture}
+	\caption[Two Removal Schemes]{Same axioms, different value functions. Neither is wrong; they answer different questions.}
+	\labfig{46.4.3-remove}
+\end{figure}
+
+\subsection{Computing Shapley Values by Hand in a Small Problem}\labsubsec{46.4.4}
+\begin{exercise}\labexercise{46.4.4}
+	Let $d=3$ and $f(z)=z_0+z_2$, where $z_0,z_1$ are standard Gaussians with correlation coefficient $\rho$ and $z_2$ is independent. The query point is $x=(2,2,1)$.
+	\begin{enumerate}
+		\item Compute $\phi$ by hand with the marginal value function. Check that $\phi_1$ is exactly 0.
+		\item With the conditional value function, use $\bbE[z_0\mid z_1=2]=2\rho$ and compute $\phi$.
+		\item Check what the sum of each answer equals (efficiency).
+		\item Find the limits of the conditional $\phi_0,\phi_1$ as $\rho\to1$. Do those values mean ``the two features are equally important''?
+	\end{enumerate}
+	The calculation has the same structure as the one in \refsubsec{39.3.4}; read them together.
+\end{exercise}
+
+\begin{kaobox}[title=Answer to (4)]
+	As $\rho\to1$, the conditional $\phi_0=\phi_1\to1$, and the share is split exactly in half. This is \textbf{a consequence of the symmetry axiom}: the two features become interchangeable within the value function, so they must receive the same value. The interpretation ``equally important'' cannot come out of this. The model does not even use $z_1$ in its computation.
+\end{kaobox}
+
+\subsection{Two Removal Schemes Giving Opposite Answers on Correlated Features}\labsubsec{46.4.5}
+Take $d=6$ and $f(z)=z_0+z_2+\tfrac12z_3$, with the weight of $z_1$ set to exactly 0. Then raise the correlation between $z_0$ and $z_1$ to $\rho$\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH46/46_4_5_shapley_removal.ipynb}.}. The notebook computes the Shapley values by sweeping over all subsets, so there is no approximation error from sampling subsets. The error from estimating the value function with reference samples does remain (which is why the marginal values below sum to $3.0554$ rather than $3$).
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_46_4_5.pdf}
+	\caption[Two Removal Schemes]{(a) The two answers at $\rho=0.9$ --- the conditional scheme gives $0.900$ to $z_1$, which the model does not use. (b) Sweeping the correlation, the conditional scheme hands exactly $\rho$ of $z_0$'s share to $z_1$. (c) The gap grows with the correlation. (d) The same feature is a dummy under one value function and not under the other.}
+	\labfig{46.4.5-fig}
+\end{figure*}
+
+The result at $\rho=0.9$:
+\begin{equation}
+	\begin{split}
+		\phi^{\text{marginal}}&=(2.023,\ 0.000,\ 1.045,\ -0.013,\ 0,\ 0)\\
+		\phi^{\text{conditional}}&=(1.100,\ 0.900,\ 1.000,\ 0,\ 0,\ 0)
+	\end{split}
+	\labeq{46.4.5-two}
+\end{equation}
+
+\textbf{The conditional scheme allocates $0.900$ to $z_1$, which the model does not use at all.} That is almost the same as the share $1.000$ of $z_2$, which is actually used. Sweeping the correlation shows the rule exactly: of $z_0$'s share $2.0$, the conditional scheme hands $\rho$ to $z_1$, splitting it as $(2-\rho,\,\rho)$. At $\rho=0.99$ it is $(1.010,\,0.990)$.
+
+And both schemes satisfy efficiency. Their sums are $3.0554$ and $3.0000$, equal to $v(N)-v(\varnothing)$ under the respective value function within $10^{-15}$. \textbf{The axioms cannot tell the two apart.}
+
+\subsection{Counterintuitive Values on Correlated Features}\labsubsec{46.4.6}
+It is natural to object that the dummy axiom has been violated. It has not, and the notebook checks this directly. The maximum change in value when $z_1$ is added or removed is $0.000000$ under the marginal scheme and $1.800000$ under the conditional one. \textbf{Under the conditional value function, $z_1$ is not a dummy.} Knowing that coordinate tells us $z_0$, and so the value changes.
+
+This is the heart of this section. \emph{The axioms mean something only after a value function has been chosen.} The uniqueness theorem is still true, but it is uniqueness under the condition ``given $v$.'' \rqspec
+
+\subsection{Distinguishing Fairness of Allocation from Causal Truth}\labsubsec{46.4.7}
+The last experiment nails down the conclusion. At the very point where the conditional Shapley value allocated $0.900$ to $z_1$, \emph{intervening} to change $z_1$ from $2.0$ to $-5.0$ leaves the prediction unchanged, from $3.0000$ to $3.0000$.
+
+\begin{kaobox}[title=What this section leaves behind]
+	\textbf{Shapley values guarantee fairness of allocation; they do not tell causal contribution.} An allocation averages over many orderings ``how much would have been lost without this feature,'' while causation is ``what changes when this feature is changed.'' Where there is correlation the two part ways, and \textbf{the only way to close that gap is not computation but intervention.} \rqint \refsec{47.4} sets up that tool.
+\end{kaobox}
+
+
+\marginpar{}\marginpar{}%
+\clearpage
+
+\section{LRP, Grad-CAM, and Attention Rollout}\labsec{46.5}
+The previous three sections dealt with methods that do not depend on the architecture. The three in this section are the opposite: each presupposes a particular architecture and has meaning only on top of that premise. Putting the three methods to the same task reveals that \textbf{lining up tools of different resolution in a single ranking is already an interpretation}.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What does each of the three methods presuppose?
+	\item Where does the limit of spatial resolution come from?
+	\item Which warning carries over unchanged to attention-based attribution?
+\end{enumerate}
+
+\subsection{Definitions of the Three Methods and What Each Presupposes}\labsubsec{46.5.1}
+\textbf{LRP} (layer-wise relevance propagation) distributes the relevance of the output back through the layers\sidecite{bach2015pixel}. The relevance $R^{(l)}$ of layer $l$ is passed down by the rule below.\index{LRP}
+\begin{equation}
+	R^{(l)}_i=\sum_j\frac{a_iw_{ij}}{z_j+\varepsilon\,\mathrm{sgn}(z_j)}R^{(l+1)}_j,
+	\quad z_j=\sum_{i'}a_{i'}w_{i'j}+b_j
+	\labeq{46.5.1-lrp}
+\end{equation}
+Here $z_j$ is the preactivation of neuron $j$ including its bias $b_j$, and $\varepsilon$ is a stabilizing term attached with its sign. The premise is \emph{conservation}: the total relevance must be preserved at each layer.
+
+\textbf{Grad-CAM}\sidecite{selvaraju2017gradcam} weights the last convolutional feature maps $A^{(c)}$ by their channelwise average gradients, sums them, and applies a ReLU. Here $c$ is the \emph{channel} index and $k$ is the \emph{target class} to be explained. The original paper writes the class as $c$ and the channel as $k$, so the two letters are swapped relative to this book, and the secondary literature often writes both as $c$, in which case the same letter carries two meanings within the single equation \refeq{46.5.1-cam}.\index{Grad-CAM}
+\begin{equation}
+	L=\mathrm{ReLU}\Bigl(\sum_c\alpha_cA^{(c)}\Bigr),
+	\quad
+	\alpha_c=\frac{1}{HW}\sum_{h,w}\frac{\partial f_k}{\partial A^{(c)}_{hw}}
+	\labeq{46.5.1-cam}
+\end{equation}
+The premise is \emph{spatial locality}: positions in the feature map point to positions in the input.
+
+\textbf{Attention rollout} adds the identity to each layer's attention matrix, normalizes, and multiplies the results together\sidecite{abnar2020quantifying}. Its premise is that \emph{attention weights are the size of the information flow}, a premise \refsec{13.11} has already questioned.\index{attention rollout}
+
+\begin{table}[!htbp]
+	\centering
+	\caption{The premises of the three methods and where they break. The last column is the measurement of \refsubsec{46.5.5}.}
+	\labtab{46.5.1-three}
+	\footnotesize
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{18mm}L{27mm}L{28mm}r@{}}
+		\toprule
+		\bfseries Method & \bfseries Premise & \bfseries Where it breaks & \bfseries Correct mass \\
+		\midrule
+		LRP-$\varepsilon$ & layerwise conservation & biases absorb relevance & 0.3858 \\
+		Grad-CAM & spatial locality & channel weights taken as spatial averages & 0.1079 \\
+		attention rollout & attention $=$ information flow & ignores the size of the value vectors & 0.2670 \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\subsection{The Limit of Spatial Resolution and Its Cause}\labsubsec{46.5.2}
+The resolution of Grad-CAM is the resolution of the last feature map. In this chapter's task that feature map is 4$\times$4, so \textbf{Grad-CAM cannot point to a single pixel, only to a 4$\times$4 block of pixels.}
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[scale=0.9]
+		\draw[gray!45] (0,0) grid[step=0.26] (4.16,4.16);
+		\foreach \i in {0,1,2,3} \foreach \j in {0,1,2,3}
+			\draw[okBlue!60, thick] (\i*1.04,\j*1.04) rectangle (\i*1.04+1.04,\j*1.04+1.04);
+		\fill[okVerm!45] (0.26,3.12) rectangle (1.04,3.90);
+		\node[font=\scriptsize, anchor=west, okVerm, fill=white, inner sep=1.5pt] at (1.2,3.5) {the 9 correct pixels};
+		\node[font=\scriptsize, anchor=west, okBlue, fill=white, inner sep=1.5pt] at (1.2,2.9) {the smallest unit};
+		\node[font=\scriptsize, anchor=west, okBlue, fill=white, inner sep=1.5pt] at (1.2,2.6) {Grad-CAM can};
+		\node[font=\scriptsize, anchor=west, okBlue, fill=white, inner sep=1.5pt] at (1.2,2.3) {point to};
+		\node[font=\scriptsize, anchor=north, align=center] at (2.08,-0.15)
+			{16$\times$16 pixels $\to$ 4$\times$4 feature map};
+	\end{tikzpicture}
+	\caption[Resolution]{The correct answer is 9 pixels, but Grad-CAM's smallest unit is 16 pixels. Even a perfect hit cannot put more than $9/16$ of the pixel-level mass on the correct answer.}
+	\labfig{46.5.2-res}
+\end{marginfigure}
+
+So pixel-level scoring is unfavorable to Grad-CAM. \textbf{Matching the scoring unit to the resolution of the method is the minimum condition for a fair comparison.} The measurement in \refsubsec{46.5.5}, however, shows that this alone does not explain the result.
+
+\subsection{A Warning That Carries Over to Attention-Based Attribution}\labsubsec{46.5.3}
+The warning set up in \refsec{13.11} was this: the size of a token's contribution to the next layer is not the attention weight $\alpha$ alone but $\alpha\lVert v\rVert$. Even with a large weight, a small value vector carries little.
+
+Rollout multiplies only the $\alpha$'s upward, so it inherits this warning unchanged. The check is simple: \emph{compare with a rollout weighted by the size of the value vectors; if the two maps differ, the map that looks only at attention is missing something.}
+
+\subsection{Finding Where Conservation Breaks Depending on the Choice of Rule}\labsubsec{46.5.4}
+\begin{exercise}\labexercise{46.5.4}
+	It is often said that conservation holds exactly as $\varepsilon\to0$ in \refeq{46.5.1-lrp}.
+	\begin{enumerate}
+		\item Show that in a layer without biases, $\sum_iR^{(l)}_i=\sum_jR^{(l+1)}_j$ when $\varepsilon=0$.
+		\item State how that equality breaks when there is a bias $b_j$. Express the leaked amount in terms of $b_j$.
+		\item Predict in which direction the conservation error goes as $\varepsilon$ grows.
+		\item What does it depend on which of (2) and (3) dominates? Compare with the measurement in \refsubsec{46.5.5}.
+	\end{enumerate}
+\end{exercise}
+
+\begin{kaobox}[title=(4) is the purpose of this exercise]
+	In the measurement the conservation error stayed at $0.2239$ even in the limit $\varepsilon\to0$, and it became $0.000000$ once the biases were set to 0. \textbf{The bias dominates.} $\varepsilon$ is a second leak riding on top of it, and at $\varepsilon=1$ it triples the error. \emph{Without telling the two causes apart, one cannot see why conservation does not come back however small $\varepsilon$ is made.} \refprop{46.1.3-approx} already named the same cause.
+\end{kaobox}
+
+\subsection{Comparing the Attribution Maps of the Three Methods on the Same Input}\labsubsec{46.5.5}
+We train three architectures on the same task and compare. Since the three methods are measured on different networks, the differences below mix the difference between models with the difference between methods\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH46/46_5_5_lrp_gradcam_rollout.ipynb}.}. The notebook trains a convolutional network, a multilayer perceptron, and a small ViT, and measures them with the same ruler.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_46_5_5.pdf}
+	\caption[Three Methods]{(a) One Grad-CAM map and the correct region. (b) In LRP, the bias breaks conservation before $\varepsilon$ does. (c) Ranking by pixel-level mass. (d) Attention rollout and value-weighted rollout.}
+	\labfig{46.5.5-fig}
+\end{figure*}
+
+\textbf{First, resolution is only part of the reason.} Even with the scoring unit raised to 4$\times$4 blocks, Grad-CAM's hit rate is $0.5900$, while integrated gradients scores $0.9667$ under the same block scoring. The remaining gap is made by \emph{the approximation that takes channel weights as spatial averages}: even if a channel contributes positively at some positions and negatively at others, a single average flattens it. \textbf{Do not use resolution as an excuse.}
+
+\textbf{Second, LRP's conservation is broken not by $\varepsilon$ but by the biases.} Even with $\varepsilon$ lowered to $10^{-9}$, the conservation error stays at $0.2239$, and in a replica with biases set to 0 it is $0.000000$. At $\varepsilon=1$ the error triples to $0.7064$. The two causes differ in both size and character, so they must be reported separately. \rqspec
+
+\textbf{Third, the rank correlation between attention rollout and value-weighted rollout is $0.8952$.} That it is not 1 is the point. The correct mass is $0.2670$ against $0.2072$, higher for the pure rollout, but the patch-level argmax hit is close, $0.8567$ against $0.8400$. \textbf{This data alone cannot decide which is the correct explanation}, and the very fact that the two maps differ is the reason a caveat must be attached to ``reading attention weights as explanations.''
+
+\subsection{Hyperparameters That Change the Result Substantially}\labsubsec{46.5.6}
+All three methods have knobs: LRP its rules ($\varepsilon$, $\gamma$, $z^+$, and so on) and constants, Grad-CAM the choice of which layer's feature map to use, and rollout the weight of the identity matrix and how the heads are averaged.
+
+The ratio measured in \refsubsec{46.1.7} (the hyperparameter moves the result more than the difference between methods) applies here unchanged. \textbf{A comparison of the three methods that does not state the knobs is not a comparison.} \rqspec
+
+\subsection{Distinguishing Pretty Maps from Correct Maps}\labsubsec{46.5.7}
+One reason Grad-CAM is widely used is that its maps are pretty. Overlaying a low-resolution heat map on the original puts a soft blob on the object, and that looks convincing.
+
+The measurements in this section tell a different story. On the same task, the pixel mass is $0.1079$ and the block hit rate $0.5900$. \textbf{Pretty means smooth, smooth means low resolution, and none of that means correct.} \refsec{46.8} turns this suspicion into a testing procedure.
+
+
+\marginpar{}\marginpar{}%
+\clearpage
+
+\section{Counterfactual Explanations}\labsec{46.6}
+Every explanation so far has been of the form ``what produced this prediction.'' There is another form: \emph{what would have had to differ for the prediction to differ.} This form is far more useful to people. What someone refused a loan needs is not a pixel heat map but a sentence like ``with a somewhat higher income you would have been approved.''
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item As what optimization problem is a counterfactual formalized?
+	\item What does it share with an adversarial example, and how does it differ?
+	\item Who decides which of the many counterfactuals to show?
+\end{enumerate}
+
+\subsection{Formalizing the Input That Changes the Prediction with Minimal Change}\labsubsec{46.6.1}
+\begin{definition}[Counterfactual Explanation]\labdef{46.6.1-cf}
+	For an input $x$ and a target class $k'$,
+	\begin{equation}
+		x^\ast=\arg\min_{z\in\mathcal{C}}\,d(z,x)
+		\quad\text{s.t.}\quad
+		\arg\max_jf_j(z)=k'
+		\labeq{46.6.1-cf}
+	\end{equation}
+	is called a \emph{counterfactual explanation}\sidecite{wachter2018counterfactual}. Here $d$ is a distance and $\mathcal{C}$ is the set of actionable inputs.
+\end{definition}\index{counterfactual explanation}
+
+In practice the constraint is moved into a penalty and the problem is solved as
+\begin{equation}
+	\min_z\,\ell\bigl(f(z),k'\bigr)+\lambda\,d(z,x)+\mu\,r(z)
+	\labeq{46.6.1-relax}
+\end{equation}
+Here $r$ is a \emph{plausibility} term. $\lambda$ and $\mu$ are the protagonists of this section.
+
+\subsection{Formal Identity with Adversarial Examples, and the Difference in Intent}\labsubsec{46.6.2}
+With $\mu=0$, \refeq{46.6.1-relax} is \textbf{literally the same} as the objective that produces adversarial examples. The problem solved by the attacks of \refch{CH48} is also ``the smallest change that flips the prediction.'' The only differences are the intent and the constraints the intent imposes.
+
+\begin{figure*}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95]
+		\draw[-{Latex[length=2.5mm]}, gray!70] (0,0) -- (12.4,0);
+		\node[font=\small, anchor=north] at (6.2,-0.35) {distance penalty $\lambda$};
+		\node[draw, rounded corners=2pt, fill=okVerm!12, draw=okVerm!70,
+			minimum width=30mm, minimum height=11mm, align=center, font=\scriptsize]
+			(ad) at (1.9,1.1) {\textbf{Adversarial example}\\[-1pt]small change, off the manifold};
+		\node[draw, rounded corners=2pt, fill=okGreen!12, draw=okGreen!70,
+			minimum width=30mm, minimum height=11mm, align=center, font=\scriptsize]
+			(cf) at (10.5,1.1) {\textbf{Counterfactual explanation}\\[-1pt]large change, on the manifold};
+		\node[font=\scriptsize, align=center, okPurple] at (6.2,1.3)
+			{same objective\\[-1pt]different constraints};
+		\draw[okVerm!70, dashed] (ad.south) -- (1.9,0.1);
+		\draw[okGreen!70, dashed] (cf.south) -- (10.5,0.1);
+		\node[font=\scriptsize, anchor=north, align=center, okBlue] at (6.2,-1.0)
+			{\textbf{This continuum, however, appears only in high dimensions} ---\\in the 6-dimensional experiment of \refsubsec{46.6.5}
+			sweeping $\lambda$ produced no adversarial end};
+	\end{tikzpicture}
+	\caption[Counterfactuals and Adversarial Examples]{The two concepts are different points of the same optimization problem. What separates the names is not the algorithm but the constraints, and for that separation to actually appear, high dimension is needed.}
+	\labfig{46.6.2-cf}
+\end{figure*}
+
+\subsection{Actionability and Plausibility Constraints, and Their Implementation}\labsubsec{46.6.3}
+The constraints come in two kinds. \textbf{Actionability} is ``can it be changed?'' Age or sex cannot be changed; income can, but not by much at once. \textbf{Plausibility} is ``is it likely?'': the point must lie on the data distribution. We write the lower and upper limits of the box constraint as $z_{\min},z_{\max}$. In this book $\ell$ is the per-example loss, and \refalg{46.6.3-cf} uses that loss directly in the objective.
+
+\begin{algorithm}[!htbp]
+	\caption{Constrained counterfactual search}\labalg{46.6.3-cf}
+	\KwIn{model $f$, input $x$, target class $k'$, immutable coordinates $I$, box $[z_{\min},z_{\max}]$, prototype $p$}
+	\KwOut{counterfactual $z$ and a measure of departure from the manifold}
+	$z\leftarrow x$\;
+	\For{$t=1$ \KwTo $T$}{
+		$g\leftarrow\nabla_z\bigl[\ell(f(z),k')+\lambda\lVert z-x\rVert^2+\mu\lVert z-p\rVert^2\bigr]$\;
+		$g_I\leftarrow0$ \tcp*{actionability}
+		$z\leftarrow\mathrm{clip}(z-\eta g,\,z_{\min},\,z_{\max})$ \tcp*{box constraint}
+	}
+	$m\leftarrow\sqrt{(z-\hat\mu)^\top\hat\Sigma^{-1}(z-\hat\mu)}$ \tcp*{plausibility check}
+	\KwHyper{$\lambda,\mu,I,[z_{\min},z_{\max}]$ (\textbf{check whether each constraint actually binds})}
+	\Return{$z$, $m$}
+\end{algorithm}
+
+\subsection{The Closed Form of the Nearest Counterfactual for a Linear Model}\labsubsec{46.6.4}
+\begin{proposition}[Nearest Linear Counterfactual]\labprop{46.6.4-lin}
+	For a linear discriminant $h(z)=w^\top z+\beta$ and the Euclidean distance, the nearest point satisfying $h(z)=0$ is
+	\begin{equation}
+		x^\ast=x-\frac{w^\top x+\beta}{\lVert w\rVert^2}\,w
+		\labeq{46.6.4-lin}
+	\end{equation}
+	and the distance moved is $|h(x)|/\lVert w\rVert$.
+\end{proposition}
+
+\begin{proof}
+	Minimize $\lVert z-x\rVert^2$ subject to the constraint $w^\top z+\beta=0$. Differentiating the Lagrangian $\lVert z-x\rVert^2+2\nu(w^\top z+\beta)$ with respect to $z$ gives $z=x-\nu w$. Substituting into the constraint gives $w^\top x+\beta-\nu\lVert w\rVert^2=0$, so $\nu=(w^\top x+\beta)/\lVert w\rVert^2$.
+\end{proof}
+
+\begin{exercise}\labexercise{46.6.4}
+	Use \refeq{46.6.4-lin} to check the following.
+	\begin{enumerate}
+		\item That the direction of movement is parallel to $w$, that is, \emph{every coordinate moves in proportion to its weight}.
+		\item Derive how the nearest point changes when coordinate $j$ is held fixed (project onto the subspace without that coordinate).
+		\item Show that in (2) the distance moved necessarily grows.
+		\item Explain how the solution of (2) breaks the correlation structure of the data. What happens if $z_0,z_1$ are strongly correlated and $z_1$ is frozen?
+	\end{enumerate}
+\end{exercise}
+
+\begin{kaobox}[title=(4) is the purpose of this exercise]
+	Freezing one of two correlated coordinates makes only the other move, and as a result the point \emph{leaves the direction along which the data lies.} \textbf{The actionability constraint hurts plausibility.} \refsubsec{46.6.5} confirms this in numbers: the Mahalanobis distance rises from $2.52$ to $3.53$, and the fraction outside the 95th percentile of the data jumps from $0.13$ to $0.43$.
+\end{kaobox}
+
+\subsection{Verifying That a Generated Counterfactual Lies on the Data Manifold}\labsubsec{46.6.5}
+We build counterfactuals on a 6-dimensional tabular problem and measure departure from the manifold with the Mahalanobis distance\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH46/46_6_5_counterfactual_manifold.ipynb}.}. The notebook first checks that the closed form and gradient descent agree, then compares four combinations of constraints.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_46_6_5.pdf}
+	\caption[Counterfactuals and the Manifold]{(a) Eight counterfactuals obtained from the same query point. (b) Distance moved and departure from the manifold for four combinations of constraints. (c) Sweeping the distance penalty produces no adversarial end. (d) How far the constraints bring the departure distribution back.}
+	\labfig{46.6.5-fig}
+\end{figure*}
+
+First, a sanity check. On a linear model, the distance between the gradient-descent solution and the closed-form solution of \refeq{46.6.4-lin} is $0.0118$. The optimization is running correctly.
+
+In the main experiment, expectations missed three times.
+
+\textbf{First, the box constraint never bound.} No constraint and the box constraint give practically the same result: distance moved $1.413$ against $1.414$, departure $2.532$ against $2.523$. \emph{A constraint that is imposed but never checked for binding is the same as no constraint.}
+
+\textbf{Second, the immutable-coordinate constraint actually increased the departure from the manifold.} The departure rises $2.523\to3.525$, and the fraction outside the 95th percentile of the data jumps $0.125\to0.425$, just as (4) of \refexercise{46.6.4} foretold. \textbf{Actionability and plausibility do not help each other; they conflict.}
+
+\textbf{Third, only the pull toward a prototype reduces the departure, and it has a cost.} The departure drops to $0.678$, below even the data median $2.298$, while the distance moved grows $1.41\to2.64$. The point has been dragged into the middle of the manifold, and that is not ``the nearest counterfactual.''
+
+\subsection{What Separates Off-Manifold Counterfactuals from Adversarial Examples}\labsubsec{46.6.6}
+The same notebook sweeps $\lambda$ from $0.001$ to $5$. The picture we expected was this: with large $\lambda$ the change becomes small, and flipping the prediction with a small change requires leaving the manifold far behind, so adversarial examples appear at one end.
+
+\textbf{That did not happen.} As $\lambda$ goes $0.001\to5$, the distance moved shrinks $2.091\to0.749$, but the Mahalanobis distance \emph{also} shrinks, $3.015\to2.283$. And at $\lambda=5$ the success rate drops to $0.417$.
+
+\textbf{On the 6-dimensional tabular problem, no adversarial direction appeared.} For a direction that flips the decision with a small change to exist, the dimension must be large and the decision boundary close to the data; whether that condition holds in high dimensions is checked in \refsec{48.1}. So the conclusion of this subsection has to be written like this.
+
+\begin{kaobox}[title=A statement that must carry its conditions]
+	``Counterfactuals and adversarial examples are the same computation'' is always true \emph{at the level of the objective}. But \textbf{the phenomenon of the two concepts actually parting ways appears only in high dimensions.} In low dimensions the minimum-distance counterfactual does not leave the manifold. Even a widely quoted statement must be written together with the conditions under which it holds. \refsec{48.1} measures it again where those conditions are in place.
+\end{kaobox}
+
+\subsection{Choosing Which Counterfactual to Show Is Already an Act of Interpretation}\labsubsec{46.6.7}
+From the same query point, jiggling only the starting point slightly gave eight counterfactuals. Their mutual distances have median $0.1584$ and maximum $0.2969$, and their distances to the query point are nearly the same, $1.676$--$1.704$. \textbf{Same input, same model, same algorithm, yet several answers, and the algorithm does not decide which of them to show.}
+
+\medskip
+And here the technical and the normative part ways.
+\medskip
+
+\emph{The technical fact is this}. The set of counterfactuals is in general large, and the objective and the constraints determine that set.
+
+\emph{The normative judgment is this}. In explaining a loan refusal, does one show ``raise your income'' or ``move to another neighborhood''? Two counterfactuals at the same distance can mean entirely different things to a person. This book does not make that choice on anyone's behalf; \textbf{it asks only that the fact that a choice was made be reported.}
+
+
+\marginpar{}\marginpar{}%
+\clearpage
+
+\section{Faithfulness Tests: Deletion and Insertion Curves}\labsec{46.7}
+For six sections we have been adding methods. Now it is time to set up the scoring. The most widely used scoring checks \emph{whether the prediction collapses when the pixels the attribution ranks highest are deleted}. This section shows what that scoring measures and what it cannot, and that \textbf{without a control it measures nothing}.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What does a deletion curve measure?
+	\item How does the out-of-distribution problem blur this evaluation?
+	\item Why is a random baseline indispensable?
+\end{enumerate}
+
+\subsection{Definitions of the Deletion and Insertion Curves and Computing the Metrics}\labsubsec{46.7.1}
+\begin{definition}[Deletion and Insertion Curves]\labdef{46.7.1-curve}
+	Let $x^{(q)}$ be the input in which the top $\lceil qd\rceil$ coordinates, in the order set by the attribution $\phi$, are replaced by a fill value $\bar x$. The \emph{deletion curve} is $q\mapsto s\bigl(f(x^{(q)})\bigr)$, and the \emph{insertion curve} is measured the other way around, starting from an input that is all fill value and restoring the top coordinates first. Here $s$ is a scalar such as the margin of the correct logit. The area under each curve serves as the metric.
+\end{definition}\index{deletion curve}
+
+A deletion curve reads as better when lower, an insertion curve as better when higher. There is no guarantee that the two metrics give the same ranking. We write the deletion fraction as $q$ because in this chapter $\rho$ is already used for the rank correlation (\refsubsec{46.3.5}) and for the correlation between features (\refsubsec{46.4.5}).
+
+\subsection{The Problem That Removing Input Takes It off the Distribution}\labsubsec{46.7.2}
+What the curve measures is \emph{the prediction after deletion}. But an input whose pixels have been replaced by a fill value is not in the training distribution.
+
+\begin{marginfigure}[-3cm]
+	\centering
+	\begin{tikzpicture}[scale=0.88]
+		\draw[rounded corners=6pt, okBlue!60, fill=okBlue!8]
+			(0,0) ellipse (1.75 and 1.05);
+		\node[okBlue, font=\scriptsize, align=center] at (0,0.62) {training\\distribution};
+		\fill[okGreen!65!black] (-0.5,0.05) circle (2pt);
+		\node[font=\scriptsize, anchor=east, okGreen!65!black] at (-0.6,0.05) {$x$};
+		\fill[okVerm] (2.35,-0.55) circle (2pt);
+		\node[font=\scriptsize, anchor=west, okVerm] at (2.5,-0.55) {$x^{(q)}$};
+		\draw[-{Latex[length=1.6mm]}, okVerm, thick] (-0.45,0.02) -- (2.28,-0.52);
+		\node[font=\scriptsize, align=center, okVerm, anchor=north] at (2.25,-0.78)
+			{deleting\\pixels leaves\\the distribution};
+		\node[font=\scriptsize, align=center, anchor=north, text width=42mm] at (0.9,-2.0)
+			{whether the prediction dropped \textbf{because the attribution is right} or \textbf{because the input became strange} cannot be told apart};
+	\end{tikzpicture}
+	\caption[The Out-of-Distribution Problem]{The fundamental difficulty of the deletion curve. When the intervention takes the input off the distribution, the cause of the change in prediction splits in two. The same problem returns in \refsubsec{47.4.6}.}
+	\labfig{46.7.2-ood}
+\end{marginfigure}
+
+This is the \emph{out-of-distribution problem}. If the prediction dropped, two explanations are possible: either the deleted pixels really were important, or the input after deletion took a shape the model has never seen. The curve alone cannot tell them apart.
+
+The evidence is simple: changing the fill value changes the curve. In \refsubsec{46.7.5}, when the fill value was changed among $0$, the data mean, and a large value, \textbf{the ranking of the methods itself changed.}
+
+\subsection{Retraining-Based Evaluation: Its Cost, and What It Fixes}\labsubsec{46.7.3}
+The method that fixes the out-of-distribution problem head-on is \emph{retraining-based evaluation} (ROAR)\sidecite{hooker2019benchmark}. One deletes the top fraction $q$ of pixels from the data, \textbf{retrains the model from scratch}, and measures the test accuracy. The deleted inputs are now the training distribution, so the out-of-distribution problem disappears.
+
+The price is computation: one must retrain for every attribution method and every fraction. And as \refsubsec{46.7.5} shows, \textbf{a new problem arises.}
+
+\subsection{Constructing Cases Where Even a Random Attribution Gives a Plausible Curve}\labsubsec{46.7.4}
+\begin{remark}[Observation --- the curve improves even with an order that does not look at the model]\labremark{46.7.4-random}
+	Even if the order is set not by the attribution $\phi$ but by the input statistic $|x_i|$ itself, pixels with large signal are deleted first, so the deletion curve becomes markedly lower than for a random order. Yet the hit rate of that order on the correct answer hardly exceeds chance. This is not a proposition with a proof but an observation read from measurement, and its evidence is the measurement of \refexercise{46.7.4} below: hit rate on the correct answer $0.0697$ (chance level $0.0352$), deletion AUC $2.023$.
+\end{remark}
+
+\begin{exercise}\labexercise{46.7.4}
+	Let us construct \refremark{46.7.4-random} on this chapter's task.
+	\begin{enumerate}
+		\item Predict which pixels the first nine deletions remove when deleting in order of absolute pixel value (the blobs in all four quadrants have amplitude $0.45$).
+		\item Predict the hit rate of that order on the correct answer.
+		\item Do you expect the deletion curve to be lower than for a random order? Give your reason.
+		\item State in one sentence what it means that the answers to (2) and (3) disagree.
+	\end{enumerate}
+\end{exercise}
+
+\begin{kaobox}[title=(4) is the purpose of this exercise]
+	The measurement gives a hit rate of $0.0697$ (twice the chance level $0.0352$) and a deletion AUC of $2.023$ (between random, $5.430$, and integrated gradients, $0.358$). \textbf{An order that barely finds the correct answer draws a far better curve than random.} The deletion curve measures not ``did it find the important pixels'' but ``did it find the pixels that bring the prediction down,'' and the two are not the same.
+\end{kaobox}
+
+\subsection{Comparing the Curves of Several Attribution Methods with a Random Baseline}\labsubsec{46.7.5}
+We measure six orders (four attributions, random, and the \emph{correct mask}) with the same ruler\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH46/46_7_5_faithfulness_curves.ipynb}.}. The notebook deals with the curves, the fill values, and the retraining evaluation in turn.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_46_7_5.pdf}
+	\caption[Faithfulness Curves]{(a) Deletion curves viewed between random and the correct mask. (b) Deletion AUC and insertion AUC. (c) A statistic that does not look at the model at all also draws a good curve. (d) Retraining evaluation and mask leakage.}
+	\labfig{46.7.5-fig}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Faithfulness metrics. Lower is better for deletion, higher for insertion. \textbf{A method that fails the sanity checks comes first on both metrics.}}
+	\labtab{46.7.5-auc}
+	\footnotesize
+	\setlength{\tabcolsep}{5pt}
+	\begin{tabular}{@{}L{28mm}rrrc@{}}
+		\toprule
+		\bfseries Order & \bfseries Deletion & \bfseries Insertion & \bfseries Difference & \bfseries Passes \\ & \bfseries AUC & \bfseries AUC & & \bfseries \refsec{46.8} \\
+		\midrule
+		guided backpropagation & \textbf{-1.208} & \textbf{11.934} & \textbf{13.143} & fails \\
+		integrated gradients & 0.358 & 10.152 & 9.793 & passes \\
+		gradient$\times$input & 0.368 & 10.129 & 9.761 & passes \\
+		correct mask & 0.346 & 10.073 & 9.728 & --- \\
+		Grad-CAM & 2.434 & 8.257 & 5.823 & passes \\
+		random & 5.430 & 5.582 & 0.152 & --- \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+There are three things to read in the table.
+
+\textbf{First, the random baseline creates the coordinate system.} The deletion AUC of random is $5.430$ and that of the correct mask $0.346$. Where a method falls between them is what it actually delivers, and \textbf{with a single curve drawn without a baseline, any method looks plausible.} \rqctrl
+
+\textbf{Second, the correct mask does not come first.} Guided backpropagation gets a lower deletion AUC than the correct mask. This is not a contradiction; it is how the metric is defined. The curve rewards ``the order that brings the prediction down fastest,'' and that order is not necessarily ``the correct pixels.''
+
+\textbf{Third, the fill value changes the ranking.} With fill values $0$ and the data mean the ranking is the same, but filling with a large value ($3.0$) makes Grad-CAM worse even than random, and the ranking flips. \textbf{The fill value is not an implementation detail but a choice that enters the definition of the curve.} \rqspec
+
+\subsection{The Meaninglessness of Faithfulness Evaluation without a Random Baseline}\labsubsec{46.7.6}
+The most valuable result of this section comes from the retraining evaluation.
+
+Running ROAR with integrated gradients computed using the labels, the accuracy drops $0.978\to0.603$ at deletion fraction $0.05$ and then \textbf{climbs back to $0.825$} at fraction $0.20$. More was deleted, yet the model predicts better.
+
+The cause is the mask. The pixels to delete were chosen by an attribution that \emph{depends on the correct label}, so the deletion pattern itself carries information about the label. Indeed, a model trained to predict the label from the mask alone reaches accuracy $0.722$ (fraction $0.05$) and $0.831$ (fraction $0.20$). Computing the attribution from a fixed-class logit, so that it does not depend on the label, makes the phenomenon disappear: $0.618$ and $0.643$.
+
+\begin{kaobox}[title=Minimum protocol for faithfulness evaluation]
+	\textbf{(1) Always draw the random baseline alongside.} \textbf{(2) If possible, also draw a trivial upper bound (the correct mask, for a task with a known answer).} \textbf{(3) State the fill value, and check that the ranking holds for at least two fill values.} \textbf{(4) If retraining evaluation is used, compute the attribution independently of the label, and test whether the label can be predicted from the mask alone.} \rqctrl \rqspec
+\end{kaobox}
+
+This requirement is not new. It is the control requirement set up in \refsubsec{19.3.6}, repeated in Part~8.
+
+\subsection{Faithfulness Metrics That Disagree with One Another}\labsubsec{46.7.7}
+Disagreement among metrics has appeared throughout this chapter. In \refsubsec{46.1.6} mass and hits reversed the ranking, in \refsubsec{46.5.5} pixel scoring and block scoring parted ways, and in this section the deletion AUC and the hit rate on the correct answer pointed in opposite directions.
+
+In summary: \textbf{``faithfulness'' is not one quantity but the name of several, and which one is measured decides the conclusion.} We already met a problem with the same structure in \refsubsec{19.4.8}. The practical rule is a single one: \emph{do not report a single metric, and when the metrics disagree, write that they disagree.}
+
+
+\marginpar{}\marginpar{}%
+\clearpage
+
+\section{Sanity Checks and Catching Fabricated Explanations}\labsec{46.8}
+The previous section asked ``how faithful is it?'' This section asks a question that comes before that: \emph{does this map look at the model and the data at all?} If the answer is no, the faithfulness score means nothing. This is the last section of the chapter and the place that sets the attitude of all of Part~8.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What are the procedures of the two randomization tests?
+	\item Are there methods that produce the same map even with random weights?
+	\item What does passing the sanity checks guarantee?
+\end{enumerate}
+
+\subsection{Procedures of the Model Randomization Test and the Data Randomization Test}\labsubsec{46.8.1}
+\begin{definition}[The Two Randomization Tests]\labdef{46.8.1-sanity}
+	The \emph{model randomization test} re-draws the weights layer by layer, starting from the layer nearest the output, and measures how far the attribution map moves from the original. The \emph{data randomization test} compares with the original the map of a model trained on randomly shuffled labels\sidecite{adebayo2018sanity}.
+\end{definition}\index{model randomization test}
+
+The two tests share one logic: \textbf{if something was erased and the map is unchanged, the map was not looking at what was erased.}
+
+\begin{figure*}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95,
+		bx/.style={draw, rounded corners=2pt, minimum width=21mm, minimum height=8mm,
+			font=\scriptsize, align=center}]
+		\node[bx, fill=okGreen!12, draw=okGreen!70] (m0) at (0,1.2) {trained model};
+		\node[bx, fill=okYellow!25, draw=okYellow!80!black] (m1) at (3.4,1.2) {fc randomized};
+		\node[bx, fill=okOrange!25, draw=okOrange!80!black] (m2) at (6.8,1.2) {$+$c2};
+		\node[bx, fill=okVerm!25, draw=okVerm!80] (m3) at (10.2,1.2) {$+$c1 (all)};
+		\draw[-{Latex[length=1.8mm]}, gray!70] (m0) -- (m1);
+		\draw[-{Latex[length=1.8mm]}, gray!70] (m1) -- (m2);
+		\draw[-{Latex[length=1.8mm]}, gray!70] (m2) -- (m3);
+		\node[font=\scriptsize, anchor=north] at (0,0.6) {accuracy 0.983};
+		\node[font=\scriptsize, anchor=north] at (3.4,0.6) {0.490};
+		\node[font=\scriptsize, anchor=north] at (6.8,0.6) {0.483};
+		\node[font=\scriptsize, anchor=north] at (10.2,0.6) {0.483};
+		\node[font=\scriptsize, anchor=north, okBlue] at (0,-0.1) {IG $+1.000$};
+		\node[font=\scriptsize, anchor=north, okBlue] at (3.4,-0.1) {$-0.083$};
+		\node[font=\scriptsize, anchor=north, okBlue] at (6.8,-0.1) {$+0.016$};
+		\node[font=\scriptsize, anchor=north, okBlue] at (10.2,-0.1) {$+0.009$};
+		\node[font=\scriptsize, anchor=north, okVerm] at (0,-0.75) {guided backpropagation $+1.000$};
+		\node[font=\scriptsize, anchor=north, okVerm] at (3.4,-0.75) {$+0.611$};
+		\node[font=\scriptsize, anchor=north, okVerm] at (6.8,-0.75) {$+0.585$};
+		\node[font=\scriptsize, anchor=north, okVerm] at (10.2,-0.75) {$\mathbf{+0.356}$};
+		\node[font=\scriptsize, anchor=north, align=center, text width=105mm] at (5.1,-1.5)
+			{\textbf{Accuracy has fallen to a coin toss, yet the map stays the same.} Such a map does not explain the model};
+	\end{tikzpicture}
+	\caption[Model Randomization Test]{Cascading randomization. The rank correlation with the original map should go to 0. The measured values come from \refsubsec{46.8.5}.}
+	\labfig{46.8.1-sanity}
+\end{figure*}
+
+\begin{algorithm}[!htbp]
+	\caption{Sanity-check procedure}\labalg{46.8.1-sanity}
+	\KwIn{trained model $f$, attribution method $\mathcal{A}$, samples $\{x_n\}$}
+	\KwOut{residual correlations of the two tests}
+	$\phi^0\leftarrow\mathcal{A}(f,\{x_n\})$\;
+	\For{$l=1$ \KwTo $L$}{
+		$f^{(l)}\leftarrow$ a copy with the weights re-drawn from the output down to the $l$th layer\;
+		$r_l\leftarrow$ rank correlation$\bigl(\phi^0,\,\mathcal{A}(f^{(l)},\{x_n\})\bigr)$\;
+	}
+	train $f^{\text{perm}}$ on shuffled labels\;
+	$r^{\text{data}}\leftarrow$ rank correlation$\bigl(\phi^0,\,\mathcal{A}(f^{\text{perm}},\{x_n\})\bigr)$\;
+	\KwHyper{cosine similarity or SSIM may be used instead of rank correlation (state which metric)}
+	\Return{$(r_1,\dots,r_L)$, $r^{\text{data}}$}
+\end{algorithm}
+
+\subsection{Methods That Produce the Same Map Even with Random Weights}\labsubsec{46.8.2}
+The measurements of \refsubsec{46.8.5} are the answer. Randomizing only the last layer already drops the rank correlation of the gradient family to $-0.083$--$-0.055$. \textbf{Guided backpropagation stays at $+0.611$, and even after full randomization it is $+0.356$.}
+
+This is the tenth reproducibility case in this book (\refsubsec{46.8.6}), an event in which a widely used method was eliminated by a single test.
+
+\subsection{A Minimum Requirement, Not a Sufficient Condition}\labsubsec{46.8.3}
+Passing the sanity checks does not mean that the map is right. What the tests rule out is only \emph{maps that do not look at the model at all}. A map that looks at the model and is still wrong is entirely possible.
+
+So the two axes must be viewed together: \textbf{sanity (does it look at the model?) and faithfulness (what does it get right, and how much?)}. And there is an order. Sanity comes first.
+
+\subsection{Why Some Methods Are Insensitive to Weight Randomization}\labsubsec{46.8.4}
+\begin{remark}[Mechanism --- why guided backpropagation is insensitive to the weights]\labremark{46.8.4-invariance}
+	When guided backpropagation\sidecite{springenberg2015striving} passes through a ReLU during backpropagation, it discards both (i) the positions where the activation was 0 in the forward pass and (ii) the positions where the backward signal is negative. As a result the map becomes
+	\begin{equation}
+		\phi=\prod_l\bigl(M_l^{\text{fwd}}\odot M_l^{\text{bwd}}\bigr)\text{ applied to the signal}
+		\labeq{46.8.4-mask}
+	\end{equation}
+	and the mask $M^{\text{fwd}}$ is set by \emph{the activation pattern of the input}. Changing the weights changes $M^{\text{bwd}}$, but the combination of the two masks being multiplied still strongly reflects the structure of the input, so the map survives. This is not a proposition with a proof but an explanation of the mechanism, and the measurement of \refsubsec{46.8.5} is its evidence.
+\end{remark}\index{guided backpropagation}
+
+\begin{exercise}\labexercise{46.8.4}
+	Let us check \refremark{46.8.4-invariance} and test a piece of conventional wisdom.
+	\begin{enumerate}
+		\item For a one-layer ReLU network, write out the guided backpropagation map by hand, and show what changes when the signs of the weights are flipped.
+		\item The conventional wisdom is that ``an insensitive method is effectively an edge detector.'' Predict whether that belief holds on this chapter's task (noise background $+$ blobs).
+		\item Compare your prediction with the measurement of \refsubsec{46.8.5}.
+		\item If they disagree, what should explain the insensitivity on this task?
+	\end{enumerate}
+\end{exercise}
+
+\begin{kaobox}[title=(3) and (4) are the purpose of this exercise]
+	\textbf{The conventional wisdom does not hold on this task.} The rank correlation with the Sobel edge magnitude is below $0.05$ for all five methods, and the insensitive guided backpropagation ($0.0196$) is actually lower than Grad-CAM ($0.0439$). A 16$\times$16 noise image has no edges to explain. Looking instead at the correlation with $|x|$, guided backpropagation comes out high, which is what the mask explanation of \refremark{46.8.4-invariance} predicts. \emph{Even a widely quoted explanation does not carry over unchanged when the task changes.}
+\end{kaobox}
+
+\subsection{Measuring the Change in the Attribution Map as Layers Are Randomized One by One}\labsubsec{46.8.5}
+We put all five methods through both tests\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH46/46_8_5_sanity_checks.ipynb}.}. This one notebook shapes the attitude of the whole chapter.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_46_8_5.pdf}
+	\caption[Sanity Checks]{(a) Cascading randomization --- only guided backpropagation keeps its correlation. (b) The edge explanation does not hold on this task. (c) The data randomization test. (d) The two axes, faithfulness and sanity, viewed together.}
+	\labfig{46.8.5-fig}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[{Measuring the Change in the Attribution Map as Layers Are Randomized One by One}]{Results of the two tests. The closer the residual correlation is to 0, the sounder the method. The deletion AUC in the last column has the same definition as in \reftab{46.7.5-auc} but was re-measured on a coarser grid (9 points, 300 samples), so only the rankings should be compared, not the absolute values. \textbf{First place in faithfulness and the sanity-check result point in opposite directions.}}
+	\labtab{46.8.5-two}
+	\footnotesize
+	\setlength{\tabcolsep}{5pt}
+	\begin{tabular}{@{}L{26mm}rrrr@{}}
+		\toprule
+		\bfseries Method & \bfseries Fully & \bfseries Labels & \bfseries Edge & \bfseries Deletion \\ & \bfseries randomized & \bfseries shuffled & \bfseries correlation & \bfseries AUC \\
+		\midrule
+		gradient & $+0.0026$ & $-0.0038$ & 0.0067 & 1.85 \\
+		gradient$\times$input & $+0.0060$ & $-0.0011$ & 0.0229 & 0.72 \\
+		integrated gradients & $+0.0092$ & $-0.0104$ & 0.0267 & 0.71 \\
+		Grad-CAM & $-0.0120$ & $-0.1942$ & 0.0439 & 2.62 \\
+		guided backpropagation & $\mathbf{+0.3555}$ & $\mathbf{+0.4149}$ & 0.0196 & $\mathbf{-0.80}$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+There are three things to read.
+
+\textbf{First, guided backpropagation fails both tests.} Even in a model whose weights have all been re-drawn, with accuracy down to $0.483$, a rank correlation of $+0.3555$ remains, and against the model trained on shuffled labels it is $+0.4149$. The other four all have $|{\cdot}|<0.2$.
+
+\textbf{Second, in the model trained on shuffled labels the correct mass collapses.} The correct mass, $0.264$--$0.383$ in the original, becomes $0.031$--$0.037$ after the labels are shuffled, which is chance level ($0.0352$). This holds for all five methods. \textbf{This test measures not the method but what the model has learned.}
+
+\textbf{Third, the two axes point in opposite directions.} Guided backpropagation comes first with a deletion AUC of $-0.80$ and is at the same time the only method to fail the sanity checks. \textbf{If only the faithfulness score is reported, a method that failed the tests takes first place.}
+
+\subsection{When Widely Used Methods Failed the Sanity Checks}\labsubsec{46.8.6}
+This event is this book's \textbf{tenth reproducibility case} (\refapx{app-repro}). It has the same structure as the previous nine: a method that was widely used, drew plausible pictures, and scored well in quantitative evaluations collapsed \emph{the moment a control was added}.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[{When Widely Used Methods Failed the Sanity Checks}]{Four places in this chapter where a control overturned the conclusion. All four come from a single rule: ``before comparing methods, first compare with the trivial.''}
+	\labtab{46.8.6-cases}
+	\footnotesize
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{19mm}L{32mm}L{34mm}@{}}
+		\toprule
+		\bfseries Where & \bfseries Control & \bfseries Overturned conclusion \\
+		\midrule
+		\refsubsec{46.1.7} & hyperparameter sweep & 1.75 times larger than the difference between methods \\
+		\refsubsec{46.3.5} & changing the baseline & twice as large as the difference between methods \\
+		\refsubsec{46.7.5} & random order and pixel magnitude & a statistic that ignores the model also draws a good curve \\
+		\refsubsec{46.8.5} & random-weight model & the faithfulness winner fails the sanity checks \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\subsection{The Protocol: Sanity Checks before Any Attribution Method}\labsubsec{46.8.7}
+We close this chapter with a single protocol.
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[scale=0.9,
+		st/.style={draw, rounded corners=2pt, minimum width=32mm, minimum height=7mm,
+			font=\scriptsize, align=center}]
+		\node[st, fill=okVerm!15, draw=okVerm!70] (a) at (0,2.4) {1. Sanity checks};
+		\node[st, fill=okYellow!25, draw=okYellow!80!black] (b) at (0,1.5) {2. Set up controls};
+		\node[st, fill=okGreen!15, draw=okGreen!70] (c) at (0,0.6) {3. Compare faithfulness};
+		\node[st, fill=okSky!15, draw=okSky!70] (d) at (0,-0.3) {4. Report the choices};
+		\draw[-{Latex[length=1.6mm]}, gray!70] (a) -- (b);
+		\draw[-{Latex[length=1.6mm]}, gray!70] (b) -- (c);
+		\draw[-{Latex[length=1.6mm]}, gray!70] (c) -- (d);
+		\draw[-{Latex[length=1.6mm]}, okVerm, thick, dashed]
+			(1.75,0.6) to[out=20, in=-20] node[right, font=\scriptsize, okVerm, align=left]
+			{keep\\this\\order} (1.75,2.4);
+	\end{tikzpicture}
+	\caption[Order]{The order for using an attribution method. Starting from step 3 puts a method that failed the sanity checks in first place.}
+	\labfig{46.8.7-order}
+\end{marginfigure}
+
+\begin{kaobox}[title=What this chapter leaves behind]
+	\textbf{Sanity checks first, before using an attribution method.} Do not reverse the order.
+	\begin{enumerate}
+		\item \textbf{Sanity.} Model randomization and data randomization. A method that fails is not passed on to the steps below. \rqctrl
+		\item \textbf{Controls.} A random order and, if possible, a trivial upper bound. Where the method falls between the two is what it delivers. \rqctrl
+		\item \textbf{Faithfulness.} Use two or more metrics, and when they disagree, write that they disagree.
+		\item \textbf{Choices.} The baseline, the quadrature rule, the removal scheme, the fill value, the hyperparameters. What this chapter's measurements say without exception is that \emph{these choices matter more than the differences between methods}. \rqspec
+	\end{enumerate}
+	And finally, \textbf{allocation is not causation.} To claim causation, one must intervene. \rqint \refch{CH47} sets up that tool.
+\end{kaobox}
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_46_shapley.jpg}
+	\caption{Lloyd Shapley}
+\end{marginfigure}
+
+\begin{kaobox}[title=An economics prize for a man who never took an economics class]
+	In 1943 Lloyd Shapley (1923--2016), then a mathematics student at Harvard, was drafted and posted with the US Army Air Corps to Chengdu, China, where he broke the Soviet weather code and received the Bronze Star. His father was Harlow Shapley, the astronomer who measured the size of our galaxy and showed that the Sun is not at its center.
+
+	In a 1953 paper he took up the problem of dividing the proceeds of a joint undertaking among its participants. The answer was to average the marginal contributions over every order in which the participants can join the coalition, and a few natural axioms make that answer unique. Half a century later this allocation came back to life as a tool for dividing a prediction among features. It is the Shapley value of this chapter.
+
+	In 1962, together with David Gale, he solved the stable marriage problem: a matching in which no two people have an incentive to break away from their partners and pair up always exists, and a simple procedure finds it. Alvin Roth applied that procedure to real markets such as the assignment of medical residents and the assignment of students to schools, and the two shared the 2012 Nobel Prize in Economics.
+
+	On hearing of the prize, Shapley, then eighty-nine, replied: ``I consider myself a mathematician and the award is for economics. I never, never in my life took a course in economics.'' In his RAND Corporation years he was famous as a master of Kriegspiel, a chess variant in which the opponent's pieces cannot be seen. He died in Arizona in 2016, at ninety-two.
+\end{kaobox}
