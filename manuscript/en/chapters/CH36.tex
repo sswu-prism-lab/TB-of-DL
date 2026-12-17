@@ -1,0 +1,623 @@
+% translated-from: d44eeea chapters/CH36.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Phase Transitions in Learning}\labch{CH36}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}L}{earning} curves are usually smooth. But sometimes they are not. Test accuracy may rise only ten thousand steps after training accuracy has reached $1$, and as a model is scaled up, at some point it may seem to acquire an ability it did not have. Seeing such curves, people naturally read them as ``something happened suddenly.''
+
+This chapter examines that reading. It deals with three things: \textbf{whether the phenomenon is real, where its shape comes from, and whether it can be called a phase transition.} What this chapter shows is that the three questions have different answers.
+
+The order is as follows. We first reproduce and quantify the clearest case, grokking (\refsec{36.1}). We then set the competing explanations of its mechanism side by side and sort out how much has been settled (\refsec{36.2}). Next we move to the ``emergent abilities'' of large models and test the claim that much of the staircase comes from the \emph{metric} (\refsec{36.3}). The fourth section deals with cases in which the steps are real: in deep linear networks, the stage structure comes out in closed form (\refsec{36.4}). Finally, we set all of this beside the critical phenomena of physics and see where the analogy becomes a derivation and where it stops (\refsec{36.5}).
+
+The four grades of \reftab{34.8.7-status} in \refch{CH34} (theorem, derivation, observation, and metaphor) are especially useful in this chapter. Most of the phenomena this chapter deals with are \textbf{observations}, only one of them is a \textbf{theorem}, and most of the last section is \textbf{metaphor}. Marking that boundary every time is the discipline of this chapter.
+
+\section{Grokking---Generalization That Comes after Memorization}\labsec{36.1}
+We begin with the clearest case: test performance fails to rise even after the training loss has become $0$, and then, after a long while, it suddenly rises.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item Under what conditions is this phenomenon reproduced?
+	\item How is the separation of time scales between the two curves quantified?
+\end{enumerate}
+
+\subsection{Definition of the Phenomenon and a List of Conditions for Reproducing It}\labsubsec{36.1.1}
+\begin{definition}[Grokking]\labdef{36.1.1-grok}
+	Let the delay $\tau$ be the time it takes, after training performance saturates, for test performance to rise. For a threshold $p$, set
+	\begin{equation}
+		\tau_p=t_{\mathrm{test}}(p)-t_{\mathrm{train}}(p),\ 
+		t_\bullet(p)=\min\{t:\text{accuracy}_\bullet(t)\geq p\}
+		\labeq{36.1.1-delay}
+	\end{equation}
+	and when $\tau_p$ is larger than $t_{\mathrm{train}}(p)$ by orders of magnitude, the phenomenon is called grokking\sidecite{power2022grokking}.
+\end{definition}\index{grokking}
+
+It is important that \refeq{36.1.1-delay} contains the threshold $p$. As we will see in \refsubsec{36.1.2}, changing $p$ changes the delay ratio considerably, so \textbf{a delay reported without its threshold cannot be reproduced.}
+
+The conditions for reproducing it are listed below. If even one of the four is off, the phenomenon blurs.
+
+\textbf{One: a task with algebraic structure.} Modular arithmetic, permutation composition, finite-group operations, and the like. Grokking is also observed on natural data, but much more subtly\sidecite{liu2022omnigrok}.
+
+\textbf{Two: show only part of the data.} If the whole addition table is shown, there is nothing left to generalize to. The delay is long when the fraction shown is near a critical value.
+
+\textbf{Three: regularization.} Weight decay is the typical example, and turning it off often keeps test performance from rising at all.
+
+\textbf{Four: a sufficient budget.} The delay is tens of times the time it takes to saturate training, so if training is stopped once the training loss reaches $0$, the phenomenon itself cannot be seen.
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[scale=0.74]
+		\draw[->, gray!70] (-0.2, 0) -- (4.6, 0);
+		\draw[->, gray!70] (0, -0.2) -- (0, 2.5);
+		\node[font=\scriptsize] at (4.7, -0.3) {log $t$};
+		\node[font=\scriptsize, rotate=90] at (-0.45, 1.2) {accuracy};
+		\draw[okGreen!60!black, very thick]
+			(0.1, 0.2) .. controls (0.5, 2.0) and (0.7, 2.1) .. (4.4, 2.15);
+		\draw[okVerm, very thick]
+			(0.1, 0.2) .. controls (2.0, 0.22) and (2.7, 0.3) .. (3.2, 2.1)
+			-- (4.4, 2.15);
+		\node[font=\scriptsize, okGreen!45!black] at (1.5, 2.35) {train};
+		\node[font=\scriptsize, okVerm] at (3.9, 1.2) {test};
+		\draw[<->, okSky!70!black, thick] (0.62, 0.75) -- (3.05, 0.75);
+		\node[font=\scriptsize, okSky!50!black] at (1.85, 0.98) {delay $\tau$};
+	\end{tikzpicture}
+	\caption[The Shape of Grokking]{Training accuracy saturates early, and test accuracy rises much later. Note that the horizontal axis is logarithmic.}
+	\labfig{36.1.1-shape}
+\end{marginfigure}
+
+\subsection{Quantifying the Separation of Time Scales between the Training and Test Curves}\labsubsec{36.1.2}
+To turn the impression of ``suddenly'' into a number, three things must be decided: \textbf{which threshold, on which curve, divided by what.}
+
+There are three conventions, and each gives a different value.
+
+\textbf{Ratio.} This is $\tau_p/t_{\mathrm{train}}(p)$. It is independent of scale and convenient for comparison, but it diverges when $t_{\mathrm{train}}$ is small.
+
+\textbf{Absolute delay.} This is $\tau_p$ itself. Budget planning needs it, but it is unsuitable for comparisons across settings.
+
+\textbf{Interval length.} This is the number of steps at which training accuracy is above $99\%$ and test accuracy is below $20\%$. The definition is crude, but it has the advantage of directly measuring \textbf{the time during which ``everything has been memorized but nothing has been generalized.''}
+
+\begin{dlconvention}
+	When reporting a delay, this book \textbf{always records the threshold and the method of division together.} A ratio measured with $p=0.5$ and a ratio measured with $p=0.99$ are different numbers, and comparing them mixed together compares nothing.
+\end{dlconvention}
+
+\subsection{Predicting and Testing the Relation between Data Fraction and Delay}\labsubsec{36.1.3}
+Let us write the predictions first. The more cells are shown, the more constraints support the generalizing solution, so \textbf{the delay should become shorter.} And below some fraction, the generalizing solution is not uniquely determined, so \textbf{there should be no generalization at all.}
+
+Both predictions can be tested. \refsubsec{36.1.4} tests them, and \refsec{36.5} deals with the attempt to read the exponent of that relation as a critical exponent. Let us pin down one piece of notation: the $p$ of \refeq{36.1.1-delay} is the \textbf{threshold} for measuring the delay, so in this chapter the \textbf{modulus} of modular arithmetic is written $m$.
+
+\begin{exercise}\labexercise{36.1.3}
+	Suppose that, for modular addition with modulus $m$, a fraction $\rho$ of the addition table is shown.
+	\begin{enumerate}
+		\item Write the number of cells shown in terms of $m$ and $\rho$.
+		\item Roughly count the number of degrees of freedom needed to determine the trigonometric algorithm that places each token at an angle and turns addition into rotation.
+		\item Comparing (1) and (2), estimate the threshold value of $\rho$ at which the generalizing solution starts to be determined.
+		\item How many degrees of freedom does the memorizing solution have? Explain why this is always larger than (1).
+		\item Write how the estimate in (3) depends on $m$, and anticipate why \refsubsec{36.5.5} treats experiments that change $m$ with care.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Reproducing Grokking on Modular Addition}\labsubsec{36.1.4}
+We reproduce the phenomenon in a minimal setting. A network with just one token embedding and one hidden layer is enough; the phenomenon appears even without a transformer\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH36/36_1_4_grokking.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_36_1_4.pdf}
+	\caption[Reproducing Grokking]{(a) Memorization first, generalization much later. (b) The weight norm is already falling before test accuracy rises. (c) The more training cells, the shorter the delay. (d) Turning off weight decay makes the phenomenon disappear.}
+	\labfig{36.1.4-grok}
+\end{figure*}
+
+With $m=31$, half of the addition table ($480$ cells), and $13{,}311$ parameters, the phenomenon is sharp. Training accuracy exceeds $99\%$ at $250$ steps, while test accuracy reaches $99\%$ only at $34{,}000$ steps. \textbf{The delay ratio measured as $\tau_p/t_{\mathrm{train}}$ is $135$, and the absolute delay is $33{,}750$ steps.} In between, the interval in which training accuracy is above $99\%$ and test accuracy is below $20\%$ alone lasts $9{,}500$ steps.
+
+The warning of \refsubsec{36.1.2} is confirmed numerically here. \textbf{In the same run, changing the threshold to $50\%$ drops the ratio from $135$ to $60$.} Both numbers are correct, and unless one records which was reported, no comparison is possible.
+
+The effect of the data fraction also follows the predictions of \refsubsec{36.1.3}. With $288$ training cells ($30\%$), no generalization occurs at all within $40{,}000$ steps; with $577$ ($60\%$), the delay ratio is $45$; and with $721$ ($75\%$), it is $16$. Fitting the delay as a power of the number of training cells gives an exponent of $-4.64$ with $R^2=1.000$. \refsec{36.5} returns to this exponent.
+
+The interventional experiments are also clear. Turning off weight decay leaves training accuracy at $1$ just the same, but test accuracy stays at $0$, and \textbf{the weight norm grows to $255.83$ instead of $38.97$.} Conversely, increasing the learning rate by a factor of $10$ shortens the delay from $24{,}000$ steps to $1{,}250$ steps.
+
+\begin{algorithm}[!htbp]
+	\caption{Minimal Setup for a Grokking Experiment}
+	\labalg{36.1-grok}
+	\KwIn{modulus $m$, training fraction $\rho$, weight decay $\lambda$, step budget $T$}
+	\KwOut{training and test curves, and the delay}
+	form the $m^2$ pairs $(a,b)$ and set $y=(a+b)\bmod m$\;
+	shuffle at random, and split off a fraction $\rho$ for training and the rest for testing\;
+	\tcp{the test set consists of cells of the addition table the model has never seen}
+	\For{$t\leftarrow0$ \KwTo $T$}{
+		compute the cross-entropy on the \textbf{full batch} and update with AdamW with weight decay $\lambda$\;
+		\lIf{$t\bmod K=0$}{record the training and test accuracy, the weight norm, and the Fourier power of the embeddings}
+	}
+	\Return{the $\tau_p$ of \refeq{36.1.1-delay} and the records}\;
+\end{algorithm}
+
+\subsection{A Phenomenon That Appears Readily in Particular Settings}\labsubsec{36.1.5}
+\begin{dlcaution}
+	Grokking is \textbf{not a universal law of learning but a phenomenon that appears readily under particular conditions}. If even one of the four conditions of \refsubsec{36.1.1} is off, it blurs or disappears.
+\end{dlcaution}
+
+The interventional experiments of \refsubsec{36.1.4} put numbers on this. With weight decay turned off, training accuracy reaches $1$ just the same, but test accuracy does not rise and the weight norm keeps growing. With very strong decay, this time not even training succeeds. \textbf{The window in which the phenomenon appears is narrow.}
+
+This fact should be read in two directions. On the one hand, grokking is too narrow a phenomenon \emph{from which to draw general conclusions}. On the other hand, that is also what makes it valuable. \textbf{Being able to switch the conditions on and off one at a time means being able to pin down the mechanism}, and that is what \refsec{36.2} does.
+
+\subsection{The Danger of Saying ``It Suddenly Understood''}\labsubsec{36.1.6}
+\begin{dlcaution}
+	The curve of \reffig{36.1.4-grok}(a) \textbf{does not say what changed inside, or when.} The statement ``the model suddenly understood'' does not follow from the curve.
+\end{dlcaution}
+
+Three things must be distinguished.
+
+\textbf{One: a jump in the metric is different from a jump in the internal state.} Test accuracy jumps the moment it crosses a threshold, but the log-likelihood underneath can move smoothly. \refsec{36.3} takes on this distinction directly.
+
+\textbf{Two: the horizontal axis is logarithmic.} The horizontal axis of \reffig{36.1.1-shape} is logarithmic, so much of the visual ``cliff'' is made by the axis. Drawn on a linear axis, the same curve is much gentler.
+
+\textbf{Three: `understanding' is a name, not an explanation.} What was understood, and from when, can be known only by looking into the \emph{representation}, not the curve. \refsubsec{36.2.5} measures it.
+
+\clearpage
+
+\section{The Mechanism of Grokking: Weight Decay, Representation Reorganization, and Circuit Formation}\labsec{36.2}
+If the phenomenon is reproducible, the next question is why. This section sets the competing explanations side by side and sorts out what has been settled and what has not.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What does each of the competing explanations claim?
+	\item What structure appears in the learned representations?
+	\item What does the observation that the phenomenon disappears when regularization is turned off tell us?
+\end{enumerate}
+
+\subsection{Setting Three Competing Explanations Side by Side}\labsubsec{36.2.1}
+The three are not mutually exclusive, but they have different protagonists.
+
+\textbf{One: the efficiency explanation.} There are two kinds of solutions: a memorizing circuit that memorizes the training data, and a generalizing circuit that implements the true operation. The latter has a smaller norm, so it attains a lower value of an objective that includes weight decay. Optimization first finds the memorizing circuit, which is easier to reach, and then slowly moves over to the generalizing circuit\sidecite{varma2023explaining}.
+
+\textbf{Two: the representation reorganization explanation.} The embeddings reorganize from a random state into a structured one. In modular arithmetic that structure consists of trigonometric features, and the time at which the representation reorganizes is linked to the time at which test performance rises\sidecite{liu2022towards}.
+
+\textbf{Three: the circuit formation explanation.} A particular subcircuit forms at some point, and until that circuit is complete, partial progress does not show up in performance\sidecite{nanda2023progress}. With a well-chosen progress measure, that progress looks smooth.\index{progress measure}
+
+The three explanations each take a different quantity as their protagonist: in turn, the norm, the representational structure, and the completeness of the circuit. \textbf{Recording all three together within one training run can at least settle their order.}
+
+\subsection{Fourier Features That Appear in Modular Arithmetic}\labsubsec{36.2.2}
+Why trigonometric functions? The answer is a line of arithmetic. We need to compute $(a+b)\bmod m$, and if each token is placed at the angle $2\pi ka/m$, then
+\begin{equation}
+	\cos\frac{2\pi k(a+b)}{m}
+	=\cos\frac{2\pi ka}{m}\cos\frac{2\pi kb}{m}-\sin\frac{2\pi ka}{m}\sin\frac{2\pi kb}{m}
+	\labeq{36.2.2-trig}
+\end{equation}
+so \textbf{the addition is computed with products and sums alone.} Modular addition has been reduced to operations that neural networks are good at. Collecting the results for several frequencies $k$ recovers $(a+b)\bmod m$ uniquely.
+
+This hypothesis can be tested. When the token axis of the embedding matrix $E\in\bbR^{m\times d}$ is transformed by the discrete Fourier transform, \textbf{the power should be concentrated in a few frequencies.}
+
+\begin{definition}[Representation Structure Measure]\labdef{36.2.2-struct}
+	With $P_k$ the Fourier power with the DC component removed,
+	\begin{equation}
+		S=\frac{\sum_{k\in\mathcal{T}}P_k}{\sum_{k\geq1}P_k},\qquad
+		\mathcal{T}=\text{the top }5\text{ frequencies by power}
+		\labeq{36.2.2-struct}
+	\end{equation}
+	is called the representation structure measure. If the power is spread evenly, it is near $5/(\lfloor m/2\rfloor)$; if the trigonometric algorithm has been found, it is close to $1$.
+\end{definition}\index{representation structure measure}
+
+\subsection{The Efficiency Argument That the Generalizing Circuit Has a Smaller Norm}\labsubsec{36.2.3}
+The central claim of the efficiency explanation is as follows.
+
+\begin{proposition}[Comparing the Norms of the Two Solutions, in Outline]\labprop{36.2.3-norm}
+	There are two solutions that fit the training data perfectly. The memorizing solution must store the $n_{\mathrm{train}}$ input--output pairs individually, so the weight size it needs grows with the number of training samples. The generalizing solution needs to represent only the few frequencies of \refeq{36.2.2-trig}, so it is independent of the number of samples. Hence, for sufficiently large $n_{\mathrm{train}}$, the generalizing solution has the smaller norm.
+\end{proposition}\index{memorizing solution}\index{generalizing solution}
+
+If \refprop{36.2.3-norm} is true, an objective with weight decay prefers the generalizing solution. \refsubsec{36.2.5} actually constructs both solutions and compares their norms.
+
+\begin{remark}[What Is Left Unexplained]\labremark{36.2.3-gap}
+	\refprop{36.2.3-norm} says \emph{which solution has the lower objective value}. \textbf{It does not say why it takes optimization ten thousand steps to reach that solution.} The two questions are different, and there is as yet no quantitative answer to the latter.
+\end{remark}
+
+\subsection{Estimating and Comparing the Norms of the Memorizing and Generalizing Solutions}\labsubsec{36.2.4}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{36.2.4}
+	Consider the network of \refalg{36.1-grok} for modular addition with modulus $m$, embedding dimension $d$, and hidden width $h$.
+	\begin{enumerate}
+		\item Roughly count the number of parameters needed by a circuit that memorizes $n$ training pairs individually.
+		\item Write the number of parameters needed by a circuit that implements \refeq{36.2.2-trig} with $K$ frequencies in terms of $m$, $d$, and $K$.
+		\item Supposing the two circuits must produce the same output margin, discuss how the $\ell_2$ norm of each depends on $n$.
+		\item Estimate the $n$ at which the two norms in (3) become equal, and write how that value connects to the critical fraction of \refexercise{36.1.3}(3).
+		\item Does the answer to (4) change if the weight decay coefficient $\lambda$ is changed? Why?
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Checking the Temporal Order of the Norm, the Representational Structure, and the Accuracy}\labsubsec{36.2.5}
+We record the three quantities together within one training run and settle their order\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH36/36_2_5_grokking_mechanism.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_36_2_5.pdf}
+	\caption[The Order of the Three Quantities]{(a) The decrease in the norm precedes test accuracy; the representation structure measure does not. (b) The Fourier power of the embeddings concentrates in a few frequencies. (c) Event times for each seed. (d) The same training accuracy, different norms.}
+	\labfig{36.2.5-mech}
+\end{figure*}
+
+The measurement has one pitfall, and it comes first. \textbf{The weight norm is not monotone.} It rises during memorization and falls afterward. So timing the event as ``half of the starting value'' times the \emph{rising phase} and gives an entirely different answer. For the norm, this book uses \textbf{the point at which it has fallen halfway back from its maximum}, and states this explicitly.
+
+Measured that way, the result matches expectations only halfway.
+
+\textbf{The half that matched.} The decrease in the weight norm precedes the rise in test accuracy. In the reference run, the norm has fallen halfway back from its maximum of $48.40$ (step $2{,}000$) by step $7{,}250$, while test accuracy passes the halfway mark at $15{,}000$. The direction is the same for all four seeds. That is, \textbf{the statement ``accuracy rose first and the norm followed it down'' is ruled out.}
+
+\textbf{The half that did not.} The representation structure measure does not precede. The value of \refdef{36.2.2-struct} passes the halfway mark at step $18{,}000$, \emph{later than the accuracy}, and this happens for three of the four seeds. The reason lies in the measure itself. The share of power in the top $5$ frequencies keeps rising, $0.41\to0.48\to0.57\to0.69$, and \textbf{it keeps rising even after test accuracy has saturated.} The organization of the representation continues even after performance has finished rising.
+
+Therefore \textbf{the statement ``the representation became organized, and that is why it generalized'' is not supported by this measure.} That organization happens and that it precedes generalization are different claims, and the latter depends on how the measure is defined. A saturating measure, such as circuit completeness, could give a different answer, and in that case what the measure measures would need separate justification.
+
+\textbf{That the representation becomes organized is itself clear.} In the embedding Fourier power of the final model, the top five frequencies by the criterion of \refdef{36.2.2-struct} take up $69.2\%$ of the total. If the power were spread evenly, this value would be $5/15=33.3\%$.
+
+\textbf{The norm argument is confirmed as well.} The memorizing solution obtained with weight decay off and the generalizing solution obtained with it on have exactly the same training accuracy of $1$, but very different norms.
+
+\subsection{Several Explanations, Not Yet Unified}\labsubsec{36.2.6}
+\begin{dlcaution}
+	None of the three explanations quantitatively explains \textbf{why it takes so long}. ``A solution with a smaller norm is better'' and ``optimization reaches that solution after ten thousand steps'' are different statements.
+\end{dlcaution}
+
+Let us write down concretely what is missing.
+
+\textbf{One: a prediction of the time scale.} There is no quantitative prediction of how the delay depends on the amount of data, the weight decay, and the learning rate. \refsubsec{36.1.4} can measure the relation, but no theory predicts its exponent.
+
+\textbf{Two: the relations among the explanations.} Whether the structure formed because the norm fell, or the norm fell because the structure formed, cannot be told from the order alone. And as seen in \refsubsec{36.2.5}, \textbf{the order itself flips depending on which measure is used for ``structure.''} Choosing a progress measure must not turn into choosing a conclusion, but at present that danger is real.
+
+\textbf{Three: the extension to natural data.} Whether the same mechanism operates outside algebraic tasks is an open question.
+
+\subsection{The Observation of Dependence on Regularization Is Not the Whole Explanation}\labsubsec{36.2.7}
+\begin{dlcaution}
+	``It disappears when weight decay is turned off'' is a powerful observation, but \textbf{that alone does not make ``weight decay is the cause.''} Order is not causation.
+\end{dlcaution}
+
+Let us note what more is needed. Supporting a causal claim requires \textbf{intervention}. Does an intervention that forcibly lowers the norm bring generalization forward? What about one that forcibly implants the structure? Experiments that switch each on and off separately would be decisive, but the practical difficulty of this field is that the norm and the structure are not easy to manipulate independently.
+
+And there are observations pointing the other way as well. There are reports that grokking can be produced without weight decay by adjusting the initialization scale\sidecite{liu2022omnigrok}; if so, regularization is only one of several routes. \textbf{``It cannot happen without it'' and ``it is the cause'' are different sentences.}
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{Are Emergent Abilities Real?---An Illusion Created by the Metric}\labsec{36.3}
+If grokking is a staircase on the time axis, emergent abilities are a staircase on the scale axis. This section asks where that staircase comes from.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How does a discontinuous metric produce a staircase?
+	\item What happens to the curve when one switches to a continuous metric?
+	\item What exactly did the claim of an `illusion' refute?
+\end{enumerate}
+
+\subsection{An Operational Definition of Emergence and the Staircase Created by Discontinuous Metrics}\labsubsec{36.3.1}
+\begin{definition}[Emergent Ability, Operational Definition]\labdef{36.3.1-emerge}
+	When the performance $A(N)$ as a function of model scale $N$ stays at chance level at small scales and then rises sharply above some scale, the ability is called emergent\sidecite{wei2022emergent}. ``Sharply'' is usually judged by eye on a logarithmic scale axis.
+\end{definition}\index{emergent abilities}
+
+\refdef{36.3.1-emerge} contains the metric $A$. And the metrics widely used in evaluating large language models (exact match, accuracy, pass/fail) are all \textbf{discontinuous}: below the threshold the score is $0$, and above it, $1$.
+
+The mechanism by which a discontinuous metric produces a staircase is arithmetic. If a task consists of $k$ parts and the accuracy on each part is $q(N)$, the probability of an exact match is
+\begin{equation}
+	A(N)\approx q(N)^k
+	\labeq{36.3.1-product}
+\end{equation}
+\textbf{Even if $q$ rises smoothly, $q^k$ looks abrupt.} With $k=5$, $q=0.6$ gives $0.078$ and $q=0.9$ gives $0.59$. A rise by a factor of $1.5$ per part looks like a rise by a factor of $7.6$ in exact match.
+
+\subsection{Cases That Become Smooth When Switched to a Continuous Metric}\labsubsec{36.3.2}
+If \refeq{36.3.1-product} is right, a prescription follows: \textbf{switching to a continuous metric should make the staircase disappear}\sidecite{schaeffer2023mirage}.
+
+There are three candidates: the \textbf{per-part accuracy} $q$ itself, the \textbf{mean log-likelihood}, and metrics that give partial credit, such as \textbf{edit distance}. All three have in common that they can express ``about half right.''
+
+This prescription is a testable prediction. When the same model family is evaluated with two metrics, if only one of them shows a staircase, the staircase is a property of the metric; if both do, it is not.
+
+\subsection{The Questions That Remain Nonetheless, and Both Sides of the Debate}\labsubsec{36.3.3}
+Let us write down both sides of the debate fairly.
+
+\textbf{The claim of the illusion side.} Many of the reported cases of emergence use discontinuous metrics. Redrawing the same data with continuous metrics makes them smooth. Therefore the statement ``an ability that did not exist suddenly appeared'' is not supported.
+
+\textbf{The claim of the other side.} That the curve became smooth when the metric was changed does not remove the fact that something appears with scale. Smooth curves also have inflection points, and \emph{why there} has still not been explained. Moreover, in practice the discontinuous metric is often exactly what matters: code either runs or it does not; there is no ``half running.''
+
+\textbf{What both sides agree on.} A claim of emergence that does not specify its metric cannot be verified, and the shape of the curve depends heavily on how it is aggregated.
+
+\subsection{The Shape of the Overall Curve Produced by a Product of Per-Step Accuracies}\labsubsec{36.3.4}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{36.3.4}
+	We analyze \refeq{36.3.1-product}. Suppose $q(N)$ is a gentle sigmoid in log scale.
+	\begin{enumerate}
+		\item Write the log-derivative $\opd\log A/\opd\log N$ of $A=q^k$ in terms of that of $q$.
+		\item For $k=1,3,5$, compute the range of $q$ needed for $A$ to go from $0.1$ to $0.9$.
+		\item From (2), write how the transition width shrinks with $k$.
+		\item For $k=1$ the two metrics are the same, so the ratio of the transition widths must be $1$. Explain why this is a good self-check.
+		\item If the parts are not independent but positively correlated, how does the conclusion of (3) change?
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Evaluating the Same Model Family with Two Kinds of Metrics}\labsubsec{36.3.5}
+We test the prediction with a controlled experiment. We pack $k$ mutually independent subtasks into one input and evaluate the same model family with exact match and with a continuous metric\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH36/36_3_5_metric_illusion.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_36_3_5.pdf}
+	\caption[The Staircase Created by the Metric]{(a) The same models, read on different scales. (b) The continuous metric has no staircase. (c) The exact-match curve overlaps the $k$th power of the per-part accuracy. (d) Increasing the number of parts makes the curve more abrupt.}
+	\labfig{36.3.5-metric}
+\end{figure*}
+
+\textbf{The staircase is the product rule.} The measured exact match overlaps the $k$th power of the per-part accuracy. The transition width (the range of scale needed to go from $10\%$ to $90\%$, measured in doublings) is $0.65$ doublings for exact match and $2.27$ doublings for per-part accuracy. \textbf{The exact-match curve is $3.5$ times steeper.} The mean log-likelihood, at $2.25$ doublings, is nearly the same as the per-part accuracy.
+
+\textbf{And that prediction is tested across $k$.} At $k=1$ the ratio of the transition widths of the two metrics is exactly $1.00$. Since the two metrics are then the same, it must be, and this is the measurement's self-check. Increasing $k$ to $2,3,5$ gives ratios of $0.98,1.60,1.83$. At $k=2$ the ratio is still effectively $1.00$, and it grows for $k\geq3$. \textbf{The abruptness comes not from the task but from the way of aggregating.}
+
+\textbf{Nevertheless, the per-part accuracy also has a stretch where it rises fastest.} Changing the metric makes the staircase gentler, but it does not remove the inflection point.
+
+\subsection{What Aggregate Metrics Hide: Three Appearances of the Same Problem}\labsubsec{36.3.6}
+This problem is not unique to this chapter. The same structure has appeared three times in this book.
+
+\textbf{One: \refsubsec{33.8.5}.} In the rank correlations between complexity measures and the generalization gap, the correlation obtained with all the knobs varied together collapsed within each $n$. The aggregation had manufactured the relation.
+
+\textbf{Two: sample quality in Part~5.} Cases in which likelihood and perceptual quality point in opposite directions came up repeatedly. Summarizing with a single number makes one of them disappear.
+
+\textbf{Three: here.} The aggregate called exact match hides the progress on each part.
+
+\begin{dlconvention}
+	When reporting curves with an aggregate metric, this book also includes \textbf{the curves of the components into which that metric decomposes}: per-part accuracy alongside exact match, and log-likelihood alongside accuracy. If the shapes of the two curves differ, the difference itself is a result.
+\end{dlconvention}
+
+\subsection{The Illusion Claim Does Not Mean the Absence of Emergence}\labsubsec{36.3.7}
+\begin{dlcaution}
+	What the illusion claim refuted is \textbf{``the staircase shape,''} not \textbf{``abilities appear with scale.''} Mixing the two sentences produces exaggeration in the opposite direction.
+\end{dlcaution}
+
+Let us write down exactly what was refuted. What was refuted is the discrete picture ``below $N^\ast$ the ability is entirely absent, and above it, it is present.'' What was not refuted is that ``$q(N)$ rises with scale'' and that ``it rises fastest in some range of scale.'' The latter is still a fact that demands explanation, and that explanation does not yet exist.
+
+Practical implications remain as well. \textbf{That a continuous metric is smooth does not make planning easier.} If what matters in deployment is a discontinuous metric, one must predict when that metric will cross its threshold, and that requires both a prediction of $q(N)$ and an estimate of $k$.
+
+\clearpage
+
+\section{The Stage Structure of Learning Curves and Its Predictability}\labsec{36.4}
+The previous two sections leaned toward the view that the staircase comes from the metric or from the conditions. This section takes the opposite case. It deals with \textbf{cases in which the steps are real and their positions come out in closed form}.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What is the common structure of stagewise learning?
+	\item How is stepwise learning derived in deep linear networks?
+	\item Can one know in advance when the next stage will come?
+\end{enumerate}
+
+\subsection{Cases of Stagewise Learning and Their Common Structure}\labsubsec{36.4.1}
+The same shape appears in different places.
+
+\textbf{Deep linear networks.} Each singular mode of the input--output correlation is learned in order. This is the case this section deals with\sidecite{saxe2014exact}.
+
+\textbf{Single-index models.} This is what we saw in \refsubsec{35.6.3}: the phase of finding the direction and the phase of fitting the function separate.
+
+\textbf{Sparse parity.} Finding the relevant coordinates takes a long time, and once they are found, learning is fast\sidecite{barak2022hidden}.\index{sparse parity}
+
+\textbf{In-context learning.} A bend appears in the loss curve at the time an induction circuit forms\sidecite{olsson2022incontext}.
+
+The common structure is this. \textbf{What must be learned splits into several components, each component grows exponentially at a rate proportional to its `size,' and the sizes differ by orders of magnitude.} All three conditions must hold for steps to appear.
+
+\subsection{A Closed-Form Derivation of Stepwise Learning in Deep Linear Networks}\labsubsec{36.4.2}
+\begin{theorem}[Mode-by-Mode Solution for a Two-Layer Linear Network]\labthm{36.4.2-saxe}
+	For whitened inputs, let the input--output correlation be $\Sigma^{yx}=USV^\top$, and train the two-layer linear network $W_2W_1$, initialized as $W_1=a_0V^\top$ and $W_2=a_0U$, by gradient flow on the squared loss. Writing the mode strength as $a_i=u_i^\top W_2W_1v_i$, each mode independently follows
+	\begin{equation}
+		\dot a_i=2a_i(s_i-a_i),\qquad
+		a_i(t)=\frac{s_i\,e^{2s_it}}{e^{2s_it}-1+s_i/a_i(0)}
+		\labeq{36.4.2-saxe}
+	\end{equation}
+	with $a_i(0)=a_0^2$\cite{saxe2014exact}\sidecite{saxe2019mathematical}.
+\end{theorem}\index{stepwise learning}
+
+\begin{proof}
+	Set $W_1=BV^\top$ and $W_2=UC$ with $B=\mathrm{diag}(b_i)$ and $C=\mathrm{diag}(c_i)$. The gradient flow of the loss $L=\tfrac12\lVert W_2W_1-\Sigma^{yx}\rVert_F^2$ is
+	\begin{equation}
+		\dot W_1=-W_2^\top(W_2W_1-\Sigma^{yx}),\qquad
+		\dot W_2=-(W_2W_1-\Sigma^{yx})W_1^\top
+		\labeq{36.4.2-flow}
+	\end{equation}
+	and since $U,V$ are orthogonal, only the diagonal components couple, giving $\dot b_i=-c_i(a_i-s_i)$ and $\dot c_i=-(a_i-s_i)b_i$. Differentiating $a_i=b_ic_i$ gives
+	\begin{equation}
+		\dot a_i=\dot c_ib_i+c_i\dot b_i=(s_i-a_i)(b_i^2+c_i^2)
+		\labeq{36.4.2-ode}
+	\end{equation}
+	If the initialization is balanced ($b_i=c_i$), then $b_i^2=c_i^2=a_i$, so $\dot a_i=2a_i(s_i-a_i)$, and the solution of this logistic equation is \refeq{36.4.2-saxe}.
+\end{proof}
+
+\begin{corollary}[Position of the Steps]\labprop{36.4.2-onset}
+	The time at which mode $i$ reaches a fraction $\varepsilon$ of its final value is
+	\begin{equation}
+		t_i(\varepsilon)=\frac{1}{2s_i}\log\left(\frac{\varepsilon}{1-\varepsilon}\left(\frac{s_i}{a_0^2}-1\right)\right)
+		\approx\frac{1}{2s_i}\log\frac{s_i}{a_0^2}
+		\labeq{36.4.2-onset}
+	\end{equation}
+	That is, \textbf{larger modes come first, and the smaller the initialization, the later all the modes come, but the wider the gaps between them.}
+\end{corollary}
+
+\refeq{36.4.2-onset} contains all three conditions of \refsubsec{36.4.1}. The components are the singular modes, the rate is proportional to $s_i$ (the characteristic time is $1/s_i$), and if the $s_i$ differ by orders of magnitude, the steps become sharp.
+
+\subsection{The Limits of Predictability}\labsubsec{36.4.3}
+\begin{dlcaution}
+	\refeq{36.4.2-onset} alone does not make a prediction. Without knowing the $s_i$ to put into it, nothing is predicted, and \textbf{knowing the $s_i$ means having already analyzed the data.}
+\end{dlcaution}
+
+This is the real difficulty of the question ``when will the next step come?'' The question is the same as \textbf{``how large is the next mode?''}, and the former is exactly as hard as the latter. Still, it is partially possible. If the time constant is calibrated by observing the first few steps, extrapolation works well, on the premise that the sizes of the remaining modes are known. \refsubsec{36.4.5} confirms this. It deserves the name \textbf{conditional predictability}, and there are cases where it is useful in practice and cases where it is not.
+
+\subsection{Deriving the Relation between Singular-Value Size and the Time of Learning}\labsubsec{36.4.4}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{36.4.4}
+	We analyze \refeq{36.4.2-saxe}.
+	\begin{enumerate}
+		\item Confirm by separation of variables that the solution of $\dot a=2a(s-a)$ is \refeq{36.4.2-saxe}.
+		\item Solve for the $t$ at which $a(t)=\varepsilon s$ to derive \refeq{36.4.2-onset}.
+		\item Write the behavior of $t_i$ as $a_0\to0$, and restate the statement ``a smaller initialization makes the steps sharper'' in a precise form.
+		\item Write the difference $t_2-t_1$ between the onset times of two modes $s_1>s_2$, and split it into a part that depends only on $s_1/s_2$ and a part that also depends on $a_0$.
+		\item Using the correspondence $t=\eta\cdot(\text{number of steps})$ for the discrete update with learning rate $\eta$, rewrite \refeq{36.4.2-onset} in terms of the number of steps.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Overlaying the Theoretical Prediction on the Actual Curves}\labsubsec{36.4.5}
+We overlay the predictions of \refthm{36.4.2-saxe} on the actual trajectories\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH36/36_4_5_staircase.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_36_4_5.pdf}
+	\caption[The Closed Form of the Steps]{(a) Solid lines are measurements; dashed lines are the closed form. (b) Steps are barely visible in the total loss curve. (c) With random initialization, the prediction is off. (d) Large modes first, small modes later.}
+	\labfig{36.4.5-stair}
+\end{figure*}
+
+\textbf{It is exact.} The five modes with singular values $(3.0,1.6,0.9,0.5,0.3)$ rise in order, and the maximum difference between the onset steps predicted by \refeq{36.4.2-onset} and the measured values is $9.2$ steps. The recording interval is $10$ steps, so \textbf{the prediction is right to within the resolution of the measurement}.
+
+\textbf{That exactness rests on assumptions.} Replacing the balanced, aligned initialization with an ordinary small random initialization mixes the modes, and the error of the same formula grows by orders of magnitude. \textbf{The theorem is true, but what it describes is training that satisfies its assumptions.}
+
+\textbf{Conditional extrapolation works.} Calibrating the time constant with the first two modes predicts the onset times of the remaining three modes to within a few percent.
+
+\subsection{Stage Structure That Is Invisible in the Total Loss Curve}\labsubsec{36.4.6}
+\begin{dlcaution}
+	Mode by mode there are five sharp steps, but \textbf{most of them are invisible in the total loss curve.} That the loss curve is smooth is no evidence that nothing happened inside.
+\end{dlcaution}
+
+The reason is arithmetic. The share of mode $i$ in the total loss is $s_i^2/\sum_j s_j^2$, so if the singular values differ by orders of magnitude, the steps of the small modes barely move the total loss. The measurements of \refsubsec{36.4.5} show exactly this. The largest mode accounts for $70.8\%$ of the total loss, and when that mode starts, the rate of decrease of the log loss jumps to $5.56$ times its median. For the mode with a share of $2.0\%$, that value is $1.06$; that is, \textbf{the loss was going down just as usual.} The last mode, with a share of $0.7\%$, reaches only $1.53$.
+
+Note that this is exactly the same structure as in \refsubsec{36.3.6}. \textbf{A single aggregated number hides the structure of its components.} Only the direction is reversed: there, aggregation created steps that did not exist; here, it erases steps that do.
+
+\subsection{The Danger of Extrapolating Small-Scale Stage Structure to Large Scale}\labsubsec{36.4.7}
+\begin{dlcaution}
+	\refthm{36.4.2-saxe} is a theorem about \textbf{linear networks}. This section provides no grounds for extrapolating stage structure observed in small nonlinear experiments to large scale.
+\end{dlcaution}
+
+Let us write down what can break. In nonlinear networks, the components do not split cleanly into singular modes, and they couple to one another. Moreover, practical training often keeps receiving new data instead of seeing the same data many times, and then the very list of ``components to be learned'' changes over time.
+
+Still, something remains. \textbf{Checking the three conditions (splitting into components, exponential rate dependence, and sizes differing by orders of magnitude)} is a test that can be done at any scale. If one records which of the three were checked when reporting steps, it becomes clear whether those steps are of the same kind as \refeq{36.4.2-saxe}.
+
+\clearpage
+
+\section{Setting Phase Transitions beside Critical Phenomena in Physics}\labsec{36.5}
+This is the last section of the chapter, and the spot announced in \refch{CH34} (\refsubsec{34.8.7}). Can a sudden change in a learning curve be called a phase transition?
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What constitutes a physical phase transition?
+	\item What corresponds, and what does not?
+	\item If the curves look alike, is the mechanism also the same?
+\end{enumerate}
+
+\subsection{Order Parameters, Critical Exponents, Finite-Size Scaling, and Attempts to Find Their Counterparts}\labsubsec{36.5.1}
+Three things are needed to speak of a continuous phase transition in physics.
+
+\textbf{One: an order parameter.} This is a quantity that is $0$ in one phase and not $0$ in the other. The magnetization of a magnet is the standard example. An order parameter must be \emph{defined}, and it is usually connected to the breaking of a symmetry.\index{order parameter}
+
+\textbf{Two: critical exponents.} Near the critical point, many quantities follow power laws, and their exponents do not depend on the details of the system. This independence is \textbf{universality}, and it is why critical exponents mean something.\index{critical exponent}\index{universality}
+
+\textbf{Three: finite-size scaling.} A finite system has no singularity, but if the axes are rescaled by the system size $L$, the curves for many values of $L$ collapse onto a single master curve. \textbf{The collapse is the evidence for the scaling hypothesis.}\index{finite-size scaling}
+
+Setting the attempts to map these onto learning side by side gives the following. The candidates for the order parameter are test accuracy or the representation structure measure; for the control variable, the amount of data or the model size; and for the system size, the amount of data or the number of parameters. \refsubsec{36.5.4} examines whether these candidates meet the requirements.
+
+\subsection{The Biggest Problem: The Absence of a Thermodynamic Limit}\labsubsec{36.5.2}
+\begin{dlcaution}
+	Phase transitions in physics rest on the premise that \textbf{the limit $L\to\infty$ exists and a singularity arises in that limit}. In learning, it is not clear what that limit is.
+\end{dlcaution}
+
+Let us look at the problem concretely. In modular arithmetic the natural candidate for the system size is the modulus $m$, but increasing $m$ also changes the number of output classes, the accuracy of random guessing, and the number of frequencies needed. \textbf{It does not make the same system larger; it makes a different system.} This is fundamentally different from increasing the lattice size $L$ in the Ising model.
+
+The alternative of taking the number of parameters as the system size has the same problem. Increasing the width, as seen in \refsec{35.2}, shifts the very regime of learning. \textbf{That there is no way to enlarge the system while holding everything else fixed is the biggest weakness of this analogy.}
+
+\subsection{The Actual Procedure for Applying Finite-Size Scaling}\labsubsec{36.5.3}
+Even so, the procedure itself can be carried out, and carrying it out reveals what is missing.
+
+\begin{algorithm}[!htbp]
+	\caption{An Attempt at a Finite-Size Scaling Collapse}
+	\labalg{36.5-fss}
+	\KwIn{candidate system sizes $\{n_j\}$, the curve $y_j(t)$ for each, order-parameter candidate $y$}
+	\KwOut{quality of the collapse, and the exponent}
+	\ForEach{$j$}{
+		characteristic time $\tau_j\leftarrow\min\{t:y_j(t)\geq\tfrac12\}$\;
+	}
+	fit a power law $\tau_j\sim n_j^{-\alpha}$ to obtain $\alpha$\;
+	\tcp{adding the critical point $n_c$ as a free parameter always improves the fit}
+	redraw each curve against $x=t/\tau_j$\;
+	measure the scatter of the collapse: the standard deviation of $y$ at the same $x$, divided by the full range\;
+	\tcp{aligning the time axes is not the same as having the same shape}
+	check the shape: confirm that $(t_{80}-t_{10})/\tau_j$ does not depend on $j$\;
+	\Return{$\alpha$, the scatter, and the result of the shape check}\;
+\end{algorithm}
+
+The two comments in \refalg{36.5-fss} mark the pitfalls of this procedure. \textbf{Giving the fit one more free parameter always improves it, and dividing the time axis by the characteristic time makes the curves coincide at that point by definition.} Neither is evidence for the scaling hypothesis.
+
+\subsection{Defining Order-Parameter Candidates and Checking the Requirements}\labsubsec{36.5.4}
+Let us hold the candidates up against the requirements.
+
+\textbf{Test accuracy.} In one phase it is not $0$ but the level of random guessing, and that value depends on $m$. \textbf{An order parameter must be exactly $0$ in the phase where the symmetry is unbroken}, and this condition is not met.
+
+\textbf{The representation structure measure \refeq{36.2.2-struct}.} It is not $0$ even for random embeddings, and its uniform baseline depends on $m$. The same problem arises.
+
+\textbf{The distance moved from the initialization.} This is the quantity \refch{CH33} and \refch{CH34} kept running into. It starts at $0$, but it grows regardless of the phase.
+
+\begin{dlcaution}
+	None of the three candidates meets the requirement of being \textbf{``exactly $0$ in one phase.''} Without an order parameter, symmetry breaking is not defined either, and then most of the physical content of the phrase ``phase transition'' disappears.
+\end{dlcaution}
+
+\subsection{Measuring the Delay as a Function of Data Size and Fitting the Exponent}\labsubsec{36.5.5}
+Even so, we carry \refalg{36.5-fss} through to the end; only by doing so can we say exactly where it stops. The conventions for fitting exponents and reporting confidence intervals follow \refsec{app-pl-scaling}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH36/36_5_5_finite_size.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_36_5_5.pdf}
+	\caption[An Attempt at Finite-Size Scaling]{(a) The curves for each training fraction. (b) The delay follows a power of the amount of data. (c) Dividing the time axis by the delay makes the curves overlap, but that overlap includes a part guaranteed by definition. (d) Changing the modulus changes the system.}
+	\labfig{36.5.5-fss}
+\end{figure*}
+
+\textbf{The power-law fit works well.} Fitting the delay as a power of the number of training cells, with reaching $50\%$ test accuracy as the criterion, gives an exponent of $-5.28$ with $R^2=0.957$. Up to this point, it is an honest measurement.
+
+\textbf{The first pitfall.} Adding the critical point $n_c$ as a free parameter raises $R^2$ and changes the exponent substantially: $(-5.28,\,0.957)$ at $n_c=0$ becomes $(-2.64,\,0.975)$ at $n_c=280$. \textbf{The exponent was halved, yet the fit got better.} It is no surprise that a fit with one more degree of freedom fits better, and this does not support the existence of a critical point. Critical exponents mean something in physics because their values come out the same in different systems, not because they fit well in one system.
+
+\textbf{The second pitfall.} Dividing the time axis by the delay makes the curves overlap considerably: the scatter shrinks by a factor of $24$, from $0.447$ to $0.018$. But the quantity divided by is the $50\%$ point of each curve, so \textbf{the curves coincide at that point by definition.} To see whether the collapse is genuine, one must measure separately whether the \emph{shape} is the same after the division. Measuring $(t_{80}-t_{10})/\tau$ gives values that scatter by a factor of $1.4$, from $0.583$ to $0.827$, depending on the training fraction. \textbf{The time axes have merely been aligned; the shapes are not the same.}
+
+\textbf{And the problem of system size.} The experiment that changes $m$ confirms the point of \refsubsec{36.5.2} numerically: even at the same training fraction, whether grokking occurs at all depends on $m$.
+
+\subsection{Distinguishing Analogy from Derivation}\labsubsec{36.5.6}
+\begin{dlconvention}
+	When this book uses physics terms for learning, it marks each time \textbf{whether the term is a definition, a derivation, or a metaphor}. ``Critical exponent'' is a metaphor until universality has been confirmed, and ``finite-size scaling'' is merely the name of a procedure until a thermodynamic limit has been defined.
+\end{dlconvention}
+
+Written in the grades of \reftab{34.8.7-status} in \refch{CH34}, the results of this section are as follows.
+
+\textbf{There is no theorem in this section.} The one theorem of this chapter is \refthm{36.4.2-saxe} in \refsec{36.4}.
+
+\textbf{There is one derivation:} the product rule of \refeq{36.3.1-product}. It is arithmetic, and it has been verified.
+
+\textbf{There are several observations:} that the delay follows a power of the amount of data, and that the curves overlap considerably after the time axis is rescaled.
+
+\textbf{Most of it is metaphor:} the order parameter, the critical exponent, universality, and the phase transition itself.
+
+\subsection{Similarity of Curves Is Not Identity of Mechanisms}\labsubsec{36.5.7}
+\begin{dlcaution}
+	That two curves look alike \textbf{does not mean that the two mechanisms are the same.} Sigmoids arise from countless unrelated processes.
+\end{dlcaution}
+
+This chapter is also a catalog of that fact. Curves of the same shape came from at least four different mechanisms.
+
+\textbf{One: logistic dynamics.} This is \refeq{36.4.2-saxe}: the size of a component grows exponentially and then saturates.
+
+\textbf{Two: the product rule.} This is \refeq{36.3.1-product}: raising a smooth curve to a power makes it look abrupt.
+
+\textbf{Three: movement between two minima of the objective.} This is the efficiency explanation of \refsec{36.2}.
+
+\textbf{Four: divergence near criticality.} This is what physical phase transitions actually are.
+
+\textbf{The four are different mechanisms, and the curves alone cannot tell them apart.} To tell them apart, one must measure the \emph{other} things each mechanism predicts. If it is logistic, the steps should become sharp when decomposed into components; if it is the product rule, the abruptness should move with $k$; and if it is a critical phenomenon, the exponent should not depend on the system. The experiments of this chapter were each such a test.
+
+\begin{center}
+	\decorule
+\end{center}
+
+And this is also the attitude that runs through the whole of Part~6. \refch{CH33} said to actually compute the bounds, \refch{CH34} said to grade the claims, and \refch{CH35} said to measure which regime one is in. What \refch{CH36} adds is one thing: \textbf{when you see curves of the same shape, write down every mechanism that could produce that shape, and measure the other things each one predicts.} The shape alone settles nothing.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_36_landau.jpg}
+	\caption{Lev Landau}
+\end{marginfigure}
+
+\begin{kaobox}[title=A number that measures order]
+	In 1937, in a paper on the theory of phase transitions, Lev Landau (1908--1968) proposed a way to tell different phases apart: find a single quantity that is 0 in one phase and not 0 in the other, namely, the order parameter. This language, which reads phase transitions as the breaking of symmetry, later became the standard in physics.
+	
+	The last section of this chapter was an attempt to borrow that language. To call grokking or emergence a phase transition, one must first define an order parameter, but test accuracy never becomes exactly 0 in either phase. Sorting out how far the borrowed language is derivation and where it turns into metaphor was the discipline of the main text.
+	
+	Landau required students who wished to study with him to pass an examination known as the `theoretical minimum.' It covered every field of theoretical physics, and from 1934 to 1961 only forty-three people passed it. He also drew up a list that placed physicists on a logarithmic scale: Newton was 0, Einstein 0.5, and Bohr, Heisenberg, and Dirac 1. He gave himself 2.5, and later promoted himself to 2.
+	
+	In 1938, Landau was arrested over a leaflet that likened Stalin's regime to Nazi Germany, and he spent a year in prison. He was released after Kapitsa wrote to Stalin demanding his release and personally vouched for him, saying that Landau was needed to explain superfluidity. After his release, Landau did in fact complete the theory of the superfluidity of liquid helium, the work that later earned him the Nobel Prize.
+	
+	In January 1962, the car he was riding in collided with an oncoming truck. Landau lay in a coma for nearly two months and then woke up, but he never returned to research. That year he was awarded the Nobel Prize in Physics, but he could not travel to Stockholm, and in December the Swedish ambassador presented the prize to him in Moscow. Landau died in 1968, at sixty, from the aftereffects of the accident.
+\end{kaobox}

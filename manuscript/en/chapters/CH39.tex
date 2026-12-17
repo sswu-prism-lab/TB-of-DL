@@ -1,0 +1,975 @@
+% translated-from: d44eeea chapters/CH39.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Memorization and Data Attribution}\labch{CH39}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}S}{o} far, the six chapters of Part~6 have all dealt with \emph{aggregates}: the size of the hypothesis space, the properties of the solution the algorithm chooses, and the curve the loss traces as the data grows. Individual samples were anonymous within them.
+
+This chapter strips away that anonymity. The question is \textbf{what a single training sample did}. There are four reasons to ask it. To select data, one must know which samples help; to diagnose errors, one must point to the samples responsible; to reward contributions, one must assign values; and to honor deletion requests, one must be able to erase what a sample left behind.
+
+All four demands hit the same wall. \textbf{To measure the contribution of one sample exactly, one must retrain without that sample.} With $n$ samples, that is $n$ retrainings. Half of this chapter is about approximations that try to avoid that cost, and the other half is an honest report of how wrong those approximations are.
+
+The order is as follows. We first define memorization and see why it is \emph{necessary} (\refsec{39.1}). We then deal with influence functions and their approximation error (\refsec{39.2}), three methods of attribution (\refsec{39.3}), and data deletion and machine unlearning (\refsec{39.4}), and in the last section we sort out the three-way tension among memorization, generalization, and privacy (\refsec{39.5}). The last section closes Part~6 and at the same time is a bridge that opens Chapters~\hyperref[ch:CH46]{46}, \hyperref[ch:CH51]{51}, and~\hyperref[ch:CH52]{52} of Part~8.
+
+The experiments in this chapter are all carried out on \textbf{synthetic long-tailed data}: data in which the sizes of the subpopulations follow a Zipf distribution, and in which we know which subpopulation each sample belongs to. That is unknowable for real data, and it is what makes the measurements of this chapter possible.
+
+\section{Quantifying Memorization}\labsec{39.1}
+The sentence ``this model has memorized its training data'' is common, but what is measured in order to say so is rarely stated. This section translates that sentence into three different measurements, confirms that the three do not point to the same samples, and then presents a result that directly refutes the common belief that memorization is \emph{bad}.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What operational definitions capture memorization?
+	\item Why is memorization necessary under a long-tailed distribution?
+	\item How are memorization and overfitting distinguished?
+\end{enumerate}
+
+\subsection{Three Operational Definitions of Memorization}\labsubsec{39.1.1}
+We set the three side by side. All three are called ``memorization,'' but they measure different things.
+
+\begin{definition}[Counterfactual Memorization Score]\labdef{39.1.1-mem}
+	For a learning algorithm $\mathcal{A}$ and a training set $S=\{z_1,\dots,z_n\}$, the memorization score of a sample $z_i=(x_i,y_i)$ is defined as\sidecite{feldman2020does}
+	\begin{equation}
+		\mathrm{mem}(i)=\Pr_{\mathcal{A}}\bigl[\mathcal{A}(S)(x_i)=y_i\bigr]-\Pr_{\mathcal{A}}\bigl[\mathcal{A}(S\setminus\{z_i\})(x_i)=y_i\bigr]
+		\labeq{39.1.1-mem}
+	\end{equation}
+	The probabilities are taken over the randomness of the algorithm and (if needed) of the data.
+\end{definition}\index{memorization score}
+
+How to read it matters. A large $\mathrm{mem}(i)$ means that \textbf{the sample is predicted correctly only when it has been seen}. If it is predicted correctly without being seen, the sample is covered by generalization; if it is not predicted correctly even when seen, it has not been learned.
+
+\begin{definition}[Leave-One-Out Influence]\labdef{39.1.1-infl}
+	In the same framework, the influence of training point $i$ on an \emph{evaluation point} $j$ is defined as
+	\begin{equation}
+		\mathrm{infl}(i,j)=\Pr_{\mathcal{A}}\bigl[\mathcal{A}(S)(x_j)=y_j\bigr]-\Pr_{\mathcal{A}}\bigl[\mathcal{A}(S\setminus\{z_i\})(x_j)=y_j\bigr]
+		\labeq{39.1.1-infl}
+	\end{equation}
+	The evaluation point $z_j=(x_j,y_j)$ may be a test point or the training point itself. With the domain widened in this way, $\mathrm{mem}(i)=\mathrm{infl}(i,i)$; that is, $\mathrm{mem}(i)$ becomes the special case $j=i$.
+\end{definition}\index{leave-one-out influence}
+
+The third definition is of a different character.
+
+\begin{definition}[Extractability]\labdef{39.1.1-extract}
+	For a generative model $p_\theta$ and a prefix string $c$, a string $s$ in the training data is said to be \emph{extractable} by $\mathcal{D}$ if the decoding procedure $\mathcal{D}$, given $c$, outputs $s$ verbatim\sidecite{carlini2021extracting}.
+\end{definition}\index{extractability}
+
+The relations among the three definitions are easy to misunderstand. \textbf{None of the three implies another.} A sample can have a high memorization score without being extractable (classification models have no notion of extraction at all), and a string can be extractable with a memorization score of 0 (if the string appears in the data many times, deleting one copy still leaves it coming out). This is the point for which the notation was aligned in \refsubsec{25.6.1}.
+
+\begin{dlconvention}
+	In this chapter, unless stated otherwise, ``memorization'' means \refdef{39.1.1-mem}, that is, the counterfactual memorization score. Extractability is taken up again in \refch{CH52}.
+\end{dlconvention}
+
+
+\subsection{The Result That Memorization Is Necessary for Optimal Generalization under a Long Tail}\labsubsec{39.1.2}
+The intuition is this. If some subpopulation appears in the training set only \emph{once}, there is no way for the learner to get the test points of that subpopulation right unless it memorizes that single sample. If the total mass of such subpopulations in the data is not negligible, memorization becomes not an option but a requirement.
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[scale=0.72]
+		\draw[->, gray!70] (-0.15, 0) -- (4.7, 0);
+		\draw[->, gray!70] (0, -0.15) -- (0, 2.7);
+		\node[font=\scriptsize, anchor=west] at (4.75, 0) {rank};
+		\node[font=\scriptsize, rotate=90] at (-0.42, 1.3) {frequency};
+		\begin{scope}
+			\clip (2.1, -0.02) rectangle (4.4, 2.6);
+			\fill[okOrange!25]
+				(0.25, 2.45) .. controls (0.9, 0.75) and (2.0, 0.30) .. (4.4, 0.16)
+				-- (4.4, 0) -- (0.25, 0) -- cycle;
+		\end{scope}
+		\draw[okSky!75!black, very thick]
+			(0.25, 2.45) .. controls (0.9, 0.75) and (2.0, 0.30) .. (4.4, 0.16);
+		\node[font=\scriptsize, anchor=south] at (3.35, 0.34) {tail};
+		\draw[<->, okVerm, thick] (2.1, -0.5) -- (4.4, -0.5);
+		\node[font=\scriptsize, okVerm, anchor=north] at (3.3, -0.52)
+			{those that appear only once};
+		\node[font=\scriptsize, anchor=west] at (0.55, 2.15) {head};
+	\end{tikzpicture}
+	\caption[The Long Tail]{The head has many samples and is covered by generalization. The tail has only one sample per subpopulation and cannot be predicted correctly without memorization. What the theorem measures is the \emph{total mass} of the orange region.}
+	\labfig{39.1.2-tail}
+\end{marginfigure}
+
+We state as a theorem a simplified version of Feldman's result, adapted to the setting of this chapter. The constants and assumptions of the original paper are more general.
+
+\begin{theorem}[The Necessity of Memorization under a Long Tail]\labthm{39.1.2-longtail}
+	Suppose the data distribution is a mixture of subpopulations $\mathcal{D}=\sum_{k}\pi_k\mathcal{D}_k$, where within each $\mathcal{D}_k$ the label is deterministically one of $K$ values but there is no structure at all across different $k$. Let the frequency vector $\pi$ be drawn from a prior $\Pi$, and let $\tau_n$ be the expected total mass of the subpopulations that appear \emph{exactly once} in a sample of size $n$. Then the expected error of any learning algorithm whose memorization scores satisfy $\mathrm{mem}(i)\leq\mu$ for all $i$ satisfies
+	\begin{equation}
+		\mathrm{err}\ \geq\ \Bigl(1-\frac1K-\mu\Bigr)\tau_n-o(1)
+		\labeq{39.1.2-lb}
+	\end{equation}
+	That is, if $\tau_n$ is of constant size, \textbf{a learner that does not memorize cannot avoid an error of constant size}\sidecite{feldman2020does,brown2021memorization}.
+\end{theorem}\index{long tail}
+
+\begin{proof}[Proof sketch]
+	There are three steps.
+
+	\emph{First, a subpopulation that appears once is informationally isolated.} Because of the assumption that there is no structure across subpopulations, if only one sample from $\mathcal{D}_k$ is in the training set, the data contains no information about the labels of $\mathcal{D}_k$ other than that sample. Predictions on new points of $\mathcal{D}_k$ can therefore be accurate only conditionally on that one sample.
+
+	\emph{Second, that conditional accuracy is precisely the memorization score.} Since labels are deterministic within $\mathcal{D}_k$, the difference between the accuracy when the training point $z_i$ is seen and when it is not carries over unchanged to the test points of the same subpopulation. By symmetry, $\mathrm{infl}(i,j)\approx\mathrm{mem}(i)$, where $j$ is a test point of the same subpopulation. The accuracy without seeing it (at most $1/K$, the share obtained by guessing the label) plus the upper bound $\mu$ on the memorization score gives an upper bound on the probability of getting that test point right.
+
+	\emph{Third, sum the total mass.} The masses of the subpopulations that appear once sum to $\tau_n$, so on that region the error rate is at least $1-1/K-\mu$. Even with the error on the rest optimistically set to 0, \refeq{39.1.2-lb} remains.
+
+	A complete proof must extend ``appears once'' to ``appears only a few times'' and make the $o(1)$ term explicit, and that work makes up half of the original paper.
+\end{proof}
+
+The power of the theorem lies in the direction of the inequality. \textbf{It is a statement that no algorithm can escape.} It cannot be circumvented by better regularization or a better architecture. If $\tau_n$ is large, one must memorize.
+
+How large $\tau_n$ actually is depends on the data. For natural data with a Zipf exponent near 1, this value is of constant size, and this is the long tail observed in both large language models and image classification.
+
+
+\subsection{Distinguishing Memorization from Overfitting}\labsubsec{39.1.3}
+The two are often used as if they meant the same thing, but they have different forms.
+
+\textbf{Overfitting is a property of the aggregate.} It is the gap between training loss and test loss, a single number for the model as a whole. It was the subject of \refch{CH33}.
+
+\textbf{Memorization is a property of a sample.} There is one value per sample, and it has a sign: \refdef{39.1.1-mem} takes values in $[-1,1]$.
+
+The relation between the two holds in only one direction. If every sample's memorization score is 0, there is no overfitting, but even with zero overfitting, individual samples can have large memorization scores. Indeed, in the experiment of \refsubsec{39.1.5}, there are samples with a memorization score of $0.9$ in a model whose test accuracy has stabilized at $0.8075$.
+
+There is one more distinction, and it is more important. \textbf{The memorization score cannot distinguish useful memorization from memorization of noise.} Mislabeled samples get memorized, and so do rare genuine samples. What separates the two is not the memorization score but the sign of the \emph{influence}. \refsubsec{39.1.5} confirms this numerically.
+
+
+\subsection{The Optimal Risk Attainable When There Are Single-Sample Classes}\labsubsec{39.1.4}
+We build the smallest case in which \refthm{39.1.2-longtail} can be checked by hand.
+
+Let the distribution be as follows. With probability $1-p$ the ``head'' subpopulation appears, and its label is always $0$. With probability $p$ the tail appears; the tail is divided into $M$ subpopulations, each with probability $p/M$, and the label of subpopulation $k$ is a value $b_k$ drawn independently from $\{0,1\}$. The learner can learn $b_k$ only from the data.
+
+Draw $n$ training samples. Writing $N_k$ for the number of times subpopulation $k$ appears, we have $N_k\sim\mathrm{Bin}(n,p/M)$, and if $M\gg n$, then $\lambda=np/M\ll1$, so the Poisson approximation is serviceable.
+
+Now compare two learners.
+
+\textbf{The learner that does not memorize.} It outputs the majority label $0$ without looking at $b_k$. It gets wrong the half of the tail with $b_k=1$, so its risk is
+\begin{equation}
+	R_{\mathrm{no}}=\tfrac{1}{2}\,p .
+	\labeq{39.1.4-no}
+\end{equation}
+
+\textbf{The learner that memorizes completely.} It uses the $b_k$ it has seen in the data as they are, and outputs $0$ for any $k$ it has never seen. The probability of having seen subpopulation $k$ at least once is $1-e^{-\lambda}$, so
+\begin{equation}
+	R_{\mathrm{mem}}=\tfrac{1}{2}\,p\,e^{-\lambda},
+	\qquad
+	\lambda=\frac{np}{M}.
+	\labeq{39.1.4-mem}
+\end{equation}
+
+The difference between the two risks, $\tfrac12 p(1-e^{-\lambda})$, is \textbf{the amount that can be gained only through memorization}. Two things should be read here.
+
+First, the absolute gain from memorization, $\tfrac12p(1-e^{-\lambda})$, increases monotonically in $\lambda$. What peaks near $\lambda=1$ is not this gain but the mass of the subpopulations that appear \emph{exactly once}, $\tau_n=p\lambda e^{-\lambda}$ (\refsubsec{39.5.4}). That is, $\lambda\approx1$ is where the share that no other sample can supply, and that only memorization can fill, is thickest.
+
+Second, \refeq{39.1.4-mem} shows that the gain from memorization \emph{saturates in $n$}. As $n\to\infty$, $\lambda\to\infty$ and $R_{\mathrm{mem}}\to0$. But this does not mean that memorization is unnecessary. \textbf{With enough data, the mass $\tau_n$ of the subpopulations that appear only once goes to 0, so the share that only memorization can fill disappears altogether.} The long-tail theorem always bites in the regime where data is scarce.
+
+\begin{exercise}\labexercise{39.1.4}
+	Find $\lambda$, $R_{\mathrm{no}}$, and $R_{\mathrm{mem}}$ for $p=0.3$, $M=2000$, and $n=1500$. Then compute the total mass of the subpopulations that appear ``exactly once,'' $\tau_n=p\lambda e^{-\lambda}$, and compare $R_{\mathrm{no}}-R_{\mathrm{mem}}$ with the value that the lower bound \refeq{39.1.2-lb} of \refthm{39.1.2-longtail} gives for $\mu=0$.
+\end{exercise}
+
+\clearpage
+
+\subsection{The Distribution of Per-Sample Memorization Scores and the Characteristics of High-Scoring Samples}\labsubsec{39.1.5}
+We estimate \refdef{39.1.1-mem} as it stands. The method follows the definition: train many times on subsamples, and compare whether $i$ is predicted correctly by the models that saw sample $i$ and by those that did not.
+
+\begin{algorithm}[!htbp]
+	\caption{Estimating Memorization Scores and Influence by Retraining on Subsamples}
+	\labalg{39.1-mem}
+	\KwIn{training set $S$ (size $n$), test set $T$, number of models $M$, inclusion rate $q$}
+	\KwOut{$\mathrm{mem}\in\bbR^n$, $\mathrm{infl}\in\bbR^{n\times|T|}$}
+	\For{$m=1$ \KwTo $M$}{
+		independently for each $i$, $\mathrm{mask}[m,i]\sim\mathrm{Bern}(q)$\;
+		train model $\theta_m$ on the subset chosen by $\mathrm{mask}[m,\cdot]$\;
+		$\mathrm{corr}[m,i]\leftarrow\bbone[\theta_m(x_i)=y_i]$ (all training points)\;
+		$\mathrm{corr}[m,j]\leftarrow\bbone[\theta_m(x_j)=y_j]$ (all test points)\;
+	}
+	\For{$i=1$ \KwTo $n$}{
+		$\mathrm{mem}(i)\leftarrow\overline{\mathrm{corr}[\cdot,i]}\big|_{\mathrm{mask}[\cdot,i]=1}-\overline{\mathrm{corr}[\cdot,i]}\big|_{\mathrm{mask}[\cdot,i]=0}$\;
+		$\mathrm{infl}(i,j)\leftarrow\overline{\mathrm{corr}[\cdot,j]}\big|_{\mathrm{mask}[\cdot,i]=1}-\overline{\mathrm{corr}[\cdot,j]}\big|_{\mathrm{mask}[\cdot,i]=0}$\;
+	}
+	\Return{$\mathrm{mem}$, $\mathrm{infl}$}
+\end{algorithm}
+
+The cost of \refalg{39.1-mem} is $M$ models. If $M$ is small, each sample has few in and out models, so the variance of the estimate is large; that is the cost that \refsubsec{39.1.7} discusses.
+
+From $200$ subpopulations with a Zipf exponent of $1.15$ over $5$ classes, we drew $1500$ training and $4000$ test samples. Of the clusters, $181$ actually appeared, with a median size of $3$ and $34$ singletons. We used a random-feature ridge classifier with $M=400$ and $q=0.6$\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH39/39_1_5_memorisation_scores.ipynb}.}.
+
+\textbf{One: memorization is a phenomenon of the tail.} The median memorization score is $0.0064$, while the $95\%$ quantile is $0.7502$. Samples above $0.5$ make up $16.9\%$, and those below $0.1$ make up $64.6\%$. The distribution splits into two peaks, and most samples are not memorized at all.
+
+\textbf{Two: the samples that get memorized are those without neighbors.} The Spearman correlation between cluster size and memorization score is $-0.8177$, and that between the memorization score and the distance to the nearest neighbor with the same label is $+0.6769$. The mean memorization score by cluster size is $0.6136$ for size $1$, $0.5287$ for $2$\,--\,$3$, $0.4093$ for $4$\,--\,$8$, $0.1364$ for $9$\,--\,$30$, and $0.0138$ for $31$ and above.
+
+\textbf{Three: what a memorized sample does is take charge of its own subpopulation.} This shows the structure of \refthm{39.1.2-longtail} exactly. The influence of singleton-cluster samples is $+0.1855$ on test points of the same cluster and $-0.00030$ on all other test points. The most strongly memorized sample (memorization score $0.9049$) has a mean influence of $+0.3437$ on the $4$ test points of its own cluster and $-0.00005$ on the remaining $3996$. \textbf{That the influence is local comes close to being the definition of memorization.}
+
+\textbf{Four: removing memorized samples makes things worse.} Removing the top $400$ by memorization score drops test accuracy as $0.8075\to0.7675$, whereas removing the same number at random keeps it at $0.7943$. Where the loss falls is decisive: on rare-cluster test points, accuracy falls as $0.4083\to0.2664$, while random removal keeps it at $0.4066$. \textbf{Measures that eliminate memorization are measures that eliminate the tail.}
+
+\begin{dlcaution}
+	Without the random-removal control, this conclusion would not hold. ``We removed $400$ samples and things got worse'' could be because there was less data. Only the \emph{difference} between the two curves speaks to the contribution of memorization.
+\end{dlcaution}
+
+\textbf{Five: but the memorization score alone is not enough.} Flipping $10\%$ of the training labels and making the same measurements, the flipped samples have a mean memorization score of $0.2315$ and an influence of $-0.0038$ on the test points of their own cluster. Rare-cluster samples have a memorization score of $0.5567$ and an influence of $+0.1551$. \textbf{Both are memorized, but with opposite signs.} Choosing ``samples to delete'' by the memorization score alone deletes the helpful ones along with the rest.
+
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_39_1_5.pdf}
+	\caption[The Distribution and Structure of Memorization Scores]{(a) The distribution of memorization scores splits into two peaks. (b) The smaller the cluster, the more strongly it is memorized. (c) The influence of memorized samples is confined to their own subpopulations. (d) Removing the most memorized samples makes the rare clusters collapse first.}
+	\labfig{39.1.5-mem}
+\end{figure*}
+
+
+\subsection{Memorization Is Not Always Bad}\labsubsec{39.1.6}
+This is the central sentence of the chapter. \refthm{39.1.2-longtail} and the fourth observation of \refsubsec{39.1.5} say the same thing: \textbf{on long-tailed data, memorization is a source of performance.}
+
+The way this fact gets turned upside down in practice is stereotyped. ``Memorization is a privacy risk'' is true (\refch{CH52}), and ``let us reduce memorization'' seems to follow naturally from it. But since most of the memorization that gets reduced belongs to the tail, the people who pay the cost of that measure are the people in the tail. \refsec{39.5} quantifies this.
+
+At the same time, exaggeration in the opposite direction must also be guarded against. As the fifth observation of \refsubsec{39.1.5} shows, \textbf{wrong labels are memorized just the same.} The sentence ``memorization is good'' is as wrong as ``memorization is bad.'' The right statement is that one must ask \emph{which} memorization; asking that requires measuring influence as well, and measuring influence is the subject of \refsec{39.2}.
+
+
+\subsection{The Cost: Exact Computation Requires Repeated Retraining}\labsubsec{39.1.7}
+Stated precisely, the cost of \refalg{39.1-mem} is this. Estimating the memorization score of sample $i$ to within a standard error $\varepsilon$ requires $\Omega(1/\varepsilon^2)$ models that include $i$ and as many that exclude it. With inclusion rate $q$, of $M$ models on average $qM$ include it and $(1-q)M$ exclude it, so
+\begin{equation}
+	M=\Omega\!\left(\frac{1}{\varepsilon^2\min(q,1-q)}\right)
+	\labeq{39.1.7-cost}
+\end{equation}
+With $\varepsilon=0.05$ and $q=0.6$, $M\approx1000$. For a model that takes hours to train once, this amount cannot be computed.
+
+There is one more, worse property. The $M$ of \refeq{39.1.7-cost} is \textbf{independent of the number of samples $n$}, but obtaining the scores of all samples at once requires reusing the same $M$ models, and that creates correlations among the scores. Rank-based decisions, such as choosing the top $k$, are sensitive to those correlations.
+
+This is the reason \refsec{39.2} through \refsec{39.3} exist. All of them are attempts to avoid \refeq{39.1.7-cost}, and all of them bring in bias as the price.
+
+\clearpage
+
+\section{Influence Functions and Their Approximation Error}\labsec{39.2}
+The oldest way to avoid exact leave-one-out retraining is differentiation. One regards the weight of a single sample as continuously variable and computes the derivative of the optimum with respect to that weight. This section derives that derivative, marks which assumptions enter at each step of the derivation, and then measures how badly those assumptions break in deep networks.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Why does the inverse Hessian appear in the derivation?
+	\item Which approximations enter at which steps?
+	\item How reliable is this estimate in deep networks?
+\end{enumerate}
+
+\subsection{How the Inverse Hessian Arises from Differentiating with Respect to a Sample Weight}\labsubsec{39.2.1}
+Let the objective be the average of the per-sample losses.
+\begin{equation}
+	R(\theta)=\frac{1}{n}\sum_{k=1}^{n}\ell(z_k,\theta),
+	\qquad
+	\hat\theta=\arg\min_\theta R(\theta).
+	\labeq{39.2.1-erm}
+\end{equation}
+Writing the objective with the weight of sample $i$ raised by $\epsilon$ as
+\begin{equation}
+	R_\epsilon(\theta)=R(\theta)+\epsilon\,\ell(z_i,\theta),
+	\qquad
+	\hat\theta_\epsilon=\arg\min_\theta R_\epsilon(\theta)
+	\labeq{39.2.1-pert}
+\end{equation}
+we find that $\epsilon=-1/n$ corresponds to removing sample $i$.
+
+\begin{theorem}[Influence Function]\labthm{39.2.1-infl}
+	If $R$ is twice continuously differentiable in a neighborhood of $\hat\theta$ and the Hessian $H=\nabla^2_\theta R(\hat\theta)$ is positive definite, then $\hat\theta_\epsilon$ is differentiable in a neighborhood of $\epsilon=0$, and
+	\begin{equation}
+		\left.\frac{d\hat\theta_\epsilon}{d\epsilon}\right|_{\epsilon=0}
+		=-H^{-1}\nabla_\theta\ell(z_i,\hat\theta)
+		\labeq{39.2.1-infl}
+	\end{equation}
+	Hence, for any differentiable function $f$,
+	\begin{equation}
+		\left.\frac{d\,f(\hat\theta_\epsilon)}{d\epsilon}\right|_{\epsilon=0}
+		=-\nabla_\theta f(\hat\theta)^{\!\top}H^{-1}\nabla_\theta\ell(z_i,\hat\theta)
+		\labeq{39.2.1-chain}
+	\end{equation}
+	and, substituting $\epsilon=-1/n$, the change in the loss of a test point $z_j$ when sample $i$ is removed is approximated by
+	\begin{equation}
+		\ell(z_j,\hat\theta_{-i})-\ell(z_j,\hat\theta)
+		\approx\frac{1}{n}\,\nabla_\theta\ell(z_j,\hat\theta)^{\!\top}H^{-1}\nabla_\theta\ell(z_i,\hat\theta)
+		\labeq{39.2.1-loo}
+	\end{equation}
+	\sidecite{hampel1974influence,cook1982residuals,koh2017understanding}
+\end{theorem}
+
+\begin{proof}
+	Since $\hat\theta_\epsilon$ is a minimizer of $R_\epsilon$, the first-order condition
+	\begin{equation}
+		G(\hat\theta_\epsilon,\epsilon)
+		\triangleq \nabla_\theta R(\hat\theta_\epsilon)+\epsilon\,\nabla_\theta\ell(z_i,\hat\theta_\epsilon)=0
+		\labeq{39.2.1-foc}
+	\end{equation}
+	holds for every $\epsilon$. At $\epsilon=0$, $G(\hat\theta,0)=0$, and the Jacobian with respect to $\theta$ is
+	\begin{equation}
+		\nabla_\theta G(\hat\theta,0)=\nabla_\theta^2R(\hat\theta)=H
+	\end{equation}
+	which is invertible by assumption. Applying the implicit function theorem to \refeq{39.2.1-foc}, the map $\epsilon\mapsto\hat\theta_\epsilon$ is uniquely defined and differentiable in a neighborhood of $\epsilon=0$.
+
+	Now differentiate \refeq{39.2.1-foc} with respect to $\epsilon$. By the chain rule,
+	\begin{align}
+		0&=\frac{d}{d\epsilon}\Bigl[\nabla_\theta R(\hat\theta_\epsilon)+\epsilon\nabla_\theta\ell(z_i,\hat\theta_\epsilon)\Bigr]\notag\\
+		&=\Bigl[\nabla_\theta^2R(\hat\theta_\epsilon)+\epsilon\nabla_\theta^2\ell(z_i,\hat\theta_\epsilon)\Bigr]\frac{d\hat\theta_\epsilon}{d\epsilon}
+		+\nabla_\theta\ell(z_i,\hat\theta_\epsilon)
+		\labeq{39.2.1-diff}
+	\end{align}
+	Substituting $\epsilon=0$, the bracket reduces to $H$, and
+	\begin{equation}
+		H\left.\frac{d\hat\theta_\epsilon}{d\epsilon}\right|_{\epsilon=0}+\nabla_\theta\ell(z_i,\hat\theta)=0
+	\end{equation}
+	which yields \refeq{39.2.1-infl}. \refeq{39.2.1-chain} is one more application of the chain rule to $f$, and \refeq{39.2.1-loo} sets $f=\ell(z_j,\cdot)$, puts $\epsilon=-1/n$ into $\hat\theta_{-i}=\hat\theta_{\epsilon}$, and takes a first-order Taylor expansion.
+\end{proof}
+
+Let us pin down exactly where the inverse Hessian appeared. In \refeq{39.2.1-diff}, $H$ appeared as the \emph{coefficient} of the derivative, and solving for the derivative required its inverse. Intuitively, $H^{-1}$ is a compliance that measures \textbf{``how far the optimum moves when pushed in this direction.''} In directions of large curvature the optimum moves little when pushed; in flat directions it moves a lot. The flatness discussion of \refch{CH34} returns here: flat directions are precisely the directions of large influence.
+
+
+\subsection{The Computational Method and the Approximations That Enter at Each Step}\labsubsec{39.2.2}
+Actually computing \refeq{39.2.1-loo} requires products of the form $H^{-1}v$. The standard approach is to compute only this product without forming $H$. The Hessian-vector product is obtained by the double backpropagation of \refsec{5.4}, and iterating it solves the linear system $Hs=v$. Conjugate gradients and LiSSA are the representative methods\sidecite{koh2017understanding,schioppa2022scaling}.\index{Hessian-vector product}
+
+\begin{algorithm}[!htbp]
+	\caption{Computing Influence Functions (the LiSSA Approach)}
+	\labalg{39.2-lissa}
+	\KwIn{trained $\hat\theta$, query point $z_j$, sample set $\{z_i\}$, damping $\lambda$, scale $s$, iterations $T$, restarts $r$}
+	\KwOut{$\mathrm{IF}(i,j)$}
+	$v\leftarrow\nabla_\theta\ell(z_j,\hat\theta)$\;
+	\For{$k=1$ \KwTo $r$}{
+		$u_k\leftarrow v$\;
+		\For{$t=1$ \KwTo $T$}{
+			draw a batch $B_t$ and set $\hat{H}u_k\leftarrow\nabla_\theta^2\ell(B_t,\hat\theta)\,u_k+\lambda u_k$ \tcp*{HVP}
+			$u_k\leftarrow v+u_k-\hat{H}u_k/s$ \tcp*{one term of the Neumann series}
+		}
+	}
+	$u\leftarrow\bigl(\sum_k u_k\bigr)/(rs)$ \tcp*{$\approx H_\lambda^{-1}v$}
+	\ForEach{$i$}{
+		$\mathrm{IF}(i,j)\leftarrow u^{\!\top}\nabla_\theta\ell(z_i,\hat\theta)/n$\;
+	}
+	\Return{$\mathrm{IF}$}
+\end{algorithm}
+
+Each line of the procedure carries an assumption. \reftab{39.2.2-approx} collects them.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[List of Approximations]{The approximations that enter between \refeq{39.2.1-loo} and \refalg{39.2-lissa}, and the symptom that appears when each one breaks.}
+	\labtab{39.2.2-approx}
+	\begin{tabular}{@{}p{0.28\linewidth}p{0.30\linewidth}p{0.32\linewidth}@{}}
+		\toprule
+		\bfseries Step & \bfseries Assumption & \bfseries Symptom when it breaks \\
+		\midrule
+		first-order condition $\nabla R(\hat\theta)=0$ & the optimum has been reached & bias under early stopping or residual stochastic noise \\
+		$H\succ0$ & the objective is locally convex & sign flips along negative eigenvalues \\
+		first-order Taylor expansion & $\epsilon=-1/n$ is small & underestimation for high-leverage samples \\
+		damping $H+\lambda I$ & $\lambda$ does not dominate the result & the ranking changes when $\lambda$ changes \\
+		Neumann series & $\|I-\hat H/s\|<1$ & divergence, or results that depend on $s$ \\
+		minibatch HVP & the batch Hessian is unbiased & noise in high-variance directions \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+
+\subsection{The Premises That Break under Nonconvexity and Nonconvergence}\labsubsec{39.2.3}
+The first two rows of \reftab{39.2.2-approx} break simultaneously in deep networks.
+
+\textbf{The first-order condition does not hold.} Stochastic optimization does not settle at a minimum; it wanders within the stationary distribution discussed in \refch{CH34}. If $\nabla R(\hat\theta)\ne0$, the very starting point of \refeq{39.2.1-foc} is wrong.
+
+\textbf{The Hessian is not positive definite.} The Hessian spectrum of a deep network has negative eigenvalues. Then, even if $H^{-1}$ exists, the sign of \refeq{39.2.1-infl} flips depending on the direction. In practice, the damping $\lambda I$ is added to force positive definiteness, and at that moment the quantity being computed becomes not \refeq{39.2.1-infl} but \emph{a different quantity}.
+
+Even so, there are conditions under which this approximation is useful: \textbf{when only the ranking is needed, the query point is not far from the decision boundary, and comparisons are made with the damping held fixed}. Trusting the absolute values, or comparing across different dampings, makes it collapse immediately. \refsubsec{39.2.5} tests these three conditions one by one.
+
+
+\subsection{Confirming Agreement with Exact Leave-One-Out Retraining in Linear Regression}\labsubsec{39.2.4}
+We first confirm when the approximation is not an approximation.
+
+Consider ridge regression $\hat\theta=(A^{\!\top}A+\lambda I)^{-1}A^{\!\top}y$. Since the objective is quadratic in $\theta$, the Hessian is the constant $H=A^{\!\top}A+\lambda I$, and the term multiplying $\epsilon$ in the bracket of \refeq{39.2.1-diff} does not vanish but becomes a \emph{constant}. As a result, the derivative used in defining the influence function is exact over the whole interval. However, removing a sample outright is not an infinitesimal perturbation, so what is exact is the hat-matrix closed form below, not the first-order approximation (the second observation of \refsubsec{39.2.5}).
+
+The exact leave-one-out prediction has a closed form in terms of the diagonal entries $h_i$ of the hat matrix $\mathcal{H}=A(A^{\!\top}A+\lambda I)^{-1}A^{\!\top}$:
+\begin{equation}
+	\hat y_i^{(-i)}=\frac{\hat y_i-h_iy_i}{1-h_i}.
+	\labeq{39.2.4-loo}
+\end{equation}
+The $n$ retrainings reduce to a single decomposition.
+
+\begin{lstlisting}[language=Python,caption={Closed-form leave-one-out for ridge regression.},label={lst:39-2-loo}]
+G  = A.T @ A + lam * np.eye(A.shape[1])
+Gi = np.linalg.inv(G)
+W  = Gi @ (A.T @ Y)
+# h_i is the i-th diagonal of the hat matrix
+h    = np.einsum('ij,jk,ik->i', A, Gi, A)
+pred = A @ W
+loo  = (pred - h[:, None] * Y) / (1.0 - h)[:, None]
+\end{lstlisting}
+
+\begin{exercise}\labexercise{39.2.4}
+	Derive \refeq{39.2.4-loo} with the Sherman--Morrison identity. That is, write the inverse of $G_{-i}=G-a_ia_i^{\!\top}$ in terms of $G^{-1}$, and simplify $\hat\theta_{-i}=G_{-i}^{-1}(A^{\!\top}y-a_iy_i)$ until you arrive at \refeq{39.2.4-loo}. This result is used again in \refsubsec{39.4.3}.
+\end{exercise}
+
+
+\subsection{Measuring the Correlation between Estimates and Actual Retraining}\labsubsec{39.2.5}
+We look directly at how bad the approximation can be. The order matters: we start from a quadratic objective, move to a non-quadratic one, and go down to the noise floor\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH39/39_2_5_influence_vs_retraining.ipynb}.}.
+
+The setup has $600$ training samples, $128$ random features, and a ridge coefficient of $0.01$. The mean of the hat-matrix diagonal is $0.2120$, and its maximum is $0.4065$.
+
+\textbf{One: a closed form is a closed form.} The maximum difference between \refeq{39.2.4-loo} and actual retraining is $7.1\times10^{-15}$. There is no room for numerical doubt about the claim of \refsubsec{39.2.4}, and the ``ground truth'' below can be obtained without $n$ retrainings.
+
+\textbf{Two: even on the same quadratic problem, the influence function is not exact.} What is compared here is \refeq{39.2.1-loo}, which takes a \emph{first-order Taylor} expansion, against the exact leave-one-out prediction. The correlations are nearly perfect, with Spearman $0.9994$ and Pearson $0.9967$, but the $L_1$ relative error is $0.2758$, and it rises to $0.3549$ among the top $10\%$ of samples by leverage $h_i$. \textbf{The ranking is right and the magnitude is wrong, and the error concentrates precisely on the high-leverage samples.} The reason is that the error is of the order of $h_i/(1-h_i)$; the denominator $1-h_i$ of \refeq{39.2.4-loo} is exactly the term that disappeared in the first-order approximation.
+
+\textbf{Three: in deep networks, even the ranking collapses.} For a multilayer perceptron with $276$ parameters, we formed the Hessian explicitly, computed \refeq{39.2.1-infl} as it stands, and compared it for one query point with $80$ actual leave-one-out retrainings. Sweeping the damping from $10^{-4}$ to $1$, the Spearman correlation wanders between $-0.0148$ and $0.1833$. The top-$10$ overlap is $0.20$\,--\,$0.30$ and does not improve at any damping.
+
+\textbf{Four: part of the mismatch is due to nonconvergence.} Repeating the same measurement over the number of training steps, the Spearman correlation rises from $-0.0480$ at $300$ steps to $0.1269$ at $800$ and $0.1833$ at $1500$. This goes in the same direction as the gradient norm shrinking as $0.073\to0.020\to0.011$, which means that the first row of \reftab{39.2.2-approx} is actually at work. But at $4000$ steps it drops back to $-0.1697$, which coincides with the gradient norm climbing back up to $0.0158$. \textbf{``Training longer makes it better'' does not hold monotonically.}
+
+\textbf{Five: but one must ask what it is being compared with.} When the model is retrained with only the seed changed and nothing deleted, the standard deviation of the query-point loss is $0.6022$, while the change from deleting one sample is $0.3007$. The signal-to-noise ratio is $0.50$; that is, \textbf{the noise in the ground truth is twice as large as the signal to be measured.} The correlation of $0.18$ obtained under this condition is closer to a statement about \emph{the reproducibility of the ground truth} than to a report card on influence functions. This observation changes how \refsubsec{39.2.6} should be read.
+
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_39_2_5.pdf}
+	\caption[Influence Functions and Actual Retraining]{(a) For a quadratic objective, the first-order approximation tracks exact leave-one-out retraining closely, (b) but its error grows for high-leverage samples. (c) In a deep network, sweeping the damping does not raise the correlation. (d) The closer to the optimum (the smaller the final gradient norm), the better the correlation, but not monotonically.}
+	\labfig{39.2.5-infl}
+\end{figure*}
+
+
+\subsection{Reports of Low Correlation in Deep Networks}\labsubsec{39.2.6}
+Transcribed honestly, the reports in the literature say this: in deep networks, the correlation between influence-function estimates and actual leave-one-out retraining is low, and it varies greatly with the layers, the architecture, and the training length\sidecite{basu2021influence}. The third observation of \refsubsec{39.2.5} reproduces this.
+
+Two interpretations compete here.
+
+\textbf{Interpretation one: the approximation is bad.} The assumptions of \reftab{39.2.2-approx} break, so the estimates are wrong.
+
+\textbf{Interpretation two: the ground truth is not well defined.} In stochastic training, ``the model with sample $i$ removed'' is not one model but a distribution, and if the width of that distribution is larger than the deletion effect, a low correlation is only to be expected. The fifth observation of \refsubsec{39.2.5} supports this interpretation.
+
+\textbf{Both are true, and the problem is reports that do not distinguish them.} When reporting a correlation, one must always record alongside it \emph{the retraining noise floor, measured in the same way}. Without it, ``influence functions are useless'' cannot be told apart from ``influence functions have no ground truth.''
+
+
+\subsection{The Choice of Damping Coefficient Changes the Conclusion}\labsubsec{39.2.7}
+The $\lambda$ of \refalg{39.2-lissa} is introduced as a device for numerical stability, but it is actually \textbf{a knob that decides what is being measured}.
+
+Writing the eigendecomposition of $H$ as $\sum_k\sigma_ku_ku_k^{\!\top}$, we have
+\begin{equation}
+	(H+\lambda I)^{-1}=\sum_k\frac{1}{\sigma_k+\lambda}u_ku_k^{\!\top}
+	\labeq{39.2.7-damp}
+\end{equation}
+and as $\lambda\to\infty$, $(H+\lambda I)^{-1}\to\lambda^{-1}I$, so the influence converges to \emph{a simple inner product of gradients}. That is, large damping erases the Hessian and leaves only directional similarity.
+
+Conversely, if $\lambda$ is small, the directions with $\sigma_k\approx0$ dominate. Most eigenvalues of the Hessian of a deep network are near 0, so what is computed at small $\lambda$ is \textbf{a projection onto a few almost flat directions}.
+
+The sign changes seen when sweeping the damping in the third observation of \refsubsec{39.2.5} are this phenomenon. \textbf{Influence-function results that do not state the damping cannot be reproduced.} This is this chapter's version of what \refsubsec{19.4.8} called ``the choice of measure decides the conclusion.''
+
+\clearpage
+
+\section[Three Strands of Data Attribution]{Data Attribution: TracIn, Datamodels, and Shapley}\labsec{39.3}
+Influence functions are not the only route. There are three more strands, and each computes something different: integrating along the training trajectory, fitting a regression to retraining on subsets, and computing the value of a cooperative game. This section sets out the definitions and costs of the three and then deals with the fact that \emph{the three give different answers}, and with what that implies.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What does each of the three approaches compute?
+	\item How are computational cost and accuracy traded off?
+	\item Does the ``value'' of a sample transfer to other contexts?
+\end{enumerate}
+
+\subsection{Definitions of the Three Approaches}\labsubsec{39.3.1}
+\textbf{One: integration along the training trajectory.} Sum along the trajectory how much the updates that used sample $i$ lowered the loss at query point $j$. With checkpoints $\theta_{t_1},\dots,\theta_{t_K}$, the attribution is defined as\sidecite{pruthi2020estimating}
+\begin{equation}
+	\mathrm{TracIn}(i,j)=\sum_{k=1}^{K}\eta_{t_k}\,
+	\nabla_\theta\ell(z_i,\theta_{t_k})^{\!\top}\nabla_\theta\ell(z_j,\theta_{t_k})
+	\labeq{39.3.1-tracin}
+\end{equation}
+Its advantage is that there is no Hessian, and \textbf{since it measures the trajectory rather than the optimum, it does not need the first two assumptions discussed in \refsubsec{39.2.3}.} Instead, the choice of checkpoints becomes a new knob.\index{TracIn}
+
+\textbf{Two: regression on retraining with subsets.} A linear model from the indicator vector $\mathbf{1}_S\in\{0,1\}^n$ of a training subset to the output at the query point,
+\begin{equation}
+	g_j(S)\approx w_j^{\!\top}\mathbf{1}_S+b_j
+	\labeq{39.3.1-dm}
+\end{equation}
+is fitted to many pairs $(S,g_j(S))$. The coefficient $w_{j,i}$ is the contribution of sample $i$\sidecite{ilyas2022datamodels,park2023trak}. The influence estimate of \refalg{39.1-mem} is the simplest form of this regression: a univariate difference that ignores the correlations among the explanatory variables.\index{datamodels}
+
+\textbf{Three: cooperative game values.} Let the value function $v(S)$ be the performance of the model trained on the subset $S$, and define the value of sample $i$ as\sidecite{ghorbani2019data}
+\begin{equation}
+	\phi_i=\sum_{S\subseteq[n]\setminus\{i\}}
+	\frac{|S|!\,(n-|S|-1)!}{n!}\bigl[v(S\cup\{i\})-v(S)\bigr]
+	\labeq{39.3.1-shap}
+\end{equation}
+The justification for this definition is that it is the unique allocation satisfying the four axioms of efficiency, symmetry, dummy, and additivity.\index{Data Shapley value}
+
+
+\subsection{The Trade-Off between Computational Cost and Accuracy}\labsubsec{39.3.2}
+\reftab{39.3.2-cost} sets the methods side by side.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Cost of Each Method]{The cost and properties of each method. Here $n$ is the number of samples, $M$ the number of retrainings, $K$ the number of checkpoints, and $P$ the number of parameters.}
+	\labtab{39.3.2-cost}
+	\begin{tabular}{@{}L{0.27\linewidth}L{0.18\linewidth}L{0.15\linewidth}L{0.26\linewidth}@{}}
+		\toprule
+		\bfseries Method & \bfseries Training cost & \bfseries Cost per query & \bfseries Properties \\
+		\midrule
+		exact leave-one-out retraining & $n$ trainings & $O(1)$ & the definition itself; noise remains \\
+		subsample retraining & $M$ trainings & $O(M)$ & $M$ sets the accuracy \\
+		influence function & $1$ training & $O(nP)$ + HVP & sensitive to damping \\
+		TracIn & $1$ training + storage & $O(KnP)$ & no Hessian needed \\
+		cooperative game value & $2^n$ trainings & --- & axiomatic; not computable \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+It should be noted that the direction of the trade-off is not simple. \textbf{Spending more does not bring one closer to the ground truth.} Increasing $M$ in subsample retraining reduces its own estimation variance but, as the fifth observation of \refsubsec{39.2.5} shows, does not reduce \emph{the noise contained in the definition of the ground truth}. A cooperative game value, even with all $2^n$ terms computed, depends entirely on the choice of the value function $v$.
+
+
+\subsection{The Uses: Curation, Error Diagnosis, and Credit Attribution}\labsubsec{39.3.3}
+The three uses demand different things.
+
+\textbf{Data curation.} Only the top or bottom $k$ are needed, so it suffices for the ranking to be right; the absolute values may be wrong. The data selection of \refsec{38.4} falls under this use.
+
+\textbf{Error diagnosis.} One looks for the samples responsible for a single query point. A ranking is needed, and above all it must be \textbf{causal}: deleting the indicated samples must actually fix the error. \refsubsec{39.3.5} tests this.
+
+\textbf{Credit attribution.} Dividing up value for compensation requires absolute values, and their sum must be meaningful. The efficiency axiom is why cooperative game values are proposed for this use. But as \refsubsec{39.3.6} shows, those values change when the dataset changes.
+
+\begin{dlcaution}
+	One must not say ``we computed attributions'' without stating the use. Reporting absolute values for a use that needs only rankings, or reporting only rank correlations for a use that needs absolute values, are common errors.
+\end{dlcaution}
+
+
+\subsection{Computing Cooperative Game Values by Hand for a Small Problem}\labsubsec{39.3.4}
+We compute \refeq{39.3.1-shap} all the way through for $n=3$. The value function is $1$ if the model trained on the subset gets the query point right, and $0$ otherwise.
+
+\begin{equation}
+	v(\emptyset)=0,\quad
+	v(\{1\})=0,\quad
+	v(\{2\})=0,\quad
+	v(\{3\})=1,
+	\labeq{39.3.4-v1}
+\end{equation}
+\begin{equation}
+	v(\{1,2\})=1,\quad
+	v(\{1,3\})=1,\quad
+	v(\{2,3\})=1,\quad
+	v(\{1,2,3\})=1.
+	\labeq{39.3.4-v2}
+\end{equation}
+
+The weights are $\tfrac{0!\cdot2!}{3!}=\tfrac13$ for $|S|=0$, $\tfrac{1!\cdot1!}{3!}=\tfrac16$ for $|S|=1$, and $\tfrac{2!\cdot0!}{3!}=\tfrac13$ for $|S|=2$.
+
+Starting with sample $3$,
+\begin{equation}
+	\phi_3=\tfrac13(1-0)+\tfrac16(1-0)+\tfrac16(1-0)+\tfrac13(1-1)=\tfrac13+\tfrac13=\tfrac23 .
+\end{equation}
+For sample $1$,
+\begin{equation}
+	\phi_1=\tfrac13(0-0)+\tfrac16(1-0)+\tfrac16(1-1)+\tfrac13(1-1)=\tfrac16 ,
+\end{equation}
+By symmetry, $\phi_2=\tfrac16$. The sum is $\tfrac23+\tfrac16+\tfrac16=1=v(\{1,2,3\})-v(\emptyset)$, which confirms the efficiency axiom.
+
+There are two things to read here. First, sample $3$ gets the point right on its own, but $\{1,2\}$ together also get it right. This \emph{redundancy} makes $\phi_3$ equal to $\tfrac23$ rather than $1$. \textbf{Cooperative game values automatically discount substitutability.} Second, precisely because of that property, the value depends on the other samples. If $\{1,2\}$ had not been in the dataset, we would have had $\phi_3=1$.
+
+\begin{exercise}\labexercise{39.3.4}
+	In the example above, add a sample $4$, but set $v$ so that it plays exactly the same role as sample $3$ (that is, the value is $1$ as long as either $3$ or $4$ is present). Compute how far $\phi_3$ drops, and write in one sentence how that value connects to the claim of \refsubsec{39.3.6}.
+\end{exercise}
+
+
+\subsection{Testing Whether an Attribution Is Causal by Removal}\labsubsec{39.3.5}
+There is only one way to test an attribution: \textbf{actually delete the indicated samples and retrain.} A correlation coefficient is not a test.
+
+Attention must be paid to the direction. If the query point is predicted \emph{wrongly}, the samples that must be deleted to fix it are those with the most \emph{negative} influence. Deleting samples with positive influence should, conversely, make things worse. Whether the two directions diverge is the heart of the test\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH39/39_3_5_attribution_causality.ipynb}.}.
+
+On long-tailed data with $500$ training and $1200$ test samples, we built the ground truth with $500$ subsample models. The query point was chosen as one that the reference model gets wrong with a margin of $-0.1590$ but that the subsample models get right $42.60\%$ of the time: a test point of a cluster with only $2$ training samples. Had we chosen a point that is only barely wrong, deleting anything would flip it half the time, and the interventional experiment would be meaningless.
+
+\textbf{One: measuring the ground truth in two ways reveals the noise in the ground truth.} The Spearman correlation between the influence measured by correctness ($0/1$) and the influence measured by margin is $0.7375$. They diverge this much even though the same definition was merely measured on two scales with the same $500$ models. The correlations below should be read with this value as a ceiling. That ceiling, however, applies when the ground truth is measured on the correctness scale and over the same $500$ samples. The correlations in ``Two'' below meet that condition, but the $0.9286$ of ``Four,'' which compares eight samples on the margin scale, does not, so it cannot be set side by side with this ceiling.
+
+\textbf{Two: the approximations barely track the ground truth.} The Kendall correlation with the ground truth (margin) is $+0.1336$ for the influence function, $-0.0110$ for TracIn, and $+0.0546$ for a fake baseline that \emph{does not look at the model at all} (the input distance to the query point). The correlations between methods are even lower, between $-0.0011$ and $+0.0484$. \textbf{The three methods give different rankings.}
+
+\textbf{Three: and yet removal experiments tell the rankings apart.} We track the margin of the query point as the number of deleted samples increases from $1$ to $40$. The ground truth (margin) fixes it at $k=10$, and at that point overall accuracy actually rises by $+0.0042$. The influence function also fixes it at $k=10$ but loses $-0.0033$ overall. TracIn fixes it at $k=40$, losing $-0.0442$. The fake baseline and the random control \textbf{never fix it} up to $k=40$. And the \emph{opposite direction} (removing the samples with the most positive influence first) drags the margin down from $-0.159$ to $-1.697$.
+
+This contrast is the conclusion of this section. \textbf{A rank correlation of $0.13$ looks low but is causally useful, whereas the fake baseline, with a rank correlation of $0.05$, is useless.} Judging by correlation coefficients alone, one could not have told the three apart.
+
+\textbf{Four: cooperative game values can be computed for small samples.} We chose $8$ samples and computed all $256$ subsets. The efficiency axiom is confirmed exactly, $+1.2042=+1.2042$, and the Spearman correlation with the ground truth (margin) is $0.9286$. The last row of \reftab{39.3.2-cost}, \textbf{axiomatically right and computationally impossible}, is confirmed here: $n=8$ took $2^8$ trainings.
+
+\textbf{Five: value does not transfer.} We replaced half of the training set with different data and remeasured the ground-truth influence of the same $250$ samples. The Spearman correlation between the two contexts is $0.1338$, and the top-$10$ overlap is $0.20$. The single most important sample was ranked number $1$ in both contexts, but the rest of the rankings are effectively unrelated. This confirms \refsubsec{39.3.6}.
+
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_39_3_5.pdf}
+	\caption[Causal Tests of Attribution]{(a) How well three approximations track the ground truth, with a fake baseline alongside. (b) The margin of the query point when harmful samples are deleted first; in the opposite direction it is never fixed. (c) Cooperative game values computed exactly on eight samples. (d) The same samples, a different dataset.}
+	\labfig{39.3.5-attr}
+\end{figure*}
+
+
+\subsection{Context-Dependent Value That Depends on the Whole Dataset}\labsubsec{39.3.6}
+The hand calculation of \refsubsec{39.3.4} already foreshadowed this: the value of sample $3$ depends on whether $\{1,2\}$ is in the dataset.
+
+This is not a problem of approximation but \textbf{a property of the definition}. The $v$ of \refeq{39.3.1-shap} depends on the whole dataset, and so does $\phi_i$. The same goes for influence functions, because $H$ is built from all the samples.
+
+The practical implications are large. In data markets or contribution rewards, the sentence ``this sample is worth so much'' \textbf{has no meaning unless the dataset is specified.} And datasets keep changing.
+
+
+\subsection{Results Can Differ Greatly between Approximation Methods}\labsubsec{39.3.7}
+This is why the experiment of \refsubsec{39.3.5} also measures the mutual correlations among the four scores. If agreement between methods is low, the claim ``this sample is the cause'' \textbf{cannot be reproduced unless it states which method was used.}
+
+We saw the same structure in \refsubsec{19.4.8}: different measures give different conclusions, and there is no external standard to judge which is right. In this chapter there is at least an external standard, namely \emph{actually deleting the samples}. That is why \refsubsec{39.3.5} was placed at the center of this section.
+
+\clearpage
+
+\section{Data Deletion and Machine Unlearning}\labsec{39.4}
+The previous three sections asked ``what did this sample do?'' This section asks ``can it be undone?'' The question starts from legal requirements, but technically it is far more delicate, because one must first settle what has to be shown in order to say that something has been deleted.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How do exact unlearning and approximate unlearning differ?
+	\item How is it verified that something has been unlearned?
+	\item How is this unlearning related to catastrophic forgetting?
+\end{enumerate}
+
+\subsection{The Problem Setting and Two Kinds of Unlearning}\labsubsec{39.4.1}
+We start by stating the definitions precisely.
+
+\begin{definition}[Exact Unlearning]\labdef{39.4.1-exact}
+	For a learning algorithm $\mathcal{A}$ and an unlearning procedure $\mathcal{U}$, the procedure $\mathcal{U}$ is called \emph{exact unlearning} for a sample $z_i$ if, for every $S$ and every measurable set $E$,
+	\begin{equation}
+		\Pr\bigl[\mathcal{U}(\mathcal{A}(S),S,z_i)\in E\bigr]
+		=\Pr\bigl[\mathcal{A}(S\setminus\{z_i\})\in E\bigr]
+		\labeq{39.4.1-exact}
+	\end{equation}
+	That is, \textbf{the distribution of the unlearned model is the same as that of a model trained without that sample from the start}\sidecite{cao2015towards,bourtoule2021machine}.
+\end{definition}\index{exact unlearning}\index{machine unlearning}
+
+\begin{definition}[Approximate Unlearning]\labdef{39.4.1-approx}
+	In the same framework, $(\varepsilon,\delta)$-\emph{approximate unlearning} relaxes the equality of \refeq{39.4.1-exact} in the same form as differential privacy. It requires that
+	\begin{equation}
+		\Pr\bigl[\mathcal{U}(\cdot)\in E\bigr]\leq e^{\varepsilon}\Pr\bigl[\mathcal{A}(S\setminus\{z_i\})\in E\bigr]+\delta
+		\labeq{39.4.1-approx}
+	\end{equation}
+	and its symmetric counterpart hold for every $E$\sidecite{guo2020certified,sekhari2021remember}.
+\end{definition}\index{approximate unlearning}
+
+\reftab{39.4.1-two} sets the two side by side.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Two Kinds of Unlearning]{A comparison of exact and approximate unlearning. The last row is the point most often confused in practice.}
+	\labtab{39.4.1-two}
+	\begin{tabular}{@{}L{0.24\linewidth}L{0.31\linewidth}L{0.34\linewidth}@{}}
+		\toprule
+ & \bfseries Exact unlearning & \bfseries Approximate unlearning \\
+		\midrule
+		guarantee & identical distributions & distributions identical within $e^\varepsilon$ \\
+		representative construction & sharded training, full retraining & one Newton step, reverting gradient updates \\
+		cost & retraining one shard & a single update \\
+		performance loss & grows with the number of shards & small \\
+		verification & follows from the construction & \textbf{a separate audit is needed} \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+
+\subsection{Constructing Exact Unlearning, and Its Cost and Performance Loss}\labsubsec{39.4.2}
+The simplest exact unlearning is full retraining. The standard construction that makes it cheap is sharded training\sidecite{bourtoule2021machine}.\index{sharded training}
+
+\begin{algorithm}[!htbp]
+	\caption{Sharded Training and Deletion}
+	\labalg{39.4-sisa}
+	\KwIn{training set $S$, number of shards $C$, learning procedure $\mathcal{A}$}
+	\KwOut{ensemble $\{\theta_1,\dots,\theta_C\}$ and a deletion procedure}
+	split $S$ into disjoint shards $S_1,\dots,S_C$\;
+	\lFor{$r=1$ \KwTo $C$}{$\theta_r\leftarrow\mathcal{A}(S_r)$}
+	\tcp{prediction: a vote of the shard models}
+	\SetKwFunction{FDel}{Delete}
+	\SetKwProg{Fn}{Procedure}{:}{}
+	\Fn{\FDel{$z_i$}}{
+		find the index $r$ of the shard containing $z_i$\;
+		$S_r\leftarrow S_r\setminus\{z_i\}$\;
+		$\theta_r\leftarrow\mathcal{A}(S_r)$ \tcp*{retrain only one shard}
+	}
+\end{algorithm}
+
+Why \refeq{39.4.1-exact} holds follows directly from the construction. Since the shards are disjoint and each shard is trained independently, the distribution of the ensemble after deleting $z_i$ is the same as that of the ensemble built without $z_i$ from the start.
+
+The cost drops to $1/C$, but two things are lost: the data each model sees shrinks to $1/C$, and the vote discards the confidence of the individual models. \textbf{Where that loss concentrates is the heart of this section}, and \refsubsec{39.4.5} measures it.
+
+
+\subsection{The Verification Problem of Approximate Unlearning}\labsubsec{39.4.3}
+The representative construction of approximate unlearning is to use \refthm{39.2.1-infl} in reverse, namely the Newton update that takes one step toward the optimum with sample $i$ removed:
+\begin{equation}
+	\theta^{-i}\leftarrow\hat\theta+\frac{1}{n}H^{-1}\nabla_\theta\ell(z_i,\hat\theta)
+	\labeq{39.4.3-newton}
+\end{equation}
+We first establish where this update departs from the exact leave-one-out solution.
+
+\begin{theorem}[Closed Form of the Leave-One-Out Solution for a Quadratic Objective]\labthm{39.4.3-newton}
+	In ridge regression $\hat\theta=G^{-1}A^{\!\top}y$ with $G=A^{\!\top}A+\lambda I$, the exact solution with sample $i$ excluded is
+	\begin{equation}
+		\hat\theta_{-i}=\hat\theta+\frac{G^{-1}a_i\,r_i}{1-h_i},
+		\qquad
+		r_i=a_i^{\!\top}\hat\theta-y_i,
+		\qquad
+		h_i=a_i^{\!\top}G^{-1}a_i
+		\labeq{39.4.3-exact}
+	\end{equation}
+	That is, the one-step update of \refeq{39.4.3-exact} is \textbf{not an approximation but an identity}. By contrast, \refeq{39.4.3-newton} lacks the factor $1/(1-h_i)$, so even for a quadratic objective it remains an approximation, and it approaches \refeq{39.4.3-exact} only when $h_i$ is small.
+\end{theorem}
+
+\begin{proof}
+	Removing sample $i$ gives $G_{-i}=G-a_ia_i^{\!\top}$, and $A^{\!\top}y$ becomes $A^{\!\top}y-a_iy_i$. By Sherman--Morrison,
+	\begin{equation}
+		G_{-i}^{-1}=G^{-1}+\frac{G^{-1}a_ia_i^{\!\top}G^{-1}}{1-h_i}
+	\end{equation}
+	so
+	\begin{align}
+		\hat\theta_{-i}
+		&=\Bigl(G^{-1}+\frac{G^{-1}a_ia_i^{\!\top}G^{-1}}{1-h_i}\Bigr)\bigl(A^{\!\top}y-a_iy_i\bigr)\notag\\
+		&=\hat\theta-G^{-1}a_iy_i
+		+\frac{G^{-1}a_i}{1-h_i}\bigl(a_i^{\!\top}\hat\theta-h_iy_i\bigr)\notag\\
+		&=\hat\theta+G^{-1}a_i\left[\frac{a_i^{\!\top}\hat\theta-h_iy_i}{1-h_i}-y_i\right]\notag\\
+		&=\hat\theta+G^{-1}a_i\cdot\frac{a_i^{\!\top}\hat\theta-h_iy_i-y_i+h_iy_i}{1-h_i}
+		=\hat\theta+\frac{G^{-1}a_ir_i}{1-h_i}
+	\end{align}
+	which yields \refeq{39.4.3-exact}.
+\end{proof}
+
+\refthm{39.4.3-newton} matters because \textbf{it provides a baseline}. If the same update breaks in a deep network, that is not because the update formula is wrong but because the objective is not quadratic. This theorem is what separates where a problem lies with the construction from where it lies with the object being unlearned.
+
+And here the verification problem begins. \refeq{39.4.1-approx} is a statement about \emph{distributions}, so it cannot be checked by looking at a single model. Three proxy metrics are used in practice.
+
+\textbf{One: parameter distance.} How close is the model to the retrained one? Since retraining itself varies from seed to seed, the reference wobbles.
+
+\textbf{Two: behavioral distance.} How close are the predictive distributions? This is closer to \refdef{39.4.1-exact}, but it still compares a single draw from each distribution.
+
+\textbf{Three: membership inference audits.} Is the deleted sample still judged to be a member? This is the only method that measures from \emph{the attacker's point of view}, and it uses the tools of \refch{CH52} as they are.
+
+\begin{dlcaution}
+	All three metrics must be reported together with their \textbf{noise floor}. If the distance between retrainings that differ only in seed is larger than the distance before and after unlearning, nothing can be tested with that metric.
+\end{dlcaution}
+
+
+\subsection{The Cost of Sharded Retraining as a Function of Deletion Request Frequency}\labsubsec{39.4.4}
+We write the cost of \refalg{39.4-sisa} as a function of request frequency, normalizing one full retraining to a cost of $1$.
+
+\begin{proposition}[Expected Cost of Sharded Retraining]\labprop{39.4.4-cost}
+	Suppose there are $C$ shards and $Q$ deletion requests fall on the shards uniformly and independently. If each request is processed immediately, the expected total cost is
+	\begin{equation}
+		C_{\mathrm{now}}=\frac{Q}{C}
+		\labeq{39.4.4-now}
+	\end{equation}
+	and if the $Q$ requests are collected and only the affected shards are processed once each, it is
+	\begin{equation}
+		C_{\mathrm{batch}}=\bbE\!\left[\frac{|\{r:\text{shard }r\text{ is affected}\}|}{C}\right]
+		=1-\Bigl(1-\frac1C\Bigr)^{\!Q}
+		\labeq{39.4.4-batch}
+	\end{equation}
+	%
+\end{proposition}
+
+\begin{proof}
+	Immediate processing retrains one shard per request, so the cost is $Q\cdot(1/C)$. In batch processing, the probability that shard $r$ is not affected is $(1-1/C)^Q$, so the expected number of affected shards is $C\bigl[1-(1-1/C)^Q\bigr]$, and dividing by $C$ gives \refeq{39.4.4-batch}.
+\end{proof}
+
+The two formulas say opposite things. \refeq{39.4.4-now} is linear in $Q$, so for $Q>C$ it is \textbf{more expensive than full retraining}. \refeq{39.4.4-batch} never exceeds $1$, but for $Q\gtrsim C$ it sticks to $1$ and the gain disappears. Where actual operation falls between the two extremes is decided by how much delay can be tolerated.
+
+\begin{exercise}\labexercise{39.4.4}
+	Show that taking the limit $C\to\infty$ in \refeq{39.4.4-batch} with $Q/C=\rho$ held fixed gives $1-e^{-\rho}$. Then find the $\rho$ at which ``the gain of batch processing drops to half,'' that is, the $\rho$ with $1-e^{-\rho}=0.5$, and discuss how many days the batching period should be for a service with $50$ deletion requests per day and $32$ shards.
+\end{exercise}
+
+
+\subsection{Verifying Approximate Unlearning by Membership Inference}\labsubsec{39.4.5}
+We measure the claims of the previous four subsections one by one, in this order: starting from a check of \refthm{39.4.3-newton}, we move on to what breaks in deep networks, where the cost and the damage of sharded training fall, and what an audit looks at\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH39/39_4_5_unlearning_audit.ipynb}.}.
+
+\textbf{One: for a quadratic objective, the closed form of the leave-one-out solution is exact.} On the six samples with the largest leverage and the six with the smallest, the parameter difference between \refeq{39.4.3-exact} and actual retraining is at most $2.7\times10^{-14}$. The difference is of the same order for a sample with leverage $0.027$ and one with leverage $0.453$, so the error comes not from approximation but from floating point. In cost, one Newton step is $1/31$ of a retraining.
+
+\textbf{Two: in deep networks, the noise floor is larger than the signal.} We apply the same update to a small multilayer perceptron and measure the total variation distance between predictive distributions. The reference is the model retrained from scratch without that sample. The original model is at $0.0193$, and one influence-function step is at $0.0184$; that is, \textbf{one step reduced the distance by only $5\%$.} Yet a model retrained with only the seed changed is at $0.0407$, more than twice as far away as the difference before and after unlearning. This is what the caution box of \refsubsec{39.4.3} demands. \textbf{Under this condition, neither ``it has unlearned'' nor ``it has not unlearned'' can be tested.}
+
+\textbf{Three: the damage of sharded training falls on the tail.} As the number of shards increases from $1$ to $32$, the voting accuracy drops by $0.1189$ ($0.9300\to0.8111$). Over the same range, the rare group (clusters with $4$ or fewer training samples) drops by $0.2036$ ($0.5955\to0.3918$), $1.7$ times as much. The reason is the same as in \refthm{39.1.2-longtail}. A tail sample goes into only one shard, and the remaining $C-1$ models have never seen it.
+
+\textbf{Four: the two formulas of \refprop{39.4.4-cost} really do diverge.} With $C=4$ and $200$ requests, immediate processing costs as much as $50$ full retrainings, while batch processing costs $1.000$. With $C=32$ and $10$ requests, immediate processing is at $0.31$ and batch processing at $0.272$, so both are gains, but when the requests grow to $200$, immediate processing becomes $6.25$ and batch processing $0.998$. \textbf{The gain of sharded training is real only when deletions are rare and delay is tolerated.}
+
+\textbf{Five: an audit must be read at a low false positive rate, not on average.} We compared two attacks using $200$ shadow models and $200$ target models. The global-threshold attack has an average AUC of $0.6060$, which says ``better than random,'' but its true positive rate at a false positive rate of $1\%$ is $0.0027$, \textbf{lower even than random guessing.} The likelihood-ratio attack, calibrated per sample, has an AUC of $0.7775$ and a true positive rate of $0.1282$ at the same point, that is, $12.8$ times random. At a false positive rate of $0.1\%$, the global attack is at $0.0000$ and the likelihood-ratio attack at $0.0474$. \textbf{With the same data and the same models, changing the metric reverses the conclusion.}
+
+\textbf{Six: the vulnerable samples are the memorized samples.} The Spearman correlation between the per-sample attack AUC and the memorization score of \refdef{39.1.1-mem} is $+0.8248$, and with cluster size it is $-0.7557$. The average attack AUC by memorization-score bin increases monotonically: $0.6690$ on $[0,0.05)$, $0.8689$ on $[0.05,0.2)$, $0.9081$ on $[0.2,0.5)$, $0.9625$ on $[0.5,0.8)$, and $0.9934$ on $[0.8,1]$. In the last two bins, the samples with AUC above $0.9$ make up $97.4\%$ and $100\%$, respectively. \textbf{\refsec{39.1} and \refsec{39.4} were measuring the same thing.}
+
+\textbf{Seven: deleting the record does not remove the information.} We plant one near-duplicate of the most vulnerable sample (attack AUC $1.000$, memorization score $0.945$, a singleton cluster) and then exactly delete only the original. Sweeping the distance to the duplicate, the fraction of information that remains is $52.7\%$ at distance $0$, $44.0\%$ at $1.0$, $28.9\%$ at $2.0$, $14.5\%$ at $3.0$, and $1.5\%$ at $5.0$. This curve decreases in the same order as the kernel similarity induced by the random features ($1.0000$, $0.7827$, $0.3753$, $0.1103$, $0.0022$), though not in proportion to it. \textbf{If the duplicate is closer than the width of the feature space ($\gamma=0.245$, $1/\sqrt{2\gamma}=1.43$), the effect of exact deletion is greatly reduced} (even at distance $1.0$, $44.0$\% of the information remains). Panel (a) of \reffig{39.4.5-unlearn} shows the gap discussed in \refsubsec{39.4.6}.
+
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_39_4_5.pdf}
+	\caption[Unlearning and Auditing]{(a) If a near-duplicate remains, information remains even after deletion, and the amount remaining follows the kernel similarity. (b) The damage of sharded training concentrates on the rare group. (c) One must look at a low false positive rate, not the average AUC. (d) The memorized samples are the vulnerable samples.}
+	\labfig{39.4.5-unlearn}
+\end{figure*}
+
+
+\subsection{Deletion Claims without a Verification Procedure Are Meaningless}\labsubsec{39.4.6}
+\refdef{39.4.1-exact} and \refdef{39.4.1-approx} are both statements about \emph{distributions}, and a statement about distributions is not confirmed by showing a single model. So the claim ``we deleted it'' \textbf{is not a testable sentence unless it also states by what procedure, and by measuring what, it was confirmed}\sidecite{thudi2022necessity}.
+
+This distinction matters especially in a regulatory context, because what the law requires and what the technology guarantees are different.
+
+\textbf{What the law requires} is, by and large, ``that information about that person no longer be processed.''
+
+\textbf{What the technology guarantees} is \refeq{39.4.1-exact} or \refeq{39.4.1-approx}, that is, ``that the result be indistinguishable from one without that single record.''
+
+The two are not the same. If a near-duplicate remains, information about that person remains even when the single record is deleted exactly. \refsubsec{39.4.5} measures this gap as a function of distance in feature space.
+
+
+\subsection{Where the Same Word Is Used with Opposite Meanings}\labsubsec{39.4.7}
+The word \emph{forgetting} is used twice in this book, with opposite meanings.
+
+\textbf{The catastrophic forgetting of \refsec{24.3}} is an unwanted phenomenon: an old task is lost while a new one is learned, and the goal is to prevent it.
+
+\textbf{The forgetting of this section}, machine unlearning, is a desired outcome: it erases the traces of particular samples, and the goal is to make sure that it does.
+
+Nor are the two problems technically unrelated. The techniques for mitigating catastrophic forgetting (replay buffers, regularization, parameter isolation) are all devices that \emph{preserve} the traces of old data, so left as they are, they make machine unlearning harder. In a system that uses a replay buffer, processing a deletion request requires erasing the buffer as well, and missing this is a typical failure in practice.
+
+\clearpage
+
+\section{The Three-Way Tension among Memorization, Generalization, and Privacy}\labsec{39.5}
+This section puts into one picture what the previous four sections each treated separately. Long-tail memorization is necessary for performance (\refsec{39.1}), privacy forbids it (\refch{CH52}), and compression-based bounds penalize it (\refsec{33.6}). The three demands pull on the same quantity in different directions.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How do the three goals constrain one another?
+	\item Where does the cost of privacy protection fall most heavily?
+	\item Can the three goals be improved simultaneously?
+\end{enumerate}
+
+\subsection{Placing the Three Goals in One Picture}\labsubsec{39.5.1}
+Stated precisely, the three vertices are as follows.
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[scale=0.86]
+		\coordinate (A) at (90:1.55);
+		\coordinate (B) at (210:1.55);
+		\coordinate (C) at (330:1.55);
+		\draw[okSky!70!black, very thick] (A) -- (B);
+		\draw[okOrange, very thick] (B) -- (C);
+		\draw[okVerm, very thick] (C) -- (A);
+		\node[font=\scriptsize, anchor=south] at (A) {tail performance};
+		\node[font=\scriptsize, anchor=north] at (B) {privacy};
+		\node[font=\scriptsize, anchor=north, align=center] at (C) {compression\\bounds};
+		\node[font=\scriptsize, okSky!70!black, anchor=south, rotate=60]
+			at ($(A)!0.5!(B)$) {39.1 vs.\ 52};
+		\node[font=\scriptsize, okOrange, anchor=north] at ($(B)!0.5!(C)$) {51};
+		\node[font=\scriptsize, okVerm, anchor=south, rotate=-60]
+			at ($(C)!0.5!(A)$) {33.6};
+		\node[font=\scriptsize] at (0, -0.15) {$\mathrm{mem}(i)$};
+	\end{tikzpicture}
+	\caption[The Three-Way Tension]{All three demands speak to one another through the same quantity---the per-sample memorization score. Each edge is labeled with the chapters that deal with that tension.}
+	\labfig{39.5.1-tri}
+\end{marginfigure}
+
+\textbf{Vertex one: tail performance.} This is what \refthm{39.1.2-longtail} demands. To get rare subpopulations right, $\mathrm{mem}(i)$ must be large.
+
+\textbf{Vertex two: privacy.} This is what differential privacy demands. The presence of a single sample must not change the output distribution by more than a factor of $e^\varepsilon$, so $\mathrm{mem}(i)$ must be small. In fact, $(\varepsilon,\delta)$-DP directly gives an upper bound on the memorization score:
+\begin{equation}
+	\mathrm{mem}(i)\leq e^{\varepsilon}-1+\delta
+	\labeq{39.5.1-bound}
+\end{equation}
+This inequality follows from substituting the definition of DP directly into the two probabilities of \refdef{39.1.1-mem}.
+
+\textbf{Vertex three: compression-based bounds.} The PAC-Bayes and MDL-type bounds of \refsec{33.6} penalize how far one has moved from the prior. Moving the parameters a lot for the sake of a single sample is exactly an increase in description length, so memorization loosens the bounds. \textbf{The performance that the bounds cannot explain comes precisely from memorization.}
+
+\refeq{39.5.1-bound} is the backbone of this entire section. With the $\varepsilon=8$ used in practice, the right-hand side is $2980$, so it constrains nothing; at $\varepsilon=1$ it is $1.72$, still above the largest value a memorization score can take, and at $\varepsilon=0.1$ it is $0.105$, where it bites at once. \textbf{The moment $\varepsilon$ drops below one, the bound collides head-on with the long-tail theorem.}
+
+
+\subsection{Costs That Fall Unequally on the Long Tail and on Minority Groups}\labsubsec{39.5.2}
+\refeq{39.5.1-bound} applies equally to every sample, but the cost does not fall equally. There are two reasons.
+
+\textbf{One: what there is to lose differs.} Samples from common subpopulations have $\mathrm{mem}(i)\approx0$ to begin with, so the upper bound does not bite. In the measurements of \refsubsec{39.1.5}, the average memorization score of clusters of size $31$ or more was $0.0138$. An upper bound of $0.105$ is no constraint at all for them. By contrast, the $0.6136$ of singleton clusters is cut off at once.
+
+\textbf{Two: clipping bites first.} DP-SGD clips per-sample gradients before adding noise. The gradients of samples not yet fitted are large, and such samples are concentrated in the tail, so \textbf{clipping takes away the size of the learning step exactly where the most learning remains.} \refsubsec{39.5.5} measures these two mechanisms separately.
+
+This phenomenon has been confirmed repeatedly in the literature\sidecite{bagdasaryan2019differential,suriyakumar2021chasing}. This is where the fairness discussion of \refch{CH51} meets the privacy discussion of \refch{CH52}.
+
+
+\subsection{When Simultaneous Improvement Is Possible: An Open Problem}\labsubsec{39.5.3}
+Stated honestly: \textbf{no general conditions are known under which the three goals can be improved simultaneously.}
+
+There are a few partial answers.
+
+\textbf{Increasing the data.} As \refeq{39.1.4-mem} shows, the need for memorization disappears as $\lambda=np/M$ grows. Sampling the tail more improves all three goals together. However, ``sampling the tail more'' means collecting more data from minority groups, which is itself a privacy problem.
+
+\textbf{Deduplication.} As \refsec{38.4} discussed, removing near-duplicates makes the effective data size honest and at the same time reduces extractability. It is a rare case in which scaling, memorization, and privacy all support the same measure. Moreover, as the last experiment of \refsubsec{39.4.5} shows, information remains after deletion if duplicates remain, so deduplication \emph{increases} the effect of deletion. Deduplication, however, also carries the risk of losing rare samples along with the duplicates.
+
+\textbf{Different budgets for different groups.} Giving the tail a larger $\varepsilon$ restores performance, but it is an allocation that \textbf{gives less protection to those who need it most}. It is technically possible and normatively troubling.
+
+None of the three answers is complete. Leaving this as an open problem is the conclusion of this section.
+
+
+\subsection{Estimating the Relation between the Long-Tail Fraction and the Cost of Privacy}\labsubsec{39.5.4}
+We estimate the cost of privacy using the model of \refsubsec{39.1.4} as it stands.
+
+Under $\varepsilon$-DP, \refeq{39.5.1-bound} gives $\mathrm{mem}(i)\leq\mu(\varepsilon)\triangleq e^\varepsilon-1+\delta$. Substituting this into the lower bound \refeq{39.1.2-lb} of \refthm{39.1.2-longtail}, the additional error satisfies
+\begin{equation}
+	\Delta R(\varepsilon)\ \geq\ \Bigl(1-\frac1K-\min\Bigl\{\mu(\varepsilon),1-\frac1K\Bigr\}\Bigr)\,\tau_n,
+	\qquad
+	\tau_n=p\,\lambda e^{-\lambda}
+	\labeq{39.5.4-cost}
+\end{equation}
+However, what \refeq{39.1.2-lb} bounds is the \emph{total} error, so reading the left-hand side of \refeq{39.5.4-cost} as the error that privacy imposes \emph{in addition} requires the assumption that the baseline that allows memorization has an error of $0$. The $R_{\mathrm{mem}}=\tfrac{1}{2}\,p\,e^{-\lambda}$ of \refeq{39.1.4-mem} is close to that assumption only when $\lambda$ is large. There are three things to read here.
+
+\textbf{One: the cost is proportional to the tail mass.} If $\tau_n$ doubles, the accuracy cost of privacy doubles too. How long-tailed the data is, is precisely the price of DP.
+
+\textbf{Two: the cost is largest at $\lambda=1$.} Differentiating $\tau_n=p\lambda e^{-\lambda}$ with respect to $\lambda$ shows that it is maximized at $\lambda=1$, so \textbf{DP is cheap when there is very little or very much data, and most expensive in between.} With very little data, nothing would be learned anyway, and with very much data, the model learns even without memorization.
+
+\textbf{Three: this cost is an error not of the whole but of the tail.} If the tail mass is $\tau_n=0.05$, it looks like a loss of $5$ points in overall accuracy, but for the people who belong to that tail, it means losing almost everything.
+
+\begin{exercise}\labexercise{39.5.4}
+	For $p=0.3$, $M=2000$, and $n=1500$ (so that $\lambda=0.225$), find $\tau_n$, and with $\delta=10^{-5}$, compute the lower bound of \refeq{39.5.4-cost} for each $\varepsilon\in\{0.1,0.5,1,2,8\}$ and list the results in a table. Discuss from which $\varepsilon$ on the lower bound becomes $0$, and how that fact relates to the claim that ``with $\varepsilon=8$ it is safe.''
+\end{exercise}
+
+
+\subsection{Overall and Subgroup Accuracy as a Function of the Noise Level}\labsubsec{39.5.5}
+We test the prediction of \refeq{39.5.4-cost} by measurement. The noise multiplier $\nu$ and the clipping threshold $c$ follow the notation of \refalg{52.4.1-dpsgd}. Sweeping the noise multiplier, we measure the accuracy separately for the whole data, the common group, the intermediate group, and the rare group, separate the contributions of clipping and noise, and then set the guaranteed $\varepsilon$ side by side with the $\varepsilon$ that attacks prove\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH39/39_5_5_dp_subgroup_cost.ipynb}.}.
+
+The setup has $900$ training samples, batches of $64$ (sampling rate $q=0.0711$), $400$ steps, and $\delta=10^{-5}$. We computed the R\'enyi differential privacy of the subsampled Gaussian mechanism at integer orders and converted it to $(\varepsilon,\delta)$\sidecite{abadi2016deep,mironov2019renyi,balle2020hypothesis}.
+
+\textbf{One: composition accumulates like a square root.} For noise multipliers $\nu=0.5,1,2,4,8$, we get $\varepsilon=106.06$, $10.92$, $3.64$, $1.55$, $0.71$. Quadrupling the number of steps multiplies $\varepsilon$ by roughly $2.1$\,--\,$2.2$. \textbf{Training longer is cheaper in budget than one might think, and reducing the noise is expensive.} There is one exception. At $\nu=0.5$ the factor rises to $3.71$, because the optimal order then sticks to the lower limit $2$ and the accounting can no longer pick the optimum. \textbf{That is exactly the regime in which the reported $\varepsilon$ becomes especially loose.}
+
+\textbf{Two: the common group pays almost nothing.} The baseline without privacy is $0.9550$ overall, $1.0000$ for the common group, $0.9580$ for the intermediate group, and $0.7037$ for the rare group. At $\varepsilon=3.64$, the common group drops to $0.9893$, losing only $0.0107$, while the intermediate group loses $0.2021$ and the rare group $0.4709$. \textbf{Overall accuracy shows a loss of $11$ points, but the tail loses $67\%$ in relative terms.} This is exactly the structure that \refeq{39.5.4-cost} predicted.
+
+\textbf{Three: clipping bites before noise does.} Even with the noise set to $0$ and only clipping applied, the rare group falls ($0.7037\to0.5238$). Tightening the threshold to $c=0.2$ gives $0.4180$. The common group stays at $1.0000$ in both cases. The reason lies in the gradient norms. At the end of training, the median is $3.2381$ for the rare group and $0.0408$ for the common group, a factor of $79.4$, and the fractions exceeding the threshold $c=1$ are $78.8\%$ and $2.2\%$, respectively. \textbf{The gradient norm is a proxy for ``there is still something to learn from this sample,'' so clipping takes away the size of the learning step exactly where the most learning remains.}
+
+\textbf{Four: the memorization that privacy erases is the memorization of the tail.} We fed the same procedure into \refalg{39.1-mem} and measured the memorization scores again. At $\varepsilon=3.64$, while the average memorization score of the rare group falls ($0.4772\to0.0524$), the intermediate group changes by $+0.0038$ and the common group by $+0.0094$; they effectively do not move. The overall average goes $0.0506\to0.0199$. \textbf{\refeq{39.5.1-bound} applies to everyone, but only the tail feels it.}
+
+\textbf{Five: guarantees and proofs are one to three orders of magnitude apart.} We took $40$ audit samples ($20$ rare + $20$ common), inserted half of them into each run, trained $60$ models per setting, and inverted the observed $(\mathrm{FPR},\mathrm{FNR})$ to obtain lower bounds on $\varepsilon$\sidecite{jagielski2020auditing,nasr2021adversary}. At $\nu=0.5$ the guarantee is $106.06$ against a proven $0.199$; at $\nu=1$, $10.92$ against $0.151$; and at $\nu=2$, $3.64$ against $0.326$. The gap varies erratically with the noise, and that in itself is worth reading. \textbf{The empirical lower bound, too, is a noisy estimate limited by the number of audit samples.}
+
+\textbf{Six: in audits, too, the tail shows up first.} Without privacy, the attack AUC is $0.8573$ for rare samples and $0.5252$ for common samples. Adding noise makes both converge to $0.5$. That \textbf{the way exposure is removed also removes accuracy} is the same story as the numbers of the second observation.
+
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_39_5_5.pdf}
+	\caption[The Bill for Privacy]{(a) As the privacy budget is tightened, the four curves fall away from their baselines at different rates. (b) The samples exceeding the clipping threshold are concentrated in the rare group. (c) The memorization that privacy erases belongs to the tail. (d) The gap between the epsilon guaranteed by the accounting and the epsilon proven by the audit.}
+	\labfig{39.5.5-dp}
+\end{figure*}
+
+
+\subsection{Distinguishing Technical Trade-Offs from Ethical Answers}\labsubsec{39.5.6}
+Stated precisely, what this chapter has provided is \textbf{a curve saying that lowering $\varepsilon$ by this much lowers tail accuracy by this much}. Which point on that curve to choose is a question this chapter does not answer.
+
+Two expressions that blur this distinction must be guarded against.
+
+\textbf{One: ``we found the optimal trade-off point.''} There is no optimal point on a trade-off curve. A point is fixed only once one decides what matters and how much, and that decision is a choice, not a measurement.
+
+\textbf{Two: ``on average, the effect is small.''} As \refsubsec{39.5.5} shows, the common group pays almost nothing and the tail pays nearly all of it. The average erases that allocation. \textbf{Choosing an aggregate metric is itself already a normative choice.}
+
+\refsubsec{25.6.7} stated the same principle: technical analysis goes as far as stating the options and their costs, and what comes after that is a different kind of discussion.
+
+
+\subsection{A Bridge from Part~6 to Part~8}\labsubsec{39.5.7}
+Part~6 asked ``why do models generalize?'' It walked the three strands (uniform convergence, the bias of the algorithm, and scaling) in turn and established how far each one explains.
+
+This chapter is the final form of that question. \textbf{If generalization depends on memorizing individual samples, then a theory that explains generalization must explain memorization.} The uniform convergence of \refch{CH33} penalizes memorization, the implicit bias of \refch{CH34} does not predict memorization, and the scaling laws of \refch{CH38} do not mention memorization. None of the three strands handles the phenomenon of this chapter. That is the largest gap that Part~6 leaves behind.
+
+At the same time, this chapter opens the way to three chapters of Part~8.
+
+\textbf{Chapter~51, fairness.} The unequal cost of \refsubsec{39.5.2} is, in the language of \refch{CH51}, a performance gap between groups. \refsubsec{51.6.2} takes up the measurements of this chapter directly.
+
+\textbf{Chapter~52, privacy.} The extractability of \refdef{39.1.1-extract}, the membership inference audits of \refsubsec{39.4.3}, and the DP upper bound of \refeq{39.5.1-bound} are all developed in full in \refch{CH52}. In particular, \refsubsec{52.4.6} carries on the experiment of \refsubsec{39.5.5}.
+
+\textbf{Chapter~46, interpretability.} The attribution of \refsec{39.3} asks ``which training sample is the cause?'', and the attribution of \refch{CH46} asks ``which input feature is the cause?'' The verification problems of the two questions have the same form: the removal experiment of \refsubsec{39.3.5} follows the same logic as the deletion test of \refsec{46.7}.
+
+\refch{CH38} has already written the sentence that closes Part~6: ``predictable'' does not mean ``understood.'' This chapter adds one line to it. \textbf{A large part of the performance that cannot be explained bears the names of individual samples.}
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_39_tukey.jpg}
+	\caption{John Tukey}
+\end{marginfigure}
+
+\begin{kaobox}[title=The statistician who coined words]
+	In 1958, John Tukey (1915--2000) gave a name to the statistical procedure of leaving out one sample and recomputing: the jackknife, that is, a pocketknife. The idea was a tool like a folding knife that can handle almost any problem passably well. A few years earlier, Maurice Quenouille had devised the method to reduce bias; Tukey extended it to variance estimation and made it a general-purpose tool.
+	
+	The wall this chapter ran into is exactly that computation. Measuring the contribution of a single sample exactly requires retraining without that sample, and with $n$ samples that means $n$ retrainings. The jackknife, which leaves one out and measures again, was the first procedure to systematize that work, and influence functions are an attempt to approximate the same thing with derivatives instead of retraining.
+	
+	Tukey was also a maker of words. The word ``bit,'' short for binary digit, is his; Shannon, using it for the first time in his 1948 paper, noted that it had been suggested by Tukey. Tukey is also believed to have been the first to use the word ``software'' in a scholarly journal, in 1958. He studied chemistry at Brown University, then earned a doctorate in topology at Princeton, and throughout his life divided his appointment between Princeton University and Bell Labs.
+	
+	The fast Fourier transform (1965), published with James Cooley, grew out of an idea sketched in a Princeton lecture; it later turned out that the same idea appeared in an unpublished manuscript of Gauss from 1805. His 1977 book \emph{Exploratory Data Analysis} taught readers to plot the data before building a model. The box plot came from that book.
+	
+	In 1962 Tukey wrote: ``Far better an approximate answer to the right question \ldots\ than an exact answer to the wrong question.'' It is a fitting line for a chapter that honestly measures how wrong its approximations are.
+\end{kaobox}

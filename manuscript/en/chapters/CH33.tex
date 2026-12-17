@@ -1,0 +1,948 @@
+% translated-from: d44eeea chapters/CH33.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{What Classical Theory Cannot Explain}\labch{CH33}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}W}{hat} should we do when practice achieves what theory failed to predict? Part 6 starts from that question.
+
+The situation is this. Statistical learning theory was beautifully completed in the late twentieth century. It measures the capacity of a model family, uses that capacity to bound the gap between training error and test error, and says that a large capacity leads to overfitting. This theory was not wrong. \textbf{Its theorems are still true today.} The problem lies elsewhere. When those theorems are applied to today's neural networks, \textbf{the bound exceeds 1.} Since the generalization gap of the 0-1 loss is at most 1 by definition, such a bound says nothing at all.
+
+This chapter describes that gap honestly. It treats four things in turn: what the bias--variance decomposition was assuming (\refsec{33.1}), why uniform convergence bounds become vacuous (\refsec{33.2}), what exactly the random-label experiment brought down (\refsec{33.3}), and where the counterexample called double descent stands (\refsec{33.4}). The second half is about the alternatives: conditions under which a model interpolates and still generalizes (\refsec{33.5}), bounds that actually give values below 1 (\refsec{33.6}), approaches that bypass uniform convergence (\refsec{33.7}), and how to compare all of these with measurements (\refsec{33.8}).
+
+Let us settle one thing in advance. \textbf{This chapter does not claim that ``deep learning has no theory.''} That conclusion does not follow from the evidence this chapter presents, and this book explicitly blocks that leap in \refsubsec{33.3.6}. What collapsed is \emph{a particular kind of explanation}, namely the attempt to explain generalization by the capacity of the model family alone. Sorting out what did not collapse is the real content of this chapter, and the clues that survive become the starting point of \refch{CH34}.
+
+\section{The Bias--Variance Decomposition and Its Premises}\labsec{33.1}
+We start from the picture one learns first: a simple model has a large bias, a complex model has a large variance, and their sum traces a U. This section computes that decomposition by its definition and brings out what it was assuming.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Over what is the expectation in the decomposition taken?
+	\item Does the decomposition hold as it is for the 0-1 loss?
+	\item Is the U-shaped curve a universal law?
+\end{enumerate}
+
+\subsection{Deriving the Squared-Error Decomposition and What the Expectation Is Over}\labsubsec{33.1.1}
+\begin{theorem}[Bias--Variance Decomposition of the Squared Error]\labthm{33.1.1-bv}
+	Let the data $S$ be drawn from the distribution $\mathcal{D}^n$, and let the learning algorithm produce a predictor $\hat f_S$ from $S$. If, for a sample $(x,y)$, $y=f^\star(x)+\varepsilon$, $\bbE[\varepsilon]=0$, and $\operatorname{Var}[\varepsilon]=\sigma^2$, then
+	\begin{equation}
+		\bbE_{S,\varepsilon} [(y-\hat f_S(x))^2 ]
+		=\underbrace{ (\bar f(x)-f^\star(x) )^2}_{\text{bias}^2}
+		+\underbrace{\bbE_S [(\hat f_S(x)-\bar f(x))^2 ]}_{\text{variance}}
+		+\underbrace{\sigma^2}_{\text{noise}}
+		\labeq{33.1.1-bv}
+	\end{equation}
+	where $\bar f(x)=\bbE_S[\hat f_S(x)]$.
+\end{theorem}\index{bias--variance decomposition}
+
+\begin{proof}
+	Since $\varepsilon$ and $S$ are independent, the cross term vanishes. We have $y-\hat f_S=\varepsilon+(f^\star-\hat f_S)$, and
+	\begin{equation*}
+		\bbE [(y-\hat f_S)^2 ]=\sigma^2+\bbE_S [(f^\star-\hat f_S)^2 ]
+	\end{equation*}
+	Adding and subtracting $\bar f$ in the second term gives
+	\begin{equation}
+		\bbE_S [(f^\star-\bar f+\bar f-\hat f_S)^2 ]=(f^\star-\bar f)^2+\bbE_S [(\bar f-\hat f_S)^2 ]
+		\labeq{33.1.1-cross}
+	\end{equation}
+	and the cross term $2(f^\star-\bar f) \bbE_S[\bar f-\hat f_S]$ is 0 by the definition of $\bar f$.
+\end{proof}\index{bias--variance decomposition}
+
+The proof is three lines. But there is one thing in \refeq{33.1.1-bv} that is easy to miss: \textbf{what the expectation $\bbE_S$ is over.} It is an expectation over redrawing the training set.
+
+Why does this matter? Bias and variance are not defined for \emph{a single training outcome}. Holding one trained model and saying ``this model has a large variance'' is, strictly speaking, meaningless. To measure the variance one must \textbf{redraw the training set and train again}.\marginnote{There is a place in practice where this distinction blurs. We return to it in \refsubsec{33.1.7}.}
+
+\subsection{The Decomposition Fails for the 0-1 Loss}\labsubsec{33.1.2}
+\refthm{33.1.1-bv} is a property of the squared error. More precisely, it relies on \textbf{the property that the squared error is a Bregman divergence}. The 0-1 loss is not a Bregman divergence.
+
+\begin{dlcaution}
+	In classification, ``risk $=$ bias $+$ variance'' is \textbf{not an identity.} One can make a plausible definition, but under that definition \textbf{variance reduces the error} in some places.
+\end{dlcaution}
+
+Let us see what changes. A widely used definition for the 0-1 loss is as follows\sidecite{domingos2000unified}. Take the main prediction $y_m(x)$ to be the mode (majority vote) of $\hat f_S(x)$, and define
+\begin{equation}
+	\text{bias}(x)=\bbone[y_m(x)\ne y^\star(x)],\
+	\text{variance}(x)=\Pr_S [\hat f_S(x)\ne y_m(x) ]
+	\labeq{33.1.2-def}
+\end{equation}
+Then the expected error takes the form
+\begin{equation}
+	\bbE_S [\bbone[\hat f_S(x)\ne y^\star] ]=
+	\begin{cases}
+		\text{variance}(x) & \text{bias}(x)=0\\
+		1-\text{variance}(x)\cdot c(x) & \text{bias}(x)=1
+	\end{cases}
+	\labeq{33.1.2-two}
+\end{equation}
+Note the sign in the second line. \textbf{At a point where the main prediction is already wrong, fluctuation reduces the error.} This cannot happen with the squared error.
+
+\refsubsec{33.1.5} measures these two terms separately and compares the sizes of the harmful and the beneficial variance.
+
+
+\subsection{Three Meanings of ``Bias''}\labsubsec{33.1.3}
+The terminology of this section clashes with terminology used elsewhere. We distinguish three meanings.
+
+\textbf{First, approximation bias.} This is the bias of \refeq{33.1.1-bv}: how far the average prediction over many training sets departs from the true function. It comes mainly from the expressivity of the model family.
+
+\textbf{Second, the bias of an estimator.} This is the $\bbE[\hat\theta]-\theta$ of statistics. It differs in that its object is a parameter, not a function. Ridge regression is biased as a parameter estimator, and that bias reduces the variance and lowers the risk.
+
+\textbf{Third, inductive bias.} This is the sense used in \refsec{1.4}. It refers to which of many solutions an algorithm prefers, and \textbf{it is not a bad thing but a necessary one}. The whole of \refch{CH34} deals with bias in this sense.
+
+Mixing the three produces the strange sentence pair in which ``bias must be reduced'' and ``a good bias is needed'' are both true. In this book we call the first \emph{approximation bias} and the third \emph{inductive bias}, and we write plain ``bias'' for the second only when the context makes it clear.
+
+\subsection{Computing the Two Terms for Polynomial Regression}\labsubsec{33.1.4}
+Work through the exercises to confirm this.
+\begin{exercise}
+	Let $f^\star(x)=x^2$, $x\sim\mathrm{Unif}[-1,1]$, $y=f^\star(x)+\varepsilon$, $\varepsilon\sim\mathcal{N}(0,\sigma^2)$. There are $n$ training examples.
+	\begin{enumerate}
+		\item Compute the approximation bias$^2$ and the variance of the constant model $\hat f\equiv\bar y$ in terms of $n,\sigma^2$.
+		\item Do the same computation for the linear model $\hat f(x)=a+bx$. Did the bias$^2$ decrease?
+		\item Show that the bias$^2$ becomes 0 for the quadratic model, and write the variance in that case as a function of $n$.
+		\item Compare the risks of the three models at $n=10$, $\sigma^2=0.1$ and choose the best model.
+		\item How does the answer change if $n=3$? How does this connect to \refsubsec{33.1.6}?
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Reproducing the U-Shaped Curve, and Following It to Where It Breaks}\labsubsec{33.1.5}
+We sweep the polynomial degree and compute the three terms of \refeq{33.1.1-bv} by their definition. The key is to push the degree \textbf{much farther than where textbooks stop}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH33/33_1_5_bias_variance.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_33_1_5.pdf}
+	\caption[The U-Shaped Curve and Beyond]{(a) The shaded range is what textbooks draw. Outside it, the U breaks. (b) The mean of many fits is the bias, and their spread is the variance. (c) For the 0-1 loss the identity does not hold. (d) The variance from resampling the data and the variance from redrawing only the noise realization are different quantities.}
+	\labfig{33.1.5-uc}
+\end{figure*}
+
+
+\subsection{The U-Shaped Curve as a Product of the Classical Setting}\labsubsec{33.1.6}
+\begin{dlcaution}
+	The U-shaped curve is not a law of nature. It is a product of \textbf{the classical setting in which the number of parameters is much smaller than the number of samples}, and it does not hold outside that condition.
+\end{dlcaution}
+
+\refthm{33.1.1-bv} is always true. But the statement ``as complexity rises, the variance increases monotonically'' was not a theorem but \textbf{an empirical observation}, and the regime in which that observation was made was $P\ll n$.
+
+For $P>n$ the situation is different. There are many interpolating solutions, so \emph{which one is chosen} determines the risk. If the minimum-norm solution is chosen, that solution can actually become smoother as $P$ grows. \refsec{33.5} treats the mechanism.
+
+\begin{remark}[The Range of the Plot Makes the Conclusion]\labremark{33.1.6-crop}
+	If only the shaded range of \reffig{33.1.5-uc}(a) is drawn, the curve is a U. If it is drawn beyond that range, it is not. \textbf{Same data, same experiment, different conclusion}. The only difference is how far the horizontal axis was drawn. It has the same structure as the trap we met again and again in Part 5, and here it was engraved in the textbook figure of a whole generation.
+\end{remark}
+
+\subsection{Variance over Data Draws and Variance over Seeds}\labsubsec{33.1.7}
+\begin{dlcaution}
+	When practitioners say ``the variance is large,'' what they usually measure is \textbf{the fluctuation when the seed is changed}. The variance of \refeq{33.1.1-bv} is \textbf{the fluctuation when the training set is redrawn}. The two can differ by orders of magnitude.
+\end{dlcaution}
+
+Let us name the two quantities separately. The data-resampling variance measures how sensitive the algorithm is to the chance in the data, and the seed-resampling variance measures how sensitive it is to the chance in the initialization and the batch order. The experiment of \refsubsec{33.1.5} is a least-squares polynomial fit and has no chance in the initialization or the batch order at all, so in place of the latter we measured \emph{the variance when only the noise realization is redrawn}, and the former was larger than it by orders of magnitude.
+
+When reporting, one must state which of the two is meant, especially when discussing the gain from ensembles. An ensemble of models that differ only in their seeds and a data-bootstrap ensemble reduce different variances.
+
+\clearpage
+
+\section{The Vacuous Bounds of VC Dimension and Rademacher Complexity}\labsec{33.2}
+At the center of classical theory is uniform convergence: the strategy of showing that the training error and the true error are close over the entire model family. This section computes those bounds as actual values and looks at what comes out. The road to the bounds (McDiarmid's inequality and symmetrization) is in \refapx{app-ineq}; here we take the result and use it. The job of this section is to ask at which step the bound becomes loose.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What is the general form of a uniform convergence bound?
+	\item What exactly does ``vacuous'' mean?
+	\item If a bound is vacuous, is the theory wrong?
+\end{enumerate}
+
+\subsection{The General Form of the Uniform Convergence Bound and the Definitions of Two Complexities}\labsubsec{33.2.1}
+\begin{definition}[Rademacher Complexity]\labdef{33.2.1-rad}
+	For a function class $\mathcal{F}$ and a sample $S=\{x_1,\dots,x_n\}$,
+	\begin{equation}
+		\hat{\mathfrak{R}}_S(\mathcal{F})=\bbE_{\varsigma} \left[\sup_{f\in\mathcal{F}}\frac1n\sum_{i=1}^{n}\varsigma_i f(x_i) \right]
+		\labeq{33.2.1-rad}
+	\end{equation}
+	is called the empirical Rademacher complexity. Each $\varsigma_i$ takes the values $\pm1$ with equal probability.
+\end{definition}\index{Rademacher complexity}\index{VC dimension}
+
+Let us take in the meaning of \refeq{33.2.1-rad}. It measures \textbf{how well the function class can fit random signs}. That this definition measures the same thing as the random-label experiment of \refsec{33.3} becomes important later.
+
+\begin{theorem}[General Form of the Uniform Convergence Bound]\labthm{33.2.1-uc}
+	If the loss lies in $[0,1]$, then with probability at least $1-\delta$, for all $f\in\mathcal{F}$,
+	\begin{equation}
+		\mathcal{L}(f)\ \leq\ \hat{\mathcal{L}}_S(f)+2\hat{\mathfrak{R}}_S(\ell\circ\mathcal{F})+3\sqrt{\frac{\log(2/\delta)}{2n}}
+		\labeq{33.2.1-uc}
+	\end{equation}
+	The object whose complexity is measured is not the hypothesis class $\mathcal{F}$ but \textbf{the composed loss class} $\ell\circ\mathcal{F}=\{z\mapsto\ell(f,z):f\in\mathcal{F}\}$; the bound applies \refdef{33.2.1-rad} to this composed class. If the loss is Lipschitz continuous, the contraction lemma bounds $\hat{\mathfrak{R}}_S(\ell\circ\mathcal{F})$ by a constant multiple of $\hat{\mathfrak{R}}_S(\mathcal{F})$, so from here on we read it as the complexity of the hypothesis class. In terms of the VC dimension $d_{\mathrm{VC}}$, $\hat{\mathfrak{R}}_S\leq O(\sqrt{d_{\mathrm{VC}}\log n/n})$.
+\end{theorem}
+
+In \refeq{33.2.1-uc}, `for all $f\in\mathcal{F}$' is the key. That the bound holds for the \emph{entire} function class is both the strength and the weakness of this approach. The strength is that it is valid whatever algorithm is used; the weakness is that \textbf{it also bounds functions the algorithm would never choose}.
+
+
+\subsection{Computing Directly That the Bound for Deep Networks Exceeds 1}\labsubsec{33.2.2}
+Let us put in numbers. A piecewise linear neural network with $P$ parameters has a VC dimension of roughly $O(P\log P)$. At a scale common today, if $P$ is $10^7$ and $n$ is $10^6$, then
+\begin{equation}
+	\sqrt{\frac{d_{\mathrm{VC}}\log n}{n}}\approx\sqrt{\frac{10^7\cdot16\cdot14}{10^6}}\approx\sqrt{2240}\approx47
+	\labeq{33.2.2-num}
+\end{equation}
+Since the gap of the 0-1 loss lies in $[0,1]$ by definition, an upper bound of $47$ \textbf{gives no information at all.}
+
+\begin{definition}[Vacuous Bound]\labdef{33.2.2-vac}
+	A generalization bound for the 0-1 loss is called \textbf{vacuous} if it gives a value of $1$ or more, because $\mathcal{L}(f)\leq1$ is true even without the bound.
+\end{definition}
+
+\begin{dlconvention}
+	In this book, whenever we cite a generalization bound, we always write down \textbf{the number obtained by substituting actual values} along with it. We do not stop at writing ``an $O(\sqrt{d/n})$ bound is known.'' That notation hides constants and logarithms, and the cases in which what is hidden overturns the conclusion are the content of this section.
+\end{dlconvention}
+
+
+\subsection{Norm-Based Bounds and Why They Are Still Loose}\labsubsec{33.2.3}
+What if complexity is measured by the size of the weights instead of the number of parameters? That is the idea behind norm-based bounds.
+
+\begin{theorem}[Spectral-Norm Margin Bound]\labthm{33.2.3-spec}
+	For an $L$-layer neural network $f_W$, with probability at least $1-\delta$\sidecite{bartlett2017spectrally}
+	\begin{equation}
+		\mathcal{L}_{0}(f_W)\leq\hat{\mathcal{L}}_\gamma(f_W)+\tilde O (\frac{R}{\gamma\sqrt n}\ \prod_{i=1}^{L}\lVert W_i\rVert_2\  (\sum_{i=1}^{L}\frac{\lVert W_i\rVert_{2,1}^{2/3}}{\lVert W_i\rVert_2^{2/3}} )^{3/2} )
+		\labeq{33.2.3-spec}
+	\end{equation}
+	Here $L$ is the number of layers, $\hat{\mathcal{L}}_\gamma$ is the empirical loss at margin $\gamma$, and $R$ is an upper bound on the input norm. \textbf{In this chapter $L$ refers only to the number of layers; the loss and the risk are always written $\mathcal{L}$.}
+\end{theorem}
+
+\refeq{33.2.3-spec} contains no parameter count. It means that however much the width grows, the bound does not grow as long as the norms do not. Conceptually this is a big step forward.
+
+The problem is what that product is for networks that have actually been trained. \textbf{Even if the spectral norm of each layer is only $2$, with $10$ layers it is $2^{10}=1024$, and on top of that comes a factor made of the ratio of the $(2,1)$ norm to the spectral norm for each layer.} \refsubsec{33.2.5} measures these values directly.
+
+\subsection{Bound Values with Actual Model Sizes and Sample Counts}\labsubsec{33.2.4}
+Work through the exercises to confirm this.
+\begin{exercise}
+	\begin{enumerate}
+		\item Compute the VC-type bound of the form \refeq{33.2.2-num} at $P=10^6$, $n=5\times10^4$, $\delta=0.05$.
+		\item How large must $n$ be for that bound to become useful?
+		\item For a 3-layer network with $\lVert W_i\rVert_2=1.5$, $\lVert W_i\rVert_{2,1}/\lVert W_i\rVert_2=6$, $R=10$, $\gamma=0.1$, $n=10^4$, compute the value of \refeq{33.2.3-spec} without the logarithmic factors. (Since $\lVert W\rVert_{2,1}\geq\lVert W\rVert_F$, this ratio is no smaller than $\lVert W\rVert_F/\lVert W\rVert_2$.)
+		\item If the number of layers in item 3 is increased to $10$, by what factor does the value grow?
+		\item Which of the two bounds is better in this setting? Does the ranking change with $n$?
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Comparing Several Bounds with the Measured Generalization Gap}\labsubsec{33.2.5}
+We \textbf{compute} the bounds rather than cite them. We keep the data and the model small enough that every term can be computed by hand, sweep the width and the number of samples, and put the two bounds and the measured gap on the same axes\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH33/33_2_5_vacuous_bounds.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_33_2_5.pdf}
+	\caption[Bounds and Measurements]{(a) Both bounds far exceed $1$. (b) How many times too loose they are. (c) Rank correlation---even if the absolute values are vacuous, getting the order right is useful. (d) As the width grows, the norms grow with it.}
+	\labfig{33.2.5-bounds}
+\end{figure*}
+
+
+\subsection{Distinguishing Worst-Case Guarantees from Explanations of Actual Cases}\labsubsec{33.2.6}
+\begin{dlcaution}
+	That a bound is vacuous does not mean that \textbf{the theorem is wrong}. \refthm{33.2.1-uc} is true. What is vacuous is the \emph{value} that comes out when the theorem is applied at today's scale.
+\end{dlcaution}
+
+Two kinds of statements must be distinguished.
+
+\textbf{A worst-case guarantee.} ``If this condition is satisfied, the gap is at most $B$ no matter what.'' To be useful, $B$ must be small. Applications where safety is at stake need statements of this form.
+
+\textbf{An explanation of the actual case.} ``Why is the gap small for this data, this algorithm, and this model?'' Here the bound need not be tight; instead it must \textbf{point to the right variables}.
+
+Uniform convergence bounds were built with the first as their goal. Trying to do the second with them is what fails. \textbf{The tool is not bad; its purpose is different.}
+
+\subsection{The Possibility That the Uniform Convergence Approach Itself Fails}\labsubsec{33.2.7}
+\begin{dlcaution}
+	Is this a problem that a better uniform convergence bound would solve? \textbf{There are results showing that it may not be.}
+\end{dlcaution}
+
+A uniform convergence bound must hold uniformly over the set $\mathcal{H}_{\text{alg}}$ of hypotheses the algorithm can reach. Yet one can construct settings in which uniform convergence becomes vacuous however narrow that set is\sidecite{nagarajan2019uniform}. The gist of the construction is this. The learned hypothesis is made perfect on the training sample but systematically wrong on \textbf{the points obtained by flipping the signs of the training sample}. Then, even if $\mathcal{H}_{\text{alg}}$ is narrowed to the single learned hypothesis, the worst-case gap that uniform convergence speaks of ($\sup_h|\mathcal{L}(h)-\hat{\mathcal{L}}_S(h)|$) approaches $1$.
+
+The implication is heavy. \textbf{The very direction of ``just tighten the bound'' may be blocked.} This is why \refsec{33.6} and \refsec{33.7} go in a different direction (bounds that depend on the algorithm and on the posterior).
+
+\clearpage
+
+\section{What the Random-Label Memorization Experiment Brought Down}\labsec{33.3}
+An experiment from 2016 changed the way this field tells its story. The experiment itself can be explained in three lines, yet there are many misunderstandings about what its conclusion is. This section reproduces the experiment and sorts out logically \textbf{what collapsed and what is unharmed}.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What exactly is the conclusion of this experiment?
+	\item What collapsed and what is unharmed?
+	\item What hint does the difference in training time give?
+\end{enumerate}
+
+\subsection{The Experimental Design and a Precise Statement of the Conclusion}\labsubsec{33.3.1}
+The design is as follows\sidecite{zhang2017understanding}. Replace a fraction $\rho$ of the labels of a standard dataset at random, and train the same model with the same optimizer, \textbf{changing nothing else}. There is one observation: even at $\rho=1$, the training error reaches 0.
+
+\begin{algorithm}[!htbp]
+	\caption{The Random-Label Experiment}
+	\labalg{33.3-rand}
+	\KwIn{data $(X,Y)$, randomization fraction $\rho$, model $f_\theta$, optimizer}
+	\KwOut{training error, test error, time to reach zero training error}
+	$M\leftarrow\{i:u_i<\rho\}$, $u_i\sim U[0,1]$\;
+	\lForEach{$i\in M$}{$Y_i\leftarrow$ a uniformly random label}
+	\tcp{from here on, everything is identical regardless of $\rho$}
+	\While{training error $>0$ \textbf{and} budget remains}{
+		one standard training step\;
+		every $K$ steps, record the training error and the test error\;
+	}
+	\Return{the records}\;
+\end{algorithm}
+
+What to notice in \refalg{33.3-rand} is that \textbf{$\rho$ does not enter the training procedure at all}. The regularization, the early stopping, and the architecture are all unchanged. The only thing that changed is the labels of the data.
+
+Stated precisely, the conclusion is this.
+\begin{dlnote}[title=Conclusion of the experiment]
+	\textbf{The effective capacity of modern neural networks is sufficient to memorize the training set completely.} Therefore the explanation ``the model family generalizes because its expressivity is limited'' does not hold for this model family.
+\end{dlnote}
+
+
+\subsection{Separating the Explanations That Were Hit from Those That Survived}\labsubsec{33.3.2}
+We list which explanations collapsed.
+
+\begin{table*}[!htbp]
+	\centering
+	\caption[What Collapsed]{Explanations that the random-label experiment refutes and explanations it does not refute. The two unharmed rows at the bottom are the starting point of \refch{CH34}.}
+	\labtab{33.3.2-what}
+	\begin{tabular}{L{0.52\textwidth}lL{0.52\textwidth}}
+		\toprule
+		\bfseries Explanation &\bfseries After this experiment &\bfseries Reason \\
+		\midrule
+		because the capacity of the model family is small & \textbf{refuted} & it memorizes random labels \\
+		because explicit regularization prevents it & \textbf{refuted} & it memorizes even with regularization on \\
+		explained by VC/Rademacher bounds & \textbf{powerless} & the bounds are vacuous (\refsec{33.2}) \\
+		because the structure of the data makes learning easy & unharmed & the times to reach zero error differ \\
+		because the algorithm prefers particular solutions & unharmed & the subject of \refch{CH34} \\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+The second row is worth pointing out. Turning on weight decay and data augmentation does not prevent the memorization of random labels. This refutes the explanation that ``explicit regularization is the cause of generalization.'' But \textbf{this does not mean that regularization is useless}. The test performance on true labels still improves. What is refuted is the claim that it is ``the cause,'' not the claim that it ``helps.''
+
+
+\subsection{The Difference in Training Time as the First Evidence of Implicit Bias}\labsubsec{33.3.3}
+Among the things that did not collapse, this is the most important clue. \textbf{True labels are fit quickly, and random labels take a long time.}
+
+Same model, same optimizer, same number of samples, yet the training curves differ. The only thing that differs is the structure of the data. Then the variable that explains generalization lies not in the model family but in \textbf{the interaction between the data and the algorithm}.
+
+There is also a finer observation\sidecite{arpit2017closer}. When true and random labels are mixed, a neural network \textbf{learns the easy patterns first and memorizes the noise later.} That is why early stopping serves as a defense against noise.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95,
+		bx/.style={draw, rounded corners=3pt, align=center, font=\small, inner sep=4pt},
+		ar/.style={-{Stealth[length=2mm]}, thick}]
+		\node[bx, fill=gray!14] (q) at (0, 2.6) {Why does it generalize?};
+		\node[bx, fill=okVerm!22] (a1) at (-3.4, 1.1) {the model family's\\capacity is small};
+		\node[bx, fill=okVerm!22] (a2) at (0, 1.1) {regularization\\prevents it};
+		\node[bx, fill=okGreen!25] (a3) at (3.6, 1.1) {the algorithm chooses\\a particular solution};
+		\draw[ar, gray!60] (q) -- (a1);
+		\draw[ar, gray!60] (q) -- (a2);
+		\draw[ar, gray!60] (q) -- (a3);
+		\draw[okVerm, very thick] (-4.3, 0.45) -- (-2.5, 1.75);
+		\draw[okVerm, very thick] (-0.85, 0.45) -- (0.85, 1.75);
+		\node[font=\scriptsize, okVerm, align=center] at (-3.4, 0.1) {refuted by the\\random-label experiment};
+		\node[font=\scriptsize, okVerm, align=center] at (0, 0.1) {memorizes even\\with regularization on};
+		\node[font=\scriptsize, okGreen!60!black, align=center] at (3.6, 0.05) {survives\\(the times to reach differ)};
+		\draw[ar, okGreen!60!black, very thick] (a3) -- (3.6, -0.65);
+		\node[bx, fill=okYellow!35] at (3.25, -1.05) {Ch.~34 · Implicit Regularization};
+	\end{tikzpicture}
+	\caption[What Remained]{The random-label experiment erased three of the five explanations. The remaining two become the subject of \refch{CH34}.}
+	\labfig{33.3.3-survive}
+\end{figure}
+
+
+\subsection{A Logical Statement of the Propositions This Experiment Refutes}\labsubsec{33.3.4}
+Work through the exercises to confirm this.
+\begin{exercise}
+	Consider the following propositions.
+	\begin{itemize}
+		\item (A) The model family $\mathcal{F}$ cannot realize an arbitrary assignment of labels.
+		\item (B) The algorithm $\mathcal{A}$ chooses a solution that generalizes on the data $\mathcal{D}$.
+		\item (C) Without explicit regularization, the model overfits.
+	\end{itemize}
+	\begin{enumerate}
+		\item Does the random-label experiment refute (A)? State the argument logically.
+		\item Does it refute (B)? Why or why not?
+		\item What additional experiment is needed to refute (C)?
+		\item Formalize the proposition ``a model with large expressivity cannot generalize,'' and explain how it differs from (A).
+		\item Compare the definition of Rademacher complexity (\refeq{33.2.1-rad}) with what this experiment measures. Are they the same quantity?
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Time to Reach Zero Error and Test Accuracy versus the Randomization Fraction}\labsubsec{33.3.5}
+We sweep $\rho$ and measure the training accuracy, the time to reach zero training error, and the test accuracy together. We then repeat the same experiment with regularization turned on to check the second row of \reftab{33.3.2-what}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH33/33_3_5_random_labels.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_33_3_5.pdf}
+	\caption[The Random-Label Experiment]{(a) Random labels too are eventually fit perfectly. (b) But it takes longer. (c) Training accuracy is always 100\%; only the test accuracy collapses. (d) Turning on regularization does not prevent memorization.}
+	\labfig{33.3.5-rand}
+\end{figure*}
+
+
+\subsection{Blocking the Leap to ``Deep Learning Has No Theory''}\labsubsec{33.3.6}
+\begin{dlcaution}
+	The conclusion ``deep learning has no theory'' does not follow from this experiment. \textbf{Only a particular kind of explanation failed}, and that failure does not rule out the possibility of other kinds of explanation.
+\end{dlcaution}
+
+Let us make the logic clear. What the experiment showed is that the \emph{premise} of the claim ``capacity limits explain generalization,'' namely ``the capacity of the model family is limited,'' is false for this model family. So capacity limits cannot explain the generalization of this model family. But that is not $\neg(\exists\ \text{explanation})$. The latter does not follow from the former.
+
+And in fact the second half of this chapter presents alternatives. \refsec{33.5} states as theorems the conditions under which interpolation is harmless, \refsec{33.6} presents bounds that actually give values below 1, and \refsec{33.7} bypasses uniform convergence. \textbf{It is not that there is no theory; the theory has moved.}
+
+\subsection{Three Places That Use the Same Experiment from Different Angles}\labsubsec{33.3.7}
+This experiment is used three times in this book. Since it is an exercise in reading the same data for three purposes, we collect the three in one place.
+
+\textbf{First, here (\refsec{33.3}).} We read it as a refutation of capacity-based explanations. The focus is the fact that ``the training error is 0 even at $\rho=1$.''
+
+\textbf{Second, \refsubsec{2.9.4}.} We read it in terms of the robustness of loss functions under noisy labels. The focus is the \emph{time} in ``given enough time, it memorizes,'' which is why early stopping becomes a defense.
+
+\textbf{Third, \refsec{34.1}.} We read it as evidence of implicit bias. The focus is the order in ``easy patterns are learned first,'' and what creates that order is the algorithm.
+
+\clearpage
+
+\section{Double Descent---Three Axes of Model Size, Epochs, and Data Size}\labsec{33.4}
+There is a counterexample to the U-shaped curve, and it appears not on one axis but on three. This section reproduces the phenomenon, explains the cause of the peak with linear algebra, and identifies the conditions under which it disappears.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Where is the interpolation threshold located?
+	\item Why does the risk get worse at the threshold?
+	\item Is double descent a universal phenomenon?
+\end{enumerate}
+
+\subsection{Double Descent on Three Axes and the Location of the Interpolation Threshold}\labsubsec{33.4.1}
+\begin{definition}[Interpolation Threshold]\labdef{33.4.1-interp}
+	The smallest scale at which a model becomes able to fit the training data exactly is called the \textbf{interpolation threshold}. For a linear model, it is the point where the effective number of parameters $P$ equals the number of samples $n$.
+\end{definition}\index{double descent}\index{interpolation threshold}
+
+Double descent appears on each of three axes\sidecite{belkin2019reconciling,nakkiran2021deep}.
+
+\textbf{The model-size axis.} As $P$ grows, the risk goes down, forms a peak at $P\approx n$, and goes down again.
+
+\textbf{The epoch axis.} If the same model is trained for longer, the test error goes down, then up, then down again.
+
+\textbf{The data-size axis.} If $n$ is increased with $P$ fixed, a range appears around $n\approx P$ in which the risk actually increases. It is a range in which \textbf{adding data makes things worse}.
+
+The concept that ties the three together is the \emph{effective model complexity}\sidecite{nakkiran2021deep}. The effective model complexity of a training procedure $\mathcal{T}$ is defined as \textbf{the largest number of samples for which $\mathcal{T}$ can, on average, bring the training error down to $\epsilon$ or below}. It is a property not of the architecture alone but of the whole procedure, including the optimizer, the training time, and the data distribution, so both the training time and the amount of data change this value, and the peak sits where that value equals $n$.
+
+
+\subsection{Why Noise Is Amplified in the Minimum-Norm Solution}\labsubsec{33.4.2}
+Why the peak arises can be seen by hand in a linear model.
+
+\begin{proposition}[Risk of the Minimum-Norm Solution]\labprop{33.4.2-minnorm}
+	Let the design matrix be $Z\in\bbR^{n\times P}$, with $y=Z\beta^\star+\varepsilon$ and $\varepsilon\sim\mathcal{N}(0,\sigma^2I)$. For $P>n$, the noise component of the minimum-norm solution $\hat\beta=Z^+y$ is
+	\begin{equation}
+		\hat\beta_{\text{noise}}=Z^+\varepsilon,\ 
+		\bbE[\lVert\hat\beta_{\text{noise}}\rVert^2]=\sigma^2\sum_{j=1}^{\min(n,P)}\frac{1}{s_j^2}
+		\labeq{33.4.2-noise}
+	\end{equation}
+	where $s_j$ are the singular values of $Z$.
+\end{proposition}
+
+\begin{proof}
+	Since $Z^+=V S^{+}U^\top$, we have $\lVert Z^+\varepsilon\rVert^2=\sum_j s_j^{-2}(u_j^\top\varepsilon)^2$, and $\bbE[(u_j^\top\varepsilon)^2]=\sigma^2$.
+\end{proof}
+
+\refeq{33.4.2-noise} says it all. \textbf{The amplification of the noise is inversely proportional to the square of the smallest singular value.} And at $P\approx n$, where $Z$ becomes nearly square, the smallest singular value approaches 0.
+
+For $P\gg n$ the situation is different. The singular values grow together on the scale of $\sqrt{P}$, and the condition number actually improves. This is the second descent.
+
+
+\subsection{The Pathology at the Threshold, Explained by the Condition Number and the Smallest Singular Value}\labsubsec{33.4.3}
+\refeq{33.4.2-noise} can be quantified with random matrix theory. If the entries of $Z$ are independent and isotropic, the limiting distribution of the singular values follows the Marchenko--Pastur law, and for the aspect ratio $\gamma=P/n$ the smallest singular value is
+\begin{equation}
+	s_{\min}\approx\sqrt n  |1-\sqrt\gamma |
+	\labeq{33.4.3-mp}
+\end{equation}
+As $\gamma\to1$, $s_{\min}\to0$. \textbf{The location and shape of the peak come not from statistics but from linear algebra.}
+
+\begin{remark}[We Have Seen the Same Pathology Elsewhere]\labremark{33.4.3-echo}
+	The pathology that comes from inverting a nearly singular matrix has appeared several times in this book: the condition number and the convergence rate of \refsubsec{3.2.2}, the Jacobian condition number of \refsubsec{27.2.6}, and the numerical stability of \refsec{53.1}. \textbf{The peak of double descent is not a new phenomenon but a familiar pathology appearing in the risk curve.}
+\end{remark}
+
+\subsection{Computing the Variance near the Threshold}\labsubsec{33.4.4}
+Work through the exercises to confirm this.
+\begin{exercise}
+	Let the entries of $Z\in\bbR^{n\times P}$ be $\mathcal{N}(0,1)$ (the scaling of \refeq{33.4.3-mp}).
+	\begin{enumerate}
+		\item Compute $s_{\min}$ of \refeq{33.4.3-mp} for $\gamma=P/n$ equal to $0.5$, $0.9$, $0.99$, $1.5$, and $4$.
+		\item For each, estimate the scale of $\sum_j s_j^{-2}$. (Hint: if $P<n$, estimating with $s_{\min}$ gives $\lesssim P/(n(1-\sqrt\gamma)^2)$, and computing exactly with the mean of the reciprocal under the Marchenko--Pastur distribution gives $\approx P/(n(1-\gamma))$.)
+		\item Show that the sum diverges at $\gamma=1$.
+		\item With ridge $\lambda$, \refeq{33.4.2-noise} becomes $\sum_j s_j^2/(s_j^2+\lambda)^2$. Show that for $\lambda>0$ it is finite even at $\gamma=1$.
+		\item How does the result of item 4 connect to \refsubsec{33.4.6}?
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Reproducing Double Descent on Each of the Three Axes}\labsubsec{33.4.5}
+We reproduce the model-size and data-size axes with random ReLU feature regression and the epoch axis with a small neural network. We then check the correlation between the peak and the condition number, and turn on ridge to see whether the peak disappears\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH33/33_4_5_double_descent.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_33_4_5.pdf}
+	\caption[Double Descent on Three Axes]{(a) The peak sits exactly where the number of parameters equals the number of samples. (b) Turning on ridge makes the peak disappear. (c) The epoch axis appears with a small neural network and noisy labels. (d) A range in which adding data makes things worse.}
+	\labfig{33.4.5-dd}
+\end{figure*}
+
+
+\subsection{Double Descent Disappears with Proper Regularization}\labsubsec{33.4.6}
+\begin{dlcaution}
+	Double descent is a phenomenon of \textbf{training without regularization}. If the ridge coefficient is chosen appropriately, the peak disappears and the risk decreases monotonically in the model size.
+\end{dlcaution}
+
+With ridge, the $s_j^{-2}$ of \refeq{33.4.2-noise} becomes $s_j^2/(s_j^2+\lambda)^2$. This value does not diverge as $s_j\to0$ but goes to 0. \textbf{Instead of exploding, the directions of small singular values are simply ignored.}
+
+There are two implications. First, double descent cannot be used to argue that ``a bigger model is always better.'' A small model with proper regularization can be better than a big model to the right of the peak, and in the experiment of \refsubsec{33.4.5} it actually is. Second, this is also why practitioners rarely meet the peak of double descent: \textbf{most pipelines already include regularization.}
+
+\subsection{Stating the Conditions Required for Claims of Data-Size Double Descent}\labsubsec{33.4.7}
+\begin{dlcaution}
+	The claim ``adding data made things worse'' does not hold without the condition that \textbf{the model size was fixed}. If that condition is not stated, the claim becomes wrong practical advice.
+\end{dlcaution}
+
+The peak on the data-size axis arises when $n$ approaches a fixed $P$. If the model is grown along with the data, that point is never passed.
+
+So the precise statement is this: \textbf{if only the data is increased with the model fixed, things can temporarily get worse in the range where $n$ approaches $P$.} Summarizing this as ``adding data makes things worse'' is false.
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{Why Generalization Happens Even in the Interpolation Regime}\labsec{33.5}
+What happens to the right of the peak? The model fits the training data perfectly, yet the test error is low. This section states as theorems when that is possible.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What spectral condition is needed for benign overfitting to hold?
+	\item Where is the noise absorbed?
+	\item In what settings were these results obtained?
+\end{enumerate}
+
+\subsection{Formalizing Benign Overfitting and the Spectral Conditions for It to Hold}\labsubsec{33.5.1}
+\begin{definition}[Benign Overfitting]\labdef{33.5.1-benign}
+	If the excess risk of the minimum-norm interpolator $\hat\beta$ goes to 0 as the number of samples grows, overfitting in that setting is called \textbf{benign}.
+\end{definition}\index{benign overfitting}
+
+\begin{theorem}[Conditions for Benign Overfitting]\labthm{33.5.1-cond}
+	Let the eigenvalues of the feature covariance $\Sigma$ be $\lambda_1\geq\lambda_2\geq\cdots$, let
+	\begin{equation}
+		r_k(\Sigma)=\frac{\sum_{j>k}\lambda_j}{\lambda_{k+1}},\ 
+		R_k(\Sigma)=\frac{ (\sum_{j>k}\lambda_j )^2}{\sum_{j>k}\lambda_j^2}
+		\labeq{33.5.1-ranks}
+	\end{equation}
+	and for a constant $b$ let $k^\ast=\min\{k\geq0: r_k(\Sigma)\geq bn\}$. If the following three conditions hold, the excess risk of the minimum-norm interpolator goes to 0\sidecite{bartlett2020benign}.
+	\begin{equation}
+		\frac{r_0(\Sigma)}{n}\to0,\quad \frac{k^\ast}{n}\to0,\quad \frac{n}{R_{k^\ast}(\Sigma)}\to0
+		\labeq{33.5.1-cond}
+	\end{equation}
+	When there is noise, the last two conditions are also necessary and sufficient for the noise term to go to 0.
+\end{theorem}
+
+Put into words, \refeq{33.5.1-cond} says this. The first condition, $r_0/n\to0$, is the condition that \textbf{the signal can be learned}. The second and third are conditions on the noise: \textbf{the point $k^\ast$ where the effective rank of the tail exceeds $bn$ must come much earlier than $n$ ($k^\ast=o(n)$), and the tail beyond it must be spread evenly over many more than $n$ directions ($R_{k^\ast}\gg n$).} The front part holds the signal, and the back part absorbs the noise.
+
+What matters is that the conditions push against each other. If the spectrum is too flat (isotropic with $d\gg n$), $r_0=d$ exceeds $n$ and the first condition breaks: the signal is scattered over too many directions to be learned from the samples, so the bias grows. Conversely, if the tail decays too quickly (for example, with $\lambda_j=j^{-\alpha}$, $\alpha>1$, we have $r_k\approx k/(\alpha-1)$), $k^\ast$ is proportional to $n$, the second condition breaks, and with too little tail to absorb the noise, the variance grows. \textbf{Benign overfitting happens only in a narrow window.}
+
+
+\subsection{The Risk Decomposition of the Minimum-Norm Interpolator and the Mechanism of Noise Absorption}\labsubsec{33.5.2}
+Let us put the mechanism into intuition. An interpolator must fit the training samples exactly, so it must \textbf{reproduce even the noise}. The question is where it puts the noise.
+
+The minimum-norm solution stores that noise \textbf{in small pieces spread over the tail directions}. The amount stored in each direction is small, and those directions are nearly orthogonal to test inputs, so the noise barely affects the predictions.
+
+\begin{proposition}[The Two Terms of the Risk]\labprop{33.5.2-decomp}
+	The excess risk of the minimum-norm interpolator splits as
+	\begin{equation}
+		\mathcal{E}=\underbrace{\beta^{\star\top}(I-\Pi)\Sigma(I-\Pi)\beta^\star}_{\text{bias: the signal cut off}}
+		+\underbrace{\sigma^2 \operatorname{tr} (\Sigma Z^+ Z^{+\top} )}_{\text{variance: the absorbed noise}}
+		\labeq{33.5.2-two}
+	\end{equation}
+	Here $\Pi$ is the projection onto the subspace spanned by the training features.
+\end{proposition}
+
+The two terms of \refeq{33.5.2-two} move in opposite directions. The longer the tail, the more the trace in the second term is spread over many directions and the smaller it becomes; conversely, if the signal is buried in the tail, the first term grows.
+
+
+\subsection{Why the Dimension Must Be High While the Effective Dimension Is Low}\labsubsec{33.5.3}
+Reduced to one sentence, the two conditions of \refthm{33.5.1-cond} say \textbf{``the ambient dimension must be large and the effective dimension small.''}
+The reason the ambient dimension must be large lies in the second term of \refeq{33.5.2-two}: the more directions there are to drain the noise into, the less is loaded on each. \textbf{Overparameterization is not the problem but a condition.} The reason the effective dimension must be small lies in the first term: only if the signal is concentrated in a few directions do those directions fall inside the subspace spanned by the training samples.
+
+Does this condition hold for real data? In \refsec{23.6} we saw that the intrinsic dimension of real data is much lower than the ambient dimension, and there are also observations that the feature covariance spectra of natural data generally decay as power laws. \textbf{There are reasons to expect the condition to hold, but it has not been proved for deep networks} (\refsubsec{33.5.7}).
+
+\subsection{The Risk Expressed through the Feature Covariance Spectrum}\labsubsec{33.5.4}
+Work through the exercises to confirm this.
+\begin{exercise}
+	Let $\lambda_j=j^{-\alpha}$, $j=1,\dots,d$.
+	\begin{enumerate}
+		\item Show that for $\alpha>1$, $\sum_j\lambda_j$ converges in $d$.
+		\item Approximate $r_0(\Sigma)=\operatorname{tr}\Sigma/\lambda_1$ as a function of $\alpha$ and $d$.
+		\item Compute $r_0$ for $d=10^3$ at $\alpha=0.5$, $\alpha=1$, and $\alpha=2$.
+		\item Determine for which $\alpha$ the condition $r_k\geq bn$ that defines $k^\ast$ holds at $n=100$, $k=0$. Also write down how the result relates to the first condition of \refeq{33.5.1-cond}, $r_0/n\to0$.
+		\item In the limits $\alpha\to0$ (isotropic) and $\alpha\to\infty$ (rank 1), what breaks in each case?
+	\end{enumerate}
+\end{exercise}
+
+\subsection{The Boundary between Benign and Harmful as a Function of the Spectral Decay Rate}\labsubsec{33.5.5}
+We sweep the $\alpha$ of $\lambda_j=j^{-\alpha}$ and measure the test risk of the minimum-norm interpolator. The training residual is 0 at every $\alpha$, so \textbf{the fact of interpolating is controlled}, and only the spectrum changes\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH33/33_5_5_benign_overfitting.ipynb}.}.
+
+The measurements are as follows. With $d=1200$, $n=100$, and noise standard deviation $0.5$, the training residual is at most $10^{-27}$ for every $\alpha$. \textbf{All of them are interpolators.} Even so, the test risk ranges from $0.19$ at $\alpha=1.5$ to $2.92$ at $\alpha=0.5$. That is, \textbf{the fact of interpolating does not by itself determine the risk.}
+
+One caveat: the optimum lies neither where the spectrum is flattest ($\alpha=0$) nor where it is steepest ($\alpha=3$), but \emph{in the middle}. This is because the conditions of \refthm{33.5.1-cond} concern the effective rank of the tail, not that of the whole spectrum. \textbf{Both} the front directions that hold the signal and the back directions that drain the noise are needed; either alone will not do. Fixing the decay rate at $\alpha=1.0$ and pushing the ambient dimension from $120$ to $3200$ makes this even clearer: the risk is lowest, $0.29$, at $d=400$ and becomes worse again, $2.74$, at $d=3200$. \textbf{Overparameterization is not the problem, but it is not the answer either. It is a condition.}
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_33_5_5.pdf}
+	\caption[The Window between Benign and Harmful]{(a) All are interpolators, yet the risks differ by orders of magnitude. (b) The optimum is in the middle, not at either end. (c) The noise is absorbed into the tail. (d) There must be directions to drain it into.}
+	\labfig{33.5.5-benign}
+\end{figure*}
+
+
+\subsection{Benign Overfitting Holds Only under Specific Conditions}\labsubsec{33.5.6}
+\begin{dlcaution}
+	The proposition ``interpolating is fine'' is conditional. \textbf{The fact of interpolating by itself determines nothing.}
+\end{dlcaution}
+
+In \reffig{33.5.5-benign}(a), every point is an interpolator: all the training residuals are 0. Yet the test risks differ by orders of magnitude.
+
+The two ends of the window fail for different reasons. In the isotropic case ($\alpha\to0$), $r_0=\operatorname{tr}\Sigma/\lambda_1$ exceeds $n$, so the signal cannot be learned. The noise term is in fact small, on the scale of $\sigma^2n/d$; what grows is the signal that was cut off, that is, the bias. On the steep side ($\alpha>1$), $r_k\approx k/(\alpha-1)$, so $k^\ast$ is proportional to $n$, and with too little tail to absorb the noise, the variance grows.
+
+\subsection{The Scope of Results Obtained in Linear and Kernel Settings}\labsubsec{33.5.7}
+\begin{dlcaution}
+	\refthm{33.5.1-cond} is a theorem about \textbf{linear regression}. It has been extended to kernel regression and random feature models, but \textbf{it has not been proved for deep networks with learned features.}
+\end{dlcaution}
+
+Let us be clear about where the gap is. In the linear setting the features are \emph{fixed}, so $\Sigma$ is a property of the data alone. In a deep network the features are learned, so $\Sigma$ is a result of training. \textbf{Then ``the spectral condition holds'' becomes not an assumption but a phenomenon to be explained.}
+
+This gap takes a form that recurs in this book. In \refsubsec{31.4.7} we said not to read minibatch OT as global OT, and in \refsubsec{34.1.7} we will say not to extrapolate the implicit bias of linear models to deep networks. \textbf{It is a convention of this book to state, every time, the setting in which a result was proved and the setting to which it is applied.}
+
+\clearpage
+
+\section{PAC-Bayes Bounds and Nonvacuous Bounds}\labsec{33.6}
+The bounds of \refsec{33.2} were vacuous. Is there, then, no bound that gives a value below 1? There is. This section derives such a bound and identifies what makes it nonvacuous.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How is this theorem proved?
+	\item Why does a nonvacuous value come out?
+	\item What must be observed for the bound to be valid?
+\end{enumerate}
+
+\subsection{Statement and Proof of the Theorem}\labsubsec{33.6.1}
+\begin{theorem}[PAC-Bayes Bound]\labthm{33.6.1-pb}
+	Fix a prior $\pi$ over the hypothesis space before seeing the data. For any posterior $Q$ (which may depend on the data), with probability at least $1-\delta$\sidecite{mcallester1999pac,langford2001bounds,maurer2004note}
+	\begin{equation}
+		\mathrm{kl} (\hat{\mathcal{L}}_Q \| \mathcal{L}_Q )\ \leq\ \frac{\kl(Q\| \pi)+\log\frac{2\sqrt n}{\delta}}{n}
+		\labeq{33.6.1-pb}
+	\end{equation}
+	Here $\hat{\mathcal{L}}_Q=\bbE_{h\sim Q}\hat{\mathcal{L}}_S(h)$, $\mathcal{L}_Q=\bbE_{h\sim Q}\mathcal{L}(h)$, and $\mathrm{kl}(a\| b)$ is the Bernoulli KL. The literature often writes the prior as $P$, but in this chapter $P$ is the number of parameters, so we write the prior as $\pi$.
+\end{theorem}
+
+Let us state the attribution precisely. The prototype of the PAC-Bayes bound is McAllester's, but the form that writes the left-hand side with the Bernoulli kl, as in \refeq{33.6.1-pb}, is the refinement polished by Langford--Seeger, and the $\log\frac{2\sqrt n}{\delta}$ on the right-hand side and the $n$ in the denominator are constants tightened by Maurer. What this section states and proves is that refined form.
+
+\begin{proof}
+	There are three steps.
+
+	\emph{(1) The variational representation.} For any measurable function $\phi$ and distribution $\pi$,
+	\begin{equation}
+		\bbE_{h\sim Q}[\phi(h)]\ \leq\ \kl(Q\| \pi)+\log\bbE_{h\sim \pi} [e^{\phi(h)} ]
+		\labeq{33.6.1-donsker}
+	\end{equation}
+	holds (the Donsker--Varadhan variational formula). To prove it, check that equality holds at $Q^\star\propto \pi e^{\phi}$, and use the fact that for any $Q$ the difference is $\kl(Q\| Q^\star)\geq0$.
+
+	\emph{(2) The exponential moment.} Set $\phi(h)=n \mathrm{kl}(\hat{\mathcal{L}}_S(h)\| \mathcal{L}(h))$. Since $\hat{\mathcal{L}}_S(h)$ is the mean of $n$ Bernoulli trials, the Chernoff bound gives
+	\begin{equation}
+		\bbE_S \bbE_{h\sim \pi} [e^{n \mathrm{kl}(\hat{\mathcal{L}}_S(h)\| \mathcal{L}(h))} ]\ \leq\ 2\sqrt n
+		\labeq{33.6.1-mgf}
+	\end{equation}
+	Here the fact that $\pi$ does not depend on the data is used decisively: only then can the order of the two expectations be exchanged.
+
+	\emph{(3) Markov's inequality.} From \refeq{33.6.1-mgf} and Markov's inequality, with probability at least $1-\delta$,
+	\begin{equation*}
+		\bbE_{h\sim \pi} [e^{n \mathrm{kl}(\hat{\mathcal{L}}_S(h)\| \mathcal{L}(h))} ]\leq\frac{2\sqrt n}{\delta}
+	\end{equation*}
+	Substituting this into the right-hand side of \refeq{33.6.1-donsker} and applying Jensen's inequality (the KL is convex) to the left-hand side gives the claim.
+\end{proof}\index{PAC-Bayes bound}
+
+Of the three steps of the proof, (2) carries the premise of this theorem: \textbf{$\pi$ must be fixed before seeing the data.} \refsubsec{33.6.7} deals with what happens when that premise is violated.
+
+
+\subsection{Narrowing the Posterior and Exploiting Compressibility}\labsubsec{33.6.2}
+Why can \refeq{33.6.1-pb} be nonvacuous? There is one decisive difference from uniform convergence: \textbf{the bound depends not on the entire model family but only on $Q$.}
+
+That gives rise to a strategy. If $Q$ is taken to be a Gaussian around the learned weights, $\kl(Q\| \pi)$ becomes small. But the wider $Q$ is, the larger $\hat{\mathcal{L}}_Q$ becomes, because the network must withstand random perturbations. \textbf{Computing the bound means finding the optimum of this trade-off.}
+
+\begin{algorithm}[!htbp]
+	\caption{Computing a Nonvacuous PAC-Bayes Bound}
+	\labalg{33.6-pb}
+	\KwIn{trained $w$, prior center $w_0$ (fixed before seeing the data), $\sigma_\pi$, number of samples $n$}
+	\KwOut{an upper bound on $\mathcal{L}_Q$}
+	\ForEach{candidate $\sigma_Q$}{
+		$\kl\leftarrow\frac{\lVert w-w_0\rVert^2}{2\sigma_\pi^2}+d (\frac{\sigma_Q^2}{2\sigma_\pi^2}-\frac12+\log\frac{\sigma_\pi}{\sigma_Q} )$\;
+		$\hat{\mathcal{L}}_Q\leftarrow$ Monte Carlo estimate of the training error at $w+\sigma_Q\xi$\;
+		$c\leftarrow (\kl+\log\frac{2\sqrt n}{\delta} )/n$\;
+		$B(\sigma_Q)\leftarrow\max\{q:\mathrm{kl}(\hat{\mathcal{L}}_Q\| q)\leq c\}$\tcp*{bisection}
+	}
+	\Return{$\min_{\sigma_Q}B(\sigma_Q)$}\;
+\end{algorithm}
+
+The second line of \refalg{33.6-pb} contains $\lVert w-w_0\rVert^2$. \textbf{What the bound measures is not the size of the model but how far training went from the initialization.} This quantity connects directly to the implicit bias of \refch{CH34}\sidecite{nagarajan2019generalization}.
+
+
+\subsection{The Correspondence between Compression-Based Bounds and Minimum Description Length}\labsubsec{33.6.3}
+Another face of the same idea is compression. If the learned model can be described in $b$ bits, there are only $2^b$ possible models, so the union bound gives
+\begin{equation}
+	\mathcal{L}(h)\leq\hat{\mathcal{L}}_S(h)+\sqrt{\frac{b\log2+\log(1/\delta)}{2n}}
+	\labeq{33.6.3-mdl}
+\end{equation}
+\textbf{Compressibility is itself a generalization guarantee.}
+
+The relation between \refeq{33.6.3-mdl} and \refeq{33.6.1-pb} is this. If $\pi$ is taken to be the uniform prior and $Q$ a distribution concentrated at one point, then $\kl=b\log2$ and the two expressions correspond. \textbf{PAC-Bayes is the continuous version of the compression bound: in exchange for allowing fractional `partial bits,' it replaces a deterministic hypothesis with a stochastic one.} This correspondence connects the minimum description length principle with the flat minima of \refch{CH34}. A solution in a flat valley keeps its performance even when described at low precision, so its $b$ is small (\refsubsec{34.3.2}).
+
+\subsection{Obtaining Actual Bound Values with a Gaussian Prior and Posterior}\labsubsec{33.6.4}
+Work through the exercises to confirm this.
+\begin{exercise}
+	Let $\pi=\mathcal{N}(0,\sigma_\pi^2I_d)$ and $Q=\mathcal{N}(w,\sigma_Q^2I_d)$.
+	\begin{enumerate}
+		\item Write $\kl(Q\| \pi)$ explicitly in terms of $d,\lVert w\rVert,\sigma_\pi,\sigma_Q$.
+		\item Compute its value at $d=10^4$, $\lVert w\rVert=10$, $\sigma_\pi=0.1$, $\sigma_Q=0.02$.
+		\item Compute the right-hand side of \refeq{33.6.1-pb} when $n=10^4$, $\delta=0.05$, and $\hat{\mathcal{L}}_Q=0.02$.
+		\item Find numerically the largest $q$ satisfying $\mathrm{kl}(0.02\| q)\leq c$.
+		\item If the prior center is moved from $0$ to the initialization $w_0$ and $\lVert w-w_0\rVert=2$, how much does the answer change?
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Actually Computing a Nonvacuous Bound for a Small Network}\labsubsec{33.6.5}
+We implement \refalg{33.6-pb} as it is. Taking three steps in turn reveals how far the claims of this section are true\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH33/33_6_5_pac_bayes.ipynb}.}.
+
+\textbf{First, the naive computation fails.} If the trained weights $w$ are taken as the center of the posterior as they are and only the width $\sigma_Q$ is swept, the best value on the handwritten digits data ($n=1500$, $1510$ parameters) is $1.0000$. The trade-off itself is clearly visible, but at no point does the bound come below $1$. The reason can be read in one line: at the optimum $\kl/n\approx 14.8$, and when this value is much larger than $1$, the inverse kl of \refeq{33.6.1-pb} saturates at $1$.
+
+\textbf{Second, even optimizing fails when there is little data.} If both the center $\mu$ and a separate width $\sigma_i$ for each parameter are made variables and the bound itself is minimized, the optimizer reduces $\kl$ to $0.4$ but abandons the network in exchange. The stochastic training error becomes $0.89$ ($0.95$ after the finite-sample correction), and the bound stays at $0.9801$. What enters the computation of the bound is the corrected value. This is not a defect of the method but the honest minimum of the objective. If what is gained by reducing $\kl$ exceeds what is lost by increasing the training error, the solution that minimizes the bound is not the trained network but a network that does nothing.
+
+\textbf{Third, what was lacking was $n$.} The handwritten digits cannot be given more samples, so we move to a synthetic teacher task in which samples can be generated at will (input dimension $12$, $4$ classes, error $0.75$ for random guessing). Keeping the number of parameters fixed at $548$ and increasing only the training samples, the same computation comes below $1$: $0.6284$ at $n=500$, $0.4750$ at $n=2000$, $0.3372$ at $n=32{,}000$, and $0.2423$ at $n=128{,}000$. The actual test error at the last point is $0.0707$, so the bound has narrowed to $3.4$ times the truth. \textbf{Nonvacuousness is a property not of the network but of $\kl/n$.} The statement ``the bound is vacuous because of overparameterization'' does not agree with this table. Only $n$ changed; the number of parameters stayed the same.
+
+What made it possible can be read from the same computation ($n=128{,}000$). With the prior centered at the initialization $w_0$, $\kl$ is $563.7$; moving the center to the origin increases it to $607.8$ and worsens the bound. \textbf{What the bound measures is closer to ``how far training went from the initialization'' than to ``how complex the model is.''} This is where it connects to the implicit bias of \refch{CH34}. The per-parameter widths also spread by a factor of $5.4$, from a minimum of $0.0422$ to a maximum of $0.2263$. Had a single width been shared, the weakest direction would have determined everything.
+
+To be honest, one thing must be added. What we bounded is not the original $w$ but \textbf{the newly found stochastic network $Q$}. In exchange for obtaining the bound, the object being explained changed.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_33_6_5.pdf}
+	\caption[Nonvacuous Bounds]{(a) With a naive posterior, the trade-off is visible but the bound sticks at $1$. (b) Increasing only $n$ with the number of parameters fixed brings the same computation below $1$. (c) The single number that determines the bound is $\kl/n$. (d) Being nonvacuous and getting the ranking right are different things.}
+	\labfig{33.6.5-pb}
+\end{figure*}
+
+
+\subsection{Distinguishing Nonvacuousness from the Ability to Predict Rankings}\labsubsec{33.6.6}
+\begin{dlcaution}
+	That a bound is nonvacuous and that the bound \textbf{can be used to choose a model} are different statements. If one wants the latter, the rank correlation must be checked separately.
+\end{dlcaution}
+
+An example shows that the two properties are independent. If two models with test errors $0.05$ and $0.03$ have bounds of $0.4$ and $0.6$, respectively, both bounds are nonvacuous but the ranking is wrong.\marginnote{What practice usually needs is the ranking, because choosing a model does not require absolute values. Yet, as the experiment of \refsubsec{33.6.5} shows, there is no guarantee that a nonvacuous bound gets the ranking right.} In fact, when the computation of \refsubsec{33.6.5} is run on five networks of widths $8$--$128$ on the teacher task, all five bounds were nonvacuous ($0.25$--$0.30$), but the width chosen by the bound was $16$, whereas the width with the lowest test error was $32$. Kendall's $\tau$ between the test error and the bound is $+0.60$ (\reffig{33.6.5-pb}(d)).
+
+\subsection{Choosing the Prior from the Data Invalidates the Bound}\labsubsec{33.6.7}
+\begin{dlcaution}
+	If the prior $\pi$ is chosen after seeing the data, the proof of \refthm{33.6.1-pb} collapses. A number obtained that way is \textbf{not a bound.}
+\end{dlcaution}
+
+The place where it collapses is step (2) of the proof. \refeq{33.6.1-mgf} exchanges the order of $\bbE_S$ and $\bbE_{h\sim \pi}$, and if $\pi$ depends on $S$ that exchange is illegitimate.
+
+The most extreme violation is to concentrate $\pi$ on the learned weights. Then $\kl=0$ and the `bound' collapses to the training error. The number is beautiful, but it guarantees nothing. There is a legitimate detour: split the data in two, set $\pi$ with the first half, and compute the bound with the second half. In this case $n$ is halved, but $\kl$ falls so much that there is often a net gain.
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{Bounds Based on Algorithmic Stability}\labsec{33.7}
+\refsubsec{33.2.7} pointed out the limits of the uniform convergence approach itself. This section takes a different road: an approach that shows generalization from \textbf{the properties of the algorithm} alone, without looking at the model family.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item How does uniform stability imply generalization?
+	\item How does this approach bypass uniform convergence?
+\end{enumerate}
+
+\subsection{The Definition of Uniform Stability and a Proof That It Implies Generalization}\labsubsec{33.7.1}
+\begin{definition}[Uniform Stability]\labdef{33.7.1-stab}
+	An algorithm $\mathcal{A}$ is $\epsilon$-uniformly stable if, for any two training sets $S$ and $S^{(i)}$ that differ in a single sample and for all $z$,
+	\begin{equation}
+		 |\ell(\mathcal{A}(S),z)-\ell(\mathcal{A}(S^{(i)}),z) |\ \leq\ \epsilon
+		\labeq{33.7.1-stab}
+	\end{equation}
+	holds.
+\end{definition}\index{uniform stability}
+
+\begin{theorem}[Stability Implies Generalization]\labthm{33.7.1-gen}
+	If $\mathcal{A}$ is $\epsilon$-uniformly stable, then
+	\begin{equation}
+		 |\bbE_S [\mathcal{L}(\mathcal{A}(S))-\hat{\mathcal{L}}_S(\mathcal{A}(S)) ] |\ \leq\ \epsilon
+		\labeq{33.7.1-gen}
+	\end{equation}
+	\sidecite{bousquet2002stability}
+\end{theorem}
+
+\begin{proof}
+	We use the sample-exchange argument. Take $z_1',\dots,z_n'$ independent of $S=(z_1,\dots,z_n)$, and let $S^{(i)}$ be the set in which $z_i$ is replaced by $z_i'$. The expected risk is
+	\begin{equation}
+		\bbE_S [\mathcal{L}(\mathcal{A}(S)) ]=\bbE_{S,z'} \left[\frac1n\sum_i\ell(\mathcal{A}(S),z_i') \right]
+		\labeq{33.7.1-p1}
+	\end{equation}
+	and if $\mathcal{A}(S)$ is replaced by $\mathcal{A}(S^{(i)})$ on the right-hand side, each term changes by at most $\epsilon$ by \refeq{33.7.1-stab}. But $S$ and $S^{(i)}$ have the same distribution, and $z_i'$ is the $i$th element of $S^{(i)}$, so
+	\begin{equation}
+		\bbE_{S,z'} [\ell(\mathcal{A}(S^{(i)}),z_i') ]=\bbE_S [\ell(\mathcal{A}(S),z_i) ]
+		\labeq{33.7.1-p2}
+	\end{equation}
+	and averaging this over $i$ gives $\bbE_S[\hat{\mathcal{L}}_S(\mathcal{A}(S))]$. Subtracting the two expressions gives the claim.
+\end{proof}
+
+Note that the model family never appeared in the proof. \textbf{Neither the VC dimension nor the Rademacher complexity is needed.}
+
+
+\subsection{Stability Constants of SGD in the Convex and Nonconvex Cases}\labsubsec{33.7.2}
+\begin{theorem}[Stability of SGD]\labthm{33.7.2-sgd}
+	Let the loss be $l$-Lipschitz and $\beta$-smooth. In the convex case, SGD run for $T$ steps with learning rates $\eta_t\leq2/\beta$ is\sidecite{hardt2016train}
+	\begin{equation}
+		\epsilon\ \leq\ \frac{2l^2}{n}\sum_{t=1}^{T}\eta_t
+		\labeq{33.7.2-cvx}
+	\end{equation}
+	-uniformly stable. In the nonconvex case, if the loss takes values in $[0,1]$ and $\eta_t=c/t$, then
+	\begin{equation}
+		\epsilon\ \leq\ \frac{1+1/(\beta c)}{n-1} (2cl^2)^{\frac{1}{\beta c+1}} T^{\frac{\beta c}{\beta c+1}}
+		\labeq{33.7.2-noncvx}
+	\end{equation}
+	%
+\end{theorem}
+
+There is something to read from the two expressions. \textbf{The faster training finishes, the better it generalizes}. This is the content of the slogan ``Train faster, generalize better.'' And both expressions increase with $T$: the longer the training, the worse the bound.
+
+\subsection{A Route That Bypasses Uniform Convergence}\labsubsec{33.7.3}
+We summarize how this approach avoids the barrier of \refsubsec{33.2.7}.
+
+Uniform convergence demands `for every element of $\mathcal{H}$.' Stability asks only ``how much does this algorithm move when the data is changed?'' \textbf{It does not pass through the set of reachable hypotheses.}
+
+There is a price. Stability bounds bound the \emph{expected} gap (\refeq{33.7.1-gen} is inside $\bbE_S$). The only additional thing needed to turn this into a high-probability form is the boundedness of the loss; a bounded loss and uniform stability alone yield a high-probability bound\sidecite{bousquet2002stability}. But the bound so obtained has worse constants and rates. And \refeq{33.7.1-stab} is a uniform condition over \emph{all} $z$, which is hard to verify for actual neural networks (\refsubsec{33.7.6}).
+
+\subsection{Computing the Stability Constant in the Strongly Convex Setting}\labsubsec{33.7.4}
+Work through the exercises to confirm this.
+\begin{exercise}
+	Let the loss be $\mu$-strongly convex and $l$-Lipschitz.
+	\begin{enumerate}
+		\item Show that regularized empirical risk minimization (an L2 penalty with weight $\lambda$) is $\epsilon=O(l^2/(\lambda n))$-uniformly stable.
+		\item Write the upper bound on the generalization gap using \refthm{33.7.1-gen}.
+		\item Increasing $\lambda$ reduces the gap but increases the training error. Estimate the scale of the $\lambda$ that minimizes the total risk as a function of $n$.
+		\item In \refeq{33.7.2-cvx}, if $\eta_t=\eta$ is fixed, the bound is proportional to $T$. How should $T$ be chosen for the gap to be $O(1/\sqrt n)$?
+		\item Discuss whether the answer to item 4 provides a theoretical basis for early stopping.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{The Fundamental Limit of Bounds That Grow with the Number of Steps}\labsubsec{33.7.5}
+\begin{dlcaution}
+	\refeq{33.7.2-cvx} and \refeq{33.7.2-noncvx} both \textbf{increase monotonically} in $T$. When practical training reaches tens of millions of steps, these bounds too become vacuous.
+\end{dlcaution}
+
+Let us put in numbers. With $l=1$, $\eta=10^{-3}$, $T=10^5$, $n=10^4$, \refeq{33.7.2-cvx} gives $2\cdot10^{-3}\cdot10^5/10^4=0.02$, which is still useful. But with $T=10^7$ it becomes $2$, which is vacuous. The root of the problem is that this approach assumes that \textbf{the longer training runs, the more the solution depends on any single data point}. In reality the solution often stays stable even after long training. Capturing that fact requires using more properties of the trajectory, which is the territory of \refch{CH34}.
+
+\subsection{The Problem That the Stability Assumption Itself Is Hard to Verify}\labsubsec{33.7.6}
+\begin{dlcaution}
+	\refeq{33.7.1-stab} is a condition over \textbf{all} $z$. To measure this constant for an actual neural network one must find the worst $z$, which is the same problem as finding adversarial examples (\refsec{48.3}).
+\end{dlcaution}
+
+The practical alternative is to use weaker notions such as average stability or per-sample stability. Verification then becomes easier, but the conclusion of the theorem also becomes weaker.
+
+To summarize this section: the stability approach points in \textbf{a conceptually correct direction}. It explains generalization by the properties of the algorithm, not of the model family. But the current theorems cannot give values at practical scale. What remains is the direction, and \refch{CH34} follows it.
+
+\clearpage
+
+\section{How to Compare Generalization Bounds with Measurements}\labsec{33.8}
+This chapter has looked at many bounds and measures. The last section deals with how to evaluate them. \textbf{The more papers propose bounds, the more important the protocol for comparing those bounds becomes.}
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Which matters more, the absolute value or the rank correlation?
+	\item Which complexity measures actually showed correlation?
+	\item What does a correlation obtained by varying hyperparameters fail to control?
+\end{enumerate}
+
+\subsection{Designing the Comparison Protocol and the Perspective of Rank Correlation}\labsubsec{33.8.1}
+The protocol is as follows\sidecite{jiang2020fantastic}. Sweep a grid of hyperparameters to produce many models, measure several complexity measures and the actual generalization gap for each model, and compute the rank correlation between each measure and the gap.
+
+Why rankings? Because even if the absolute values are vacuous, getting the order right makes a measure usable for model selection. And we use Kendall's $\tau$, which requires only a monotone relation and assumes no functional form.
+
+\begin{lstlisting}[language=Python, caption={The skeleton of the comparison protocol}, label={lst:33-8-proto}]
+def compare(measures, grid):
+    # One row per trained model; measures are computed post hoc.
+    rows = []
+    for cfg in grid:
+        net = train(**cfg)
+        r = {k: m(net, cfg) for k, m in measures.items()}
+        r['gap'] = train_acc(net) - test_acc(net)
+        rows.append(r)
+    gaps = [r['gap'] for r in rows]
+    return {k: kendalltau([r[k] for r in rows], gaps).statistic
+            for k in measures}
+\end{lstlisting}
+
+
+\subsection{Measures That Did and Did Not Correlate in a Large-Scale Empirical Study}\labsubsec{33.8.2}
+In summary, the results are as follows.
+
+\textbf{What correlated.} Sharpness-based measures (\refch{CH34}), the distance from the initialization, and some PAC-Bayes-type measures.
+
+\textbf{What correlated weakly or with the opposite sign.} The number of parameters, the L2 norm of the weights, and several spectral-norm-based measures. In particular, a good number of the norm-based measures showed \textbf{a negative correlation with the gap}: the opposite of the direction the theory predicts.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Summary of Correlations by Measure]{A qualitative summary of the large-scale comparison. The third column is the point of \refsubsec{33.8.6}.}
+	\labtab{33.8.2-summary}
+	\begin{tabular}{L{0.34\textwidth}L{0.28\textwidth}L{0.24\textwidth}}
+		\toprule
+		\bfseries Measure family &\bfseries Rank correlation &\bfseries Survives controls? \\
+		\midrule
+		sharpness/flatness & relatively high & mostly survives \\
+		distance from initialization & moderate & partially \\
+		weight norms & low or opposite sign & mostly disappears \\
+		number of parameters & opposite sign & --- \\
+		VC/Rademacher & not computable or vacuous & --- \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+
+\subsection{Correlation versus Causation, and the Need for Interventional Experiments}\labsubsec{33.8.3}
+A high rank correlation means that a measure can be used as \textbf{a predictor}, not that it is \textbf{a cause}. The way to tell them apart is intervention. If a measure $M$ is a cause, the gap must follow when \textbf{only $M$ is changed with everything else fixed}. For example, if the weight norm is a cause, reducing the norm with weight decay should reduce the gap.\marginnote{\refsubsec{33.8.5} carries out this intervention directly.}
+
+\subsection{Constructing a Measure with High Correlation but No Causal Role}\labsubsec{33.8.4}
+Work through the exercises to confirm this.
+\begin{exercise}
+	\begin{enumerate}
+		\item Consider the measure $M(n)=1/\sqrt n$, a function of the number of training samples $n$ alone. Argue that if the grid includes several values of $n$, this measure will correlate strongly with the gap.
+		\item This measure looks at no property of the model. If its correlation is nonetheless high, what does that correlation tell us?
+		\item What happens to the correlation of this measure if $n$ is fixed in the grid?
+		\item For an arbitrary measure $M$, explain why it is necessary to compare ``the correlation within fixed $n$'' with ``the overall correlation.''
+		\item What must be done to refute the measure of item 1 with an interventional experiment?
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Rank Correlations between Several Complexity Measures and the Generalization Gap}\labsubsec{33.8.5}
+We implement the protocol as it is. We sweep the width, learning rate, batch size, and number of samples to produce models, compute the rank correlations of six measures, and recompute them with $n$ fixed. We then carry out the interventional experiment\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH33/33_8_5_generalisation_measures.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_33_8_5.pdf}
+	\caption[Measures and the Gap]{(a) The correlation with all the knobs varied together. (b) The measures that collapse when $n$ is fixed. (c) A fake measure that does not look at the model produces the same correlation. (d) The interventional experiment---does the gap follow when the measure is changed?}
+	\labfig{33.8.5-measures}
+\end{figure*}
+
+\subsection{The Trap of Correlations That Do Not Control for Confounders}\labsubsec{33.8.6}
+%\begin{dlcaution}
+A correlation obtained by sweeping a hyperparameter grid \textbf{confounds every variable included in that grid.} In particular, the number of samples $n$ moves the gap and almost every measure at the same time.
+%\end{dlcaution}
+
+\reffig{33.8.5-measures}(b) shows the effect. With $n$ fixed, the correlations of many measures shrink sharply or change sign.
+
+%\begin{dlconvention}
+%	In this book, when we report the correlation between a complexity measure and generalization, we present (1) the list of knobs included in the grid, (2) the conditional correlation with each knob fixed, and (3) if possible, an interventional experiment. A correlation without these three is read only as a statement about a predictor, not as a statement about an explanation.
+%\end{dlconvention}
+
+\subsection{Goodhart's Law When a Complexity Measure Is Used as a Regularizer}\labsubsec{33.8.7}
+\begin{dlcaution}
+	From ``the measure correlates with the gap'' it does not follow that ``adding the measure as a penalty reduces the gap.'' \textbf{When a measure becomes a target, it ceases to be a good measure.}
+\end{dlcaution}
+
+The mechanism is simple. The correlation held over \emph{the collection of models observed}. Once one starts optimizing the measure, the optimizer leaves that collection and finds solutions in which the measure improves while the gap stays the same. \refsec{34.4} gives a concrete case of this problem. Hessian-based sharpness measures can be changed arbitrarily by reparameterization alone, so when they are used as penalties, the optimizer finds directions that \textbf{lower only the measure without changing the function}.
+
+\begin{center}
+	\decorule
+\end{center}
+
+We close this chapter here. Classical theory was not wrong; it simply cannot give values at today's scale. What the random-label experiment erased was the attempt to explain generalization by the capacity of the model family, and what it left was the question of \textbf{which of many solutions the algorithm chooses}. \refch{CH34} takes up that question head-on.

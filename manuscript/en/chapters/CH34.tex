@@ -1,0 +1,1110 @@
+% translated-from: d44eeea chapters/CH34.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Implicit Regularization}\labch{CH34}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}O}{ne} clue survived at the end of the previous chapter: that the time it takes to memorize random labels is much longer than the time it takes to learn the true structure, and that the quantity the nonvacuous bounds were actually measuring was not ``how complex the model is'' but ``how far training went from the initialization.'' The two observations point to the same place. \textbf{What explains generalization may be not the model family but the algorithm.}
+
+This chapter pushes that possibility all the way. When there are countless solutions that the loss alone cannot tell apart, stochastic gradient descent chooses one of them. What makes that choice? What properties does the chosen solution have? And do those properties really explain generalization?
+
+We start where the answer is known exactly. For linear models, the point that gradient descent reaches can be written in closed form (\refsec{34.1}). We then derive what a finite learning rate additionally penalizes (\refsec{34.2}), formalize the widely told `flat minima' story in terms of free energy (\refsec{34.3}), and see how that story collapses in the face of reparameterization (\refsec{34.4}). The second half covers the practical consequences of each: methods that minimize sharpness directly (\refsec{34.5}), the bias read through margins (\refsec{34.6}), the shape of the solution space (\refsec{34.7}), and the view that reads the learning rate and batch size as a temperature (\refsec{34.8}).
+
+Throughout this chapter, the reader is asked to keep one distinction in mind. \textbf{Some statements are theorems, some are derivations of approximations, some are observations, and some are metaphors.} The mixing of all four within a single sentence is the most common confusion in this field, and \reftab{34.8.7-status} sorts the claims of this chapter into those four grades.
+
+\section{Which of Many Solutions Does SGD Choose?}\labsec{34.1}
+If there are not one but infinitely many parameter settings that make the training loss $0$, what decides where training ends? This section starts in the only place where that question has an exact answer (linear models).
+
+Here is the third angle that \refsubsec{33.3.7} announced. The order in which a neural network, given a mixture of true and random labels, \textbf{learns the easy patterns first and memorizes the noise later} (\refsec{33.3}) is not set by the hypothesis set. Functions that fit even the random labels were in that set from the start, and what decides which of them is reached, and when, is the algorithm. That choice is exactly what this section deals with.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item When there are many interpolating solutions, what chooses one of them?
+	\item In underdetermined linear regression, which solution does gradient descent go to?
+	\item How many different things does the phrase ``implicit regularization'' refer to?
+\end{enumerate}
+
+\subsection{The Manifold of Solutions and Selection by the Algorithm}\labsubsec{34.1.1}
+For a design matrix $A\in\bbR^{n\times d}$ and targets $b\in\bbR^n$, consider the squared loss
+\begin{equation}
+	L(w)=\frac{1}{2n}\lVert Aw-b\rVert^2
+	\labeq{34.1.1-loss}
+\end{equation}
+The case of interest in this chapter is the one with more parameters than observations, that is, $d>n$\footnote{When $d>n$ there are \emph{fewer} equations than unknowns, so this linear system is underdetermined; in deep learning terms, the situation is overparameterized. The opposite case, with more equations than unknowns, is called overdetermined, and it is not what this chapter deals with.}.
+
+\begin{definition}[Manifold of Interpolating Solutions]\labdef{34.1.1-manifold}
+	If $A$ has full row rank, then $\mathcal{S}=\{w: Aw=b\}$ is nonempty, and for any particular solution $w_p$ it is the affine subspace
+	\begin{equation}
+		\mathcal{S}=w_p+\ker (A)
+		\labeq{34.1.1-manifold}
+	\end{equation}
+	Its dimension is $d-n$.
+\end{definition}\index{manifold of interpolating solutions}
+
+\refeq{34.1.1-manifold} is the starting point of this entire chapter. \textbf{The training loss is exactly the same at every point of $\mathcal{S}$.} Therefore no rule that lowers the loss can tell these points apart. Yet the test error differs from point to point: on this subspace of dimension $d-n$, the test error varies freely.
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[scale=0.78,
+		ar/.style={-{Stealth[length=2mm]}, thick}]
+		\draw[fill=okSky!18, draw=okSky!70!black, thick]
+		(-1.9, -0.75) -- (2.1, 0.95) -- (2.1, 2.10) -- (-1.9, 0.40) -- cycle;
+		\node[font=\scriptsize, okSky!50!black] at (1.80, 1.75) {$\mathcal{S}$};
+		\fill[okVerm] (-1.15, 1.85) circle (2.2pt);
+		\node[font=\scriptsize, okVerm] at (-1.15, 2.20) {$w_0$};
+		\draw[ar, okVerm!70] (-1.15, 1.85) -- (-0.57, 0.49);
+		\fill[okGreen!60!black] (-0.54, 0.41) circle (2.2pt);
+		\node[font=\scriptsize, okGreen!45!black, align=center] at (0.30, 0.76) {reached\\solution};
+		\fill[black] (1.62, -0.42) circle (1.8pt);
+		\node[font=\scriptsize] at (1.60, -0.73) {$0$};
+		\draw[dashed, okPurple!70] (1.62, -0.42) -- (0.99, 1.05);
+		\fill[okPurple] (0.99, 1.05) circle (2.2pt);
+		\node[font=\scriptsize, okPurple, anchor=west, align=left] at (1.6, 0.15) {min-norm\\solution};
+	\end{tikzpicture}
+	\caption[The Manifold of Solutions]{The interpolating solutions form the whole affine subspace $\mathcal{S}$. Gradient descent descends perpendicularly from the initial point $w_0$ onto $\mathcal{S}$. The minimum-norm solution is the foot of the perpendicular dropped from the origin, and the two points coincide only when $w_0=0$.}
+	\labfig{34.1.1-manifold}
+\end{marginfigure}
+
+Then what chooses? There is only one answer. \textbf{The algorithm chooses.} The initialization, the update rule, the learning rate, the batch order---everything that is not in the loss function determines the endpoint. The name for this fact is implicit regularization, and its only difference from explicit regularization is \textbf{whether or not it is written in the objective function}.\index{implicit regularization}
+
+\subsection{Convergence to the Minimum-Norm Solution in Underdetermined Linear Regression}\labsubsec{34.1.2}
+\begin{theorem}[The Solution Reached by Gradient Descent]\labthm{34.1.2-gd}
+	For \refeq{34.1.1-loss}, if gradient descent with learning rate $0<\eta<2/\lambda_{\max}(A^\top A/n)$,
+	\begin{equation}
+		w_{t+1}=w_t-\frac{\eta}{n}A^\top(Aw_t-b)
+		\labeq{34.1.2-gd}
+	\end{equation}
+	is started from $w_0$, then
+	\begin{equation}
+		\lim_{t\to\infty}w_t=w_0+A^{+}(b-Aw_0)
+		\labeq{34.1.2-limit}
+	\end{equation}
+	In particular, if $w_0=0$, the limit is the minimum-norm solution $A^{+}b$.
+\end{theorem}\index{minimum-norm solution}
+
+\begin{proof}
+	There are three steps.
+
+	\textbf{(1) The null-space component does not move.} Decompose orthogonally as $\bbR^d=\mathrm{row}(A)\oplus\ker (A)$ and write $w_t=r_t+k_t$. The update in \refeq{34.1.2-gd} lies in the image of $A^\top(\cdot)$, so it belongs to $\mathrm{row}(A)$. Hence $k_t=k_0$ for all $t$.
+
+	\textbf{(2) The row-space component converges to a unique point.} Let $P$ be the orthogonal projection onto $\mathrm{row}(A)$ and set $M=P(A^\top A/n)P$; then the update of $r_t$ is $r_{t+1}=r_t-\eta(M r_t - A^\top b/n)$. Since $M$ is positive definite on $\mathrm{row}(A)$ with eigenvalues in $(0,\lambda_{\max}]$, the learning-rate condition gives $\lVert I-\eta M\rVert<1$. Hence $r_t$ converges exponentially to the unique solution $r^\ast$ of $Mr^\ast=A^\top b/n$. This $r^\ast$ is the unique point of $\mathrm{row}(A)$ that satisfies $Ar^\ast=b-Ak_0$, namely $r^\ast=A^{+}(b-Ak_0)$.
+
+	\textbf{(3) Putting them together.} Since $A k_0 = 0$, we have $A w_0 = A r_0$. Moreover, $r_0 = w_0 - k_0$, so $A^{+}(b-Aw_0)$ belongs to $\mathrm{row}(A)$ and $r^\ast - r_0 = A^{+}(b-Ar_0) = A^{+}(b-Aw_0)$. Therefore
+	\begin{equation}
+		\lim_t w_t = k_0 + r^\ast = k_0 + r_0 + A^{+}(b-Aw_0) = w_0 + A^{+}(b-Aw_0)
+		\labeq{34.1.2-proof}
+	\end{equation}
+	If $w_0=0$, this is $A^{+}b$, which is the point of minimum norm in $\mathcal{S}$.
+\end{proof}
+
+Note where the learning rate was used in the proof. \textbf{It was used only for whether the iteration converges, not for the limit.} This is the prediction that \refsubsec{34.1.5} will check numerically.
+
+\subsection{Reading the Limit as the Solution Closest to the Initial Point}\labsubsec{34.1.3}
+Rereading \refeq{34.1.2-limit} yields a better description.
+
+\begin{proposition}[The Solution Closest to the Initial Point]\labprop{34.1.3-nearest}
+	If $A$ has full row rank, then
+	\begin{equation}
+		w_0+A^{+}(b-Aw_0)=\arg\min_{w:\,Aw=b}\lVert w-w_0\rVert
+		\labeq{34.1.3-nearest}
+	\end{equation}
+	%
+\end{proposition}
+
+\begin{proof}
+	Write $w$ with $Aw=b$ as $w=w_0+v$; the constraint becomes $Av=b-Aw_0$, and the objective is to minimize $\lVert v\rVert$. That the solution of this problem is $v=A^{+}(b-Aw_0)$ is just the definition of the pseudoinverse.
+\end{proof}
+
+\begin{remark}[A Starting Point, Not a Regularizer]\labremark{34.1.3-start}
+	\refeq{34.1.3-nearest} does not say that gradient descent penalizes $\lVert w\rVert$. \textbf{It says that gradient descent penalizes $\lVert w-w_0\rVert$.} The two statements coincide only when $w_0=0$. Since initializations in practice are not $0$, the common summary ``gradient descent chooses a solution of small norm'' is inaccurate. The accurate summary is \textbf{``gradient descent chooses the solution that moves least from the initialization,''} and this is exactly the quantity that the PAC-Bayes bound of \refsubsec{33.6.5} was actually measuring.
+\end{remark}
+
+\subsection{Computing the Limit in an Underdetermined Linear System}\labsubsec{34.1.4}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{34.1.4}
+	Let $A=\begin{pmatrix}1&1&0\end{pmatrix}$ and $b=2$; that is, $d=3$ and $n=1$.
+	\begin{enumerate}
+		\item Write $\mathcal{S}=\{w:Aw=b\}$ explicitly and state its dimension.
+		\item Find $A^{+}$ and compute the minimum-norm solution $A^{+}b$.
+		\item Use \refthm{34.1.2-gd} to predict the limit of gradient descent started from $w_0=(0,0,5)^\top$. Is the norm of that point larger than that of the minimum-norm solution?
+		\item What if $w_0=(3,-1,0)^\top$? Write the condition under which the limit coincides with the minimum-norm solution as an equation in $w_0$.
+		\item If the learning rate is changed from $\eta$ to $\eta/2$, does the limit change? Which step of the proof gives the answer?
+	\end{enumerate}
+\end{exercise}
+
+\subsection{The Solution Reached When Only the Initialization and the Learning Rate Are Changed}\labsubsec{34.1.5}
+We check the three predictions of \refthm{34.1.2-gd} all at once: whether the null-space component is preserved, whether the solution reached agrees with the predicted formula, and whether the learning rate is irrelevant\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH34/34_1_5_which_solution.ipynb}.}.
+
+With four initial points on a system with $n=20$ and $d=60$, the differences between the solutions reached and \refeq{34.1.2-limit} are all of order $10^{-14}$, and so is the movement of the null-space component. That is, \textbf{everything is exactly as the theorem predicts.} The norm of the solution reached ranges from $0.59$ when starting at the origin to $19.21$ from a large random initial point. Changing the learning rate by a factor of $19$ within the stable range leaves the solution reached the same to within $10^{-14}$, and the same holds for stochastic gradient descent with batch sizes from $2$ to $20$.
+
+The last result is especially important. \textbf{In this model, batch noise has no influence at all on the choice of solution.} The reason is the same as in the proof: whichever subset is chosen, the update lies in the row space of $A$, and the equations of every subset have the full solution set in common. The statement ``the noise of SGD chooses flat solutions'' is, at least in this model, not borne out. But this should not be read as a refutation of that statement. The Hessian of \refeq{34.1.1-loss} is $A^\top A/n$, the same everywhere, so there is no difference in flatness at all among the points of the solution set; that is, \textbf{this setting has no power to test that statement.}
+
+Then what does change the bias? \textbf{The parameterization.} If the same function family is rewritten as $w=u\odot u-v\odot v$ and gradient descent is run on $(u,v)$, the initial scale $\alpha$ changes the properties of the solution reached. When the true solution is a sparse vector that uses only $4$ of the $120$ coordinates, a small $\alpha$ leads to a sparse solution with participation ratio $2.25$, whereas $\alpha=1$ leads to the minimum-$\ell_2$ solution with participation ratio $27.8$. Same loss, same algorithm, different bias.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_34_1_5.pdf}
+	\caption[What Determines the Solution Reached]{(a) The initial point determines the solution reached. (b) The learning rate does not change the solution reached. (c) In a diagonal linear network, the initial scale changes the bias. (d) A small initialization leads to a sparse solution.}
+	\labfig{34.1.5-which}
+\end{figure*}
+
+\subsection{One Name for Four Different Phenomena}\labsubsec{34.1.6}
+\begin{dlcaution}
+	``Implicit regularization'' is not a single phenomenon. At least four things go by this name. A claim that does not say which one it means cannot be verified.
+\end{dlcaution}
+
+Let us name the four separately.
+
+\textbf{One: dependence on the initial point.} This is \refthm{34.1.2-gd}. It is deterministic, independent of noise, and independent of the learning rate. The solution reached can be written in closed form.
+
+\textbf{Two: the geometry created by the parameterization.} This is the diagonal linear network of \refsubsec{34.1.5}. Merely writing the same function family differently changes the solution that gradient descent chooses. The initial scale controls that geometry.
+
+\textbf{Three: the additional penalty created by a finite learning rate.} This is the subject of \refsec{34.2}. The discrete update with learning rate $\eta$ follows the flow not of $L$ but of $L+\frac{\eta}{4}\lVert\nabla L\rVert^2$.
+
+\textbf{Four: the selection made by batch noise.} This is the subject of \refsec{34.8}: the story that the strength of the noise is proportional to $\eta/B$ and that this noise favors certain solutions.
+
+The four are independent of one another. As \refsubsec{34.1.5} showed, the fourth can be entirely invisible where one of the others works strongly.
+
+\begin{dlconvention}
+	Whenever this book uses the phrase ``implicit bias'' or ``implicit regularization,'' it states which of the four above is meant. The same goes for reporting experiments. A comparison that does not record whether the initialization, the learning rate, and the batch size were held fixed leaves it unclear what has been shown.
+\end{dlconvention}
+
+\subsection{The Danger of Extrapolating What Is Proved for Linear Models to Deep Networks}\labsubsec{34.1.7}
+\begin{dlcaution}
+	\refthm{34.1.2-gd} is a theorem about \textbf{linear} models. There is no proof that the same statement holds for deep networks, and the diagonal linear network of \refsubsec{34.1.5} is a counterexample showing that \emph{two layers} are already enough to change the conclusion.
+\end{dlcaution}
+
+Let us see exactly what breaks. Step (1) of the proof relies on the fact that the updates are confined to the row space of $A$. In a nonlinear model the counterpart is the row space of the Jacobian $J(w)$, and since $J$ changes with $w$, that subspace rotates during training. In the so-called lazy regime, $J$ is nearly constant, so the linear results survive approximately\sidecite{woodworth2020kernel}, but training in practice is usually outside that regime. The way the initial scale changed the bias in \refsubsec{34.1.5} is precisely the difference between the lazy regime and the rich regime.
+
+The rule for reading the rest of this chapter is therefore this. \textbf{Use linear results to supply intuition, and support claims about deep networks only with measurements.} Mixing the two produces the same kind of error that \refch{CH33} warned against.
+
+\clearpage
+
+\section{The Continuous Limit of SGD and Implicit Gradient Regularization}\labsec{34.2}
+In the limit where the learning rate is $0$, gradient descent is gradient flow. But learning rates in practice are not $0$. This section derives what that difference penalizes and measures how far the derivation remains valid.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What modified loss does backward error analysis produce?
+	\item Why does a large learning rate come to favor flat regions?
+	\item Where does this approximation break down?
+\end{enumerate}
+
+\subsection{Backward Error Analysis and the Derivation of the Modified Loss}\labsubsec{34.2.1}
+Backward error analysis, one of the old techniques of numerical analysis, does not look for a differential equation that the discrete update solves approximately; instead it looks for \textbf{a different differential equation that the discrete update solves exactly}.\index{backward error analysis}
+
+\begin{theorem}[Implicit Gradient Regularization]\labthm{34.2.1-ber}
+	Let $L$ be three times continuously differentiable, and consider gradient descent $w_{t+1}=w_t-\eta\nabla L(w_t)$ with learning rate $\eta$. For the modified loss
+	\begin{equation}
+		\tilde L(w)=L(w)+\frac{\eta}{4}\lVert\nabla L(w)\rVert^2
+		\labeq{34.2.1-mod}
+	\end{equation}
+	the solution of the gradient flow $\dot w=-\nabla\tilde L(w)$ after time $\eta$ agrees with one step of gradient descent up to $O(\eta^3)$.
+\end{theorem}\index{implicit gradient regularization}\index{modified loss}
+
+\begin{proof}
+	Write the modified loss as $\tilde L=L+\eta L_1$ and determine $L_1$. Taylor-expanding the solution of the flow $\dot w=-\nabla\tilde L$ about $t=0$ gives
+	\begin{equation}
+		w(\eta)=w-\eta\nabla\tilde L(w)+\frac{\eta^2}{2}\nabla^2\tilde L(w)\,\nabla\tilde L(w)+O(\eta^3)
+		\labeq{34.2.1-taylor}
+	\end{equation}
+	Substituting $\tilde L=L+\eta L_1$ and collecting by powers of $\eta$ gives
+	\begin{equation}
+		w(\eta)=w-\eta\nabla L(w)-\eta^2\left(\nabla L_1(w)-\frac12\nabla^2L(w)\nabla L(w)\right)+O(\eta^3)
+		\labeq{34.2.1-collect}
+	\end{equation}
+	For this to agree with one step of gradient descent $w-\eta\nabla L(w)$ up to $O(\eta^3)$, the coefficient of $\eta^2$ must vanish, so
+	\begin{equation}
+		\nabla L_1=\frac12\nabla^2L\,\nabla L=\frac14\nabla\lVert\nabla L\rVert^2
+		\labeq{34.2.1-match}
+	\end{equation}
+	and therefore $L_1=\frac14\lVert\nabla L\rVert^2$ (up to a constant).
+\end{proof}
+
+\refeq{34.2.1-mod} is the whole of this section\sidecite{barrett2021implicit}. \textbf{A finite learning rate penalizes the magnitude of the gradient.} And the strength of that penalty is directly proportional to the learning rate. A regularizer written nowhere in the objective function has come out of the discretization itself.
+
+\begin{remark}[The Stochastic Case]\labremark{34.2.1-sgd}
+	With minibatches, the same calculation gives a different term. Writing $\nabla L_k$ for the per-batch gradients, the modified loss over one epoch is $L+\frac{\eta}{4m}\sum_k\lVert\nabla L_k\rVert^2$, which decomposes into $L+\frac{\eta}{4}\lVert\nabla L\rVert^2+\frac{\eta}{4}\operatorname{tr}\Sigma_B$\sidecite{smith2021origin}. \textbf{The second added term penalizes the variance of the batch gradients.} Here $\Sigma_B$ is the covariance of the \emph{per-batch} gradients; under sampling with replacement it is related to the per-sample covariance $\Sigma$ of \refsubsec{34.2.3} by $\Sigma_B=\Sigma/B$. The term is absent from full-batch gradient descent, and it is here that the difference between SGD and GD first appears.
+\end{remark}
+
+\subsection{Reading a Large Learning Rate as a Gradient-Norm Penalty}\labsubsec{34.2.2}
+Putting \refeq{34.2.1-mod} into the quadratic loss $L=\frac12w^\top Hw$ gives
+\begin{equation}
+	\nabla\tilde L(w)= \left(H+\frac{\eta}{2}H^2 \right)w
+	\labeq{34.2.2-quad}
+\end{equation}
+That is, directions of large curvature receive an additional damping of $\eta\lambda^2/2$. For a quadratic loss with a single minimum, this is only a difference in speed, but in \textbf{a valley of connected minima} the story is different.
+
+Consider a valley $L(w_1,w_2)=\frac12\kappa(w_1)w_2^2$ whose curvature varies from place to place. The whole line $w_2=0$ is a minimum, so the loss alone does not determine $w_1$. Gradient flow stops once $w_2\to0$, so it hardly moves $w_1$. In contrast, the penalty of \refeq{34.2.1-mod} is
+\begin{equation}
+	\frac{\eta}{4}\lVert\nabla L\rVert^2=\frac{\eta}{4} \left(\frac14\kappa'(w_1)^2w_2^4+\kappa(w_1)^2w_2^2 \right)
+	\labeq{34.2.2-valley}
+\end{equation}
+and, as long as $w_2\neq0$, it pushes $w_1$ in the direction that reduces $\kappa$. \textbf{A large learning rate drifts toward the flat side.} \refsubsec{34.2.5} measures this drift directly.
+
+\subsection{When the Stochastic Differential Equation Approximation Holds, and the Role of the Noise Covariance}\labsubsec{34.2.3}
+The standard form for carrying stochastic gradient descent over to continuous time is\sidecite{li2019stochastic}
+\begin{equation}
+	\opd w=-\nabla L(w)\,\opd t+\sqrt{\frac{\eta}{B}\,\Sigma(w)}\;\opd W_t
+	\labeq{34.2.3-sde}
+\end{equation}
+Here $\Sigma(w)$ is the covariance of the per-sample gradients and $B$ is the batch size. For this approximation to hold, three things are needed.
+
+\textbf{One: the steps must be small.} Only when $\eta\lambda_{\max}\ll1$ is the discretization error smaller than the diffusion term.
+
+\textbf{Two: the noise must be close to Gaussian.} The batch size $B$ must be large enough for the mean of $B$ samples to obey the central limit theorem.
+
+\textbf{Three: the noise must mix quickly in time.} Batches must be drawn with replacement, or epochs must be sufficiently long.
+
+None of the three conditions holds automatically in practice. The first in particular breaks \emph{systematically}, as \refsubsec{34.2.7} shows. \refeq{34.2.3-sde} is a useful tool for thinking, but it is \textbf{an approximation, not a theorem}, and that fact carries straight over into the conclusion of \refsec{34.8}.
+
+\subsection{Computing the Modified Loss Directly for a Quadratic Function}\labsubsec{34.2.4}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{34.2.4}
+	Let $L(w)=\frac12(\lambda_1w_1^2+\lambda_2w_2^2)$.
+	\begin{enumerate}
+		\item Write $\tilde L$ explicitly using \refeq{34.2.1-mod}.
+		\item Solve the gradient flow of $\tilde L$ to find $w_i(t)$. What does the decay rate become in place of $\lambda_i$?
+		\item Compare the exact solution of gradient descent, $w_i(t)=(1-\eta\lambda_i)^tw_i(0)$, with the answer to (2) as $\eta\to0$, and show the order in $\eta$ of the leading term of the difference.
+		\item For $\lambda_1=1$, $\lambda_2=0.25$, and $\eta=0.5$, compute the difference between the two solutions after $60$ steps. How many times smaller is it than the difference from the unmodified gradient flow?
+		\item If $\eta\lambda_1>2$, how do the answer to (2) and gradient descent part ways? Which assumption in the derivation of the modified loss breaks down then?
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Overlaying Large-Learning-Rate Trajectories on the Modified-Loss Flow}\labsubsec{34.2.5}
+The prediction of \refthm{34.2.1-ber} is quantitative. The difference between gradient descent and the original gradient flow should be $O(\eta)$, and the difference from the modified flow should be $O(\eta^2)$. We measure these orders directly as log-log slopes\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH34/34_2_5_modified_flow.ipynb}.}.
+
+With $H=\mathrm{diag}(1,0.25)$, the fitted slopes over the range $\eta\in[0.02,0.2]$ come out as $1.03$ and $2.21$, respectively: orders $1$ and $2$, as predicted. Increasing $\eta$ further disturbs both values, and that in itself is a sign that the expansion's range of validity is narrow.
+
+The valley experiment confirms the direction of \refeq{34.2.2-valley}. With $\kappa(w_1)=6e^{-w_1}$, raising the learning rate from $0.05$ to $0.45$ lowers the curvature at the point reached from $5.40$ to $1.31$. \textbf{Under gradient flow, this drift would not occur.}
+
+The last experiment is the most important in this section. Running full-batch gradient descent on a squared loss and tracking the largest eigenvalue of the Hessian, we find that $\lambda_{\max}$ rises and then stops where it reaches $2/\eta$. The measured $\eta\lambda_{\max}/2$ is $0.96$ at $\eta=0.12$, $1.04$ at $\eta=0.3$, and $1.05$ at $\eta=0.8$. \textbf{What set the upper limit of the curvature was neither the data nor the architecture, but the learning rate.}
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_34_2_5.pdf}
+	\caption[The Modified-Loss Flow]{(a) Comparison of the three trajectories. (b) The orders of the errors are $1$ and $2$. (c) A large learning rate drifts toward the flat side of the valley. (d) The curvature stops at $2/\eta$.}
+	\labfig{34.2.5-mod}
+\end{figure*}
+
+\subsection{An Approximation Valid Only for Small Learning Rates}\labsubsec{34.2.6}
+\begin{dlcaution}
+	\refthm{34.2.1-ber} is the first term of an expansion in $\eta$. The statement ``a large learning rate penalizes the gradient norm'' is \textbf{accurate for small $\eta$}; for the large $\eta$ used in practice, only its direction is right, and nothing quantitative is guaranteed.
+\end{dlcaution}
+
+The log-log fit of \refsubsec{34.2.5} puts a number on this warning. For $\eta\leq0.2$ the order $2$ appears cleanly, but at $\eta=0.9$ the difference from the modified flow grows to about half the difference from the original flow. There is an improvement, but one cannot say that ``it follows exactly this flow.''
+
+A common error arises here. Since the strength of the penalty in \refeq{34.2.1-mod} is proportional to $\eta$, one reads it as \emph{the larger the learning rate, the stronger the regularization}, and on that basis recommends large learning rates. But increasing $\eta$ invalidates the expansion at the same time. \textbf{The regime in which the penalty becomes strong and the regime in which the derivation is valid do not overlap.} Quoting only the conclusion without stating this fact is the error this section seeks to prevent.
+
+\subsection{The Edge-of-Stability Phenomenon, Beyond the Approximation}\labsubsec{34.2.7}
+If full-batch gradient descent is run long enough, almost always the same thing happens\sidecite{cohen2021gradient}. Early in training, $\lambda_{\max}$ rises steadily until it reaches $2/\eta$, and from then on it oscillates around that value and rises no further. This is called the edge of stability.\index{edge of stability}
+
+From the quadratic approximation this is natural. Directions with $\eta\lambda>2$ diverge, so the curvature in those directions cannot be larger. What is not natural is that \textbf{the loss keeps going down even in that state}. Contrary to the prediction of the quadratic approximation, training does not diverge; it proceeds by moving, of its own accord, toward directions that lower the curvature\sidecite{damian2023selfstabilization}.
+
+The implication for the whole of \refsec{34.2} is clear. \textbf{At least for full-batch gradient descent, training spends most of its time at $\eta\lambda_{\max}\approx2$} (extending this to minibatch training requires separate evidence). Yet \refthm{34.2.1-ber} assumed $\eta\lambda_{\max}\ll2$. That is, the region where the derivation of this section is valid is only the early phase of practical training, and the rest of the time requires a separate explanation.
+
+\begin{dlconvention}
+	When reporting the effect of the learning rate, this book also records $\eta\lambda_{\max}/2$ at the point reached. If this value is near $1$, the experiment took place at the edge of stability, and no explanation based on a continuous-time approximation can be applied as it is.
+\end{dlconvention}
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{Flat Minima and Free Energy}\labsec{34.3}
+The story that solutions settled in wide valleys generalize better is the most widespread intuition in deep learning. This section formalizes that intuition and separates what the formalized statement claims from what it does not.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What does each of the various definitions of flatness measure?
+	\item Why does a wide valley have more posterior mass?
+	\item Is the relation between flatness and generalization a theorem or an observation?
+\end{enumerate}
+
+\subsection{The Various Definitions of Flatness and the Different Things They Measure}\labsubsec{34.3.1}
+The single word ``flat'' refers to at least four quantities.
+
+\begin{definition}[Four Flatness Measures]\labdef{34.3.1-flat}
+	At a minimum $w^\ast$,
+	\begin{align}
+		\text{maximum curvature:}\quad&\lambda_{\max} (\nabla^2L(w^\ast) ),\labeq{34.3.1-lmax}\\
+		\text{mean curvature:}\quad&\operatorname{tr}\nabla^2L(w^\ast),\labeq{34.3.1-tr}\\
+		\rho\text{-sharpness:}\quad&\max_{\lVert\epsilon\rVert\leq\rho}L(w^\ast+\epsilon)-L(w^\ast),\labeq{34.3.1-rho}\\
+		\text{volume:}\quad& |\mathcal{C}_\varepsilon(w^\ast) |.\labeq{34.3.1-vol}
+	\end{align}
+	Here $\mathcal{C}_\varepsilon(w^\ast)$ is the connected component, containing $w^\ast$, of the sublevel set $\{w:L(w)\leq L(w^\ast)+\varepsilon\}$. Using the global sublevel set as it is would also count the volume of other valleys, and the result would not be a quantity that measures the flatness of $w^\ast$.
+\end{definition}\index{flat minima}
+
+The four do not give the same ranking. \refeq{34.3.1-lmax} looks only at the single sharpest \emph{direction}, \refeq{34.3.1-tr} at the average over all directions, \refeq{34.3.1-rho} at the actual rise within a finite radius, and \refeq{34.3.1-vol} uses no quadratic approximation. A solution that is sharp in just one direction and flat in all the others is sharp by \refeq{34.3.1-lmax} and flat by \refeq{34.3.1-tr}.
+
+\begin{dlconvention}
+	When reporting flatness, this book always records \textbf{by which definition it was measured} and \textbf{what radius $\rho$ was used}. And, for the reason \refsec{34.4} shows, it also records the symmetries under which the measure is invariant. A claim of flatness without these three cannot be reproduced.
+\end{dlconvention}
+
+\subsection{Posterior Mass from the Viewpoints of Minimum Description Length and Bayesian Evidence}\labsubsec{34.3.2}
+The oldest argument for why flatness is good is about coding length\sidecite{hochreiter1997flat}. The weights of a wide valley can be written down at low precision without the loss going up, so \textbf{fewer bits are needed to write them.} The minimum description length principle favors such solutions.
+
+The Bayesian version of the same argument is the evidence. Applying the Laplace approximation to the posterior $p(w\mid\mathcal{D})\propto e^{-nL(w)}p(w)$ gives
+\begin{equation}
+	\log p(\mathcal{D})\approx-nL(w^\ast)+\log p(w^\ast)-\frac12\log\det (\frac{n}{2\pi}\nabla^2L(w^\ast) )
+	\labeq{34.3.2-evidence}
+\end{equation}
+and the last term penalizes curvature. \textbf{At equal loss, the solution whose Hessian has the smaller determinant has the larger evidence.}
+
+Up to this point it is calculation. The problem is that the last term of \refeq{34.3.2-evidence} is a quantity that, as \refsec{34.4} shows, can be changed arbitrarily. And without the prior $p(w)$, the absolute value of that term has no meaning. \textbf{The evidence argument holds only when the prior is specified.}
+
+\subsection{The Entropic Gain of Wide Valleys Read through Free Energy}\labsubsec{34.3.3}
+Assuming a Gibbs distribution $p(w)\propto e^{-L(w)/T}$ at temperature $T$, the Laplace approximation gives the mass of valley $i$ as
+\begin{equation}
+	Z_i\;\approx\;e^{-L_i/T} \left(\frac{2\pi T}{\kappa_i} \right)^{d/2}
+	\labeq{34.3.3-laplace}
+\end{equation}
+(assuming isotropic curvature $\kappa_i$). Taking logarithms gives
+\begin{equation}
+	-T\log Z_i\;=\;\underbrace{L_i}_{\text{energy}}\;-\;\underbrace{\frac{dT}{2}\log\frac{2\pi T}{\kappa_i}}_{\text{entropy}\times T}
+	\labeq{34.3.3-free}
+\end{equation}
+and this is the free energy. \textbf{Depth enters the energy term, and volume enters the entropy term.} When $T$ is large, the entropy term wins, and the wide valley is then selected.
+
+\begin{proposition}[Crossover Temperature]\labprop{34.3.3-cross}
+	In the $1$-dimensional case, let the loss difference between two valleys be $\Delta L=L_{\text{wide}}-L_{\text{narrow}}>0$ and their curvatures be $\kappa_w<\kappa_n$. Then the temperature at which the masses of the two valleys become equal is
+	\begin{equation}
+		T^\ast=\frac{\Delta L}{\frac12\log(\kappa_n/\kappa_w)}
+		\labeq{34.3.3-tstar}
+	\end{equation}
+	For $T<T^\ast$ the deep valley dominates, and for $T>T^\ast$ the wide one does.
+\end{proposition}\index{free energy}
+
+\begin{proof}
+	Setting $d=1$ in \refeq{34.3.3-laplace} and solving $Z_w=Z_n$ gives $e^{-\Delta L/T}=\sqrt{\kappa_w/\kappa_n}$; taking the logarithm of both sides and solving for $T$ gives \refeq{34.3.3-tstar}.
+\end{proof}
+
+\refsubsec{34.3.5} checks this prediction by numerical integration and Langevin sampling. And in the course of that check, the most important limitation of this argument comes to light.
+
+\subsection{The Temperature Condition under Which the Wide Well Is Selected in a Double Well}\labsubsec{34.3.4}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{34.3.4}
+	Let $L(x)=-A_we^{-(x+1)^2/2s_w^2}-A_ne^{-(x-1)^2/2s_n^2}$ with $A_w=1$, $s_w=0.6$, $A_n=1.06$, and $s_n=0.22$.
+	\begin{enumerate}
+		\item Compute the loss and the curvature at the two minima. Which is deeper, and which is wider?
+		\item Find $T^\ast$ from \refeq{34.3.3-tstar}.
+		\item Use the Laplace approximation to predict the mass ratio of the two wells at $T=0.02$ and $T=0.30$.
+		\item Find the height of the barrier between the two wells. Using the fact that the expected time to cross the barrier at temperature $T$ is proportional to $e^{\Delta E/T}$, compare its value at $T=0.02$ with that at $T=0.30$.
+		\item How does the answer to (4) connect to the claim of \refsubsec{34.3.6}?
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Comparing the Flatness of Several Solutions through the Hessian Spectrum}\labsubsec{34.3.5}
+We measure three things: whether the prediction of \refprop{34.3.3-cross} is right, how much the solutions of actual neural networks differ in flatness, and how that difference connects to performance\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH34/34_3_5_flat_minima.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_34_3_5.pdf}
+	\caption[Flatness and Free Energy]{(a) A double well in which depth and volume point in opposite directions. (b) As the temperature rises, the wide side wins---but the Langevin measurement fails to reach equilibrium at low temperature. (c) The correlation between flatness and performance for actual solutions. (d) Look at the whole spectrum, not just the single largest eigenvalue.}
+	\labfig{34.3.5-flat}
+\end{figure*}
+
+\textbf{The first result is a successful prediction.} The curvature of the wide well is $2.78$, that of the narrow well is $21.90$, and the loss difference is $0.0639$, so the crossover temperature given by \refeq{34.3.3-tstar} is $T^\ast=0.0619$. Computing the Gibbs distribution directly by numerical integration, the mass of the wide well is $0.1031$ at $T=0.02$, $0.4996$ at $T=T^\ast$, and $0.6638$ at $T=0.30$. The Laplace approximation gives $0.1033$, $0.5000$, and $0.6941$, respectively. \textbf{At the first two temperatures the two agree to the third decimal place, but at $T=0.30$ they part ways from the second decimal place on}, because at higher temperatures the quadratic approximation at the bottom of each well is no longer sufficient.
+
+\textbf{The second result is more important.} Running Langevin dynamics on the same loss and measuring the occupancy gives $0.5000$ at $T=0.02$, entirely different from the exact value $0.1031$. The reason is that the number of barrier crossings was $1$. \textbf{The chain was trapped in the well where it started, and the measured value is a record of the initialization, not the equilibrium distribution.} This is the caveat attached to the whole of \refsec{34.3}. The argument of \refeq{34.3.3-free} is a statement about \textbf{the equilibrium distribution}, and nothing guarantees that finite-time dynamics reaches equilibrium. Moreover, the stationary distribution of SGD is not a Gibbs distribution in the first place (\refsubsec{34.8.2}).
+
+\textbf{The third result concerns actual networks.} Across six solutions that differ only in learning rate and batch size, $\lambda_{\max}$ varies by a factor of $23$, from $0.03$ to $0.77$, and test accuracy varies from $0.9715$ to $0.9866$. Yet measuring the rank correlation gives a Kendall $\tau$ of $+0.276$ between $\lambda_{\max}$ and test accuracy. \textbf{The sign is the opposite}: within these six, the sharper solutions were in fact slightly better. Since the level of the training loss moved along with them, this correlation by itself says nothing either.
+
+\subsection{The Flatness--Generalization Correlation Is an Observation, Not a Theorem}\labsubsec{34.3.6}
+\begin{dlcaution}
+	``Flat minima generalize well'' is \textbf{not a theorem.} Every attempt to make it a theorem requires additional assumptions, and those assumptions usually go unstated.
+\end{dlcaution}
+
+Let us look one by one at what is missing.
+
+\textbf{One: the equilibrium assumption.} This is exactly what \refsubsec{34.3.5} showed. The free energy argument is about a property of the Gibbs distribution, and training does not sample that distribution.
+
+\textbf{Two: the isotropic noise assumption.} For the Gibbs distribution to be the stationary distribution, the noise must be isotropic. \refsubsec{34.8.2} measures how badly that assumption breaks.
+
+\textbf{Three: invariance under parameterization.} This is the subject of the whole of \refsec{34.4}. Flatness measures can be changed arbitrarily by transformations that do not change the function.
+
+\textbf{Four: confounding variables.} In large-scale comparisons, sharpness-type measures move together with many other measures, and when the learning rate or the training loss level is held fixed, the correlation weakens considerably\sidecite{jiang2020fantastic}. The problem has the same structure as the one seen in \refsubsec{33.8.5}.
+
+The statement that survives is much weaker: \textbf{``Within the range of settings commonly used in practice, some sharpness measures tend to show a negative correlation with test performance.''} This is all that is currently supported, and only a sentence written this cautiously is a sentence that is not wrong.
+
+\subsection{Stating Whether the Temperature Interpretation Is a Metaphor or a Derivation}\labsubsec{34.3.7}
+\begin{dlcaution}
+	In \refeq{34.3.3-free}, `temperature,' `free energy,' and `entropy' are definitions, not metaphors. But that these definitions apply to SGD is \textbf{a separate claim}, and that claim is tested in \refsec{34.8}.
+\end{dlcaution}
+
+Let us make the distinction clear. Assuming a Gibbs distribution, \refeq{34.3.3-free} is an identity: a derivation. That the stationary distribution of SGD is a Gibbs distribution is an assumption, and \refsubsec{34.8.2} measures that it is wrong. Therefore the sentence ``SGD minimizes the free energy at temperature $\eta/B$'' \textbf{sounds like the conclusion of a derivation but is in fact a metaphor}.
+
+Metaphors are not bad in themselves. As \refsubsec{34.8.3} shows, the annealing analogy produces testable predictions. The problem is quoting a metaphor as a derivation. \reftab{34.8.7-status} classifies all the claims of this chapter by that criterion.
+
+
+\section{The Reparameterization Problem in Measuring Flatness}\labsec{34.4}
+The measures of the previous section share a common weakness: their values can be made arbitrarily large by transformations that do not change the function at all. This section measures the exact size of that weakness and makes clear what must be fixed.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Can the Hessian eigenvalues be increased without changing the loss?
+	\item What do flatness measures lose as a consequence?
+	\item What must be decided first in order to build an invariant measure?
+\end{enumerate}
+
+\subsection{Increasing the Hessian Eigenvalues Arbitrarily through Scale Symmetry}\labsubsec{34.4.1}
+ReLU is homogeneous of degree $1$ with respect to positive constants; that is, $\mathrm{ReLU}(\alpha z)=\alpha\,\mathrm{ReLU}(z)$ for $\alpha>0$. A symmetry follows immediately from this property.
+
+\begin{proposition}[Scale Symmetry of ReLU Networks]\labprop{34.4.1-scale}
+	For $f(x)=W_2\,\mathrm{ReLU}(W_1x+b_1)+b_2$ and $\alpha>0$, the map
+	\begin{equation}
+		T_\alpha:(W_1,b_1,W_2,b_2)\mapsto(\alpha W_1,\ \alpha b_1,\ \alpha^{-1}W_2,\ b_2)
+		\labeq{34.4.1-map}
+	\end{equation}
+	leaves $f$ unchanged at every input. Moreover, the same holds with a different $c_j>0$ for each hidden unit.
+\end{proposition}\index{scale symmetry}
+
+\begin{proof}
+	A single use of homogeneity suffices:
+	\begin{align}
+		W_2'\,\mathrm{ReLU}(W_1'x+b_1')
+		&=\alpha^{-1}W_2\,\mathrm{ReLU} (\alpha(W_1x+b_1) )\nonumber\\
+		&=W_2\,\mathrm{ReLU}(W_1x+b_1)
+		\labeq{34.4.1-proof}
+	\end{align}
+	The per-unit version is the same. For a diagonal matrix $C=\mathrm{diag}(c_j)$, one verifies
+	\begin{equation}
+		W_2C^{-1}\,\mathrm{ReLU} (CW_1x+Cb_1 )=W_2\,\mathrm{ReLU}(W_1x+b_1)
+		\labeq{34.4.1-unit}
+	\end{equation}
+	in the same way.
+\end{proof}
+
+\begin{theorem}[Flatness Can Be Manipulated Arbitrarily]\labthm{34.4.1-manip}
+	If $w^\ast$ is a minimum and $\nabla^2L(w^\ast)$ is not $0$ in at least one of the $(W_1,b_1)$ block and the $W_2$ block, then for any $M>0$
+	there exists an $\alpha$ with $\lambda_{\max} (\nabla^2L(T_\alpha w^\ast) )>M$.
+	That is, for the same function, the maximum curvature can be made as large as desired.
+\end{theorem}
+
+\begin{proof}[Proof sketch]
+	The map $T_\alpha$ is a linear transformation $D_\alpha$ of parameter space, and the loss satisfies $L(D_\alpha w)=L(w)$. Differentiating both sides twice gives the transformation rule of the Hessian:
+	\begin{equation}
+		\nabla^2L (T_\alpha w )=D_\alpha^{-\top}\,\nabla^2L(w)\,D_\alpha^{-1}
+		\labeq{34.4.1-hess}
+	\end{equation}
+	Since the eigenvalues of $D_\alpha$ split into $\alpha$ and $\alpha^{-1}$, the largest eigenvalue of the right-hand side diverges as $\alpha\to0$ if the $(W_1,b_1)$ block is not $0$, and as $\alpha\to\infty$ if the $W_2$ block is not $0$. Since $T_\alpha$ does not touch $b_2$, if the Hessian lives only on the $b_2$ block, the right-hand side becomes independent of $\alpha$ and does not diverge; the assumption of the theorem excludes this degenerate case.
+\end{proof}
+
+\subsection{Measures That Depend on the Parameterization Cannot Be Predictors}\labsubsec{34.4.2}
+\begin{dlcaution}
+	To be a predictor, a measure must take \textbf{the same value when the predicted target is the same}. Test error is a property of the function, so it is invariant under \refeq{34.4.1-map}. The quantity $\lambda_{\max}$ is not. Therefore counterexamples to the proposition ``a small $\lambda_{\max}$ means good generalization'' can be produced in any number.
+\end{dlcaution}
+
+This is the central objection in the sharpness debate\sidecite{dinh2017sharp}. The force of the objection lies not in giving one example but in \textbf{presenting a map that can produce infinitely many examples}. Varying $\alpha$ continuously gives a curve along which $\lambda_{\max}$ changes continuously while the test error stays constant. Talking about a correlation between the two quantities becomes meaningless in itself.
+
+Let us head off one misunderstanding in advance. This objection \textbf{does not show that ``flatness means nothing.''} What it shows is that ``flatness without a fixed parameterization means nothing.'' That difference leads to the reformulation in \refsubsec{34.4.6}.
+
+\subsection{Attempts at Invariant Flatness Measures and What Each Is Invariant To}\labsubsec{34.4.3}
+The most widely used remedy is to make the perturbation radius proportional to the size of the parameters.
+
+\begin{definition}[Adaptive Sharpness]\labdef{34.4.3-adaptive}
+	With $\sigma_\ell$ the parameter norm of layer $\ell$,
+	\begin{equation}
+		S_\rho^{\mathrm{adapt}}(w)=\max_{\lVert T_w^{-1}\epsilon\rVert\leq\rho}L(w+\epsilon)-L(w),\ 
+		T_w=\mathrm{diag}(\sigma_1I,\dots,\sigma_LI)
+		\labeq{34.4.3-adaptive}
+	\end{equation}
+	is called the adaptive sharpness\sidecite{kwon2021asam}. The definition in the original paper normalizes elementwise and filterwise, so it is invariant to unit-level scaling as well; here, for the sake of discussion, we use a version simplified to the layer level.
+\end{definition}\index{adaptive sharpness}
+
+\refeq{34.4.3-adaptive} is invariant to the layer-level rescaling of \refeq{34.4.1-map}, because when $W_1$ is multiplied by $\alpha$, $\sigma_1$ is also multiplied by $\alpha$, and the allowed perturbation grows with it. \refsubsec{34.4.5} confirms this invariance numerically.
+
+The problem is the last sentence of \refprop{34.4.1-scale}. \textbf{The symmetry exists at the level of units, not layers.} Per-layer normalization cannot capture a different $c_j$ for each unit. Normalizing per unit captures that symmetry too, but then permutation symmetry (\refsec{34.7}) remains, and capturing that as well leaves something else.
+
+\begin{table*}[!htbp]
+	\centering
+	\caption[Invariance of Each Measure]{The transformations under which each flatness measure is invariant. If even one cell says no, a comparison using that measure must also state that the corresponding transformation was held fixed.}
+	\labtab{34.4.3-inv}
+	\begin{tabular}{L{0.40\textwidth}L{0.19\textwidth}L{0.19\textwidth}L{0.19\textwidth}L{0.19\textwidth}}
+		\toprule
+		\bfseries Measure &\bfseries Layer-level scale &\bfseries Unit-level scale &\bfseries Permutation &\bfseries Loss rescaling \\
+		\midrule
+		$\lambda_{\max}$ (\refeq{34.3.1-lmax}) & no & no & yes & no \\
+		trace (\refeq{34.3.1-tr}) & no & no & yes & no \\
+		fixed-radius $\rho$-sharpness & no & no & yes & no \\
+		adaptive sharpness (\refeq{34.4.3-adaptive}) & yes & no & yes & no \\
+		relative sharpness ($S_\rho/L$) & no & no & yes & yes \\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+\subsection{Changing the Eigenvalues by Scale Transformations in a Two-Layer Network}\labsubsec{34.4.4}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{34.4.4}
+	Let $f(x)=w_2\,\mathrm{ReLU}(w_1x)$, and let the loss be the squared error $\frac12(f(x)-y)^2$ on a single sample $(x,y)=(1,1)$. Consider only the region $w_1,w_2>0$.
+	\begin{enumerate}
+		\item Show that every point on the curve $w_1w_2=1$ has loss $0$.
+		\item Compute the Hessian at the point $(\alpha,\alpha^{-1})$ on that curve.
+		\item Write the largest eigenvalue from (2) as a function of $\alpha$, and describe its behavior as $\alpha\to\infty$.
+		\item What happens to the trace? Do the two measures give the same ranking?
+		\item Set $\rho=0.1$ and compare the $\rho$-sharpness numerically at $\alpha=1$ and $\alpha=4$. What changes if you switch to adaptive sharpness?
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Measures That Come Out Differently for Two Parameter Settings of the Same Function}\labsubsec{34.4.5}
+We apply \refeq{34.4.1-map} to a trained network and measure everything again\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH34/34_4_5_reparameterisation.ipynb}.}.
+
+As $\alpha$ is swept from $0.25$ to $8$, the maximum change in the output is exactly $0$, and the training loss agrees in every decimal place. \textbf{It is the same function.} Yet $\lambda_{\max}$ moves by a factor of $19$, the trace by a factor of $18$, and the fixed-radius $\rho$-sharpness by a factor of \textbf{$7548$}. Test accuracy, of course, stays constant at $0.9782$. That is, we get one counterexample of the kind described in \refsubsec{34.4.2} for each $\alpha$.
+
+Switching to adaptive sharpness, the variation under layer-level rescaling drops from a factor of $7548$ to a factor of $1.0$. At the six values of $\alpha$, the values agree to the fifth decimal place. \textbf{It is exactly invariant.} But with a different $c_j$ for each unit, the story changes. As the variance of $c_j$ grows, the output still agrees within $10^{-5}$, yet the adaptive sharpness moves by a factor of $27$.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_34_4_5.pdf}
+	\caption[Reparameterization and Flatness]{(a) The function stays the same while the curvature changes freely. (b) The output and the loss did not move at all. (c) Per-layer normalization captures only the layer-level symmetry. (d) The unit-level symmetry remains.}
+	\labfig{34.4.5-repar}
+\end{figure*}
+
+\subsection{Not Abandoning the Concept but Reformulating It as a Demand for Invariance}\labsubsec{34.4.6}
+How should the results so far be read? Two conclusions are possible; one goes too far and the other is right.
+
+\textbf{The conclusion that goes too far:} ``Flatness is meaningless.'' This does not follow. The manipulation in \refsubsec{34.4.5} is artificial, and such extreme rescalings do not occur at the parameters that actual training reaches. Moreover, measures that capture some of the symmetries, such as adaptive sharpness, do show better correlations in practice.
+
+\textbf{The right conclusion:} ``Flatness has meaning only after the symmetry group has been specified.'' That is, the form of the question changes. It becomes not ``is this solution flat?'' but \textbf{``is this measure constant on the orbits of the transformation group $G$, and what is $G$?''} \reftab{34.4.3-inv} is a first draft of that table, and no measure has yet filled every cell.
+
+\begin{dlconvention}
+	When reporting a flatness measure, this book states which row of \reftab{34.4.3-inv} it used and, for the transformations under which the measure is not invariant, also records \textbf{the fact that those transformations were held fixed}. For example, a sentence such as ``all models were trained with the same initialization scale and the same weight decay'' plays that role.
+\end{dlconvention}
+
+\subsection{Interaction with Normalization Layers}\labsubsec{34.4.7}
+With batch normalization or layer normalization, the situation changes. For the weights immediately before a normalization layer, \textbf{the scale has no effect at all on the output.} That is, the scale symmetry of that part becomes an exact symmetry, and the size of the parameters becomes irrelevant to the function.
+
+This does not make the problem go away. Two new things arise.
+
+\textbf{One: the effective learning rate is inversely proportional to the square of the norm.} Since the scale does not change the function, the gradient shrinks in inverse proportion to $\lVert w\rVert$; and since what changes the function is the relative shift, dividing again by $\lVert w\rVert$ gives the effective learning rate $\eta/\lVert w\rVert^2$. That is, at the same learning rate, a larger $\lVert w\rVert$ means a smaller actual movement. To compare flatness, $\lVert w\rVert$ must be recorded as well.
+
+\textbf{Two: weight decay controls the learning rate through the scale.} Weight decay before a normalization layer does not penalize the function directly; it shrinks $\lVert w\rVert$ and thereby raises the effective learning rate. A considerable part of the observation that ``weight decay produces flat solutions'' passes through this route.
+
+\begin{dlcaution}
+	With normalization layers, the symmetry has not disappeared but \textbf{moved elsewhere}. The scale symmetry becomes exact, but in exchange a new confounding variable appears: the effective learning rate.
+\end{dlcaution}
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{Sharpness-Aware Minimization}\labsec{34.5}
+If flat solutions are good, why not put flatness directly into the objective function? This section derives the method that implements that idea and asks where its gain comes from.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What practical implementation approximates the min-max form?
+	\item What does this method actually minimize?
+	\item What should a method that costs twice as much be compared against?
+\end{enumerate}
+
+\subsection{Definition of the Min-Max Form and Derivation of a First-Order Implementation}\labsubsec{34.5.1}
+\begin{definition}[Sharpness-Aware Minimization]\labdef{34.5.1-sam}
+	For a radius $\rho>0$, solving
+	\begin{equation}
+		\min_w\ \max_{\lVert\epsilon\rVert\leq\rho}L(w+\epsilon)
+		\labeq{34.5.1-minmax}
+	\end{equation}
+	is called sharpness-aware minimization\sidecite{foret2021sharpness}.
+\end{definition}\index{sharpness-aware minimization}
+
+The inner maximization has no closed form, so we expand $L$ around $w$ to order $1$:
+\begin{equation}
+	\max_{\lVert\epsilon\rVert\leq\rho}L(w+\epsilon)\approx\max_{\lVert\epsilon\rVert\leq\rho} (L(w)+\epsilon^\top\nabla L(w) )
+	=L(w)+\rho\lVert\nabla L(w)\rVert
+	\labeq{34.5.1-first}
+\end{equation}
+and the $\epsilon$ that attains the maximum is
+\begin{equation}
+	\hat\epsilon(w)=\rho\,\frac{\nabla L(w)}{\lVert\nabla L(w)\rVert}
+	\labeq{34.5.1-eps}
+\end{equation}
+The gradient of the outer minimization is $\nabla_w L(w+\hat\epsilon(w))$; the term coming from the dependence of $\hat\epsilon$ on $w$ is of higher order in $\rho$, so we discard it. What remains is the update
+\begin{equation}
+	w\leftarrow w-\eta\,\nabla L (w+\hat\epsilon(w) )
+	\labeq{34.5.1-update}
+\end{equation}
+\textbf{One descends with the gradient not at the current position but at the point one step uphill.} Looking again at \refeq{34.5.1-first} brings out an interesting fact. At order $1$, what SAM minimizes is $L+\rho\lVert\nabla L\rVert$. This is the same kind of penalty as the $L+\frac{\eta}{4}\lVert\nabla L\rVert^2$ of \refeq{34.2.1-mod}, \textbf{but with a different exponent.} In effect it does explicitly, and with a different exponent, what a large learning rate does automatically.
+
+\begin{algorithm}[!htbp]
+	\caption{One Step of Sharpness-Aware Minimization}
+	\labalg{34.5-sam}
+	\KwIn{current $w$, minibatch $\mathcal{B}$, radius $\rho$, learning rate $\eta$}
+	\KwOut{updated $w$}
+	$g\leftarrow\nabla_w L_\mathcal{B}(w)$\tcp*{first backward pass}
+	$\hat\epsilon\leftarrow\rho\,g/\lVert g\rVert$\;
+	$w\leftarrow w+\hat\epsilon$\tcp*{one step uphill}
+	$g'\leftarrow\nabla_w L_\mathcal{B}(w)$\tcp*{second backward pass}
+	$w\leftarrow w-\hat\epsilon$\tcp*{restore}
+	$w\leftarrow w-\eta g'$\;
+	\Return{$w$}\;
+\end{algorithm}
+
+\subsection{Why Double Backpropagation Is Needed, and the Doubled Cost}\labsubsec{34.5.2}
+\refalg{34.5-sam} has two forward passes and two backward passes. \textbf{The cost of one step is exactly double.} This fact determines the comparison rule of \refsubsec{34.5.7}.
+
+Let us write down exactly the term that was discarded. Since $\hat\epsilon$ depends on $w$, the exact gradient is
+\begin{equation}
+	 (I+\nabla_w\hat\epsilon(w) )^\top\nabla L (w+\hat\epsilon(w) )
+	\labeq{34.5.2-exact}
+\end{equation}
+and $\nabla_w\hat\epsilon$ contains the Hessian. Computing this term as well would require double backpropagation, doubling the cost again. Practical implementations discard this term, and it is an empirical observation that discarding it does not degrade performance.
+
+\begin{lstlisting}[language=Python, caption={Skeleton of one SAM step. The two backward passes appear explicitly.}, label={lst:34-5-sam}]
+def sam_step(model, batch, opt, rho):
+    # first pass: gradient at the current point
+    loss = criterion(model(batch.x), batch.y)
+    opt.zero_grad(); loss.backward()
+
+    with torch.no_grad():                 # ascend along the gradient
+        gnorm = global_grad_norm(model) + 1e-12
+        eps = [rho * p.grad / gnorm for p in model.parameters()]
+        for p, e in zip(model.parameters(), eps):
+            p.add_(e)
+
+    # second pass: gradient at the perturbed point
+    loss2 = criterion(model(batch.x), batch.y)
+    opt.zero_grad(); loss2.backward()
+
+    with torch.no_grad():                 # restore, then descend
+        for p, e in zip(model.parameters(), eps):
+            p.sub_(e)
+    opt.step()
+    return float(loss)
+\end{lstlisting}
+
+\subsection{Follow-Up Analyses of the Quantity Actually Minimized}\labsubsec{34.5.3}
+\refeq{34.5.1-minmax} and \refeq{34.5.1-update} are not the same. Follow-up studies asking what is actually minimized have brought several facts to light\sidecite{andriushchenko2022towards}.
+
+\textbf{One: it is minibatch sharpness.} Practical implementations compute $\hat\epsilon$ from the minibatch gradient. What is minimized is therefore not the sharpness of the full loss but \textbf{the average of the per-batch sharpness}. The two differ, and changing the batch size turns it into a different quantity, the $m$-sharpness. In fact, much of the gain comes when the batches are small.
+
+\textbf{Two: it is not $\lambda_{\max}$.} What \refeq{34.5.1-first} penalizes is the gradient norm. At a minimum the gradient is $0$, so this term vanishes; what actually operates is the trajectory before the minimum is reached. The observation that SAM lowers the Hessian eigenvalues therefore \textbf{does not follow directly from the order-$1$ derivation.}
+
+\textbf{Three: changing the normalization changes the properties.} The results differ depending on whether $\hat\epsilon$ is normalized per layer or globally. The same problem as with \refeq{34.4.3-adaptive} appears here too.
+
+\subsection{How the Update Differs for a Quadratic Function}\labsubsec{34.5.4}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{34.5.4}
+	Let $L(w)=\frac12w^\top Hw$, where $H$ is the diagonal matrix $\mathrm{diag}(\lambda_1,\dots,\lambda_d)$.
+	\begin{enumerate}
+		\item Write the $\hat\epsilon$ of \refeq{34.5.1-eps} explicitly.
+		\item Arrange the update of \refeq{34.5.1-update} as a linear map in $w$, and write the decay factor of each coordinate in terms of $\eta,\rho,\lambda_i$.
+		\item Compared with $\rho=0$, which coordinates shrink faster?
+		\item Derive the stability condition $|1-\eta\lambda_i(1+\rho\lambda_i/\lVert Hw\rVert)|<1$, and describe how $\rho>0$ changes the upper limit of the stable learning rate.
+		\item Does increasing $\rho$ move the minimum? Can this question be answered for a quadratic loss, and if not, why not?
+	\end{enumerate}
+\end{exercise}
+
+\subsection{The Hessian Spectrum and Test Performance with and without SAM}\labsubsec{34.5.5}
+We sweep $\rho$ and measure three sharpness measures together with test performance. Then, following the rule of \refsubsec{34.5.7}, we compare against \textbf{baselines with the same budget}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH34/34_5_5_sam.ipynb}.}.
+
+As $\rho$ is increased from $0$ to $0.2$, $\lambda_{\max}$ falls from $0.22$ to $0.02$ and the $\rho$-sharpness from $0.00012$ to $0.00001$. Test accuracy rises from $0.9769$ to $0.9829$. Looking only this far, the story of \refsec{34.3} seems to be confirmed as it stands.
+
+Even with same-budget baselines in place, the gain survives in this experiment. SGD with twice the number of steps reaches $0.9769$, SGD with twice the batch size $0.9749$, and an ensemble of two different seeds $0.9759$. The best baseline is $0.9769$, so \textbf{the gain stays at $+0.0060$.} Matching the baselines does not always make a gain disappear. Whether it disappears is something one knows only by measuring, and the point of the rule is that without measuring one cannot know.
+
+What actually wavers is the \emph{explanation}. Merely tripling the learning rate brings the $\rho$-sharpness down to $0.00004$. \textbf{The solution is almost as flat as SAM's}, yet its test accuracy is $0.9799$, short of SAM's $0.9829$. There is an example in the opposite direction too. A weight decay of $10^{-3}$ makes the $\rho$-sharpness $0.00071$, \emph{about six times larger}, and yet its test accuracy of $0.9809$ is higher than the baseline. Over all nine solutions, the Kendall $\tau$ between $\rho$-sharpness and test accuracy is $-0.383$. The direction is right, but \textbf{one cannot say that fixing the sharpness fixes the performance.}
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_34_5_5.pdf}
+	\caption[Sharpness-Aware Minimization]{(a) How the updates differ on a quadratic loss. (b) Sharpness goes down and performance goes up. (c) Even with the budget matched, the gain survives in this experiment. (d) Whether sharpness is the cause cannot be decided from this scatter plot.}
+	\labfig{34.5.5-sam}
+\end{figure*}
+
+\subsection{The Source of the Gain Is Not Yet Settled}\labsubsec{34.5.6}
+\begin{dlcaution}
+	That SAM lowers sharpness and raises performance is an observation. That \textbf{performance rose because sharpness was lowered} is a causal claim, and it is not yet settled.
+\end{dlcaution}
+
+The last result of \refsubsec{34.5.5} is the reason. If making the solution just as flat by raising the learning rate does not bring the performance along, sharpness is not a sufficient explanation. Several candidate explanations remain.
+
+\textbf{One: the effect of noise injection.} Since $\hat\epsilon$ differs from minibatch to minibatch, SAM is a kind of structured noise injection, and noise injection itself can act as a regularizer.
+
+\textbf{Two: the gradient-norm penalty.} What \refeq{34.5.1-first} penalizes is not sharpness but $\lVert\nabla L\rVert$. Reducing the size of the gradients during training can have an effect regardless of the curvature at the endpoint.
+
+\textbf{Three: suppressing the overfitting of particular samples.} This is the route suggested by the $m$-sharpness analysis, and it fits the fact that the gain is larger when batches are small.\marginnote{Separating the three requires interventional experiments that switch each on and off separately. The point of this item is that such experiments are not yet conclusive.}
+
+\subsection{Why Comparisons Must Be Made against Same-Budget Baselines}\labsubsec{34.5.7}
+\begin{dlconvention}
+	A method that costs $k$ times as much must be compared against \textbf{a baseline that spends $k$ times the cost}. When reporting SAM-type methods, this book records at least three: a baseline with $k$ times the steps, a baseline with $k$ times the batch size, and an ensemble of $k$ models.
+\end{dlconvention}
+
+Why three? Because each spends the budget in a different way. Increasing the number of steps does more optimization, enlarging the batch reduces gradient noise, and ensembling reduces variance. \textbf{Only if the gain of a new method is reproduced by none of these three is it a gain specific to that method.}
+
+This rule does not apply only to SAM. The same standard is needed for every method whose cost doubles: regularizers that use double backpropagation, adversarial training, augmentation that uses several forward passes, and so on. As seen in \refsubsec{34.5.5}, a gain can survive even after the baselines are matched. Whether it survives or disappears cannot be known before measuring, and that is all this rule demands.
+
+\clearpage
+
+\section{Minimum-Norm Bias and Margin Maximization}\labsec{34.6}
+\refsec{34.1} dealt with the squared loss. The logistic loss used for classification has no minimum at all, so a different question is needed. This section deals with that question and with an answer to it that is, unusually, exact.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item On separable data, in which direction does gradient descent converge?
+	\item What does the speed of that convergence imply in practice?
+	\item How does the bias differ from one optimizer to another?
+\end{enumerate}
+
+\subsection{The Maximum-Margin Convergence Theorem on Separable Data}\labsubsec{34.6.1}
+Suppose the data $\{(x_i,y_i)\}$ is linearly separable and the loss is $\ell(z)=\log(1+e^{-z})$. The objective
+\begin{equation}
+	L(w)=\frac1n\sum_{i=1}^n\ell (y_i\langle w,x_i\rangle )
+	\labeq{34.6.1-loss}
+\end{equation}
+has no minimum, because along a separating direction $u$, $L\to0$ as $\lVert w\rVert\to\infty$. So ``where does it converge?'' is the wrong question; the right question is \textbf{``where does $w_t/\lVert w_t\rVert$ go?''}
+
+\begin{theorem}[Maximum-Margin Convergence of Gradient Descent]\labthm{34.6.1-margin}
+	If the data is separable and the learning rate is small enough, gradient descent on \refeq{34.6.1-loss} satisfies
+	\begin{equation}
+		\frac{w_t}{\lVert w_t\rVert}\ \longrightarrow\ \frac{\hat w}{\lVert\hat w\rVert},\ 
+		\hat w=\arg\min_{w}\lVert w\rVert\ \text{ s.t. }\ y_i\langle w,x_i\rangle\geq1\ \forall i
+		\labeq{34.6.1-limit}
+	\end{equation}
+	That is, it converges to the direction of the hard-margin SVM solution. Furthermore,
+	\begin{equation}
+		\lVert w_t\rVert=\lVert\hat w\rVert\log t+O(\log\log t),\ 
+		 \lVert\frac{w_t}{\lVert w_t\rVert}-\frac{\hat w}{\lVert\hat w\rVert} \rVert=O (\frac{\log\log t}{\log t} )
+		\labeq{34.6.1-rate}
+	\end{equation}
+	\sidecite{soudry2018implicit}
+\end{theorem}\index{convergence to the maximum margin}
+
+\begin{proof}[Proof sketch]
+	Since the tail of $\ell$ is exponential, for large $t$ the gradient is effectively dominated by \textbf{the samples with the smallest margins} alone. In $-\nabla L\approx\frac1n\sum_i e^{-y_i\langle w,x_i\rangle}y_ix_i$, the terms with the largest exponents survive, that is, the directions of the samples with the minimum margin. The unique normalized direction obtained as a positive combination of those directions is the combination of the SVM's support vectors, namely the direction of $\hat w$. For the growth rate of the norm, matching $L(w_t)\sim e^{-\lVert w_t\rVert/\lVert\hat w\rVert}$ with the rate at which $\sum_t\eta\lVert\nabla L\rVert$ diverges yields $\log t$.
+\end{proof}
+
+The significance of \refthm{34.6.1-margin} is great. \textbf{It is almost the only place where there is an exact answer to why one of countless interpolating solutions is chosen.} Moreover, the answer is a ``good'' solution: the maximum margin is precisely the property that classical theory calls good.
+
+\subsection{Extremely Slow Convergence and Its Practical Implications}\labsubsec{34.6.2}
+Look again at the second expression of \refeq{34.6.1-rate}. The error in direction is $O(\log\log t/\log t)$. \textbf{A rate of $1/\log t$ is, in effect, no convergence at all.} To halve the error, the number of steps must be squared.
+
+\begin{dlcaution}
+	That a theorem is true and that an experiment reaches the state it describes are different matters. When writing ``SGD finds the maximum-margin solution,'' one must check separately \textbf{whether it actually got close to it}.
+\end{dlcaution}
+
+\refsubsec{34.6.5} puts numbers on this. The normalized margin reaches 90\% of the maximum margin within a few hundred steps, but filling in the rest takes millions of steps. So the \emph{arrival} of \refthm{34.6.1-margin} is an asymptotic fact, and what is observed at practical training lengths is the early phase of rapid approach toward that direction.
+
+\subsection{The Direction of the Bias Depends on the Loss and the Optimizer}\labsubsec{34.6.3}
+Where did the $\ell_2$ of \refthm{34.6.1-margin} come from? Not from the loss, but \textbf{from the update rule}. Gradient descent is steepest descent with respect to the $\ell_2$ norm, and using a different norm yields a different margin.
+
+\begin{theorem}[Bias of Steepest Descent]\labthm{34.6.3-steepest}
+	If steepest descent with respect to a norm $\lVert\cdot\rVert$,
+	\begin{equation}
+		w_{t+1}=w_t+\eta\arg\min_{\lVert v\rVert\leq1}\langle\nabla L(w_t),v\rangle
+		\labeq{34.6.3-steepest}
+	\end{equation}
+	is applied to separable data, its direction converges to the maximum-margin solution \textbf{with respect to the same norm}\sidecite{gunasekar2018characterizing}.
+\end{theorem}
+
+Concretely, three cases are worth remembering. Gradient descent gives the $\ell_2$ margin, sign descent the $\ell_\infty$ margin, and coordinate descent the $\ell_1$ margin. Adam normalizes per coordinate, so it behaves close to sign descent.
+The implication of this for practice is surprisingly large. \textbf{Changing the optimizer changes not only the speed of convergence but also the solution that is reached.} One explanation of the widely known observation that ``using Adam instead of SGD gives slightly worse test performance'' lies here.
+
+\subsection{Checking Directional Convergence by Hand on Two-Dimensional Data}\labsubsec{34.6.4}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{34.6.4}
+	Consider data consisting of just two points, $x_1=(1,0)$, $y_1=+1$ and $x_2=(0,1)$, $y_2=-1$. There is no bias term.
+	\begin{enumerate}
+		\item Find the $\ell_2$ maximum-margin direction $\hat w$.
+		\item Find the $\ell_\infty$ maximum-margin direction (that is, the $w$ that maximizes the margin subject to $\lVert w\rVert_\infty\leq1$). Is it the same as in (1)?
+		\item If we change to $x_2=(0,3)$, how do the two answers part ways?
+		\item Run a few steps of gradient descent by hand from $w_0=0$ and check that $w_t/\lVert w_t\rVert$ approaches (1).
+		\item Where does sign descent go when run on the same data?
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Measuring the Implicit Bias of Two Optimizers through the Margin}\labsubsec{34.6.5}
+We measure \refthm{34.6.1-margin} and \refthm{34.6.3-steepest} together. The two reference directions are the hard-margin SVM (an exact solution) and the $\ell_\infty$ maximum margin solved by linear programming\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH34/34_6_5_margin.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_34_6_5.pdf}
+	\caption[Implicit Bias Read through the Margin]{(a) Different boundaries for different optimizers on the same data. (b) Slow margin convergence, even on a logarithmic axis. (c) The norm grows as $\log t$. (d) The data decides which bias is advantageous.}
+	\labfig{34.6.5-margin}
+\end{figure*}
+
+\textbf{Convergence is confirmed.} With a configuration in which most of the data points in one direction and the boundary is set by a few points, the normalized margin starts out negative ($-2.67$ times the maximum margin) and reaches $50\%$ at $t=44$, $90\%$ at $t=335$, and $99.5\%$ at $t=3\times10^6$. The norm $\lVert w_t\rVert$ grows along a straight line of slope $1.41$ against $\log t$, exactly as \refeq{34.6.1-rate} predicted.
+
+\textbf{The slowness is confirmed too.} Reaching $90\%$ took $335$ steps, but going from there to $99.5\%$ required $3\times10^6$ more steps. \textbf{Four more orders of magnitude of steps reduced the error to $1$ part in $20$.}
+
+\textbf{The bias of each optimizer is confirmed as well.} When the dimension is raised to $12$ so that the two reference directions separate (cosine $0.898$ between them), gradient descent has cosine $0.987$ with the $\ell_2$ direction and $0.902$ with the $\ell_\infty$ direction. Sign descent is exactly the reverse, at $0.898$ and $0.999996$. Adam, at $0.952$ and $0.983$, sides with sign descent.
+
+\textbf{And that bias is not always advantageous.} On $40$-dimensional data whose signal lies in a single coordinate, the test errors are $0.0165$ for gradient descent, $0.0645$ for Adam, and $0.1855$ for sign descent. The share of the norm taken by the signal coordinate is $0.799$, $0.382$, and $0.142$, respectively. \textbf{The data decides which bias is beneficial.}
+
+\subsection{The Scope of the Results Proved for Linear Models}\labsubsec{34.6.6}
+\begin{dlcaution}
+	\refthm{34.6.1-margin} and \refthm{34.6.3-steepest} are theorems about \textbf{linear} models. Their extension to deep networks is partial, and one must know exactly which part.
+\end{dlcaution}
+
+The known extensions are these. For homogeneous neural networks (networks satisfying $f(\alpha w,x)=\alpha^Lf(w,x)$, for example ReLU networks without bias terms), there are results showing that the normalized margin increases monotonically and converges to a KKT point\sidecite{lyu2020gradient}. But \textbf{there is no guarantee that this KKT point is the global maximum margin.} With bias terms or normalization layers, homogeneity breaks and these results no longer apply.
+
+So what can safely be said about deep networks goes as far as ``the margin tends to grow,'' not ``they reach the maximum-margin solution.''
+
+\subsection{The Direction of the Bias Is Not Always Advantageous}\labsubsec{34.6.7}
+\begin{dlcaution}
+	The maximum margin is \textbf{not a goal but what the algorithm happens to choose}. If the structure of the data does not match that choice, it becomes a loss.
+\end{dlcaution}
+
+The last experiment of \refsubsec{34.6.5} is an example. If the signal is concentrated in a few coordinates, a bias toward $\ell_1$ is advantageous and a bias toward $\ell_\infty$ is disadvantageous. If the signal is spread evenly, the opposite holds. \textbf{The sentence ``implicit bias explains the success of deep learning'' cannot be verified unless the structure of the data is specified.}
+
+This connects to the conclusion of \refch{CH33}. \refch{CH33} showed that the attempt to explain generalization by the capacity of the model family alone had failed. \refch{CH34} shows that the bias of the algorithm can take its place. But the bias, too, helps only \textbf{if it matches the data}. Neither explains generalization without looking at the data.
+
+\clearpage
+
+\section{What Does the Solution Space Look Like?---Mode Connectivity and Permutation Symmetry}\labsec{34.7}
+So far we have asked which point the algorithm chooses. This section asks about the shape of the space in which those points lie. How far apart are different solutions, and what lies between them?
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How are different solutions connected?
+	\item What changes once the permutation symmetry is aligned?
+	\item How do weight averaging and ensembling differ?
+\end{enumerate}
+
+\subsection{Definition and Observation of Mode Connectivity}\labsubsec{34.7.1}
+\begin{definition}[Mode Connectivity]\labdef{34.7.1-mc}
+	Two solutions $w_A,w_B$ are \textbf{mode connected} if there exists a continuous path $\gamma:[0,1]\to\bbR^d$ joining the two points along which the loss does not rise much above the loss at the endpoints; that is, for some small $\varepsilon$,
+	\begin{equation}
+		\max_{t\in[0,1]}L(\gamma(t))\ \leq\ \max\{L(w_A),L(w_B)\}+\varepsilon
+		\labeq{34.7.1-mc}
+	\end{equation}
+	If the path is restricted to a straight line, this is called \textbf{linear mode connectivity}.
+\end{definition}\index{mode connectivity}\index{linear mode connectivity}
+
+The observation is surprising. A low-loss curve joining two independently trained solutions almost always exists\sidecite{garipov2018loss}. A quadratic curve or two line segments joined at a bend are enough\sidecite{draxler2018essentially}. \textbf{This means that the low regions of the loss landscape are closer to a single connected network of valleys than to many isolated wells.}
+
+But restricting \refeq{34.7.1-mc} to a straight line changes things. If the two solutions are simply joined by a line, the loss rises sharply in the middle. What creates that barrier?
+
+\subsection{Linear Mode Connectivity and the Path Opened by Permutation Alignment}\labsubsec{34.7.2}
+The answer is symmetry. If the two solutions represent \emph{the same function with a different ordering of units}, their coordinatewise average becomes something unrelated, neither of the two functions.
+
+\begin{algorithm}[!htbp]
+	\caption{Permutation Alignment (Weight Matching)}
+	\labalg{34.7-align}
+	\KwIn{two solutions $w_A,w_B$, number of layers $L$}
+	\KwOut{$w_B'$ rewritten in the unit order of $w_A$ (the function is unchanged)}
+	$P_0\leftarrow I$;\quad $P_L\leftarrow I$\tcp*{input and output coordinates are not reordered}
+	\For{$\ell\leftarrow1$ \KwTo $L-1$}{
+		cost $C_{jk}\leftarrow\langle W^{(\ell)}_{A,j\cdot},W^{(\ell)}_{B,k\cdot}\rangle+b^{(\ell)}_{A,j}b^{(\ell)}_{B,k}+\langle W^{(\ell+1)}_{A,\cdot j},W^{(\ell+1)}_{B,\cdot k}\rangle$\;
+		$P_\ell\leftarrow$ the permutation maximizing $\sum_{jk}C_{jk}[P_\ell]_{jk}$\tcp*{linear assignment problem}
+	}
+	\lForEach{$\ell$}{$W^{(\ell)}_{B}\leftarrow P_\ell W^{(\ell)}_{B}P_{\ell-1}^\top$, $b^{(\ell)}_B\leftarrow P_\ell b^{(\ell)}_B$}
+	\Return{$w_B'$}\;
+\end{algorithm}
+
+\refalg{34.7-align} solves a linear assignment problem at each layer. Since the permutations of the layers are intertwined, the result is not an exact optimum; the standard approach is coordinate descent that updates the layers in turn\sidecite{ainsworth2023git}. After alignment, only the position in parameter space moves, \textbf{without the function changing at all}.\index{permutation alignment}
+
+The observation is this. In sufficiently wide networks, alignment alone nearly eliminates the linear barrier\sidecite{entezari2022role}. That is, \textbf{the loss landscape has not changed; a closer representative of the same function has been chosen.}
+
+\subsection{The Difference between Weight Averaging and Ensembling, and When Each Wins}\labsubsec{34.7.3}
+Lumping the two together is a common error. Let us distinguish them precisely.
+
+\textbf{Weight averaging} produces \emph{a single network}, $\bar w=\frac12(w_A+w_B)$. Its inference cost is that of $1$ network. But if there is a barrier in the sense of \refeq{34.7.1-mc}, then $\bar w$ is worse than either solution.
+
+\textbf{Ensembling} mixes \emph{the predictions}, as $\frac12(f_A(x)+f_B(x))$. Its inference cost is that of $2$ networks. In return, it does not depend on the geometry of parameter space, so even with a barrier it does not collapse the way weight averaging does. But there is no guarantee that it beats the two solutions; in the measurements of \refsubsec{34.7.5} it came out slightly below both.
+
+The two methods meet in two practical techniques. SWA, which averages points on the same trajectory, exploits a situation in which the absence of a barrier is practically guaranteed\sidecite{izmailov2018averaging}; model soups, which average different fine-tuning results, exploit the fact that a common pretrained initialization keeps the barrier low\sidecite{wortsman2022model}. \textbf{Both first create the ``conditions under which averaging is safe'' and only then average.}
+
+\subsection{The Number of Permutation Symmetries and the Inflation of Apparent Complexity}\labsubsec{34.7.4}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{34.7.4}
+	Consider a neural network with a single hidden layer of width $m$.
+	\begin{enumerate}
+		\item State the minimum number of parameter points that represent the same function.
+		\item For $m=512$, compute the common logarithm of that number using Stirling's approximation.
+		\item What happens with two hidden layers (each of width $m$)?
+		\item If the scale symmetry of ReLU (\refprop{34.4.1-scale}) is included, what is the dimension of the orbit?
+		\item Write in two sentences how the results of (2) and (4) connect to the VC-type bounds of \refsubsec{33.2.2}.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Comparing the Loss along Linear Interpolation before and after Permutation Alignment}\labsubsec{34.7.5}
+We run two trainings that differ only in their initialization, measure the loss along the straight line between them, align them with \refalg{34.7-align}, and measure again\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH34/34_7_5_mode_connectivity.ipynb}.}.
+
+\textbf{The barrier is real.} For two networks of width $64$, the mean loss at the endpoints is $0.0017$, while the maximum along the path is $0.0973$. The barrier height is $0.0956$, and the maximum training error along the path is $0.0292$.
+
+\textbf{Alignment removes it.} After alignment the barrier is $0.0078$, a $91.8\%$ reduction, and the distance between the two solutions also shrinks from $26.97$ to $16.95$. The training loss and test accuracy of $B$ agree before and after alignment to the fourth decimal place. \textbf{These values confirm that it is the same function.}
+
+\textbf{The wider the network, the better it works.} The reduction is $90.9\%$ at width $16$ and $97.0\%$ at width $128$.
+
+\textbf{Weight averaging and ensembling differ.} Before alignment, the weight average has a test accuracy of $0.9531$, much worse than the two solutions ($0.9816$ and $0.9799$). After alignment it recovers to $0.9732$. The ensemble, at $0.9765$, did not collapse regardless of alignment, but it was slightly lower than either solution. The expectation that mixing predictions always pays off must also be measured before it is asserted (the two-seed ensemble of \refsubsec{34.5.5} was also lower than a single model).
+
+\textbf{The existence of a path is different from the trajectory passing along it.} Measuring the distance from the actual training trajectory to the aligned straight line gives a maximum of $17.01$, which is larger than the distance of $16.95$ between the endpoints. Moreover, the nearest position on the line stays at $t\approx0$ throughout. \textbf{The trajectory stayed only near the $A$ end and never followed that line toward $B$.} That a low path exists and that training went along it are different claims.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_34_7_5.pdf}
+	\caption[Mode Connectivity and Permutation Alignment]{(a) The loss along the straight line differs greatly before and after alignment. (b) The same holds for the error. (c) The wider the network, the better alignment works. (d) The existence of a low path does not mean that training went along it.}
+	\labfig{34.7.5-mc}
+\end{figure*}
+
+\subsection{Distinguishing the Existence of a Path from the Trajectory Passing along It}\labsubsec{34.7.6}
+\begin{dlcaution}
+	\refeq{34.7.1-mc} is \textbf{a property of the landscape}. That training passes along that path is \textbf{a property of the trajectory}. Mixing the two statements produces the unfounded picture that ``SGD flows along the valley.''
+\end{dlcaution}
+
+The last measurement of \refsubsec{34.7.5} puts a number on that distinction. Although there is an almost flat straight line between the two aligned solutions, the training trajectory passes as far from that line as the endpoints are from each other. \textbf{The path that exists and the path actually taken are different.}
+
+This distinction has a practical implication. Concluding from mode connectivity that ``the solutions are effectively in a single valley, so it hardly matters which one is chosen'' is a leap. Even within the same valley, test performance differs, and what decides where in it one ends up is still the algorithm.
+
+\subsection{Approximate Alignment Algorithms and Caution in Interpreting Negative Results}\labsubsec{34.7.7}
+\begin{dlcaution}
+	\refalg{34.7-align} is an approximate algorithm. When a barrier remains after alignment, one cannot tell \textbf{whether it is because symmetry does not account for it or because the alignment failed}.
+\end{dlcaution}
+
+Why approximate? Because the permutations of the layers are not independent: changing the permutation of layer $\ell$ also changes the optimal permutation of layer $\ell+1$. Solving for all of them at once is a combinatorial optimization problem and is hard to handle. The standard implementation is coordinate descent that updates the layers in turn, and it can get stuck at local optima.
+
+Therefore, when reporting a negative result (``a barrier remained even after alignment''), three things must be recorded together: which alignment algorithm was used, how many restarts were made, and what the best value over several initializations was. \textbf{Reporting the limits of an algorithm as the limits of a phenomenon is one of the most common errors in this field.}
+
+\clearpage
+
+\section{The Temperature Interpretation of the Learning Rate and Batch Size}\labsec{34.8}
+This is the last topic of the chapter, and a viewpoint that ties all the preceding sections together. If the noise of stochastic gradient descent is read as thermal fluctuation, the learning rate and the batch size merge into a single quantity. We measure how far that viewpoint is justified.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What is the effective temperature proportional to?
+	\item Why is the stationary distribution not a Gibbs distribution?
+	\item How far is the temperature interpretation valid?
+\end{enumerate}
+
+\subsection{Deriving the Effective Temperature from the Stochastic Differential Equation Approximation}\labsubsec{34.8.1}
+Let $g_i(w)=\nabla\ell(w;z_i)$ be the per-sample gradient and $\Sigma(w)=\operatorname{Cov}(g_i)$ its covariance. The minibatch gradient of size $B$ is
+\begin{equation}
+	\hat g=\nabla L(w)+\xi,\  \bbE[\xi]=0,\quad \operatorname{Cov}(\xi)=\frac{\Sigma(w)}{B}
+	\labeq{34.8.1-noise}
+\end{equation}
+The displacement of the update $w_{t+1}=w_t-\eta\hat g$ is the sum of a deterministic part $-\eta\nabla L$ and a fluctuation $-\eta\xi$, and the covariance of the fluctuation is $\eta^2\Sigma/B$. Taking the time scale $t=k\eta$ gives the form of \refeq{34.2.3-sde}, with diffusion coefficient
+\begin{equation}
+	D=\frac{\eta}{2B}\Sigma(w)
+	\labeq{34.8.1-diff}
+\end{equation}
+%
+
+\begin{proposition}[Effective Temperature]\labprop{34.8.1-temp}
+	Assuming isotropic noise $\Sigma=\sigma^2I$, \refeq{34.2.3-sde} is the overdamped Langevin equation at temperature
+	\begin{equation}
+		T=\frac{\eta\sigma^2}{2B}
+		\labeq{34.8.1-temp}
+	\end{equation}
+	and its stationary distribution is $p_\infty(w)\propto e^{-L(w)/T}$.
+\end{proposition}\index{effective temperature}
+
+What \refeq{34.8.1-temp} predicts is clear. \textbf{The learning rate $\eta$ and the batch size $B$ enter only through the ratio $\eta/B$.} Multiplying both by $k$ should leave the statistics of the final solution unchanged. This is a testable prediction, and \refsubsec{34.8.5} measures it.
+
+\subsection{Anisotropic Noise Covariance and a Stationary Distribution That Is Not Gibbs}\labsubsec{34.8.2}
+The conclusion of \refprop{34.8.1-temp} depends entirely on the assumption $\Sigma\propto I$. What happens when that assumption breaks?
+
+In general, the stationary distribution of $\opd w=-\nabla L\,\opd t+\sqrt{2D(w)}\,\opd W$ is not $e^{-L/T}$. More precisely, for the stationary distribution to be $e^{-L/T}$, the probability flux
+\begin{equation}
+	J(w)=-\nabla L(w)\,p(w)-\nabla\cdot (D(w)p(w) )
+	\labeq{34.8.2-flux}
+\end{equation}
+must be $0$ (detailed balance), and when $D$ depends on $w$ this condition does not hold in general. The stationary distribution then becomes a nonequilibrium steady state with a circulating flux that is not $0$\sidecite{chaudhari2018stochastic}.
+
+Yet in neural networks, $\Sigma$ is far from isotropic. If the loss is locally of the form $\ell_i\approx\frac12r_i^2$, then $\Sigma\approx H$\sidecite{zhu2019anisotropic}; that is, \textbf{the noise is concentrated precisely in the directions of large curvature.} \refsubsec{34.8.5} measures this prediction.
+
+\begin{dlcaution}
+	The sentence ``SGD samples the Gibbs distribution at temperature $\eta/B$'' contains \textbf{two approximations and one false assumption}. The approximations are the continuous-time limit and Gaussian noise; the false assumption is isotropy. Therefore the free energy argument of \refsec{34.3} cannot be carried over to SGD as it is.
+\end{dlcaution}
+
+\subsection{The Effect of Temperature on Solution Selection, and Schedules as Annealing}\labsubsec{34.8.3}
+That an analogy is wrong does not make it useless. The annealing viewpoint produces testable predictions.
+
+The standard description of annealing is that starting at a high temperature and lowering it slowly finds the wide valleys first and then settles within them. A learning-rate decay schedule has exactly that shape. The prediction is therefore this: \textbf{at the same mean learning rate, a decaying schedule reaches a lower training loss than a constant learning rate.}
+
+This prediction is cleanly falsifiable. And when \refsubsec{34.8.5} measures it, the direction is right but the size is small. \textbf{An analogy that gets the direction right has not thereby gotten the size right.}
+
+\subsection{Predicting the Results of Changing Each While Holding the Ratio Fixed}\labsubsec{34.8.4}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{34.8.4}
+	Using \refeq{34.8.1-temp}, predict the following, and state which assumption each prediction depends on.
+	\begin{enumerate}
+		\item Compare the final Hessian $\lambda_{\max}$ of a run with $\eta=0.05$, $B=32$ and a run with $\eta=0.20$, $B=128$. Should they be equal?
+		\item In the comparison above, which is right: equalizing the \textbf{number of steps} or equalizing the \textbf{number of samples seen}? Why?
+		\item If $B$ is set to the size of the whole dataset, what happens to the $\Sigma/B$ of \refeq{34.8.1-noise}? What does `temperature' mean then?
+		\item If $B=1$, does the central limit theorem assumption hold? If the invariance is observed nonetheless, what does that mean?
+		\item With momentum $\beta$, how does \refeq{34.8.1-temp} change? (Hint: the effective learning rate is $\eta/(1-\beta)$.)
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Comparing the Final Solutions of Several Combinations with the Same Ratio}\labsubsec{34.8.5}
+The answer to \refexercise{34.8.4}(2) determines the experimental design. \textbf{The number of samples seen must be matched.} If the number of steps is matched instead, the large batch has simply seen more data, and the comparison measures the amount of training rather than the temperature\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH34/34_8_5_temperature.ipynb}.}.
+
+\textbf{The invariance is surprisingly precise.} With $\eta/B$ fixed and $(\eta,B)$ varied by a factor of $16$, from $(0.0125,8)$ to $(0.20,128)$, the training losses all fall between $0.0479$ and $0.0480$, the values of $\lambda_{\max}$ all fall between $2.42$ and $2.53$ (a factor of $1.05$), and test accuracy lies between $0.9765$ and $0.9782$.
+
+\textbf{Only with a control does this become a claim.} When the ratio is actually changed, across the same five settings $\lambda_{\max}$ moves by a factor of $40.8$, from $0.09$ to $3.67$, and test accuracy ranges from $0.9079$ to $0.9849$. Only when the factor of $1.05$ and the factor of $40.8$ are set side by side does ``the ratio decides'' hold. A report that shows only one side cannot be distinguished from ``it was similar under any setting.''
+
+\textbf{There is only one place where it breaks.} Pushing the batch size from $1$ up to the full dataset, the invariance holds even at $B=1$ ($\lambda_{\max}=2.51$, accuracy $0.9782$) and collapses only at full batch. This is natural, since once the noise disappears, the very word `temperature' no longer makes sense. \textbf{The assumptions the derivation worried about caused no problem in this range; where it collapsed was an extreme the derivation had not warned about (where the noise vanishes).}
+
+\textbf{The noise is not isotropic.} Estimating the covariance of the minibatch gradient noise from $400$ samples, the top $10$ eigenvalues account for $86.8\%$ of the total energy, and the effective rank is $r_0=\operatorname{tr}\Sigma/\lambda_1=3.69$ (the definition of \refeq{33.5.1-ranks}). For isotropic noise this value would be close to $400$. The noise variance in the direction of the Hessian's largest eigenvalue is $943$ times that in an average direction. \textbf{The prediction of \refsubsec{34.8.2}, that approximately $\Sigma\propto H$, is confirmed as it stands.}
+
+\textbf{The gain from annealing is small.} With the mean learning rate matched at $0.0648$, the difference in training loss is $0.0025$ and the difference in test accuracy is $+0.0017$. The direction is right, but the size is small.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_34_8_5.pdf}
+	\caption[The Learning Rate and Batch Size Read as Temperature]{(a) Fixing the ratio preserves the curvature, and changing the ratio changes it. (b) The same holds for performance. (c) The noise is far from isotropic. (d) The invariance collapses at full batch.}
+	\labfig{34.8.5-temp}
+\end{figure*}
+
+\subsection{An Approximate Invariance and the Extreme Where It Breaks}\labsubsec{34.8.6}
+\begin{dlcaution}
+	The $\eta/B$ invariance is \textbf{an approximation}, not a law. But as \refsubsec{34.8.5} shows, the place where the approximation breaks does not coincide exactly with where the derivation warned that it would. The warnings of a derivation, too, should not be copied without checking.
+\end{dlcaution}
+
+To sum up: the derivation worried about two things, that large steps would increase the discretization error and that small batches would break the Gaussian approximation. Measurement shows that \textbf{the second worry was unfounded, and that the invariance instead collapsed at the extreme where the noise vanishes altogether.} Mismatches of this kind are common, and they are why both the derivation and the measurement should be reported.
+
+There are two practical implications. When changing the batch size, changing the learning rate in proportion preserves most properties. But as the batch approaches the full dataset, that rule collapses, so training with very large batches requires separate tuning.
+
+\subsection{A Preview of the Temperature Interpretation to Be Revisited in the Language of Physics}\labsubsec{34.8.7}
+In closing this chapter, we keep the promise made at the beginning and sort the claims so far into four grades.
+
+\begin{table*}[!htbp]
+	\centering
+	\caption[The Status of the Claims]{The main claims of Chapter 34 and their status. Mixing claims of different grades within one sentence is the most common confusion in this field.}
+	\labtab{34.8.7-status}
+	\begin{tabular}{L{0.46\textwidth}lL{0.40\textwidth}l}
+		\toprule
+		\bfseries Claim &\bfseries Status &\bfseries Conditions &\bfseries Basis \\
+		\midrule
+		gradient descent stops at $w_0+A^{+}(b-Aw_0)$ & theorem & linear, stable learning rate & \refthm{34.1.2-gd} \\
+		to the maximum margin on separable data & theorem & linear, exponential-tailed loss & \refthm{34.6.1-margin} \\
+		steepest descent goes to the margin of the same norm & theorem & linear & \refthm{34.6.3-steepest} \\
+		flatness can be manipulated by reparameterization & theorem & ReLU homogeneity & \refthm{34.4.1-manip} \\
+		a finite learning rate penalizes $\lVert\nabla L\rVert^2$ & derivation & $\eta\lambda_{\max}\ll2$ & \refthm{34.2.1-ber} \\
+		the effective temperature is proportional to $\eta/B$ & derivation & continuous limit, Gaussian noise & \refprop{34.8.1-temp} \\
+		wide valleys have more mass & derivation & Gibbs distribution, equilibrium & \refprop{34.3.3-cross} \\
+		the curvature stops at $2/\eta$ & observation & full batch, enough time & \refsubsec{34.2.7} \\
+		alignment removes the linear barrier & observation & enough width & \refsubsec{34.7.5} \\
+		SAM improves test performance & observation & same-budget baselines must be checked & \refsubsec{34.5.5} \\
+		flat minima generalize well & observation & confounders must be controlled & \refsubsec{34.3.6} \\
+		SGD minimizes the free energy & metaphor & the isotropic noise assumption is false & \refsubsec{34.8.2} \\
+		learning-rate decay is annealing & metaphor & makes predictions, but is not a derivation & \refsubsec{34.8.3} \\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+The last two rows of \reftab{34.8.7-status} are the homework this section leaves behind. Metaphors are useful for making predictions, but they are not derivations. Physics, however, already has tools for nonequilibrium steady states, and bringing them over properly might \emph{turn what was a metaphor into a derivation}: concepts such as the stationary distribution of a system that violates detailed balance, violations of the fluctuation--dissipation relation, and the entropy production rate.
+
+This book takes up that work again in \refch{CH45}. What will be needed then is not new experiments but \textbf{rereading the same experiments in a different language}, and the values measured in this chapter, especially the anisotropic covariance of \refsubsec{34.8.5}, will be the material for that reinterpretation.
+
+The only thing to make sure of now is this. From \refsec{34.1} to here, what we have obtained is \textbf{the fact that ``the algorithm chooses the solution,'' together with a few theorems that partially characterize that choice}. Reading this as ``the generalization of deep learning has been explained'' is the same kind of leap that \refch{CH33} warned against. The habit of stating each time what is a theorem and what is a metaphor is the only way to move forward honestly in this field.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_34_fermat.jpg}
+	\caption{Pierre de Fermat}
+\end{marginfigure}
+
+\begin{kaobox}[title=What is being minimized?]
+	In 1662, Pierre de Fermat (1601--1665), explaining the refraction of light, put it this way: light travels along the path by which it arrives soonest. Extended through Maupertuis, Euler, and Lagrange, this idea became the principle of least action, and a large part of physics is now written in this form: the path that minimizes a certain quantity is the motion that actually occurs.
+	
+	\refch{CH34} uses this principle in reverse. In physics one knows the quantity being minimized first and derives the motion; \refch{CH34} does the opposite. It observes the motion and works backward to find what is being minimized.
+	
+	Gradient descent, without a single penalty term, heads toward a particular one of countless solutions. In linear models it goes to the minimum-norm interpolating solution; in other settings it goes somewhere else. Though no one told it to, the algorithm chooses that solution. The choice comes not from the data but from the algorithm.
+\end{kaobox}
+

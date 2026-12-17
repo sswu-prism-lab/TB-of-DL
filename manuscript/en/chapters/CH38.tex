@@ -1,0 +1,1029 @@
+% translated-from: d44eeea chapters/CH38.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Scaling}\labch{CH38}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}E}{fforts} to explain generalization fall into three strands: the complexity of the hypothesis space, the bias of the algorithm, and empirical regularities. The first two were covered from \refch{CH33} through \refch{CH37}, and this chapter takes up the third.
+
+The third strand differs in character from the first two. \textbf{Its explanatory power is the lowest and its predictive power the highest.} Scaling laws predict the loss of the next model to within a few percent without saying why. That is why they are used most in practice, and that is why they are most often misused.
+
+This chapter deals with how to use that tool correctly. The order is as follows. We first look at the functional form and the \textbf{fitting methodology}; since the method changes the conclusion, it belongs in the main text (\refsec{38.1}). We then solve the constrained optimization of how to divide a compute budget, and apply three estimation procedures to the same data to see their answers diverge (\refsec{38.2}). Next we turn to scaling and repeated training when data is finite (\refsec{38.3}), and to data quality and duplication (\refsec{38.4}). The fifth section collects the places where the laws break (\refsec{38.5}), and the sixth changes axes to deal with inference-time compute (\refsec{38.6}). The last section wraps up the discussion of generalization that has run since \refch{CH33} (\refsec{38.7}).
+
+The experiments in this chapter are all carried out on \textbf{small model families whose true values are known}. That is, we start from a known true value of the irreducible loss $L_\infty$, a condition impossible in the actual literature. That difference shows up again and again in this chapter.
+
+\section{The Functional Form of Scaling Laws and Their Fitting}\labsec{38.1}
+We first fix the form, and then fix the procedure for fitting that form to data. The point of this section is that the second matters as much as the first.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What does each term mean?
+	\item Why must the fitting methodology be in the main text?
+	\item What must be reported along with an extrapolation?
+\end{enumerate}
+
+\subsection{Definition of the Power-Law Form and Interpretation of Each Term}\labsubsec{38.1.1}
+\begin{definition}[Scaling Law]\labdef{38.1.1-law}
+	Writing the test loss as a function of the model size $N$ (number of parameters) and the number of data points $D$ as
+	\begin{equation}
+		L(N,D)=\frac{A}{N^{\alpha}}+\frac{B}{D^{\beta}}+L_\infty
+		\labeq{38.1.1-law}
+	\end{equation}
+	is called a scaling law\sidecite{hoffmann2022training}.
+\end{definition}\index{scaling law}
+
+The three terms each mean something different.
+
+\textbf{The first term: the limit of the model.} This is the error that remains even with infinite data, because there are functions the model cannot represent. It is called the approximation error.
+
+\textbf{The second term: the limit of the data.} This is the error that remains even if the model is infinitely large: the estimation error that comes from finite samples.
+
+\textbf{The third term: the irreducible loss.} This is the part that does not go away whichever side is increased. It comes from noise in the data itself, or from information not contained in the input.
+
+The assumption that the two terms \emph{add} is both the core and the weakness of this form. Multiplicative or mixed forms are also possible, and some of the literature in fact uses other functional forms\sidecite{rosenfeld2020constructive}. The form that adds three terms, like \refeq{38.1.1-law}, is the one used by the later work that \refsubsec{38.2.6} discusses; the work that first reported power-law scaling used the form $L(N)=(N_c/N)^{\alpha_N}$, which does not add terms\sidecite{kaplan2020scaling}. \textbf{The exponents of the two functional forms must not be cited interchangeably.} The reason \refeq{38.1.1-law} is widely used is not a derivation but \textbf{the fact that it fits}.
+
+\begin{dlcaution}
+	\refeq{38.1.1-law} is \textbf{not a theorem but an empirical form}. In the grades of \refch{CH34} it is an \emph{observation}, and even with the argument of \refsubsec{38.1.3} attached it does not rise above a \emph{sketch}.
+\end{dlcaution}
+
+\subsection{The Fitting Methodology Changes the Conclusion}\labsubsec{38.1.2}
+When \refeq{38.1.1-law} is fitted to data, four things must be decided, and all four affect the conclusion.
+
+\textbf{One: in what space are residuals measured?} Squared error in the original space concentrates weight on points with large loss (small models, little data). In log space it measures relative error, so every scale carries the same weight. \textbf{Scaling laws deal with data spanning orders of magnitude, so log space should be the default.}
+
+\textbf{Two: how are outliers handled?} The Huber loss reduces the influence of large residuals. In a reanalysis of the original paper, there is a case in which this choice changed the exponents\sidecite{besiroglu2024chinchilla}.
+
+\textbf{Three: which points are included?} Points with small models or little data may not yet have entered the asymptotic regime. The vicinity of $D\approx N$ in particular is the double-descent region of \refch{CH33}.
+
+\textbf{Four: initialization and optimization.} The fit of the three parameters has many local minima. One must solve again from several initial values and take the best.
+
+\refalg{38.1-fit} turns those four into a procedure. Its last three lines are the reporting items that \refsubsec{38.1.6} demands.
+
+\begin{algorithm}[!htbp]
+	\caption{Fitting a Scaling Law and Reporting Its Uncertainty}
+	\labalg{38.1-fit}
+	\KwIn{measurement grid $\{(N_j,D_j,L_j)\}$, residual space, loss function, set of initial values $\Theta_0$}
+	\KwOut{$(\alpha,\beta,L_\infty)$ and their uncertainty, and the extrapolation error}
+	\tcp{1. the vicinity of the threshold is not the power-law regime (the peak of \refch{CH33})}
+	mark the points with $D_j/N_j$ within a set multiple, and fit both with and without them\;
+	\ForEach{$\theta_0\in\Theta_0$}{
+		minimize $\sum_j\rho\bigl(\log L(\theta;N_j,D_j)-\log L_j\bigr)$ in log space\;
+	}
+	let $\hat\theta$ be the best solution\;
+	\tcp{2. held-out validation---the same structure as what one actually wants to do}
+	refit using only the smaller points and measure the $\lvert\log\rvert$ error on the larger points\;
+	\tcp{3. scatter---repeat the whole procedure with different seeds}
+	\For{$s\leftarrow1$ \KwTo $S$}{remeasure the surface and obtain $\hat\theta^{(s)}$ by the same procedure}
+	\tcp{4. the valley---check whether $L_\infty$ is identifiable}
+	fix $L_\infty$ on a grid, refit the rest, and plot the objective\;
+	\Return{$\hat\theta$, the standard deviations of the exponents, the extrapolation error, and the width of the $L_\infty$ valley}\;
+\end{algorithm}
+
+\begin{dlconvention}
+	When reporting scaling laws, this book \textbf{states the residual space, the loss function, the range of points used, and the optimization procedure in the main text}, not in an appendix. Without these four, the exponents cannot be reproduced, and exponents that cannot be reproduced cannot be cited.
+\end{dlconvention}
+
+\subsection{Theoretical Attempts to Explain Why Power Laws Arise}\labsubsec{38.1.3}
+The simplest argument for power laws comes from \textbf{the dimension of the data manifold}\sidecite{sharma2022scaling,bahri2024explaining}.
+
+The argument takes three lines. Suppose the data lies on a manifold of intrinsic dimension $d$. With $D$ samples scattered over it, the typical distance between neighbors is $\varepsilon\sim D^{-1/d}$. If the target function is smooth and the model interpolates locally, the error is a power of $\varepsilon$, so
+\begin{equation}
+	L\sim\varepsilon^{c}\sim D^{-c/d}
+	\labeq{38.1.3-man}
+\end{equation}
+That is, \textbf{the product of the exponent and the intrinsic dimension is a constant}. Measuring the loss as squared error gives $c=2$ for piecewise-constant interpolation and $c=4$ for piecewise-linear interpolation (with absolute error, $1$ and $2$, respectively).
+
+The model-size side has the same form. Covering the manifold with $N$ parameters gives a resolution of $N^{-1/d}$, so $L\sim N^{-c/d}$.
+
+\begin{dlcaution}
+	This argument is \textbf{a sketch}. Whether the assumption ``the model interpolates locally'' holds for deep networks has not been confirmed, and there are several definitions of intrinsic dimension. \refsubsec{38.1.5} tests this argument on \emph{nearest-neighbor regression}, and notes alongside that this is not a test on deep networks.
+\end{dlcaution}
+
+\subsection{Fitting an Exponent by Hand from Given Data Points}\labsubsec{38.1.4}
+\begin{exercise}\labexercise{38.1.4}
+	Suppose that, with the model size fixed, increasing the number of data points to $D=10^3,10^4,10^5,10^6$ gave losses of $0.85,\,0.52,\,0.34,\,0.25$.
+	\begin{enumerate}
+		\item Set $L_\infty=0$ and find $\beta$ by log--log least squares.
+		\item Set $L_\infty=0.15$ and do the same fit on $L-L_\infty$. How much does $\beta$ change?
+		\item Which of (1) and (2) fits the data better? Answer with $R^2$.
+		\item Sweep $L_\infty$ from $0$ to $0.24$ and plot $\beta$. Does the curve have a flat stretch?
+		\item Compute the predictions at $D=10^8$ with (1) and with (2), and compare them. By what factor do they differ?
+		\item On the basis of the difference in (5), write in one sentence what must be reported along with an extrapolation.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Fitting a Small Model Family and Validating the Extrapolation Error}\labsubsec{38.1.5}
+To a smooth target on a $3$-dimensional manifold embedded in $12$ dimensions, we add \textbf{a hidden component not contained in the input}, with standard deviation $\kappa=0.15$. Then $L_\infty=\kappa^2=0.0225$ becomes an exactly known value. The model size is the number of random Fourier features, and the number of data points is the number of training samples\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH38/38_1_5_scaling_fit.ipynb}.}.
+
+\textbf{Three objectives give different answers.} Applying three methods to the same $49$ points of a $7\times7$ grid gives $\alpha$ of $1.383$--$1.419$, $\beta$ of $1.244$--$1.370$, and $L_\infty$ of $0.0208$--$0.0221$. The scatter is not large, but the point is that \textbf{the values differ even though not a single data point was changed}. Least squares in the original space stands out in particular, because the points with large loss have large absolute residuals.
+
+\textbf{The range of points used changes things more.} Fitting only the larger half moves $\alpha$ from $1.417$ to $1.973$ and $\beta$ from $1.326$ to $1.028$. \textbf{The choice of points changes the exponents more than the objective does.}
+
+\textbf{Extrapolation error.} Fitting with only the $16$ smaller points ($N<256$, $D<2048$) and predicting the remaining $33$, the mean $\lvert\log\rvert$ error is $0.047$ (a factor of $1.048$) inside the fitting range and $0.113$ (a factor of $1.119$) outside it. \textbf{One order of magnitude outside, it is off by $12\%$.} Whether to read this as good or bad depends on the use. But unless that value is reported, no judgment is possible.
+
+\textbf{The scatter of the exponents is much larger.} Remeasuring the surface five times with different seeds and fitting each time by the same procedure gives $\alpha=1.096\pm0.217$, $\beta=1.470\pm0.492$, and $L_\infty=0.0063\pm0.0071$. \textbf{The true value of $L_\infty$ is $0.0225$, yet two of the five runs gave $0$.} The only sources of scatter here are the sampling of the data and of the features; the actual literature has further differences in architecture, optimization, and preprocessing.
+
+\textbf{Identifiability is a property of the measurement range.} Fixing $L_\infty$ on a grid, refitting the rest, and plotting the valley of the objective (its width is measured as the max/min ratio of the $L_\infty$ interval over which the profile objective stays within $1.1$ times its minimum, that is, within $10\%$), on a surface \emph{measured down to the floor} the valley is narrow, $1.1$ times in width, and the best estimate is $0.0231$ (an error of $2.4\%$ from the true value). But when only the points whose loss is more than four times $L_\infty$ are kept (as is always the case in the actual literature), the same spot flattens out to \textbf{a width of $26.8$ times}. That is, \textbf{whether $L_\infty$ is identifiable is a property not of the functional form but of how far down one has measured.}
+
+\textbf{The source of the power law.} We test the argument of \refsubsec{38.1.3} with nearest-neighbor regression, in which model capacity does not intervene. Varying the intrinsic dimension $d$ from $2$ to $5$ gives $\beta$ of $0.982$, $0.689$, $0.507$, and $0.367$, respectively, with $R^2$ all above $0.98$. The product $\beta\cdot d$ is $1.96$, $2.07$, $2.03$, and $1.84$ in turn, \textbf{with a mean of $1.97$ and a variation by a factor of $1.13$}. This is close to the theoretical value $2$ for piecewise-constant interpolation. But this is a statement about nearest-neighbor regression, and there is not yet a bridge that carries it over to deep networks.
+
+\textbf{Where the functional form does not fit.} Excluding from the fit the $12$ grid points at which $D/N$ is within a factor of three reduces the residual from $0.0061$ to $0.0024$ and moves $\beta$ from $1.326$ to $1.079$. The mean residual of those $12$ points is $-0.042$, skewed to one side. \textbf{The power law fails to describe the region that contains the double-descent peak of Chapter~33}, which means that scaling laws are an empirical rule for the regime past the threshold.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_38_1_5.pdf}
+	\caption[Fitting a Scaling Law]{(a) The measured surface. The curves flatten out, each at its own height. (b) The same data, different objectives. (c) Whether $L_\infty$ is identifiable depends on how far down one has measured. (d) The product of the exponent and the intrinsic dimension is nearly constant.}
+	\labfig{38.1.5-fit}
+\end{figure*}
+
+\subsection{Reporting Confidence Intervals for Extrapolation outside the Fitting Range}\labsubsec{38.1.6}
+\begin{dlcaution}
+	\textbf{Always attach uncertainty to predictions outside the fitting range.} This is what the scaling-law literature most often omits, and when such predictions are cited without it, a point estimate hardens into something like a fact.
+\end{dlcaution}
+
+What should be reported? We recommend three items. The three below are the reporting conventions of \refsec{app-pl-report}, adapted to scaling laws.
+
+\textbf{One: the scatter over repeated measurements.} Rerun the whole procedure with different seeds and give the standard deviation of the exponents. In \refsubsec{38.1.5}, the standard deviation of $\beta$ was $33\%$ of its mean.
+
+\textbf{Two: held-out validation.} Fit with the larger points removed and measure the prediction error. This has the same structure as what one actually wants to do (deciding about something large from small experiments).
+
+\textbf{Three: the valley of the parameters.} Plot the profile, especially for $L_\infty$. If the valley is flat, the value must not be written with three significant figures.
+
+All three cost almost nothing to compute. \textbf{The price of running the fit one more time is all it takes.}
+
+\subsection{The Identification Problem in Estimating the Irreducible Loss}\labsubsec{38.1.7}
+\begin{dlcaution}
+	In a three-parameter fit, $L_\infty$ is \textbf{usually not identifiable}. It is identifiable only if there is data whose loss has come down close to the floor; otherwise, the valley of the objective is flat over orders of magnitude.
+\end{dlcaution}
+
+Let us set the two numbers of \refsubsec{38.1.5} side by side. On the surface measured down to the floor, the valley was $1.1$ times in width; on the surface that stopped at four times the floor, it was $26.8$ times. This with the same functional form and the same fitting procedure.\index{irreducible loss}
+
+There are two practical conclusions.
+
+\textbf{One: when reporting $L_\infty$, report the valley along with it.} If the valley was not plotted, the value should not be cited.
+
+\textbf{Two: fixing $L_\infty$ and fitting only the two exponents is also an option.} Do so if the fixed value has a basis; if not, report how much the exponents move across several values.
+
+\clearpage
+
+\section{Chinchilla and Compute-Optimal Allocation}\labsec{38.2}
+This is the greatest practical use of scaling laws: given a compute budget, should one enlarge the model or increase the data?
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How is the constrained optimization problem set up and solved?
+	\item Why do the training optimum and the optimum that also counts inference cost differ?
+	\item How stable were the estimated exponents?
+\end{enumerate}
+
+\subsection{The Solution of the Loss Minimization Problem under a Compute Budget Constraint}\labsubsec{38.2.1}
+We approximate the amount of computation as $C\approx 6ND$ (\refsubsec{13.12.2}). The problem then solves cleanly.
+
+\begin{theorem}[Optimal Allocation]\labthm{38.2.1-opt}
+	Under \refeq{38.1.1-law} and the constraint $C=6ND$, the allocation that minimizes the loss is
+	\begin{equation}
+		N^\star\propto C^{\,a},\quad D^\star\propto C^{\,1-a},
+		\quad a=\frac{\beta}{\alpha+\beta}
+		\labeq{38.2.1-opt}
+	\end{equation}
+	%
+\end{theorem}\index{compute-optimal allocation}
+
+\begin{proof}
+	Substitute the constraint to turn it into a one-variable problem. Since $D=C/(6N)$,
+	\begin{equation}
+		L(N)=A N^{-\alpha}+B\Bigl(\frac{6N}{C}\Bigr)^{\beta}+L_\infty
+		\labeq{38.2.1-sub}
+	\end{equation}
+	Since $L_\infty$ is a constant, it disappears on differentiation. Differentiating gives
+	\begin{equation}
+		\frac{dL}{dN}=-\alpha A N^{-\alpha-1}
+		+\beta B\,6^{\beta}C^{-\beta}N^{\beta-1}
+		\labeq{38.2.1-der}
+	\end{equation}
+	and setting this to $0$ gives
+	\begin{equation}
+		\alpha A N^{-\alpha-1}=\beta B\,6^{\beta}C^{-\beta}N^{\beta-1}
+		\ \Longrightarrow\
+		N^{\alpha+\beta}=\frac{\alpha A}{\beta B\,6^{\beta}}\,C^{\beta}
+		\labeq{38.2.1-sol}
+	\end{equation}
+	Taking the root of order $\alpha+\beta$ of both sides gives $N^\star\propto C^{\beta/(\alpha+\beta)}$, and the constraint then gives $D^\star=C/(6N^\star)\propto C^{\alpha/(\alpha+\beta)}$. The two exponents sum to $1$ because the constraint fixes the product.
+
+	That the stationary point is a minimum is checked with the second derivative. Putting the stationarity condition \refeq{38.2.1-sol} into $L''(N)=\alpha(\alpha+1)AN^{-\alpha-2}+\beta(\beta-1)B\,6^{\beta}C^{-\beta}N^{\beta-2}$ gives $L''(N^\star)=(\alpha+\beta)\,\alpha A\,(N^\star)^{-\alpha-2}>0$. If $\beta<1$, the second term is negative, so $L''$ is not positive for every $N$; but \refeq{38.2.1-sol} has only one positive root, and $L'\to-\infty$ as $N\to0^+$ while $L'\to0^+$ as $N\to\infty$, so that stationary point is the unique global minimum.
+\end{proof}
+
+There are three things to read here.
+
+\textbf{One: only the ratio of the exponents matters.} The exponent $a$ is determined by the ratio of $\alpha$ to $\beta$ alone. If $\alpha=\beta$, then $a=1/2$, and scaling the model and the data at the same rate is optimal.
+
+\textbf{Two: the constants $A,B$ do not change the exponents of the allocation.} They only shift its position. That is, the constant ``tokens per parameter'' depends on $A/B$, and that ratio differs from task to task.
+
+\textbf{Three: this calculation counts only the cost of training.} Including inference changes the answer (\refsubsec{38.2.3}).
+
+\subsection{Three Estimation Methods and Their Differing Results}\labsubsec{38.2.2}
+\refthm{38.2.1-opt} assumes that $\alpha,\beta$ are known. Three procedures were used to estimate them, and the historical content of this section is that in the original literature the three gave different answers\sidecite{hoffmann2022training}.
+
+\textbf{Procedure one: the lower envelope of the training curves.} For each model size, plot the loss as a function of compute and take the lower envelope of the curves. The $N$ of the point that touches the envelope is the optimal size for that budget.
+
+\textbf{Procedure two: isocompute slices.} Fix the compute and sweep $N$ to find the minimum of the loss. Each slice yields one optimal $N$, and these are regressed on $C$.
+
+\textbf{Procedure three: parametric fitting.} Fit \refeq{38.1.1-law} to the whole surface and use \refeq{38.2.1-opt}.
+
+\reffig{38.2.2-three} overlays the first two procedures in a single figure. The difference is whether the same surface is swept horizontally or cut vertically.
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[scale=0.76]
+		\draw[->, gray!70] (-0.15, 0) -- (4.6, 0);
+		\draw[->, gray!70] (0, -0.15) -- (0, 2.9);
+		\node[font=\scriptsize] at (4.6, -0.32) {$\log C$};
+		\node[font=\scriptsize, rotate=90] at (-0.42, 1.4) {$\log L$};
+		\draw[okSky!75!black, thick] (0.3, 2.5) .. controls (1.2, 1.5) .. (4.3, 1.42);
+		\draw[okGreen!70!black, thick] (0.9, 2.6) .. controls (1.9, 1.15) .. (4.3, 1.06);
+		\draw[okOrange, thick] (1.6, 2.65) .. controls (2.7, 0.85) .. (4.3, 0.76);
+		\draw[okPurple, thick] (2.4, 2.7) .. controls (3.4, 0.66) .. (4.3, 0.54);
+		\draw[very thick, dashed, black]
+			(0.55, 2.20) .. controls (2.4, 1.42) .. (4.3, 0.50);
+		\draw[okVerm, thick, dotted] (3.1, 0.2) -- (3.1, 2.8);
+		\node[font=\scriptsize, okVerm, anchor=south] at (3.1, 2.8) {isocompute slice};
+		\node[font=\scriptsize, anchor=north west, align=left] at (1.15, 1.0) {lower\\envelope};
+	\end{tikzpicture}
+	\caption[The Two Procedures]{Each model size has its own loss--compute curve. The thick dashed line is the lower envelope, and the vertical dotted line is one isocompute slice. The two procedures use different points on the same surface.}
+	\labfig{38.2.2-three}
+\end{marginfigure}
+
+The three procedures are each tied to something different. The lower envelope is tied to \textbf{the resolution of the grid}, isocompute slices to \textbf{the number of points per slice}, and parametric fitting to \textbf{the correctness of the functional form}. \refsubsec{38.2.5} applies all three to the same surface and looks at the differences numerically.
+
+\subsection{The Difference between the Training Optimum and the Optimum That Includes Inference}\labsubsec{38.2.3}
+Training is paid for once, whereas inference costs accrue throughout the service period. The inference cost of one token is about $2N$, so if one plans to process $T$ tokens, the total cost is
+\begin{equation}
+	C_{\mathrm{tot}}(N,D)=6ND+2NT
+	\labeq{38.2.3-tot}
+\end{equation}
+Now the problem changes. \textbf{Instead of fixing a budget and minimizing the loss, one fixes a target loss and minimizes the total cost.}
+
+The answer to the changed problem always moves in the same direction: the larger $T$ is, the more it pays to shrink $N$ and increase $D$. The reason is that in \refeq{38.2.3-tot}, $N$ appears in both terms while $D$ appears only in the first.
+
+This is why in practice one \textbf{trains a smaller model for longer}, and why an ``optimum'' chosen by looking only at training is not optimal in service\sidecite{sardana2024beyond}.
+
+\begin{lstlisting}[language=Python, caption={The two problems have different objectives: counting only training, or counting inference as well.}, label={lst:38-2-alloc}]
+def alloc_train_only(A, al, B, be, C, c=6.0):
+    # fix compute C = c*N*D, minimise the loss
+    N = np.geomspace(1.0, C / c, 4000)
+    L = A * N ** (-al) + B * (C / (c * N)) ** (-be)
+    i = int(np.argmin(L))
+    return N[i], C / (c * N[i])
+
+def alloc_with_inference(A, al, B, be, Li, target, T):
+    # fix the loss, minimise 6*N*D + 2*N*T instead
+    best = (np.inf, None, None)
+    for N in np.geomspace(8.0, 1e7, 4000):
+        rest = target - Li - A * N ** (-al)
+        if rest <= 0:                 # unreachable at this N
+            continue
+        D = (B / rest) ** (1.0 / be)
+        cost = 6.0 * N * D + 2.0 * N * T
+        if cost < best[0]:
+            best = (cost, N, D)
+    return best[1], best[2]
+\end{lstlisting}
+
+\subsection{Computing the Optimal Allocation for a Given Budget}\labsubsec{38.2.4}
+\begin{exercise}\labexercise{38.2.4}
+	Let $\alpha=0.34$, $\beta=0.28$, $A=406$, $B=410$, and $L_\infty=1.69$ (in arbitrary units).
+	\begin{enumerate}
+		\item Compute the $a$ of \refeq{38.2.1-opt}.
+		\item Find the optimal $(N^\star,D^\star)$ at $C=10^{21}$. What is $D^\star/N^\star$?
+		\item How does that ratio change if $C$ is increased by a factor of $100$? What if $\alpha=\beta$?
+		\item Now switch to \refeq{38.2.3-tot}, and set the target loss to the value obtained in (2). For $T=10^{12}$, find numerically the $(N,D)$ that minimizes the total cost.
+		\item Compare the $N$ of (2) with that of (4). By what factor do they differ?
+		\item Change only $\alpha$, from $0.34$ to $0.30$, and redo (1)--(2). By what factor does the optimal $N$ change?
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Loss Contours over Allocations at a Fixed Budget}\labsubsec{38.2.5}
+We measure the $64$ points of an $8\times8$ grid and apply the three procedures as they are. The true value of $L_\infty$ is $0.01$\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH38/38_2_5_compute_allocation.ipynb}.}.
+
+\textbf{Parametric fitting.} It gives $\alpha=1.402$, $\beta=1.617$, and $L_\infty=0.01013$ (true value $0.01$). From \refeq{38.2.1-opt}, $a=0.5356$, so $N^\star\propto C^{0.536}$ and $D^\star\propto C^{0.464}$. Finding the optimum numerically on the fitted law and regressing gives a slope of $0.5365$, which matches the closed form to the second decimal place: a numerical check of \refthm{38.2.1-opt}.
+
+\textbf{The three procedures give different answers.} On the same $64$ points, the lower envelope gives $0.5313$, the isocompute slices $0.5179$, and parametric fitting $0.5356$: a spread of $0.018$. It is not large, but the point is that it is \textbf{a difference created by the procedure, not by the data}; it shows on a small scale the same kind of difference as the disagreement that split the conclusions of the original papers.
+
+What ties each procedure down is also visible in the numbers. Only seven of the grid's eight values of $N$ make up the lower envelope; the numbers of points in the isocompute slices are $[3,7,11,15,15,11,7,3]$, with only three at each end (the sum exceeds $64$ because both boundaries of each log-compute bin are closed, so a point lying on a boundary is also counted in the neighboring bin); and the log-space residual of the parametric fit is $0.0176$.
+
+\textbf{Including inference shifts the allocation greatly.} Fixing the target loss and minimizing \refeq{38.2.3-tot}, $(N,D)=(647,1602)$ with $D/N=2.5$ at $T=0$ becomes $(417,85354)$ with $D/N=205$ at $T=10^8$. \textbf{The optimal model becomes $1.55$ times smaller and the optimal data $53$ times larger.} The share of the cost spent on training falls from $100\%$ to $0.3\%$.
+
+\textbf{The constants must not be carried over.} Changing only the intrinsic dimension of the task to $2,3,4,5$ moves $\alpha$ to $4.585,\,1.397,\,1.011,\,0.560$ and $\beta$ to $2.589,\,1.676,\,1.510,\,0.784$, and the exponent of $N^\star$ accordingly becomes $0.361,\,0.545,\,0.599,\,0.583$. The optimal $D/N$ at the target loss \textbf{scatters by a factor of $3.4$}, from $1.57$ to $5.27$. This is the result of changing only the task, with the architecture, the optimization, and the fitting method all unchanged.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_38_2_5.pdf}
+	\caption[Compute-Optimal Allocation]{(a) The curves for each model size and their lower envelope. (b) Isocompute slices and their minima. (c) Applying the three procedures to the same surface gives diverging answers. (d) The more inference tokens, the smaller the model and the longer the training.}
+	\labfig{38.2.5-alloc}
+\end{figure*}
+
+\subsection{A Case in Which the Fitting Methodology Changed the Conclusion}\labsubsec{38.2.6}
+\begin{dlcaution}
+	\textbf{The exponent estimates of the original papers differed from one another, and they differed again in a later reanalysis.} The differences lay not in the data but in the procedures: a case in which the problem of \refsubsec{38.1.2} occurred at actual scale.
+\end{dlcaution}
+
+To sum up the history in a paragraph: three studies took the steps that \refsec{app-pl-scaling} requires in different ways, and those differences split their conclusions. The early study reported that it is optimal to use a large model and relatively little data\sidecite{kaplan2020scaling}. The later study used all three procedures, obtained a much more balanced allocation ($a\approx1/2$), and showed that much of the difference came from the learning-rate schedule and the fitting method\sidecite{hoffmann2022training}. A study that later refitted the original data pointed out that the reported values of the third procedure were statistically inconsistent with the other two\sidecite{besiroglu2024chinchilla}.
+
+\textbf{The lesson of this history is not who was right.} It is that changing the procedure on the same data can change the conclusion, and that the procedure must therefore be in the main text. \refsubsec{38.2.5} reproduced this in a controlled setting.
+
+\subsection{The Optimal Allocation Depends on Architecture, Data, and Objective}\labsubsec{38.2.7}
+\begin{dlcaution}
+	\textbf{Do not carry over a constant such as ``twenty tokens per parameter'' as it is.} That constant was obtained with a particular dataset, architecture, objective function, and training schedule; it is not a universal constant.
+\end{dlcaution}
+
+\refsubsec{38.2.5} showed that changing only the task scatters the optimal $D/N$ by a factor of $3.4$. In real situations, more things change.
+
+\textbf{Architecture.} Attention and recurrent networks have different values of $\alpha$ at the same number of parameters.
+
+\textbf{Objective.} Next-token prediction and masked reconstruction trace different curves.
+
+\textbf{The compute approximation.} The approximation $C\approx6ND$ ignores the quadratic term of attention. With long contexts that term can no longer be ignored, and then the constraint itself changes.
+
+\textbf{Training schedule.} How the learning rate is decayed shifts the position of the curves. This was one cause of the disagreement among the original papers.
+
+The practical procedure is therefore this: \textbf{measure a small grid directly in your own setting, apply all three procedures to that grid, and see how far their answers diverge.} Constants from the literature are a starting point, not a conclusion.
+
+
+\section{The Data-Constrained Regime and Repeated Training}\labsec{38.3}
+So far we have assumed that data can be obtained in any amount. This section drops that assumption.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How does the gain from repeated epochs diminish?
+	\item What is the effective data size?
+	\item What are the premises of the claim that ``data will run out''?
+\end{enumerate}
+
+\subsection{Scaling with Finite Data and the Diminishing Returns of Repetition}\labsubsec{38.3.1}
+Let us state the problem precisely. There are only $U$ unique samples, but the compute budget is larger than that. The data is repeated $R$ times so that the total number of samples seen is $D=U\cdot R$.
+
+Fixing the basis of comparison is the most important thing in this section. \textbf{The compute must be matched.} If the number of samples seen is $D$ and the number of updates is set to $D/B$ (with $B$ the batch size), repeated training and fresh data use exactly the same compute. Otherwise one measures the effect not of the data but of the amount of training. We met the same pitfall in \refch{CH34} when measuring the effective temperature (\refsubsec{34.8.5}).
+
+Two things are predicted. For $R=1$ the two curves are identical by definition, and as $R$ grows, the repeated side gets worse. \textbf{The gap that opens at the same $D$ is the cost of repetition.}
+
+\subsection{The Concept of Effective Data Size and Its Decay with Repetition}\labsubsec{38.3.2}
+\begin{definition}[Effective Data Size]\labdef{38.3.2-deff}
+	Let $L$ be the loss obtained by repeating $U$ unique samples $R$ times. The amount of fresh data that yields $L$ with the same compute is written $D_{\mathrm{eff}}(U,R)$ and is called the effective data size.
+\end{definition}\index{effective data size}
+
+\begin{dlconvention}
+	The effective data size is \textbf{a quantity read off by plugging back into a reference curve}, not a quantity defined independently. Therefore, when reporting it, \textbf{always state which reference curve was used}. A different reference gives a different value.
+\end{dlconvention}
+
+A form widely used to summarize the decay is\sidecite{muennighoff2023scaling}
+\begin{equation}
+	\frac{D_{\mathrm{eff}}}{U}=1+R^\ast\Bigl(1-e^{-(R-1)/R^\ast}\Bigr)
+	\labeq{38.3.2-sat}
+\end{equation}
+As $R\to\infty$ the right-hand side saturates at $1+R^\ast$, so \textbf{there is an upper limit to the data obtainable by repetition.} That limit is $U(1+R^\ast)$, and $R^\ast$ is a property of the system.
+
+\subsection{Where Augmentation and Synthetic Data Sit in This Framework}\labsubsec{38.3.3}
+Data augmentation and synthetic data fit neatly into the language of \refdef{38.3.2-deff}. \textbf{Both increase $D$, and increase $D_{\mathrm{eff}}$ by less than that.} How much less is the measure of the method's value.
+
+\textbf{Augmentation.} Rotations or crops create new samples, but these are strongly tied to the originals. The increase in effective data size lies somewhere between that of an exact duplicate ($0$) and that of a new sample ($1$), and its value is set by the strength of the transformation. \refsubsec{38.4.5} measures this curve.
+
+\textbf{Synthetic data.} This consists of samples produced by another model. It cannot contain more than the information that model had, so \textbf{if the teacher was trained on the same data as the student, there is no new information.} If the teacher drew on another source of information (a calculator, a verifier, a person), that much is new information.
+
+\textbf{Feedback.} Retraining on one's own samples is the most dangerous case. \refsubsec{38.3.6} deals with that collapse.
+
+\subsection{Computing the Effective Data Size as a Function of the Number of Repetitions}\labsubsec{38.3.4}
+\begin{exercise}\labexercise{38.3.4}
+	In \refeq{38.3.2-sat}, let $R^\ast=20$.
+	\begin{enumerate}
+		\item Compute $D_{\mathrm{eff}}/U$ for $R=1,2,4,8,16,32$.
+		\item Compute $D_{\mathrm{eff}}/D$ for the same values of $R$. At which $R$ does it fall below $0.5$?
+		\item Write the upper limit as $R\to\infty$, and find the $R$ at which $90\%$ of that limit is reached.
+		\item With unique data $U$ and a compute budget $D$, set up an inequality that decides whether collecting more data or running more passes is the better choice.
+		\item Suppose that collecting twice the data costs the same as using twice the compute. What does the inequality of (4) become?
+		\item Is $R^\ast$ a property of the data or of the model? How would you check?
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Measuring the Decay of Effective Data with the Number of Epochs}\labsubsec{38.3.5}
+On a regression task on a $4$-dimensional manifold, we match the compute by making the number of updates proportional to the total number of samples seen, $D$\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH38/38_3_5_data_constrained.ipynb}.}.
+
+\textbf{The reference curve.} Using fresh samples every time, the test loss goes down from $0.579$ to $0.0153$ over the range $D=2048$ to $131072$. The slope of $(L-L_\infty)$ is $-0.920$ ($R^2=0.983$).
+
+\textbf{The curves part ways at the same $D$.} Repeating $4096$ unique samples, the two values are the same at $R=1$ ($0.2584$); they are $0.0774$ versus $0.0521$ (a factor of $1.49$) at $R=8$, and $0.0214$ versus $0.0153$ (a factor of $1.41$) at $R=32$.
+
+\textbf{The fraction of effective data falls.} The ratio $D_{\mathrm{eff}}/D$ goes down from $1.000$ at $R=1$ to $0.524$ at $R=32$. Divided by $U$ instead, the same value rises from $1.00$ to $16.77$ as $R$ goes from $1$ to $32$, and fitting \refeq{38.3.2-sat} gives $R^\ast=20.3$. This means that \textbf{the upper limit of the data obtainable by repetition is about $U\times21=87{,}000$ samples}.
+
+\textbf{The more unique data, the longer repetition keeps paying.} For $U=1024,\,4096,\,16384$, the improvement from $R=1\to16$ is a factor of $5.83,\,8.42,\,8.24$, respectively, which corresponds to a factor of $9.36,\,12.24,\,8.70$ in fresh data. \textbf{The question ``collect more data or run more passes?'' can now be settled with numbers.}
+
+\textbf{The collapse under feedback training is computed exactly.} In a chain in which each generation estimates the maximum-likelihood mean and variance from $n$ samples of the previous generation and draws again, the expected variance is exactly $(1-1/n)^t$. \textbf{But here there is a place where expectations were not met.} Measured by the arithmetic mean over $60$ trials, the value at $n=50$ deviates greatly from the prediction, at $0.59$ times it. It is not that the theory is wrong; rather, \textbf{the distribution of the multiplicative process has a heavy tail, so the arithmetic mean over $60$ trials has not yet converged to the expectation.} The geometric mean is no alternative: it falls even \emph{faster} than the prediction, at a rate of roughly $(1-1/n)^2$ per generation. \textbf{Which mean is used decides whether the result reproduces.}\index{collapse under feedback training}
+
+\textbf{Mixing in even a little real data stops it.} With $n=200$ and $60$ generations, the variance falls to $0.62$ with synthetic data alone, but mixing in just $5\%$ real data in each generation gives $0.93$; $10\%$ gives $0.97$; and $25\%$ gives $0.995$. \textbf{The problem is not the presence of synthetic data but the absence of real data.}
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_38_3_5.pdf}
+	\caption[Repeated Training and Effective Data]{(a) The reference curve. (b) At the same $D$, the repeated side is worse. (c) The gain from repetition saturates. (d) The rate of collapse under feedback training is set by the number of samples alone.}
+	\labfig{38.3.5-rep}
+\end{figure*}
+
+\subsection{Conditions for Collapse under Recursive Training on Synthetic Data, and Its Mitigation}\labsubsec{38.3.6}
+\begin{dlcaution}
+	Retraining repeatedly on one's own samples makes the tails of the distribution disappear first and the variance shrink exponentially\sidecite{shumailov2024ai}. \textbf{But this is the story when no real data at all is mixed in.}
+\end{dlcaution}
+
+Let us write down three conditions for it to occur.
+
+\textbf{One: no real data is mixed in.} As \refsubsec{38.3.5} showed, mixing in even $5\%$ almost stops the collapse.
+
+\textbf{Two: the number of samples is finite.} The time constant of the collapse is $n$, so when $n$ is large, the loss per generation is small.
+
+\textbf{Three: there is no selection.} Filtering generated samples with a verifier brings in information from outside, and then the loop is no longer pure feedback.
+
+Situations in which all three conditions hold are rare in practice. \textbf{The sentence ``using synthetic data causes collapse'' therefore leaves some of its conditions unstated.} The accurate sentence is ``repeating without mixing in real data and without selection shrinks the variance as $(1-1/n)^t$.''
+
+\subsection{Examining the Premises of the Data Exhaustion Claim}\labsubsec{38.3.7}
+\begin{dlcaution}
+	When reading the claim that ``data will run out,'' check \textbf{which data, which quality criterion, and which compute budget} it refers to. Change just one of the three, and the predicted timing shifts by orders of magnitude.
+\end{dlcaution}
+
+Let us take apart four premises\sidecite{villalobos2024position}.
+
+\textbf{Premise one: it counts nominal data, not effective data.} As \refsec{38.4} shows, removing duplicates reduces the count considerably, and that brings the date of exhaustion forward.
+
+\textbf{Premise two: it takes the value of repetition to be $0$.} The $R^\ast$ of \refeq{38.3.2-sat} is finite but not $0$. If $R^\ast\approx20$, one can use up to $1+R^\ast$, that is, twenty-one times the unique data, and the date is pushed back accordingly.
+
+\textbf{Premise three: it fixes the quality criterion.} Where one draws the line for ``usable data'' changes the total several-fold.
+
+\textbf{Premise four: it extrapolates the current allocation.} As \refsubsec{38.2.3} showed, counting inference costs tilts the allocation further toward data, which increases demand.
+
+This is not to say that any of the four premises is wrong. \textbf{It is to say that predictions whose premises are not written down should not be cited.}
+
+\clearpage
+
+\section{The Scaling Effects of Data Quality and Deduplication}\labsec{38.4}
+We now turn from the quantity of data to its quality. The central question of this section is a single one: which part of the curve does an improvement in quality change?
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Does curation change the constant or the exponent?
+	\item How do duplicates inflate the effective data size?
+	\item What biases do data selection methods bring in?
+\end{enumerate}
+
+\subsection{An Improvement of the Constant or of the Exponent?}\labsubsec{38.4.1}
+In \refeq{38.1.1-law}, there are two places that data curation can change.
+
+\textbf{An improvement that reduces the constant $B$.} The curve shifts downward in parallel. On a log--log plot it is a vertical shift, with the same effect as collecting more data: halving $B$ is the same as multiplying the data by $2^{1/\beta}$.
+
+\textbf{An improvement that increases the exponent $\beta$.} The slope of the curve becomes steeper. \textbf{The larger the scale, the greater the gain.}
+
+The two improvements are completely different claims. An improvement of the constant happens once; an improvement of the exponent compounds. Yet reports in the literature that do not distinguish the two are common.
+
+\begin{dlconvention}
+	When reporting the gains of data curation, \textbf{state whether it is an improvement of the constant or of the exponent}. Telling them apart requires measuring at two or more scales; a comparison at a single scale cannot tell.
+\end{dlconvention}
+
+Whether the exponent can actually be changed is an open question. There is a report that choosing data well can turn a power law into exponential decay\sidecite{sorscher2022beyond}, and its conditions are quite demanding.
+
+\subsection{The Mechanism by Which Near-Duplicates Inflate the Effective Data Size}\labsubsec{38.4.2}
+The mechanism is simple. \textbf{Identical samples are not data.} They add no information at all while increasing only the nominal number of data points.
+
+In ridge regression this can be computed exactly. If every sample is repeated $m$ times, the normal equations become
+\begin{equation}
+	(mX^\top X+\lambda mn I)w=mX^\top y
+	\labeq{38.4.2-dup}
+\end{equation}
+and $m$ cancels from both sides. \textbf{The solution is exactly the same.} \refsubsec{38.4.5} confirms this to the thirteenth decimal place.
+
+Near-duplicates lie somewhere in between. If samples are not identical but close, the new information gained grows with their distance. That is, \textbf{deduplication is not an on--off switch but a matter of setting a similarity threshold}.
+
+This is why deduplication has a large effect in practice. Large corpora contain many near-duplicates, and removing them yields a better model with the same compute\sidecite{lee2022deduplicating}.\index{near-duplicates}\index{deduplication}
+
+\subsection{Data Selection Methods and the Biases Each Brings In}\labsubsec{38.4.3}
+We list three methods of selecting data and the bias of each.
+
+\textbf{One: perplexity filters.} Samples on which a reference model has a high loss are discarded. The bias is clear: \textbf{what the reference model does not know gets discarded.} Rare but important data disappears first.
+
+\textbf{Two: selection based on influence functions.} Samples that contribute to a target metric are chosen (\refsec{39.2}). The bias attaches to the target metric: abilities absent from that metric are not selected.
+
+\textbf{Three: classifiers.} A classifier is trained on examples of ``good data'' and used for filtering. The bias attaches to the choice of examples, which is usually not documented.
+
+All three are \textbf{interventions that change the distribution}, and their cost does not show up well in average metrics. \refsubsec{38.4.5} shows this numerically.
+
+\subsection{Estimating the Effective Data Size from the Duplication Rate}\labsubsec{38.4.4}
+\begin{exercise}\labexercise{38.4.4}
+	Suppose that $10\%$ of a corpus consists of exact duplicates of other documents, and a further $15\%$ consists of near-duplicates (each worth $0.3$ of a new sample).
+	\begin{enumerate}
+		\item Estimate the effective data size when the nominal data size is $10^{12}$ tokens.
+		\item For $\beta=0.3$, by what percentage does the difference in (1) change the loss?
+		\item How many more tokens would be needed to obtain the same improvement in loss by collecting more data?
+		\item If the value of a near-duplicate is taken to be $0.6$ instead of $0.3$, how do (1)--(3) change?
+		\item On the basis of the sensitivity in (4), write what must be recorded along with the gain from deduplication when reporting it.
+		\item Which is riskier, removing exact duplicates or removing near-duplicates? Give your reason.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{The Shift of the Scaling Curve before and after Deduplication}\labsubsec{38.4.5}
+We build training sets of nominal size $D$ from $U$ unique samples, measure the curves, and see where the shift appears\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH38/38_4_5_dedup_scaling.ipynb}.}.
+
+\textbf{Exact duplicates are not data.} Even when the unique samples are repeated exactly $2,4,8$ times to make the nominal data size eight times larger, the test loss changes by $4\times10^{-13}$. The cancellation in \refeq{38.4.2-dup} is confirmed numerically.
+
+\textbf{The curves move only horizontally.} Plotting the four curves for duplication rates $p=0,\,0.5,\,0.75,\,0.875$ against the nominal $D$, they are pushed to the right, and the scatter of the log loss is $0.525$. Plotting the same data against the number of \emph{unique} data points, $U=(1-p)D$, the scatter becomes $0.028$, \textbf{shrinking by a factor of $19$ as the curves collapse onto one.}
+
+This collapse answers the question of \refsubsec{38.4.1}. Since $L(p,D)=L(0,(1-p)D)$, in the power-law regime
+\begin{equation}
+	L(p,D)=A\bigl((1-p)D\bigr)^{-\beta}+L_\infty
+	=\underbrace{A(1-p)^{-\beta}}_{\text{the constant that changes}}D^{-\beta}+L_\infty
+	\labeq{38.4.5-shift}
+\end{equation}
+\textbf{The exponent stays the same by definition, and only the constant is multiplied by $(1-p)^{-\beta}$.} Fitting $(A,\beta,L_\infty)$ to the single $p=0$ curve and predicting the other three curves \emph{with no new parameters} gives a mean $\lvert\log\rvert$ error of $0.24$ (a factor of $1.27$).
+
+\textbf{Near-duplicates take values in between.} Perturbing the latent coordinates of the copies by $\epsilon$ and recomputing the target at the perturbed location, the value of one copy rises from $0.05$ at $\epsilon=0$ to $1.38$ at $\epsilon=0.3$. That it exceeds the value $1.0$ of one new sample may look strange, but the perturbation is an augmentation that directly mimics the directions in which the test distribution varies, so its value can exceed that of an unaugmented new sample. \textbf{The curve is not monotone, however}: when $\epsilon$ is very large, the latent coordinates crowd at the boundary of the domain and the distribution is distorted, so the value goes down again. ``The more you perturb, the closer to a new sample'' is true only up to a point.
+
+\textbf{The cost of data selection does not show up in the average.} Discarding the top $10\%$ by the residual of a small reference model leaves the overall test loss nearly unchanged, but \textbf{the loss on the discarded side gets much worse.} The difference is clear in comparison with a control that discards the same number at random. This is where the bias of \refsubsec{38.4.3} shows up as a number, and \refsubsec{38.5.6} returns to the same problem from another angle.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_38_4_5.pdf}
+	\caption[Duplication and the Scaling Curve]{(a) Exact duplicates do not change the loss at all. (b) Plotted against the number of unique data points, the curves collapse onto one. (c) Near-duplicates take values between $0$ and $1$. (d) Only the constant changes.}
+	\labfig{38.4.5-dedup}
+\end{figure*}
+
+\subsection{Distinguishing Improvements That Change Only the Constant from Those That Change the Exponent}\labsubsec{38.4.6}
+\begin{dlcaution}
+	\textbf{Improvements in data quality usually change only the constant, not the exponent.} Be suspicious of claims that do not distinguish the two kinds of gain.
+\end{dlcaution}
+
+\refeq{38.4.5-shift} gives the reason. An improvement that \emph{recounts the data}, such as deduplication, is by definition a horizontal shift, and a horizontal shift is a change of the constant. To change the exponent, the \textbf{composition} of the data must change with scale, as with a rule that filters more aggressively in larger datasets.
+
+The test is simple: \textbf{measure at three or more scales and compare the log--log slopes.} If the slopes are the same and only the intercepts differ, it is an improvement of the constant. A report that says ``the scaling has improved'' on the basis of a comparison at one scale has no grounds for that verdict.
+
+\subsection{Four Different Goals Support the Same Measure}\labsubsec{38.4.7}
+Deduplication is supported for four different reasons. Such agreement is rare, and so it is worth recording.
+
+\textbf{One: compute efficiency.} The same compute yields a better model (this section).
+
+\textbf{Two: less memorization.} Duplicated documents are much more likely to be memorized verbatim (\refsec{25.6}, \refch{CH39}).
+
+\textbf{Three: privacy.} The risk that memorized personal information is extracted is reduced (\refch{CH52}).
+
+\textbf{Four: evaluation contamination.} It keeps test data from entering the training data as duplicates (\refsec{56.1}).
+
+\textbf{The four goals support the same measure, but they demand different thresholds.} A loose threshold suffices for compute efficiency, while privacy needs a much stricter one. So a report that ``deduplication was done'' must state \textbf{with what similarity and at what threshold} it was done, for one to know which goal it satisfies.
+
+
+\section{Where Scaling Laws Break}\labsec{38.5}
+So far we have dealt with the regime where the laws hold. This section deals with what lies outside it.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What types of breakdown are there?
+	\item Is the relation between pretraining loss and downstream performance monotone?
+	\item Can breakdowns be predicted in advance?
+\end{enumerate}
+
+\subsection{Four Types of Breakdown}\labsubsec{38.5.1}
+We distinguish four. Even when they look alike, their causes differ, and so do their remedies.
+
+\textbf{Type one: distribution shift.} When the training distribution and the evaluation distribution differ, the curves part ways. It is common to measure the loss on the training distribution and the performance on a different one.
+
+\textbf{Type two: metric saturation.} Once a threshold metric hits its ceiling, it stops moving. This is the same problem that \refch{CH36} treated along the scale axis (\refsec{36.3}).\index{metric saturation}
+
+\textbf{Type three: phase transitions.} These are the steps of \refch{CH36}. A curve that is not smooth cannot be fitted with a smooth functional form.
+
+\textbf{Type four: data contamination.} When evaluation data gets into the training data, the curve bends downward (\refsec{56.1}).
+
+\reftab{38.5.1-break} summarizes the four.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Four Types of Breakdown]{The four types and the diagnosis for each.}
+	\labtab{38.5.1-break}
+	\begin{tabular}{@{}L{0.21\textwidth}L{0.30\textwidth}L{0.40\textwidth}@{}}
+		\toprule
+		\bfseries Type & \bfseries Appearance & \bfseries Diagnosis \\
+		\midrule
+		distribution shift & loss and performance diverge & remeasure on a different evaluation distribution \\
+		metric saturation & the curve flattens & remeasure with a continuous metric \\
+		phase transition & steps & decompose into components \\
+		data contamination & the curve bends downward & count $n$-gram overlaps \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\subsection{Cases in Which Pretraining Loss and Downstream Performance Are Not Monotonically Related}\labsubsec{38.5.2}
+The most troublesome breakdown is the case in which the relation between loss and downstream performance is \textbf{not monotone}. If there is a stretch in which the loss goes down while performance gets worse, then ``having predicted the loss, we have predicted the performance'' does not hold.
+
+Let us state one mechanism precisely. Suppose there is a \emph{shortcut} that holds on most of the training distribution and fails only on a few counterexamples. As the model grows, it uses the shortcut better, so \textbf{the overall loss goes down while performance on the counterexamples gets worse.} Growing still further, it may learn the core rule as well, and its performance on the counterexamples may recover (at the scales of \refsubsec{38.5.5}, that recovery was partial, and the pretraining loss got worse at the same time).
+
+That is, the relation traces a $U$ shape. \textbf{Depending on which stretch one looks at, both ``scale helps'' and ``scale hurts'' are true sentences.} \refsubsec{38.5.5} turns this into a controlled experiment.
+
+\subsection{The Inverse Scaling Phenomenon and an Analysis of Its Causes}\labsubsec{38.5.3}
+The first stretch of \refsubsec{38.5.2} is inverse scaling. Many cases were collected in a public competition, and their causes were sorted into several categories\sidecite{mckenzie2023inverse}.\index{inverse scaling}
+
+\textbf{Cause one: strong prior knowledge.} The tendency to repeat sequences memorized during pretraining overrides instructions in the context.
+
+\textbf{Cause two: unwanted imitation.} Larger models imitate undesirable patterns in the training data (common misconceptions, wrong idioms) more faithfully.
+
+\textbf{Cause three: distractor tasks.} When an easier side task is mixed into the real task, the model is pulled toward it.
+
+\textbf{Cause four: misleading demonstrations.} When the demonstrations in the context are correct in themselves but invite the wrong generalization, larger models follow that generalization more faithfully.
+
+The preference for shortcuts seen in \refsubsec{38.5.2} is where the first and second causes meet: the better a model learns a rule that works on the training distribution, the worse it does where that rule breaks. All four have something in common. \textbf{What the model got better at diverged from what we wanted}; the model itself did not get worse. This distinction determines the remedy: the answer is not to reduce scale but to state the goal precisely.
+
+\subsection{Computing How Metric Saturation Distorts Curves}\labsubsec{38.5.4}
+\begin{exercise}\labexercise{38.5.4}
+	Suppose the output probability of a model rises smoothly with scale $s$ as $p(s)=1-e^{-\gamma s}$.
+	\begin{enumerate}
+		\item If accuracy is measured as $\bbone[p>0.5]$, what shape does the curve have?
+		\item What shape does it have if measured by the log-likelihood $\log p$?
+		\item For a task that requires getting all of $k$ independent steps right, how do (1) and (2) change? (Use \refeq{36.3.1-product}.)
+		\item For (1) and (2), compute the multiple of scale needed to go from $10\%$ to $90\%$.
+		\item How does the ratio in (4) change with $k$?
+		\item Write a paragraph on how this calculation affects the fitting of scaling laws.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Reproducing Worsening Counterexample Performance While the Loss Goes Down}\labsubsec{38.5.5}
+We build a task with a shortcut. The core rule is the parity of the first five coordinates (hard to learn), the shortcut is the parity of the last three coordinates (easy to learn), and on $90\%$ of the training data the shortcut agrees with the correct answer. There are three test sets: one with the same distribution as training (pretraining loss), one on which the shortcut is always right (the majority group), and one on which the shortcut is always wrong (the counterexample group)\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH38/38_5_5_scaling_breaks.ipynb}.}.
+
+\textbf{Inverse scaling appears.} As the width increases from $2$ to $32$ (from $40$ to $1570$ parameters), the pretraining loss \textbf{improves by a factor of $1.67$}, from $0.683$ to $0.408$, while the accuracy on the counterexample group \textbf{worsens by a factor of $7.6$}, from $0.438$ to $0.058$. Over that range, the Kendall $\tau$ between the loss and the counterexample accuracy is $+0.949$. That the sign is positive is precisely inverse scaling.
+
+The mechanism is confirmed numerically too. Over the same range, the majority-group accuracy rises from $0.562$ to $0.948$. \textbf{What the model learned is not the core rule but the shortcut.}
+
+\textbf{And the relation is not monotone.} Increasing the width further, from $32$ to $512$, the counterexample group recovers from $0.058$ to $0.136$, and training accuracy rises from $0.879$ to $0.958$. Over this range, the pretraining loss actually gets worse ($0.408\to0.794$; this is overfitting on this small dataset). \textbf{Unless the two ranges are read separately, neither sentence is accurate.}
+
+\textbf{The breakdown is a property of the data distribution.} Changing the counterexample fraction $q$ changes the shape of the curve. When $q$ is very small, the shortcut is effectively the right answer, so there is no problem; when $q$ is large, the shortcut is useless, so the model learns the core rule from the start. \textbf{Inverse scaling appears only in the range in between.} With the architecture, the optimization, and the metric all unchanged, a slightly different dataset flips the direction of the curve.
+
+\textbf{Metric saturation is visible in the same training as well.} With training time on the axis, the cross-entropy and the probability of the correct answer keep moving even after accuracy has reached $99.5\%$ of its maximum. \textbf{Which curve counts as ``performance'' is decided the moment a metric is chosen.}
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_38_5_5.pdf}
+	\caption[Where Scaling Breaks]{(a) Looking only at the pretraining loss, there is no problem at first. (b) Other metrics of the same training go the opposite way. (c) Inverse scaling occurs only in a particular range of the counterexample fraction. (d) The loss keeps moving even after the metric has saturated.}
+	\labfig{38.5.5-break}
+\end{figure*}
+
+\subsection{Pretraining Loss as a Proxy Metric}\labsubsec{38.5.6}
+\begin{dlcaution}
+	\textbf{Pretraining loss is a proxy metric.} Its relation to the target metric must be verified each time, and there is no guarantee that the relation is monotone.
+\end{dlcaution}
+
+The experiment of \refsubsec{38.5.5} is the basis for this warning. Over the range in which the pretraining loss improved, the counterexample accuracy got worse, and \textbf{the relation between the two was not monotone.}
+
+We write the practical procedure in three steps.
+
+\textbf{One: measure downstream metrics as well.} A scaling curve that plots only the loss carries half the information.
+
+\textbf{Two: measure by subgroup.} What the average usually hides is the performance on minority groups.
+
+\textbf{Three: check the relation at every scale.} A correlation that held at one scale is not guaranteed to hold at another. This is why recent work is moving toward explicitly fitting the relation between loss and downstream performance as a function of scale\sidecite{gadre2024language}.
+
+\subsection{Explaining After the Fact Is Easy; Predicting in Advance Is Hard}\labsubsec{38.5.7}
+\begin{dlcaution}
+	Breakdowns are \textbf{easy to explain after the fact and hard to predict in advance.} Without acknowledging this asymmetry, one ends up mistaking explanatory power for predictive power.
+\end{dlcaution}
+
+\refsubsec{38.5.5} shows that asymmetry. Once the experiment has been built, the mechanism is completely transparent: there is a shortcut, the counterexamples make up $10\%$, and so the curve flips in a particular range of sizes. But \textbf{whether that range can be predicted without knowing the counterexample fraction} is a different matter.
+
+The practical prescription is not prediction but \textbf{monitoring}.
+
+\textbf{One: plot several metrics at the same time.} If one of them flips, it is visible immediately.
+
+\textbf{Two: define subgroups in advance.} Subgroups found after the fact have weak statistical grounding.
+
+\textbf{Three: remeasure at every scale.} Extrapolate only the loss, and measure performance every time.
+
+\clearpage
+
+\section{Scaling Inference-Time Compute}\labsec{38.6}
+So far, compute has meant training compute. This section changes axes: what does one gain by spending more compute on a model whose training is finished?
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What ways are there of increasing inference compute?
+	\item At what point does the quality of the verifier make the gain saturate?
+	\item What does pass@n measure?
+\end{enumerate}
+
+\subsection{Four Ways of Increasing Inference Compute}\labsubsec{38.6.1}
+We distinguish four. Each has a different form of cost and needs different components.
+
+\textbf{One: number of samples.} Answer the same question $n$ times and pick one. The cost is proportional to $n$, and \textbf{a device for picking is needed.}
+
+\textbf{Two: search depth.} Expand partial solutions to widen a tree. A device that evaluates intermediate states is needed.
+
+\textbf{Three: verifier reranking.} Generate samples, score them with a separate verifier, and pick. This is a concrete form of the first, with the verifier trained separately\sidecite{cobbe2021training}.\index{verifier reranking}
+
+\textbf{Four: long reasoning chains.} Spend more tokens within a single answer. The cost is proportional to the length, and no separate component is needed.
+
+In the first three of the four, performance hinges on \textbf{the quality of the device that does the picking}. The rest of this section deals with that dependence.
+
+\subsection{The Pareto Curve of Training Compute and Inference Compute}\labsubsec{38.6.2}
+There are many routes to the same performance. One can use a large model with a single sample, or a small model with many samples.
+
+Written as a Pareto curve, this becomes a design problem. Put training cost on the horizontal axis and inference cost on the vertical axis, and plot the settings that achieve the target performance; the lower envelope is the set of options. \textbf{Which point to choose is decided by the planned amount of inference}. This is exactly the same structure as in \refsubsec{38.2.3}.
+
+A recent observation is that there really is a regime in which spending a lot of inference compute on a small model pays off\sidecite{snell2024scaling}. The boundary of that regime, however, is set by the quality of the verifier.
+
+\subsection{The Theoretical Gain of Best-of-n and Its Saturation with Verifier Quality}\labsubsec{38.6.3}
+We start with a perfect verifier.
+
+\begin{theorem}[Upper Bound with a Perfect Verifier]\labthm{38.6.3-pass}
+	If a single sample is correct with probability $p$ and the samples are independent, the probability that at least one of $n$ samples is correct is
+	\begin{equation}
+		\mathrm{pass}@n=1-(1-p)^{n}
+		\labeq{38.6.3-pass}
+	\end{equation}
+	This value can be attained only with a verifier that knows whether an answer is correct.
+\end{theorem}\index{best-of-n}
+
+\begin{proof}
+	By independence, the probability that all $n$ are wrong is $(1-p)^n$; take the complement.
+\end{proof}
+
+Two things follow from \refeq{38.6.3-pass}.
+
+\textbf{One: the required $n$ is proportional only to the logarithm of the target failure probability.} With target failure probability $\delta$, $n=\log\delta/\log(1-p)$. Each time $\delta$ is reduced tenfold, one need only \emph{add} $\log 10/\lvert\log(1-p)\rvert$ to $n$: addition, not multiplication. Only when $\delta$ goes from $0.1$ to $0.01$ does $n$ happen to double; after that, additions of the same size simply repeat.
+
+\textbf{Two: this is an upper bound.} If the verifier is not perfect, it is not attained.
+
+Now for imperfect verifiers. There are two kinds of imperfection, and the two do different things.
+
+\textbf{Kind one: noise.} The verifier's score has a correlation $\rho<1$ with the true quality. In this case the curve is lowered but \emph{does not turn over}. Extreme value theory gives the reason: as the number of samples grows, the maximum of each group grows as $\mu_i+\sqrt{2\log n_i}$, but the difference in $\sqrt{2\log n}$ between the two groups goes to $0$ as $n$ grows, leaving only the difference in means.
+
+\textbf{Kind two: a direction that fools the verifier.} Some wrong answers have a mode that \emph{only the verifier} rates highly: samples that earn score along an axis the verifier does not measure. In this case, as $n$ grows, the probability of drawing such a sample approaches $1$, so \textbf{the curve turns over and comes down.}
+
+\begin{dlconvention}
+	When reporting best-of-$n$ curves, \textbf{record the verifier's noise and its foolable directions separately.} The former reduces the size of the gain; the latter changes its \emph{sign}. The Goodhart's law of \refch{CH55} rests on this distinction.
+\end{dlconvention}
+
+\subsection{Computing Expected Performance with Perfect and Imperfect Verifiers}\labsubsec{38.6.4}
+\begin{exercise}\labexercise{38.6.4}
+	Let $p=0.15$.
+	\begin{enumerate}
+		\item Find the $n$ at which $\mathrm{pass}@n$ reaches $50\%$, $90\%$, and $99\%$, respectively.
+		\item How many times more $n$ is needed to go from $90\%$ to $99\%$? Does that multiple depend on $p$?
+		\item Now suppose the verifier is random ($\rho=0$). What is the accuracy, however large $n$ is made?
+		\item Suppose $2\%$ of the wrong answers receive a bonus of $+\Delta$ on the verifier score. Write the probability that at least one such sample is among the $n$ as a function of $n$.
+		\item Find the $n$ at which the probability in (4) becomes $0.9$. What would the accuracy be around there?
+		\item Compare the $n$ of (1) with that of (5), and discuss the range of $n$ over which best-of-$n$ can be used.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Observing the Gap between the Two Curves as a Function of the Number of Samples}\labsubsec{38.6.5}
+We measure the two curves by Monte Carlo and look at the gap between them\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH38/38_6_5_inference_scaling.ipynb}.}.
+
+\textbf{The closed form is confirmed.} For $p=0.05,\,0.15,\,0.40$ and $n=1,\,8,\,64,\,256$, the difference between \refeq{38.6.3-pass} and Monte Carlo is at most $0.0025$.
+
+\textbf{Noise alone does not make the curve turn over---a place where expectations were not met.} Lowering the verifier's correlation from $1.0$ to $0.0$ only lowers the curve, which stays monotonically increasing. Even at $\rho=0.4$, the accuracy at $n=256$ is $0.346$, higher than the $0.153$ at $n=1$. \textbf{What makes the curve turn over is not noise.}
+
+\textbf{With a foolable direction, the curve turns over.} If $2\%$ of the wrong answers are given a mode that receives $+3$ on the verifier score only, then even at $\rho=1.0$ (no noise) the accuracy peaks at $0.379$ at $n=16$ and comes down to $0.165$ at $n=256$. \textbf{Even a perfectly accurate verifier loses ground as samples are added if there is an axis it does not measure.}
+
+\textbf{The score goes up while the accuracy goes down.} At $\rho=0.5$, while the verifier score of the chosen sample increases monotonically in $n$ ($0.135\to4.041$), the actual accuracy peaks at $0.231$ at $n=16$ and falls to $0.059$. Past the peak, the Kendall $\tau$ between the two columns is $-1.000$. \textbf{There is a range in which one cannot say ``it is getting better'' by looking at the verifier score.}
+
+\textbf{The gap from the upper bound.} At $n=256$, $\mathrm{pass}@n$ is $1.000$, while the accuracy actually attained is $0.165$ even at $\rho=1.0$. \textbf{This gap is why $\mathrm{pass}@n$ must not be reported as performance.}
+
+\textbf{Pareto.} Under the assumption that a larger model has a higher probability of a correct single sample, plotting the settings that reach the target performance shows that there really is a regime in which using many samples with a small model wins on total cost. That verdict, however, depends jointly on the planned amount of inference and on the quality of the verifier.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_38_6_5.pdf}
+	\caption[Scaling Inference Compute]{(a) The upper bound with a perfect verifier. (b) With a foolable direction, the curve turns over. (c) The score goes up while the accuracy goes down. (d) Several routes to the same performance.}
+	\labfig{38.6.5-inf}
+\end{figure*}
+
+\subsection{Saturation and Reversal with Imperfect Verifiers}\labsubsec{38.6.6}
+\begin{dlcaution}
+	If samples can earn score along an axis the verifier does not measure, \textbf{best-of-$n$ saturates and then reverses.} There is a point beyond which spending more samples is a loss, and that point is set by the size of the verifier's defect.
+\end{dlcaution}
+
+This is a quantitative preview of the Goodhart's law of \refch{CH55}. As optimization pressure increases, the proxy metric and the true objective diverge, and here the optimization pressure is $n$.
+
+We list three practical prescriptions.
+
+\textbf{One: find the $n$ of the peak and stop there.} Sweep $n$ on a validation set to find the peak. If the peak lies at the end of the grid, widen the grid.
+
+\textbf{Two: plot the verifier score and the true performance together.} The point at which the two curves part ways is the warning.
+
+\textbf{Three: use several verifiers.} An ensemble of verifiers with different defects is harder to fool along a single axis.
+
+\subsection{Distinguishing an Upper-Bound Metric from Attainable Performance}\labsubsec{38.6.7}
+\begin{dlcaution}
+	\textbf{The metric $\mathrm{pass}@n$ is an upper bound, not attainable performance.} The two are often confused in papers, and the confusion always makes performance look higher than it is.
+\end{dlcaution}
+
+Let us distinguish the two metrics precisely.
+
+\textbf{$\mathrm{pass}@n$.} The fraction of problems on which at least one of the $n$ samples is correct. It is attained \textbf{only when an oracle that knows the right answer does the picking}. It is a metric of the \emph{range} of the model.
+
+\textbf{Best-of-$n$.} The accuracy of what an actual verifier picks. It is \textbf{the performance that can be deployed}.
+
+\reffig{38.6.7-gap} shows the two curves and the gap between them. The gap between the two values is \textbf{how much work remains for the verifier}, and it is useful to report it. If $\mathrm{pass}@n$ is high but best-of-$n$ is low, it is the verifier, not the model, that needs fixing\sidecite{brown2024large}.
+
+\begin{marginfigure}[-7.5cm]
+	\centering
+	\begin{tikzpicture}[scale=0.76]
+		\draw[->, gray!70] (-0.15, 0) -- (4.6, 0);
+		\draw[->, gray!70] (0, -0.15) -- (0, 2.9);
+		\node[font=\scriptsize] at (4.6, -0.32) {$\log n$};
+		\node[font=\scriptsize, rotate=90] at (-0.42, 1.4) {accuracy};
+		\draw[okSky!75!black, very thick]
+			(0.2, 0.3) .. controls (1.6, 2.35) .. (4.3, 2.55);
+		\node[font=\scriptsize, okSky!55!black, anchor=west] at (0.6, 2.85)
+			{pass@$n$ (upper bound)};
+		\draw[okGreen!65!black, very thick]
+			(0.2, 0.3) .. controls (1.8, 1.35) .. (4.3, 1.55);
+		\node[font=\scriptsize, okGreen!55!black, anchor=east] at (3.95, 1.85)
+			{noise only};
+		\draw[okVerm, very thick]
+			(0.2, 0.3) .. controls (1.1, 0.92) and (1.9, 1.02) .. (4.3, 0.32);
+		\node[font=\scriptsize, okVerm, anchor=west] at (0.35, 0.22)
+			{foolable direction};
+		\draw[<->, gray!80, thin] (4.05, 1.6) -- (4.05, 2.5);
+		\node[font=\scriptsize, anchor=west] at (4.05, 2.05) {gap};
+	\end{tikzpicture}
+	\caption[The Gap between the Two Curves]{The metric $\mathrm{pass}@n$ is an upper bound. Noise in the verifier lowers the curve, and a direction that fools the verifier makes it turn over and come down.}
+	\labfig{38.6.7-gap}
+\end{marginfigure}
+
+
+\section{What Predictability Gives and What It Does Not}\labsec{38.7}
+This section closes the chapter and wraps up the discussion of generalization that has run since \refch{CH33} (\refch{CH39}, the last chapter of Part~6, looks at the same question again from the side of the data). It pins down what scaling laws give and what they do not.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What do scaling laws predict, and what do they fail to predict?
+	\item What is the procedure for deciding about large scale from small-scale experiments?
+	\item Does ``predictable'' mean ``understood''?
+\end{enumerate}
+
+\subsection{Pinning Down What Is Predicted and What Is Not}\labsubsec{38.7.1}
+\reftab{38.7.1-what} sums it up. This table is the summary of the chapter.
+
+\begin{table*}[!htbp]
+	\centering
+	\caption[The Reach of Scaling Laws]{What is predicted and what is not. The evidence is in the sections of this chapter.}
+	\labtab{38.7.1-what}
+	\begin{tabular}{@{}L{0.40\textwidth}lL{0.52\textwidth}l@{}}
+		\toprule
+		\bfseries Target & \bfseries Predicted? & \bfseries Conditions & \bfseries Basis \\
+		\midrule
+		pretraining loss & yes & regime past the threshold, same methodology & \refsubsec{38.1.5} \\
+		optimal allocation $(N,D)$ & mostly & wavers by the estimation error of the exponents & \refsubsec{38.2.5} \\
+		effective data size & yes & if the reference curve is stated & \refsubsec{38.3.5} \\
+		gain from quality improvement & partly & constant and exponent must be distinguished & \refsubsec{38.4.5} \\
+		downstream task performance & no & may not be monotone in the loss & \refsubsec{38.5.5} \\
+		emergence of a particular ability & no & the metric and the aggregation create the shape & \refsec{36.3} \\
+		safety and alignment & no & there are no curves & Part~9 \\
+		irreducible loss & no & not identifiable unless measured down to the floor & \refsubsec{38.1.7} \\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+One must read precisely where the upper and lower halves of the table divide. \textbf{Everything that is predicted concerns the \emph{average loss}}, and everything that is not predicted concerns \textbf{particular behaviors}. The loss is an average of countless predictions and so is smooth; a particular ability is one corner of that average and so is not.
+
+\subsection{A Procedure for Use as a Decision Tool, and the Risks of Each Step}\labsubsec{38.7.2}
+We write the procedure for deciding about large scale from small-scale experiments in six steps, together with the risk of each step.
+
+\textbf{Step 1: design the grid.} Take at least five points each for the model size and the number of data points, spanning orders of magnitude. \emph{Risk}: if points near the threshold ($D\approx N$) are mixed in, the fit is contaminated (\refsubsec{38.1.5}).
+
+\textbf{Step 2: measure the surface.} At each point, tune the training schedule and the hyperparameters fairly. \emph{Risk}: tuning only the large models well inflates the exponents. The $\mu$P of \refch{CH35} is the tool for this step (\refsubsec{35.5.5}).
+
+\textbf{Step 3: fit.} In log space, from several initial values, with the methodology stated. \emph{Risk}: the identification problem of the three parameters (\refsubsec{38.1.7}).
+
+\textbf{Step 4: measure the uncertainty.} Repeat with different seeds and do held-out validation. \emph{Risk}: skipping this step lets a point estimate harden into something like a fact.
+
+\textbf{Step 5: decide the allocation.} Put the inference plan into \refthm{38.2.1-opt}. \emph{Risk}: carrying over constants from the literature as they are (\refsubsec{38.2.7}).
+
+\textbf{Step 6: plan the downstream metrics as well.} Decide in advance which subgroups to measure at which scales. \emph{Risk}: deciding on the loss alone misses inverse scaling like that of \refsubsec{38.5.5}.
+
+\refalg{38.7-decide} ties the six steps together.
+
+\begin{algorithm}[!htbp]
+	\caption{A Procedure for Deciding about Large Scale from Small-Scale Experiments}
+	\labalg{38.7-decide}
+	\KwIn{budget $C_{\mathrm{final}}$, exploration budget $\rho C_{\mathrm{final}}$, candidate settings, planned amount of inference $T$}
+	\KwOut{allocation $(N^\star,D^\star)$ and the grounds for that decision}
+	lay the grid across orders of magnitude and mark the vicinity of $D\approx N$\;
+	\tcp{using the parameterization of Chapter 35 carries the tuning across scales}
+	set the hyperparameters at every point by the same rule\;
+	fit with \refalg{38.1-fit} and obtain the uncertainty\;
+	\If{the valley of $L_\infty$ is flat over orders of magnitude}{
+		report as well the range of the exponents at several fixed values of $L_\infty$\;
+	}
+	put $T$ into \refthm{38.2.1-opt} and minimize the total cost\;
+	\tcp{do not decide on the loss alone}
+	measure the predefined subgroup metrics at each scale and check their signs\;
+	\If{some metric moves opposite to the loss}{
+		add that metric to the decision criteria and diagnose the cause (\reftab{38.5.1-break})\;
+	}
+	\Return{$(N^\star,D^\star)$, the interval of the exponents, the held-out validation error, and the trend of each metric}\;
+\end{algorithm}
+
+\subsection{Pinning Down the Current Position of the Three Strands of Explanation}\labsubsec{38.7.3}
+We fill in the three strands from the beginning of this chapter as a table.
+
+\begin{table*}[!htbp]
+	\centering
+	\caption[The Three Strands of Part 6]{The current position of the three strands that try to explain generalization: the conclusions of \refch{CH33} through \refch{CH38}.}
+	\labtab{38.7.3-three}
+	\begin{tabular}{@{}L{0.24\textwidth}llL{0.52\textwidth}@{}}
+		\toprule
+		\bfseries Strand & \bfseries Where covered & \bfseries Explanatory power & \bfseries Current status \\
+		\midrule
+		complexity of the hypothesis space & \refsec{33.2} & high & badly damaged by the random-label experiment; \\
+ & & & only PAC-Bayes is nonvacuous (\refsubsec{33.6.5}) \\
+		bias of the algorithm & Chapters~\hyperref[ch:CH34]{34} and~\hyperref[ch:CH35]{35} & medium & theorems exist for linear and kernel settings, but \\
+ & & & extrapolation to deep networks is unfinished (\refsubsec{35.6.6}) \\
+		empirical regularities & \refch{CH38} & low & highest predictive power and \\
+ & & & lowest explanatory power \\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+Here is what the six chapters added, one sentence each.
+
+\textbf{Chapter~33.} It showed numerically where the attempt to explain generalization by capacity breaks down. As strands that did not break down, it left compression-based bounds (PAC-Bayes) and the stability approach.
+
+\textbf{Chapter~34.} It put the bias of the algorithm in that place. In linear settings there are theorems, and measures such as flatness can be manipulated arbitrarily through the parameterization.
+
+\textbf{Chapter~35.} It divided that bias into two regimes: the lazy regime, which reduces to a kernel, and the feature-learning regime, in which the representation actually moves; which one applies can be known only by measuring.
+
+\textbf{Chapter~36.} It dealt with abrupt changes along the time axis and the scale axis. Many of them are products of metrics and aggregation, but some, like grokking and the steps of linear networks, are real, and sorting out what remains requires measuring the \emph{other} things each mechanism predicts.
+
+\textbf{Chapter~37.} It examined the language of information theory. The information plane is problematic from its very definition; code length is solid.
+
+\textbf{Chapter~38.} It separated where prediction actually works from where it does not: it works for the loss, and not for abilities.
+
+\subsection{The Procedure for Making Large-Scale Decisions from Small-Scale Experiments, and Its Failure Modes}\labsubsec{38.7.4}
+\begin{exercise}\labexercise{38.7.4}
+	A new architecture has been proposed to you, and you must decide whether to use it at large scale. The budget is $2\%$ of that of the final training run.
+	\begin{enumerate}
+		\item Make the six steps of \refsubsec{38.7.2} concrete for this situation. Decide what fraction of the budget to spend on each step.
+		\item Decide the size and range of the grid, and write down the grounds for that choice.
+		\item What must be matched for a fair comparison with the existing architecture? List three or more things.
+		\item List three wrong reasons for which the conclusion ``the new architecture is better'' could come out.
+		\item Choose the downstream metrics that must be measured before the decision is made, and write why those.
+		\item Construct one scenario in which this procedure fails, and design a check that could catch it in advance.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Distinguishing Predictability from Understanding}\labsubsec{38.7.5}
+\begin{dlcaution}
+	\textbf{``Predictable'' does not mean ``understood.''}
+\end{dlcaution}
+
+This sentence is the conclusion of the discussion of generalization that has run since \refch{CH33}. We give three grounds for it.
+
+\textbf{One: the exponents cannot be predicted.} The $\alpha,\beta$ of \refeq{38.1.1-law} are values obtained by measurement, not values computed from the architecture and the data. \refsubsec{38.1.5} confirmed $\beta\cdot d\approx2$ for nearest-neighbor regression, but there is not yet a bridge that carries that argument over to deep networks.
+
+\textbf{Two: what is predicted is narrow.} It is only the upper half of \reftab{38.7.1-what}, all of which concerns average loss. What we want to know is usually in the lower half.
+
+\textbf{Three: where things break is not known in advance.} This is the asymmetry of \refsubsec{38.5.7}. A post hoc explanation is always possible.
+
+That is not to say that prediction is useless. \textbf{A tool that predicts the loss to within a few percent across orders of magnitude is an engineering achievement}, and most of this chapter has been about how to use that tool correctly. But not renaming the tool an explanation is the discipline of this part.
+
+\subsection{An Empirical Rule That Must Be Remeasured When the Method Changes}\labsubsec{38.7.6}
+\begin{dlcaution}
+	Scaling laws are \textbf{empirical rules for the current methodology}. If any one of the architecture, the optimization, the data, or the objective changes, the exponents must be measured again.
+\end{dlcaution}
+
+History has shown this several times. Changing just the learning-rate schedule changed the conclusion about the optimal allocation (\refsubsec{38.2.6}), changing the data curation shifted the curves (\refsubsec{38.4.5}), and putting inference compute on the axis produced a different optimum (\refsubsec{38.6.2}).
+
+The last convention for dealing with scaling laws is therefore this.
+
+\begin{dlconvention}
+	When citing a scaling exponent, \textbf{record along with it the architecture, data, optimization, and fitting method with which the value was obtained.} Carrying the value over to a situation in which any of the four differs is not measurement but guesswork.
+\end{dlconvention}
+
+
+Let us close this chapter with the grades of \refch{CH34}.
+
+\textbf{Theorems.} \refthm{38.2.1-opt} (optimal allocation under the constraint), \refthm{38.6.3-pass} (the upper bound with a perfect verifier), and \refeq{38.4.5-shift} (the identity that duplication changes only the constant). These hold under the given functional form.
+
+\textbf{Derivations.} That the normal equations cancel under exact duplication (\refeq{38.4.2-dup}), that the expected variance under feedback training is $(1-1/n)^t$, and the manifold-dimension argument (\refeq{38.1.3-man}, a sketch).
+
+\textbf{Observations.} The functional form of \refeq{38.1.1-law} itself, that the three estimation procedures give different answers, that the gain from repetition saturates, that inverse scaling appears when there is a shortcut, and that best-of-$n$ turns over when there is a foolable direction.
+
+\textbf{Metaphors.} ``Scale creates abilities,'' ``data will run out,'' ``the scaling has improved.'' Until all their conditions are written down, none of these three sentences is in verifiable form.
+
+And finally we gather the five habits demanded from \refch{CH33} through this chapter. \refch{CH33} said \textbf{actually compute the bounds}, \refch{CH34} said \textbf{grade the claims}, \refch{CH35} said \textbf{measure which regime you are in}, \refch{CH36} said \textbf{write down every mechanism that could produce the same curve}, and \refch{CH37} said \textbf{check the definitions first}. What \refch{CH38} adds is the last one: \textbf{do not call what you have predicted and what you have understood by the same name.}
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_38_zipf.jpg}
+	\caption{George Kingsley Zipf}
+\end{marginfigure}
+
+\begin{kaobox}[title=The man who counted words]
+	The Harvard linguist George Kingsley Zipf (1902--1950) counted language instead of reading it. In a table that sorted the 260,000 words of James Joyce's \emph{Ulysses} by frequency, multiplying rank by frequency gave a roughly constant product, whether at the 10th word or the 1,000th. Placed on a log-log scale, this is a straight line of slope $-1$: a power law.
+	
+	The line was not unique to \emph{Ulysses}. The same line appeared in the Latin comedies of Plautus, and Zipf pushed it beyond language, finding the same form in the populations of cities and in the concentration of economic power. He tried to explain all of this by a `principle of least effort': the speaker wants to refer to everything with a few words, while the listener wants a different word for each meaning. Vocabulary settles on a compromise somewhere in between, and that compromise produces the power law.
+	
+	In the scaling laws this chapter has dealt with, this line is not the background but the stage. The frequencies of words and events in the data that language models learn from follow Zipf's line, and among the theoretical attempts to explain why the loss falls as a power law, some start from exactly that distribution: the rarer something is, the later it is learned, and if rarity itself follows a power law, so does the learning curve.
+	
+	Zipf came to Harvard as a professor of German literature, but from 1939 on he taught courses of his own design under the rare title of `University Lecturer,' unbound by departmental boundaries. In a time with neither statistical software nor electronic corpora, all his lines were built on frequency tables made by hand.
+	
+	Zipf died in 1950, at forty-eight, after an illness of a little over three months. Why the slope should be $-1$ in particular still has no agreed answer more than seventy years later. Only the line remains, drawn as it was across the data on which today's language models are trained.
+\end{kaobox}
