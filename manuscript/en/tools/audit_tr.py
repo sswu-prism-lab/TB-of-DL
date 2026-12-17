@@ -147,6 +147,11 @@ def norm_math(m):
     # Korean percentage-point unit inside math ($0.9\%p$) is translated as words
     # ("$0.9$ percentage points", STYLE.md), so the unit is not part of the comparison
     m = re.sub(r'\\%p(?![A-Za-z])', '', m)
+    # a Korean word set upright in math (\mathrm{데이터}) is translated (\mathrm{data}, STYLE.md);
+    # Hangul groups and lowercase words of three or more letters become one placeholder on both sides
+    m = re.sub(r'\\mathrm\s*\{([^{}]*)\}',
+               lambda g: r'\mathrm{W}' if HANGUL.search(g.group(1)) or re.fullmatch(r'[a-z]{3,}', g.group(1))
+               else g.group(0), m)
     # words inside math (\text{...}) are translated, and Korean postpositions split them around
     # the symbols differently from English word order (f\text{는 }x_k\text{에서 미분 가능} ->
     # f\text{ is differentiable at }x_k), so the groups are dropped, not just their contents
