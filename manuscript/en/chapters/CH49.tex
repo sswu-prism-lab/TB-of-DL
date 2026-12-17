@@ -1,0 +1,1122 @@
+% translated-from: d44eeea chapters/CH49.tex
+\providecommand{\rqctrl}{\textcolor{okBlue}{\textbf{[Control]}}}
+\providecommand{\rqspec}{\textcolor{okGreen!65!black}{\textbf{[Specification]}}}
+\providecommand{\rqint}{\textcolor{okVerm}{\textbf{[Intervention]}}}
+
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Distribution Shift and Generalization Failure}\labch{CH49}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}T}{he} attacker of the previous chapter chose inputs to create the worst case. What a deployed system meets more often is not such an enemy. A different camera, a different season, a different hospital, a different user: \emph{no one has attacked, yet the distribution has changed.}
+
+This chapter starts from a single distinction. \textbf{``The distribution has changed'' refers to at least three different events, and the three differ in the information needed to fix them.} One can be fixed without target labels, one can be fixed conditionally, and one cannot be fixed in principle. Without this distinction, the sentence ``robust to distribution shift'' has no content.
+
+This chapter carries one difficulty that no other chapter does: \textbf{after deployment, the correct answers cannot be seen.} The experiments of Chapters~\hyperref[ch:CH46]{46}, \hyperref[ch:CH47]{47}, and~\hyperref[ch:CH48]{48} were all done where we knew the answers, but real distribution shift happens precisely after those answers have disappeared. So the last section of this chapter measures \textbf{what can and cannot be known without labels}.
+
+The order is as follows. We separate the three types and confirm what each requires (\refsec{49.1}), see when the most standard response, importance weighting, breaks down (\refsec{49.2}), deal with shortcuts, which are a problem even without any shift (\refsec{49.3}), examine attempts to detect shift (\refsec{49.4}), put methods that learn from multiple environments into a controlled comparison (\refsec{49.5}), and finally close with the problem of monitoring performance without labels (\refsec{49.6}).
+
+\begin{kaobox}[title=The sentence that runs through this chapter]
+	\textbf{The response to distribution shift depends on ``what has changed,'' and a robustness claim that does not specify the type cannot be verified.} And the information needed to specify the type is usually absent after deployment.
+\end{kaobox}
+
+
+
+\section{Distinguishing Covariate, Label, and Concept Shift}\labsec{49.1}
+This section sets up the vocabulary. The three types differ not only in name but in \emph{whether they can be fixed}, so the distinction is a practical matter, not taxonomy.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What is invariant in each of the three shifts?
+	\item Which shift cannot be handled without target labels?
+	\item How does one determine which type it is?
+\end{enumerate}
+
+\subsection{Precise Definitions of the Three Shifts and What Is Invariant in Each}\labsubsec{49.1.1}
+Let the source distribution be $P$ and the target distribution $Q$. Both are joint distributions of $(x,y)$, and a joint distribution factorizes in two ways: $P(x)P(y\mid x)$ or $P(y)P(x\mid y)$. The three types differ in which factor is held fixed. Capital $P,Q$ denote distributions, and lowercase $p,q$ denote their densities (probability mass functions in the discrete case).
+
+\begin{definition}[Three Kinds of Distribution Shift]\labdef{49.1.1-three}
+	\emph{Covariate shift} is the case $P(x)\ne Q(x)$ with $P(y\mid x)=Q(y\mid x)$\sidecite{shimodaira2000improving,quinonero2009dataset}.
+	\emph{Label shift} is the case $P(y)\ne Q(y)$ with $P(x\mid y)=Q(x\mid y)$\sidecite[2.6cm]{saerens2002adjusting}.
+	\emph{Concept shift} is the case $P(y\mid x)\ne Q(y\mid x)$.
+\end{definition}\index{concept shift}
+
+The first two carry in their names \emph{what is invariant}, and the third has nothing to carry. That is the whole reason the third is hard to deal with.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.92, font=\scriptsize,
+		bx/.style={draw, rounded corners=3pt, minimum width=25mm, minimum height=14mm,
+			align=center, font=\scriptsize}]
+		\node[bx, fill=okSky!12, draw=okSky!70] (a) at (0,0)
+			{\textbf{Covariate shift}\\[1pt]$P(x)$ changes\\$P(y\mid x)$ \textbf{invariant}};
+		\node[bx, fill=okGreen!12, draw=okGreen!70] (b) at (3.85,0)
+			{\textbf{Label shift}\\[1pt]$P(y)$ changes\\$P(x\mid y)$ \textbf{invariant}};
+		\node[bx, fill=okVerm!12, draw=okVerm!70] (c) at (7.7,0)
+			{\textbf{Concept shift}\\[1pt]$P(y\mid x)$ changes\\\textbf{nothing} invariant};
+		\node[anchor=north, align=center, text width=27mm, font=\scriptsize] at (0,-1.0)
+			{importance weighting\\(at the cost of ESS)};
+		\node[anchor=north, align=center, text width=27mm, font=\scriptsize] at (3.85,-1.0)
+			{prior correction\\(BBSE)};
+		\node[anchor=north, align=center, text width=27mm, font=\scriptsize] at (7.7,-1.0)
+			{\textbf{impossible without\\target labels}};
+		\draw[-{Latex[length=1.6mm]}, gray!60] (a.south) -- ++(0,-0.15);
+		\draw[-{Latex[length=1.6mm]}, gray!60] (b.south) -- ++(0,-0.15);
+		\draw[-{Latex[length=1.6mm]}, gray!60] (c.south) -- ++(0,-0.15);
+		\node[draw, rounded corners=2pt, fill=gray!8, font=\scriptsize, align=center,
+			text width=92mm, anchor=north] at (3.85,-2.35)
+			{Monitoring inputs alone reveals the first two but not the third (\refsubsec{49.1.3}).};
+	\end{tikzpicture}
+	\caption[The Three Shifts and the Response to Each]{The three types of \refdef{49.1.1-three}. Each requires different information.}
+	\labfig{49.1.1-three}
+\end{figure}
+
+\subsection{The Type That Cannot in Principle Be Handled without Target Labels}\labsubsec{49.1.2}
+Why is concept shift alone different? The argument takes one line.
+
+\begin{proposition}[Non-Identifiability of Concept Shift]\labprop{49.1.2-unident}
+	There exist two joint distributions with $P(x)=Q(x)$ and $P(y\mid x)\ne Q(y\mid x)$. In this case, \emph{unlabeled} samples drawn from the target distribution, however many, cannot distinguish $Q$ from $P$.
+\end{proposition}
+
+\begin{proof}
+	Since the marginal of $Q$ is the same as that of $P$, any statistic that is a function of $x$ alone has the same distribution under both. Unlabeled samples provide only such statistics.
+\end{proof}
+
+\refsubsec{49.1.5} confirms this proposition numerically. Drawing inputs from a standard normal so that $P(x)$ is held completely fixed and rotating only the direction that generates the labels, the accuracy drops from $0.7830$ to $0.4987$, down to chance, while \textbf{the input distribution distance (MMD) goes from $0.00131$ to $0.00131$, identical to the last digit.} Since $P(x)$ was held fixed, this $0.00131$ is not a distance between two distributions but \emph{the null level created by finite samples drawn from the same distribution}, and differences smaller than that cannot in principle be read at this sample size.
+
+\begin{kaobox}[title=Norm 1 set by this section]
+	\textbf{A claim of being ``robust to distribution shift'' must state which type it concerns.} \rqspec\ The three types require different information, so a claim that does not state its type cannot be refuted by any experiment.
+\end{kaobox}
+
+\subsection{A Testing Procedure for Determining the Type}\labsubsec{49.1.3}
+The only materials available are the source $(x,y)$ and the target $x$. With them alone, what can and cannot be done separate.
+
+\begin{algorithm}[!htbp]
+	\caption{Procedure for determining the type of shift}\labalg{49.1.3-diag}
+	\KwIn{source samples $(X_s,y_s)$, target samples $X_t$ (unlabeled), trained model $f$}
+	\KwOut{verdict on the type (only within the limits below)}
+	$d_x\leftarrow$ distance between the distributions of $X_s$ and $X_t$ (MMD or the AUROC of a two-sample classifier)\;
+	$d_y\leftarrow$ distance between the \emph{prediction} distributions $\hat y(X_s)$ and $\hat y(X_t)$ of $f$\;
+	\lIf{$d_x\approx0$ and $d_y\approx0$}{no detectable shift (\textbf{concept shift is not ruled out})}
+	\lIf{$d_x>0$ and $d_y\approx0$}{covariate shift is likely}
+	\lIf{$d_x>0$ and $d_y>0$}{\textbf{this combination is normal under covariate shift too}; do not conclude concept shift from the checks below alone}
+	\If{$d_y>0$}{
+		solve for the target prior $\hat\pi$ with BBSE\;
+		\lIf{the solution of the confusion-matrix equation is valid (positive, well conditioned)}{label shift is likely}
+		\lElse{the label-shift assumption is broken. If $d_x>0$, suspect covariate shift; if $d_x\approx0$ but $d_y>0$, suspect not concept shift but a lack of power in the $d_x$ test (\refprop{49.1.2-unident})}
+	}
+	\KwHyper{\textbf{concept shift cannot be confirmed by this procedure} (one can only fail to rule it out)}
+	\Return{verdict and its limits}
+\end{algorithm}
+
+The last line of \refalg{49.1.3-diag} is the point of this section. The procedure can \emph{point to} covariate shift and label shift but cannot \emph{confirm} concept shift. The only evidence of concept shift is target labels, and if target labels were available, there would be no reason to determine the type.
+
+\begin{algorithm}[!htbp]
+	\caption{BBSE --- estimating the prior without target labels}\labalg{49.1.3-bbse}
+	\KwIn{source $(X_s,y_s)$, target $X_t$ (unlabeled), classifier $f$}
+	\KwOut{estimate of the target prior $\hat\pi$}
+	count the confusion matrix $C_{ac}=\Pr[\hat y=a,\ y=c]$ on the source\;
+	count the prediction distribution $q_a=\Pr_t[\hat y=a]$ on the target\;
+	solve $C\,v=q$\tcp*{$C$ must be invertible --- this breaks if the classifier is too poor}
+	normalize $\hat\pi_c\leftarrow v_c\cdot\Pr_s[y=c]$\;
+	\lIf{some $\hat\pi_c<0$, or $C$ is ill conditioned}{reject the label-shift assumption}
+	\KwHyper{the assumption that $P(x\mid y)$ is invariant (\textbf{if it breaks, the solution comes out negative})}
+	\Return{$\hat\pi$ and the result of the assumption check}
+\end{algorithm}
+
+\subsection{Examples of the Three Types and a Summary of the Information Needed to Fix Them}\labsubsec{49.1.4}
+\begin{table}[!htbp]
+	\centering
+	\caption[The Three Types and the Information They Require]{A table filled in with the measurements of \refsubsec{49.1.5}. The `drop' column is measured under each type's strongest condition, but the yardstick differs for all three --- for covariate shift, $0.3102$ is the gap by which the unweighted model trails the target oracle ($c=0.9$); for label shift, $0.1643$ is what is lost relative to BBSE when no correction is made ($\pi=0.95$); only for concept shift is $0.2843$ an actual drop from the original accuracy ($90^\circ$). So we refrain from comparing the sizes of the three values.}
+	\labtab{49.1.4-three}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{17mm}L{25mm}cp{19mm}L{21mm}@{}}
+		\toprule
+		\bfseries Type & \bfseries Example & \bfseries Drop & \bfseries Detectable from inputs alone & \bfseries Correctable without labels \\
+		\midrule
+		covariate shift & a different camera, a different regional patient mix & $0.3102$ & possible & possible (importance weighting) \\
+		label shift & a change in disease prevalence during an epidemic & $0.1643$ & possible (prediction distribution) & possible (BBSE) \\
+		concept shift & a revision of diagnostic criteria, a change in user tastes & $0.2843$ & \textbf{impossible} & \textbf{impossible} \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The fourth and fifth columns matter more than the third. \textbf{All three involve sizable amounts, yet the possibilities of response are entirely different.} The fact that performance dropped does not by itself tell what to do.
+
+\subsection{Creating the Three Types Artificially and Comparing How Performance Degrades}\labsubsec{49.1.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH49/49_1_5_three_shifts.ipynb}.} We keep three generators separate and apply only one at a time. In real data the three are mixed (\refsubsec{49.1.6}; WILDS is a benchmark that collects data from the field\sidecite{koh2021wilds}), but to discuss the mixture one must first have seen each separately.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_49_1_5.pdf}
+	\caption[How Performance Degrades under the Three Types of Shift]{(a) Covariate shift is harmful only when the model is misspecified. (b) Label shift is corrected by BBSE without target labels. (c) Under concept shift, importance weighting does nothing. (d) The size of the drop and the share recovered without labels.}
+	\labfig{49.1.5-fig}
+\end{figure*}
+
+\textbf{Covariate shift.} We set the true conditional to $P(y{=}1\mid x)=\sigma\big(1.6(x_1+c\,x_1^2-0.3)+0.8x_2\big)$ and move only $P(x)$ along the $x_1$ direction. $c$ is the \emph{size of the misspecification} of a linear learner.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Covariate Shift Is Harmful Only under Misspecification]{$P(y\mid x)$ was not touched at all. Only $P(x)$ changed.}
+	\labtab{49.1.5-cov}
+	\begin{tabular}{@{}c@{\hspace{8pt}}c@{\hspace{8pt}}c@{\hspace{8pt}}c@{\hspace{8pt}}c@{}}
+		\toprule
+		\bfseries Misspecification & \bfseries Unweighted & \bfseries Importance & \bfseries Target & \bfseries Gap \\ \bfseries $c$ & & \bfseries weighted & \bfseries oracle & \\
+		\midrule
+		$0.0$ & $0.7968$ & $0.8000$ & $0.7970$ & $+0.0002$ \\
+		$0.2$ & $0.8300$ & $0.8303$ & $0.8315$ & $+0.0015$ \\
+		$0.4$ & $0.8063$ & $0.8477$ & $0.8498$ & $+0.0435$ \\
+		$0.6$ & $0.6885$ & $0.8593$ & $0.8612$ & $+0.1727$ \\
+		$0.9$ & $0.5592$ & $0.8690$ & $0.8693$ & $+0.3101$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The first row is the point of this table. \textbf{For a correctly specified model, covariate shift is practically harmless} ($+0.0002$). What is harmful is not the shift but the combination of misspecification and shift, and the larger the combination, the larger the gap. Importance weighting recovers $100\%$ of the gap at $c=0.9$, but the effective sample size shrinks to $0.041$ times $n$. \refsec{49.2} deals with that price.
+
+\textbf{Label shift.} Without correction, the accuracy hardly moves, staying within $0.7868$–$0.7900$. With correction it rises $0.7885\to0.9528$ at $\pi=0.95$. The error of the prior estimated by BBSE\sidecite{lipton2018detecting} is at most $0.0111$, and \textbf{not a single target label was used.}
+
+\textbf{Concept shift.} At a rotation angle of $90^\circ$, the accuracy is $0.4987$, chance level. Importance weighting is powerless at $0.4983$, while using target labels recovers it completely, to $0.7853$. And as noted earlier, the input distribution distance is the same regardless of the angle.
+
+\subsection{Real Shifts Mix the Three Types}\labsubsec{49.1.6}
+The shifts met in the field are not pure. Switching hospitals changes the imaging equipment (covariate), the patient mix (label), and even the reading criteria (concept). There is no way to know the proportions of the three components.
+
+Even so, the distinction does not become useless. What it tells us is that \textbf{as long as some component is mixed in, an upper limit is set on what can be done without labels}. If there is any concept component at all, that much cannot be recovered without target labels.
+
+\subsection{Robustness Claims Mean Something Only When They State Which Shift}\labsubsec{49.1.7}
+\begin{kaobox}[title=Reporting discipline]
+	Technical fact: the three types require different information, and concept shift is not identifiable from unlabeled samples.\\[3pt]
+	Normative statement: so ``this method is robust to distribution shift'' must not be written without a type. That sentence cannot be refuted by any experiment, so it is not a claim.
+\end{kaobox}
+
+What \refch{CH48} demanded about threat models, this chapter demands about types of shift. The form is the same: \emph{first write down what the robustness is robustness to.}
+
+\begin{exercise}\labexercise{49.1}
+	In \reftab{49.1.5-cov}, importance weighting created no gap at $c=0$. Argue this in general. Hint: if the true conditional lies within the model family, the maximum-likelihood estimator converges to the same $P(y\mid x)$ whatever $P(x)$ is. Also state how this argument breaks down with finite samples. What happens if there are few samples in the target region?
+\end{exercise}
+
+\clearpage
+
+\section{Importance Weighting and Its Variance Explosion}\labsec{49.2}
+The standard response to covariate shift is importance weighting. This section deals not with \emph{why} it is right but with \emph{when it cannot be used}. The answer is usually ``far more often than one thinks.''
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What does the effective sample size measure?
+	\item Where does the variance explode?
+	\item What does weight truncation cost?
+\end{enumerate}
+
+\subsection{The Unbiasedness of Importance Weighting and the Definition of Effective Sample Size}\labsubsec{49.2.1}
+We estimate the risk under the target distribution with source samples.
+
+\begin{equation}
+	\bbE_{q}[\ell]=\bbE_{p}\!\left[\frac{q(x)}{p(x)}\,\ell\right]
+	\ \approx\ \frac1n\sum_{i=1}^n w_i\,\ell_i,\quad w_i=\frac{q(x_i)}{p(x_i)}.
+	\labeq{49.2.1-iw}
+\end{equation}
+
+If the support of $q$ is contained in the support of $p$, this estimator is unbiased. The problem is the variance, and the conventional metric for measuring it is the following.
+
+\begin{definition}[Effective Sample Size]\labdef{49.2.1-ess}
+	For weights $w_1,\dots,w_n$,
+	$\mathrm{ESS}=\big(\sum_i w_i\big)^2\big/\sum_i w_i^2$
+	is called the \emph{effective sample size}. If all the weights are equal it is $n$; if they are concentrated on one, it is $1$.
+\end{definition}
+
+\begin{theorem}[Covariate Shift Is Harmless to a Correctly Specified Model]\labthm{49.2.1-noharm}
+	Suppose the true conditional lies within the model family ($\exists\theta^\star:\ f_{\theta^\star}(\cdot)=P(y\mid\cdot)$) and the maximum-likelihood estimator is consistent. Then, whatever $P(x)$ is (source or target), the estimator converges to the same $\theta^\star$, and the risk under the target distribution is also the same. That is, importance weighting is asymptotically unnecessary.
+\end{theorem}
+
+\begin{proof}[Proof sketch]
+	The likelihood $\sum_i\log f_\theta(y_i\mid x_i)$ optimizes only terms that do not depend on $P(x)$. Taking expectations gives the minimization of $\bbE_{P(x)}\big[\kl\big(P(y\mid x)\,\|\,f_\theta(y\mid x)\big)\big]$, and since $\theta^\star$ makes the KL $0$ at every $x$, it is the minimizer regardless of the weighting $P(x)$.
+\end{proof}
+
+The first row of \refsubsec{49.1.5} (a gap of $+0.0002$ at $c=0$) is the numerical confirmation of this theorem. \textbf{Importance weighting is a response not to shift but to misspecification.}
+
+\subsection{Variance That Explodes under Support Mismatch}\labsubsec{49.2.2}
+Shifting an isotropic Gaussian by $\delta$ in each coordinate gives a closed form.
+
+\begin{proposition}[Exponential Collapse of the ESS]\labprop{49.2.2-ess}
+	For $p=\mathcal N(0,I_d)$ and $q=\mathcal N(\delta\mathbf 1,I_d)$,
+	\begin{equation}
+		\frac{\bbE[\mathrm{ESS}]}{n}\ \longrightarrow\ \exp\!\big(-\delta^2 d\big).
+		\labeq{49.2.2-ess}
+	\end{equation}
+\end{proposition}
+
+\begin{proof}[Proof sketch]
+	$\bbE_p[w]=1$ and $\bbE_p[w^2]=\exp(\delta^2 d)$ (from the Gaussian moment generating function). For large $n$, $\mathrm{ESS}/n\to(\bbE[w])^2/\bbE[w^2]$, which gives the formula above.
+\end{proof}
+
+\textbf{$d$ sits in the exponent.} However small the shift per coordinate, the ESS collapses when the dimension is large. This is why importance weighting can hardly be used in high dimensions.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95, font=\scriptsize]
+		\draw[-{Latex[length=1.6mm]}, gray] (-0.3,0) -- (5.4,0) node[anchor=north west] {$x$};
+		\draw[domain=-0.2:5.2, samples=90, smooth, okSky!80!black, very thick]
+			plot (\x, {2.1*exp(-(\x-1.7)*(\x-1.7)/0.7)});
+		\draw[domain=-0.2:5.2, samples=90, smooth, okVerm, very thick]
+			plot (\x, {2.1*exp(-(\x-3.3)*(\x-3.3)/0.7)});
+		\node[okSky!70!black, anchor=south] at (1.35,1.95) {$p$ (source)};
+		\node[okVerm, anchor=south] at (3.75,1.95) {$q$ (target)};
+		\draw[okGreen!60!black, thick, dashed] (2.5,0) -- (2.5,2.3);
+		\node[okGreen!55!black, anchor=south, align=center, font=\scriptsize] at (2.5,2.3)
+			{overlap region};
+		\draw[<->, okGreen!70!black, thick] (1.7,-0.35) -- (3.3,-0.35);
+		\node[anchor=north, font=\scriptsize] at (2.5,-0.35) {$\delta\sqrt d$};
+		\node[draw, rounded corners=2pt, fill=gray!8, font=\scriptsize, align=center,
+			text width=42mm, anchor=west] at (5.65,1.3)
+			{The weights are finite only in this overlap.\\[3pt]
+			 $\dfrac{\mathrm{ESS}}{n}\to e^{-\delta^2 d}$ --- since the dimension is in the exponent,\\
+			 it collapses even for a small shift per coordinate.};
+	\end{tikzpicture}
+	\caption[Why the Effective Sample Size Collapses]{The picture of \refprop{49.2.2-ess}. As the overlap of the two distributions shrinks, a few samples monopolize the weight.}
+	\labfig{49.2.2-ess}
+\end{figure}
+
+\subsection{Classifier-Based Density-Ratio Estimation, the Same Tool Met Earlier}\labsubsec{49.2.3}
+In practice $p$ and $q$ are unknown, so the density ratio must be estimated. The standard tool is \emph{a classifier that tells the two samples apart}\sidecite{sugiyama2007covariate}.
+
+\begin{equation}
+	\frac{q(x)}{p(x)}=\frac{n_p}{n_q}\cdot\frac{P(\text{target}\mid x)}{1-P(\text{target}\mid x)}.
+	\labeq{49.2.3-clf}
+\end{equation}
+
+The distribution distance of \refalg{49.1.3-diag}, too, ultimately asks ``can the two samples be told apart?'' \textbf{The most practical way to measure the distance between distributions is to train a classifier that tells them apart.}\index{density-ratio estimation}
+
+\begin{algorithm}[!htbp]
+	\caption{Reporting importance weighting together with its diagnostics}\labalg{49.2.3-iw}
+	\KwIn{source $(X_s,y_s)$, target inputs $X_t$, truncation threshold $\tau$ (optional)}
+	\KwOut{weighted estimate and \textbf{the diagnostics that must be reported with it}}
+	$\hat r\leftarrow$ \textsc{ClassifierRatio}$(X_s,X_t)$\tcp*{\refeq{49.2.3-clf}}
+	$\mathrm{ESS}\leftarrow(\sum_i\hat r_i)^2/\sum_i\hat r_i^2$;\quad $r_{\max}\leftarrow\max_i\hat r_i$\;
+	$g\leftarrow$ the fraction of target samples outside the range of the source samples\;
+	\lIf{$\mathrm{ESS}/n$ is small or $g>0$}{\textbf{Warning.} Support mismatch; the weights may be undefined}
+	\lIf{$\tau$ is given}{$\hat r\leftarrow\min(\hat r,\tau)$\tcp*{gives up unbiasedness}}
+	train the model by weighted risk minimization\;
+	\KwHyper{\textbf{report ESS, $r_{\max}$, $g$, and $\tau$ in the same place as the estimate}}
+	\Return{model, $(\mathrm{ESS},r_{\max},g,\tau)$}
+\end{algorithm}
+
+\subsection{Computing the Effective Sample Size for Two Gaussians}\labsubsec{49.2.4}
+We confirm \refeq{49.2.2-ess} numerically, with $20\,000$ samples, a per-coordinate shift $\delta$, and dimension $d$.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[ESS/n --- Measured and Theoretical]{The values in parentheses are $\exp(-\delta^2 d)$. Even when the shift per coordinate is small, the ESS collapses when the dimension is large.}
+	\labtab{49.2.4-ess}
+	\small\setlength{\tabcolsep}{3pt}
+	\begin{tabular}{@{}ccccc@{}}
+		\toprule
+		\bfseries $\delta$ & \bfseries $d=1$ & \bfseries $d=5$ & \bfseries $d=10$ & \bfseries $d=20$ \\
+		\midrule
+		$0.05$ & $0.9975$ $(0.9975)$ & $0.9876$ $(0.9876)$ & $0.9754$ $(0.9753)$ & $0.9507$ $(0.9512)$ \\
+		$0.10$ & $0.9901$ $(0.9900)$ & $0.9515$ $(0.9512)$ & $0.9050$ $(0.9048)$ & $0.8155$ $(0.8187)$ \\
+		$0.20$ & $0.9613$ $(0.9608)$ & $0.8199$ $(0.8187)$ & $0.6699$ $(0.6703)$ & $0.4279$ $(0.4493)$ \\
+		$0.30$ & $0.9151$ $(0.9139)$ & $0.6402$ $(0.6376)$ & $0.4063$ $(0.4066)$ & $0.1327$ $(0.1653)$ \\
+		$0.50$ & $0.7828$ $(0.7788)$ & $0.2881$ $(0.2865)$ & $0.0937$ $(0.0821)$ & $0.0061$ $(0.0067)$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+At $d=10$, $\delta=0.2$, $20\,000$ samples effectively become $13\,398$, and at $\delta=0.5$, $1\,875$.
+
+\subsection{The Collapse of the Effective Sample Size with the Distance between Distributions}\labsubsec{49.2.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH49/49_2_5_importance_weighting.ipynb}.} The same notebook measures three more things.
+
+\textbf{Unbiasedness is preserved, but it is no consolation.} Over $200$ repetitions at $d=10$, $\delta=0.25$, the bias of the mean estimate is $-0.0012$, but the standard deviation is $0.0572$, and a single estimate fell as far as $0.240$ from the true value. The true value itself is $1.0619$, so the relative error exceeds $20\%$.
+
+\textbf{Even a good estimate of the density ratio does not restore the ESS.} Although the log correlation between the classifier-based estimate and the true weights is very high, $0.993$–$0.999$, the ESS of the estimated weights is \emph{smaller} than that of the true weights (by up to $0.0199$), because the estimation error adds to the variance of the weights.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_49_2_5.pdf}
+	\caption[The Collapse of the Effective Sample Size]{(a) Solid lines are measured, dashed lines $e^{-\delta^2 d}$. (b) Right on average, but a single estimate is badly wrong. (c) Truncation trades bias for variance. (d) When the supports separate, the definition breaks.}
+	\labfig{49.2.5-fig}
+\end{figure*}
+
+\begin{kaobox}[title=What the measurement overturned --- estimation error adds to the variance]
+	At first we expected the estimated density ratio to \emph{smooth} the weights, so that the ESS would actually increase. The measurement said the opposite: even with a correlation of $0.999$ in the log weights, the ESS was smaller than the true value every time. \textbf{However good the density-ratio estimate, the bottleneck of effective sample size is not bypassed}, because it is a property not of the quality of the estimate but of the distance between the two distributions.
+\end{kaobox}
+
+\subsection{The Bias Introduced by Weight Truncation}\labsubsec{49.2.6}
+Since a few large weights dominate the variance, one truncates them with $w\leftarrow\min(w,\tau)$. Then the estimator is \emph{no longer unbiased}.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[The Trade-off of Weight Truncation]{$d=10$, $\delta=0.3$, $120$ repetitions. RMSE is the square root of the sum of the squared bias and the squared standard deviation.}
+	\labtab{49.2.6-clip}
+	\begin{tabular}{@{}cccc@{}}
+		\toprule
+		\bfseries $\tau$ & \bfseries Bias & \bfseries Standard deviation & \bfseries RMSE \\
+		\midrule
+		no truncation & $-0.0005$ & $0.0685$ & $0.0685$ \\
+		$20$ & $-0.0014$ & $0.0672$ & $0.0672$ \\
+		$10$ & $-0.0073$ & $0.0622$ & $0.0626$ \\
+		$5$  & $-0.0249$ & $0.0572$ & $\mathbf{0.0624}$ \\
+		$3$  & $-0.0466$ & $0.0517$ & $0.0696$ \\
+		$1$  & $-0.0955$ & $0.0392$ & $0.1032$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The RMSE is smallest at $\tau=5$. Without truncation the bias is $-0.0005$, practically unbiased, but the RMSE is $0.0685$; accepting a bias of $-0.0249$ lowers the RMSE to $0.0624$. \textbf{Unbiasedness is not a goal but one option.} But if that choice has been made, it must be stated. \rqspec\index{weight truncation}
+
+\subsection{It Is Undefined When the Supports Do Not Overlap}\labsubsec{49.2.7}
+If there is a region where $p(x)=0$ but $q(x)>0$, the equality \refeq{49.2.1-iw} itself does not hold.\index{support mismatch}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Support Mismatch]{One dimension, $4000$ samples. As the shift grows, target samples move into regions the source has never seen.}
+	\labtab{49.2.7-support}
+	\begin{tabular}{@{}cccc@{}}
+		\toprule
+		\bfseries Shift & \bfseries Fraction outside & \bfseries Maximum & \bfseries ESS/n \\ & \bfseries the source range & \bfseries weight & \\
+		\midrule
+		$1$ & $0.0045$ & $25.3$ & $0.36233$ \\
+		$2$ & $0.0447$ & $235.8$ & $0.02831$ \\
+		$3$ & $0.2475$ & $808.1$ & $0.00364$ \\
+		$4$ & $0.6078$ & $1018.7$ & $0.00125$ \\
+		$5$ & $0.8970$ & $472.4$ & $0.00075$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+With a shift of $5$, $90\%$ of the target samples lie in a region the source has never seen. Here importance weighting is not ``inaccurate'' but \textbf{undefined}.
+
+There is a trap in the third column. The maximum weight peaks at $1018.7$ at shift $4$ and then \emph{falls} to $472.4$ at shift $5$. The situation has not improved; the samples that would receive large weights were simply never drawn. \textbf{A diagnostic that looks good does not mean that the problem has gone away.}
+
+\begin{kaobox}[title=Norm 2 set by this section]
+	\textbf{When reporting results obtained with importance weighting, state the ESS, the maximum weight, and whether truncation was used and at what threshold.} \rqspec\ That a number comes out does not mean that the number is defined.
+\end{kaobox}
+
+\begin{exercise}\labexercise{49.2}
+	In \reftab{49.2.7-support} the maximum weight was non-monotone. Analyze this phenomenon as a function of the sample size $n$. As $n$ grows, which way does the peak of the maximum weight move? Use this analysis to explain why ``the maximum weight is small'' must not be used as a safety signal. \rqctrl
+\end{exercise}
+
+\clearpage
+
+\section{Shortcut Learning and Spurious Correlations}\labsec{49.3}
+The two preceding sections were about what happens after the distribution changes. This section deals with what comes before. \textbf{The problem is planted before the distribution ever changes.} If the training data contains something that happens to correlate with the labels, the model learns it, and it collapses the moment the correlation breaks.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Why is a shortcut a rational choice from the viewpoint of optimization?
+	\item What shortcuts have actually been found?
+	\item Can shortcuts be listed in advance?
+\end{enumerate}
+
+\subsection{The Definition of Shortcuts and Their Rationality from the Viewpoint of Optimization}\labsubsec{49.3.1}
+\begin{definition}[Shortcut]\labdef{49.3.1-shortcut}
+	A feature that predicts the label well in the training distribution but is causally unrelated to the intended task is called a \emph{shortcut}, and learning that relies on it is called \emph{shortcut learning}\sidecite{geirhos2020shortcut}.
+\end{definition}\index{shortcut learning}\index{spurious correlation}
+
+Calling shortcut learning a defect is in fact inaccurate. From the viewpoint of empirical risk minimization, it is the \emph{right answer}.
+
+\begin{proposition}[Conditions under Which a Shortcut Is Chosen]\labprop{49.3.1-choice}
+	If a shortcut agrees with the label with probability $\rho$ and the upper bound on the accuracy achievable with the core features alone is $a^\star$, then the upper bound on the training-distribution accuracy of a predictor that uses only the shortcut is $\rho$. Hence if $\rho>a^\star$, the shortcut lowers the empirical risk further.
+\end{proposition}
+
+\refsubsec{49.3.5} confirms this prediction. The measured $a^\star$ is $0.9076$, and the rate of following the shortcut jumps from $0.3087$ at $\rho=0.90$ to $0.5437$ at $\rho=0.95$, \textbf{right near that threshold.}
+
+\begin{kaobox}[title=In one sentence]
+	\textbf{Shortcut learning is not a failure of optimization but the faithful achievement of the objective.} If something needs fixing, it is not the learner but the objective and the data we gave it.
+\end{kaobox}
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95, font=\scriptsize]
+		\draw[-{Latex[length=1.6mm]}, gray] (0,0) -- (6.2,0)
+			node[anchor=north east, font=\scriptsize] {$\rho$ (shortcut--label correlation)};
+		\draw[-{Latex[length=1.6mm]}, gray] (0,0) -- (0,3.0);
+		\fill[okVerm!12] (3.65,0) rectangle (6.0,3.0);
+		\draw[gray, dashed] (3.65,0) -- (3.65,3.0);
+		\draw[okGreen!70!black, very thick] (0,1.75) -- (6.0,1.75);
+		\node[okGreen!55!black, anchor=south east, font=\scriptsize, align=right] at (3.45,1.82)
+			{upper bound of the\\core features $a^\star$};
+		\draw[okVerm, very thick] (1.2,0.6) -- (6.0,2.85);
+		\node[okVerm, anchor=south east, font=\scriptsize] at (5.95,2.92) {upper bound of the shortcut $=\rho$};
+		\node[anchor=east, font=\scriptsize] at (3.55,0.30)
+			{it crosses over here};
+		\node[anchor=north, font=\scriptsize, align=center, text width=88mm] at (3.1,-0.85)
+			{Empirical risk minimization picks the one with the larger upper bound. Moreover, the shortcut is wide and strong, so it is \textbf{also easier to read} ---\\
+			 which is why reliance on it rises little by little even before the threshold (\refsubsec{49.3.4}).};
+	\end{tikzpicture}
+	\caption[Conditions under Which a Shortcut Is Chosen]{The picture of \refprop{49.3.1-choice}. The threshold is the upper bound on the accuracy of the core features.}
+	\labfig{49.3.1-choice}
+\end{figure}
+
+\subsection{A List of Cases and How Each Was Found}\labsubsec{49.3.2}
+The shortcuts that have been found have one thing in common: \emph{all were found after the fact}.
+
+They include a pneumonia diagnosis model that was reading the markers of each hospital's imaging equipment, a skin-lesion classifier that was reading the ruler placed beside the lesion, a natural language inference model that judged by looking only at negation words in the hypothesis sentence, and an image classifier that relied on texture instead of shape (\refsubsec{48.8.2})\sidecite{geirhos2020shortcut,geirhos2019imagenet}. None of them was on any list before deployment.
+
+\subsection{Four Lines of Mitigation}\labsubsec{49.3.3}
+\begin{table}[!htbp]
+	\centering
+	\caption[Four Lines of Mitigation and Their Premises]{What the four lines have in common is that they all require knowing what the shortcut is.}
+	\labtab{49.3.3-mitig}
+	\begin{tabular}{@{}L{24mm}L{39mm}L{30mm}@{}}
+		\toprule
+		\bfseries Line & \bfseries Method & \bfseries What is needed \\
+		\midrule
+		removal & erase or mask the shortcut region & knowing its location \\
+		reweighting & raise the weight of minority groups (samples on which the shortcut disagrees) & knowing the group labels \\
+		augmentation & transformations that break the correlation between shortcut and label & knowing what to break \\
+		objective & group DRO, invariance penalties (\refsec{49.5}) & a division into environments or groups \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\subsection{Arguing for the Solution of Empirical Risk Minimization When a Shortcut Is Present}\labsubsec{49.3.4}
+One more thing must be added to \refprop{49.3.1-choice}. The upper bound on accuracy is not enough by itself; \emph{ease of reading} also comes into play.
+
+In our data the shortcut covers $16$ pixels with amplitude $1.2$, while the core feature covers $9$ pixels with amplitude $0.30$. Compared in energy, that is $16\times1.2^2=23.0$ against $9\times0.30^2=0.81$, a $28$-fold difference. When two solutions give the same loss, optimization goes to the easier one. \textbf{That reliance on the shortcut rises little by little even before $\rho$ exceeds the upper bound} ($0.0663$ at 0.5, $0.3087$ at 0.9) is the trace of this.
+
+\begin{algorithm}[!htbp]
+	\caption{Shortcut audit procedure}\labalg{49.3.4-audit}
+	\KwIn{model $f$, test data, suspected shortcut $S$ (a location or a transformation)}
+	\KwOut{report on reliance}
+	measure the \textbf{i.i.d. accuracy}\tcp*{the number seen before deployment}
+	measure it again on data with $S$ erased (or randomized)\;
+	build cue-conflict stimuli in which $S$ is placed \emph{against} the label, and measure the following rate\;
+	split the data into groups by whether $S$ agrees with the label, and measure the \textbf{worst-group accuracy}\;
+	\lIf{the minority group has too few samples}{the worst-group estimate is unstable (report a confidence interval with it)}
+	check separately whether \textbf{other correlations that were not assumed} remain\;
+	\KwHyper{an audit that does not specify $S$ rules out nothing}
+	\Return{the four numbers and the specification of $S$}
+\end{algorithm}
+
+\subsection{Planting an Artificial Shortcut and Checking Whether the Model Uses It}\labsubsec{49.3.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH49/49_3_5_shortcut_learning.ipynb}.} We put a core feature (a $3\times3$ blob in quadrant 0, amplitude $0.30$) and a shortcut (a $4\times4$ patch in the center, amplitude $1.2$) together into a $16\times16$ image. Only the core feature determines the label, and the shortcut agrees with the label with probability $\rho$.
+
+\begin{kaobox}[title=What the design must respect]
+	The two regions \textbf{must not overlap.} When we first put the shortcut in the top-left corner, its $4\times4$ region swallowed the core blob (rows 1--3, columns 1--3). Then ``erasing the shortcut'' becomes ``erasing the core feature too,'' and even at $\rho=0.5$ (where the shortcut is useless) the accuracy after removal comes out as $0.497$. That is an error not of measurement but of data design. \rqspec
+\end{kaobox}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Sweeping the Correlation]{The upper bound on the accuracy from the core features alone is $0.9076$. The worst group is the worse of the group where the shortcut agrees and the group where it disagrees.}
+	\labtab{49.3.5-rho}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}ccccc@{}}
+		\toprule
+		\bfseries $\rho$ & \bfseries i.i.d. & \bfseries Shortcut & \bfseries Following & \bfseries Worst \\ & & \bfseries removed & \bfseries under conflict & \bfseries group \\
+		\midrule
+		$0.50$ & $0.9020$ & $0.9068$ & $0.0663$ & $0.8783$ \\
+		$0.70$ & $0.9156$ & $0.9136$ & $0.1487$ & $0.8570$ \\
+		$0.85$ & $0.9376$ & $0.9032$ & $0.2663$ & $0.7500$ \\
+		$0.90$ & $0.9512$ & $0.9088$ & $0.3087$ & $0.7094$ \\
+		$0.95$ & $0.9672$ & $0.8856$ & $0.5437$ & $0.5164$ \\
+		$1.00$ & $1.0000$ & $0.5724$ & $1.0000$ & --- \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The second and fifth columns \textbf{move in opposite directions.} While the i.i.d. accuracy rises from $0.9020$ to $1.0000$, the worst-group accuracy falls from $0.8783$ to $0.5164$ (at $\rho=1$ the minority group is empty, so the worst group is undefined). \textbf{While the number seen before deployment improves, the number one should actually worry about collapses.}
+
+At $\rho=1$, erasing the shortcut gives $0.5724$, barely above $0.5$, the chance level of a binary task. The model has practically not learned the core feature.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_49_3_5.pdf}
+	\caption[Shortcut Learning]{(a) While the i.i.d. accuracy rises, the worst group collapses. (b) The transition happens near the upper bound on the accuracy of the core features. (c) Three mitigations and no treatment. (d) Three datasets --- original, shortcut removed, second shortcut.}
+	\labfig{49.3.5-fig}
+\end{figure*}
+
+Placing the three mitigations and no treatment on the same ruler at $\rho=0.95$, the worst-group accuracies are $0.9058$ for removal, $0.7131$ for reweighting, $0.6230$ for augmentation, and $0.5164$ for no treatment. Removal is best, but that is because we know the location, and that knowledge is the whole problem.
+
+\subsection{The Fundamental Problem That Shortcuts Are Found Only after the Fact}\labsubsec{49.3.6}
+In the third column of \reftab{49.3.3-mitig}, three cells end with ``knowing,'' and the remaining cell, too, requires knowing the division into environments or groups in advance. Yet by definition a shortcut is a feature we did not intend. \textbf{A list of what was not intended cannot be made in advance.}
+
+This structure is the same as in \refsubsec{48.6.6} of \refch{CH48}. There, defenses collapsed before adaptive attacks; here, mitigations collapse before new shortcuts. In both cases \emph{responding to what is known} is confused with \emph{solving the problem}.
+
+\subsection{The Limit of Mitigation: Block One, and the Model Finds Another}\labsubsec{49.3.7}
+This can be checked directly. On the data with the first shortcut erased, we planted a second shortcut (at a different location, amplitude $1.0$) and retrained.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[A Second Shortcut]{Erasing the first shortcut alone does not solve the problem. $\rho=0.95$.}
+	\labtab{49.3.7-second}
+	\begin{tabular}{@{}L{46mm}ccc@{}}
+		\toprule
+		\bfseries Condition & \bfseries i.i.d. & \bfseries Worst & \bfseries Shortcut \\ & & \bfseries group & \bfseries following \\
+		\midrule
+		first shortcut only (no treatment) & $0.9672$ & $0.5164$ & $0.5437$ \\
+		first shortcut removed \rqint & $0.9076$ & $0.9058$ & $0.0433$ \\
+		first shortcut removed + second planted & $0.9612$ & $0.5263$ & $0.4327$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The third row almost entirely undoes the gain of the second ($0.9058\to0.5263$). \textbf{Mitigation blocks one known shortcut; it does not solve the problem of shortcuts.}
+
+\begin{kaobox}[title=Norm 3 set by this section]
+	\textbf{When reporting shortcut mitigation, state (1) which shortcut was assumed, (2) the worst-group accuracy together with the i.i.d. accuracy, and (3) whether a check was made for other correlations that were not assumed.} \rqspec\ If only the i.i.d. accuracy is reported, reliance on a shortcut looks like an improvement.
+\end{kaobox}
+
+\begin{exercise}\labexercise{49.3}
+	In \reftab{49.3.5-rho}, the worst-group accuracy at $\rho=1.00$ is undefined (the minority group is empty). Is this a flaw of the metric or a property of the data? Using the fact that the number of samples in the minority group shrinks as $n(1-\rho)$ when $\rho\to1$, discuss how the estimation error of the worst-group accuracy grows with finite samples. Then propose what should be looked at instead, in practice, when $\rho$ is close to $1$.
+\end{exercise}
+
+\clearpage
+
+\section{Methods and Evaluation of Out-of-Distribution Detection}\labsec{49.4}
+If a shift cannot be fixed, it should at least be \emph{noticed}. This section examines that attempt. To state the conclusion in advance: \textbf{the very question ``which is the best detector?'' does not hold up.}
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What families of detection methods are there?
+	\item Is ``out of distribution'' defined?
+	\item Why did detection by the likelihood of a generative model fail?
+\end{enumerate}
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_49_4_5.pdf}
+	\caption[Out-of-Distribution Detection]{(a) AUROC table --- the winner differs from row to row. (b) Below the dashed line are inverted detectors. (c) Smooth outside data receive a higher likelihood than inside data. (d) What the four datasets actually look like.}
+	\labfig{49.4.5-fig}
+\end{figure*}
+
+\subsection{Five Families of Methods}\labsubsec{49.4.1}
+\begin{table}[!htbp]
+	\centering
+	\caption[Five Families of Detectors]{All are aligned so that a larger score means further inside, then measured by AUROC.}
+	\labtab{49.4.1-methods}
+	\begin{tabular}{@{}L{26mm}L{34mm}L{28mm}@{}}
+		\toprule
+		\bfseries Family & \bfseries Score & \bfseries What it uses \\
+		\midrule
+		maximum softmax & $\max_c p_c$ & output probabilities\sidecite{hendrycks2017baseline} \\
+		free energy & $\log\sum_c e^{z_c}$ & all the logits\sidecite{liu2020energy} \\
+		maximum logit & $\max_c z_c$ & logits \\
+		Mahalanobis & $-\min_c d_c(h)$ & hidden representations\sidecite{lee2018simple} \\
+		ensemble disagreement & $-\bbone[\hat y_1\ne\hat y_2]$ & two models \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\subsection{The Fundamental Problem That the Application Decides What Is Outside}\labsubsec{49.4.2}
+``Out of distribution'' is not a property of the data. The same input is something to reject in one application and something to process in another. A blurry image is outside for quality control and inside for robustness evaluation.\index{out-of-distribution detection}
+
+So the experiments of this section divide the outside into three: \emph{near} (the same task, but with a weak signal), \emph{far (smooth)} (nearly uniform, low-variance images), and \emph{far (noise)} (high-variance white noise). The very fact that all three can be called ``out of distribution'' exposes the problem.
+
+\subsection{How the Evaluation Protocol and the Choice of Dataset Pairs Decide the Conclusion}\labsubsec{49.4.3}
+Detection performance is defined for \emph{a pair of inside data and outside data}. Changing the pair changes the ranking. \refsubsec{49.4.5} shows this directly.
+
+\subsection{Generative Models Assigning Higher Likelihood to Out-of-Distribution Data}\labsubsec{49.4.4}
+The most natural idea is to train a density model and reject inputs that receive a low likelihood. There are reports that this fails\sidecite{nalisnick2019deep}. The reason is that the likelihood measures not \emph{membership} but \emph{simplicity}. A proposal followed that a likelihood ratio can cancel that component\sidecite{ren2019likelihood}.\index{likelihood-based detection}
+
+The log-likelihood of a Gaussian density is $-\frac12\sum_j\big[(x_j-\mu_j)^2/\sigma_j^2+\log(2\pi\sigma_j^2)\big]$. If an input is concentrated near the mean, that is, if its variance is small, the first term becomes small and the likelihood rises. \textbf{An ``average image'' receives a high likelihood, and that has nothing to do with which distribution it belongs to.}
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95, font=\scriptsize]
+		\draw[-{Latex[length=1.6mm]}, gray] (-0.2,0) -- (6.4,0) node[anchor=north west] {pixel value};
+		\draw[domain=0.1:6.2, samples=100, smooth, okSky!80!black, very thick]
+			plot (\x, {1.9*exp(-(\x-3.1)*(\x-3.1)/2.2)});
+		\node[okSky!70!black, anchor=south west, font=\scriptsize] at (4.3,1.15)
+			{learned density $p_\theta$};
+		\fill[okGreen!60] (3.1,0) circle (2.2pt);
+		\draw[okGreen!60!black, thick, dashed] (3.1,0) -- (3.1,1.9);
+		\node[okGreen!55!black, anchor=south, align=center, font=\scriptsize] at (3.1,1.95)
+			{smooth \textbf{outside} image\\near the mean = high density};
+		\foreach \x in {1.35, 1.9, 4.3, 4.85} {\fill[okVerm] (\x,0) circle (2.0pt);}
+		\node[okVerm, anchor=north, align=center, font=\scriptsize, text width=42mm] at (1.65,-0.15)
+			{typical \textbf{inside} images\\--- spread out, so low density};
+		\node[draw, rounded corners=2pt, fill=gray!8, font=\scriptsize, align=center,
+			text width=94mm, anchor=north] at (3.1,-1.3)
+			{In high dimensions, typical samples lie not at the mode but in the \emph{typical set}.\\
+			 \textbf{The likelihood measures not membership but simplicity} (\refsubsec{49.4.4}).};
+	\end{tikzpicture}
+	\caption[Why Likelihood-Based Detection Fails]{Smooth inputs cluster near the mean and receive a higher likelihood than the inside data.}
+	\labfig{49.4.4-lik}
+\end{figure}
+
+\subsection{Confirming That the Ranking of Methods Flips between Near and Far}\labsubsec{49.4.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH49/49_4_5_ood_detection.ipynb}.} We use three kinds of outside data with the same model and the same inside data.
+
+\begin{center}
+	\captionof{table}[AUROC --- the Winner Differs by Row]{$0.5$ is random; below $0.5$ is an inverted detector.}
+	\labtab{49.4.5-auroc}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{20mm}ccccc@{}}
+		\toprule
+		Outside data & MSP & Energy & Max & Mahalanobis & Ensemble \\ & & & logit & & disagreement \\
+		\midrule
+		near      & $\mathbf{0.801}$ & $0.792$ & $0.793$ & $0.452$ & $0.544$ \\
+		far (smooth) & $\mathbf{0.824}$ & $0.800$ & $0.802$ & $0.528$ & $0.499$ \\
+		far (noise) & $0.383$ & $0.422$ & $0.421$ & $\mathbf{1.000}$ & $0.557$ \\
+		\bottomrule
+	\end{tabular}
+\end{center}
+
+MSP is first on near and on far (smooth), yet on far (noise) it \emph{inverts}, at $0.383$. Mahalanobis is the exact opposite: perfect ($1.000$) on far (noise), yet $0.452$ on near. \textbf{A method picked as the winner drops as low as $0.383$ on other data.}
+
+\textbf{Ensemble disagreement is near $0.5$ in all three cases} ($0.499$--$0.557$). A score that only counts whether the two models' predictions differ takes the same value on most inputs, producing many ties, and then the AUROC is exactly $0.5+(\text{outside disagreement rate}-\text{inside disagreement rate})/2$. On the far (smooth) data the two models' disagreement rate, $0.0145$, is \emph{lower than the inside rate of $0.0155$}, so the AUROC is $0.499$, below even random. The mean confidence is also high, at $0.93$ (inside, $0.98$). Two models trained on the same data give the same answer even on strange inputs. This fact plays a decisive role again in \refsec{49.6}.
+
+\subsection{The Result That Likelihood-Based Detection Fails}\labsubsec{49.4.6}
+We fit an independent per-pixel Gaussian to the inside data and measure the mean log-likelihood.
+
+\begin{center}
+	\captionof{table}[The Likelihood of a Generative Model]{The same detector is completely inverted on one side and perfect on the other.}
+	\labtab{49.4.6-lik}
+	\begin{tabular}{@{}L{28mm}cc@{}}
+		\toprule
+		Data & Mean log-likelihood & AUROC \\
+		\midrule
+		inside & $-240.4$ & --- \\
+		near & $-234.5$ & $0.354$ \\
+		far (smooth) & $\mathbf{-154.6}$ & $\mathbf{0.081}$ \\
+		far (noise) & $-1746.8$ & $1.000$ \\
+		\bottomrule
+	\end{tabular}
+\end{center}
+
+The far (smooth) data receive a \emph{higher} likelihood than the inside data ($-154.6>-240.4$). With an AUROC of $0.081$, this detector judges outside data to be ``inside'' more confidently than the inside data themselves. The reason is that their pixel standard deviation is small, $0.338$ (inside, $0.623$), so they cluster near the mean, exactly as computed in \refsubsec{49.4.4}.
+
+\subsection{How the Choice of Benchmark Changes the Ranking of Methods}\labsubsec{49.4.7}
+If \reftab{49.4.5-auroc} is summarized as a single number called ``out-of-distribution detection performance,'' that number reports not the method but \emph{the pair that was chosen}.
+
+\begin{kaobox}[title=Norm 4 set by this section]
+	\textbf{When reporting detection performance, specify every inside--outside pair, and report near and far separately.} \rqspec\ And first define what counts as ``outside'' in the application at hand. Without that definition, no number can be interpreted.
+\end{kaobox}
+
+\begin{exercise}\labexercise{49.4}
+	The Mahalanobis score was $1.000$ on far (noise) and $0.452$ on near. Using the fact that this score depends on the covariance of the hidden representation, tie the two results into a single explanation. Hint: where do noise inputs go in the hidden space? And near inputs? Design an experiment that actually plots the Mahalanobis distances in the two cases to check.
+\end{exercise}
+
+%  The two empty \marginpar below flush the margin queue.
+%  In kaobook, \clearpage discards margin items that have not yet been placed,
+%  so two empty items must be sent through first for the margin citation just above to survive. Do not delete.
+\marginpar{}\marginpar{}\marginpar{}\marginpar{}%
+\clearpage
+
+\section{Domain Adaptation, Domain Generalization, and Invariant Risk Minimization}\labsec{49.5}
+What if data can be obtained from several environments? This section puts the methods proposed for that setting on \emph{the same protocol}. That ``same'' is the whole of this section: until the protocols are matched, no comparison holds.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What distinguishes the three settings?
+	\item What is the motivation for invariant risk minimization?
+	\item What did a controlled comparison reveal?
+\end{enumerate}
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_49_5_5.pdf}
+	\caption[A Controlled Comparison of Invariant Risk Minimization]{(a) Three methods and the causal oracle. (b) Not monotone in the penalty coefficient. (c) Two model-selection protocols choose different $\lambda$. (d) Ratio of the spurious-feature coefficient --- it should be $0$ for an invariant solution.}
+	\labfig{49.5.5-fig}
+\end{figure*}
+
+\subsection{Three Settings by the Availability of Target-Domain Data and Labels}\labsubsec{49.5.1}
+\begin{center}
+	\captionof{table}[Three Settings]{They differ in how much target-domain data can be used.}
+	\labtab{49.5.1-settings}
+	\begin{tabular}{@{}L{28mm}L{30mm}L{30mm}@{}}
+		\toprule
+		Setting & Target-domain inputs & Target-domain labels \\
+		\midrule
+		domain adaptation & available & none (unsupervised) or few \\
+		domain generalization & \textbf{none} & none \\
+		test-time adaptation\sidecite{wang2021tent} & streamed during deployment & none \\
+		\bottomrule
+	\end{tabular}
+\end{center}
+
+The theoretical foundation of these three settings came from results that bound the target risk by the distance between domains\sidecite{bendavid2010theory}, and a representative attempt to reduce that bound is domain-adversarial training\sidecite{ganin2016domain}. Domain generalization is the hardest. Since not even the inputs of the target domain can be seen, the importance weighting of \refsec{49.2} cannot be used either. Instead comes the idea of looking for \emph{what is common} across several training environments.\index{domain adaptation}\index{domain generalization}
+
+\subsection{The Formulation of Invariant Risk Minimization and Its Causal Motivation}\labsubsec{49.5.2}
+\begin{definition}[Invariant Predictor]\labdef{49.5.2-irm}
+	A representation $\Phi$ is \emph{invariant} if some classifier $w$ is simultaneously optimal in every environment $e$, that is, if $w\in\arg\min_{\bar w}R^e(\bar w\circ\Phi)$ holds for all $e$\sidecite{arjovsky2019invariant}.
+\end{definition}\index{invariant predictor}\index{invariant risk minimization}
+
+The causal motivation is this. Predicting from the direct causes of $Y$ alone gives a relation that holds even when the environment changes. Using effects or confounders instead makes the relation change with the environment. The idea of this line of work is \textbf{to take invariance across environments as a proxy for causality}.
+
+The practical objective $\mathrm{IRM}_{v1}$ uses as its penalty the squared gradient at the scale $w=1.0$.
+
+\begin{equation}
+	\min_{\Phi}\ \sum_e R^e(\Phi)\ +\ \lambda\sum_e\big\|\nabla_{w|w=1.0}R^e(w\cdot\Phi)\big\|^2.
+	\labeq{49.5.2-irmv1}
+\end{equation}
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95, font=\scriptsize,
+		nd/.style={draw, circle, minimum size=8mm, font=\scriptsize, inner sep=1pt}]
+		\node[nd, fill=okGreen!15, draw=okGreen!70] (x1) at (0,1.1) {$x_1$};
+		\node[nd, fill=gray!12] (y) at (2.2,1.1) {$y$};
+		\node[nd, fill=okVerm!15, draw=okVerm!70] (x2) at (4.4,1.1) {$x_2$};
+		\node[nd, fill=okYellow!25, draw=okYellow!80!black] (e) at (4.4,-0.35) {$e$};
+		\draw[-{Latex[length=1.8mm]}, okGreen!60!black, thick] (x1) -- (y);
+		\draw[-{Latex[length=1.8mm]}, okVerm!80, thick] (y) -- (x2);
+		\draw[-{Latex[length=1.8mm]}, okYellow!70!black, thick] (e) -- (x2);
+		\node[anchor=north, align=center, font=\scriptsize, text width=34mm] at (0,0.55)
+			{\textbf{causal feature}\\$P(y\mid x_1)$ independent of the environment};
+		\node[anchor=north, align=center, font=\scriptsize, text width=36mm] at (4.4,2.8)
+			{\textbf{spurious feature}\\an effect of $y$, with strength set by the environment};
+		\node[draw, rounded corners=2pt, fill=gray!8, font=\scriptsize, align=center,
+			text width=84mm, anchor=north] at (2.2,-1.15)
+			{Using $x_2$ helps in the training environments but flips when $e$ changes.\\
+			 The hope that \textbf{requiring invariance will make the model use only causal features} is the motivation for \refeq{49.5.2-irmv1}.};
+	\end{tikzpicture}
+	\caption[The Causal Motivation of Invariant Risk Minimization]{The structure that \refdef{49.5.2-irm} aims at. The environment $e$ changes only the strength of the spurious feature.}
+	\labfig{49.5.2-irm}
+\end{figure}
+
+\subsection{Follow-Up Studies Showing That the Promise Is Not Kept}\labsubsec{49.5.3}
+The motivation is persuasive, but the results did not follow. When several methods were re-measured with the same protocol, it was reported that \textbf{ERM was competitive on most benchmarks}\sidecite{gulrajani2021search}, and the conditions under which $\mathrm{IRM}_{v1}$ fails to find the invariant solution that was its original goal were analyzed\sidecite{rosenfeld2021risks}.
+
+The crux was not a failure of the methods but \emph{a flaw in the comparison}. Earlier comparisons used a different model-selection procedure for each method, and that procedure explained most of the difference in performance.
+
+\subsection{Checking in a Linear Model What the Penalty Enforces}\labsubsec{49.5.4}
+Let us see what the penalty of \refeq{49.5.2-irmv1} actually demands. For the logistic loss, the gradient with respect to the scale $w$ is
+
+\begin{equation}
+	\frac{\partial}{\partial w}R^e(w\cdot f)\Big|_{w=1}
+	=\bbE^e\big[(\sigma(f(x))-y)\,f(x)\big]
+	\labeq{49.5.4-grad}
+\end{equation}
+
+That this is $0$ in every environment means that \textbf{the correlation between the residual and the prediction is $0$ in each environment}. Using the spurious feature makes that correlation vary across environments, so the penalty grows. Hence pushing the penalty to $0$, in principle, erases the spurious feature.
+
+The problem is that with finite samples and finite $\lambda$, this demand is enforced \emph{only partially}.
+
+\subsection{Comparing Several Methods with a Baseline under the Same Protocol}\labsubsec{49.5.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH49/49_5_5_irm_protocol.ipynb}.} We use the standard toy. The causal feature $x_1$ has the same relation to the label in every environment (the label flips with probability $0.25$, so the upper bound is $0.75$), and the spurious feature $x_2$ agrees with the label with probability $e$. The training environments are $e=0.9,\,0.8$, and the test environment is $e=0.1$.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Three Methods and the Causal Oracle]{The oracle that uses only the causal feature is the target. The coefficient ratio is the spurious-feature coefficient divided by the causal-feature coefficient, and it should be $0$ for an invariant solution.}
+	\labtab{49.5.5-methods}
+	\begin{tabular}{@{}L{26mm}ccc@{}}
+		\toprule
+		\bfseries Method & \bfseries Training & \bfseries Test & \bfseries Spurious-to-causal \\ & \bfseries mean & \bfseries environment & \bfseries coefficient ratio \\
+		\midrule
+		ERM & $0.8287$ & $0.2588$ & $1.646$ \\
+		IRM ($\lambda=100$) & $0.7735$ & $0.5852$ & $0.551$ \\
+		group DRO & $0.8186$ & $0.3288$ & $1.295$ \\
+		\midrule
+		causal oracle & --- & $\mathbf{0.7390}$ & $0$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The test accuracy of ERM is $0.2588$, \textbf{below chance}: the price of relying on the spurious feature. IRM improves greatly, to $0.5852$, but falls far short of the oracle's $0.7390$, and the spurious-feature coefficient does not become $0$ either.
+
+\subsection{The Model-Selection Protocol Dominates the Result}\labsubsec{49.5.6}
+Sweeping $\lambda$ reveals two things.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Penalty Coefficient and Model Selection]{Same method, same data. All that changed is $\lambda$ and the protocol that chooses it.}
+	\labtab{49.5.6-lambda}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}ccccc@{}}
+		\toprule
+		\bfseries $\lambda$ & \bfseries Validation on & \bfseries Validation on & \bfseries Final & \bfseries Spurious/ \\ & \bfseries training env. & \bfseries test env. & \bfseries test & \bfseries causal \\
+		\midrule
+		$1$      & $\mathbf{0.8298}$ & $0.2820$ & $0.2645$ & $1.603$ \\
+		$10$     & $0.8177$ & $0.3470$ & $0.3302$ & $1.288$ \\
+		$100$    & $0.7705$ & $\mathbf{0.6093}$ & $0.5852$ & $0.551$ \\
+		$10^3$   & $0.7382$ & $0.4527$ & $0.4408$ & $0.960$ \\
+		$10^5$   & $0.7340$ & $0.4537$ & $0.4403$ & $0.961$ \\
+		\midrule
+		ERM      & $\mathbf{0.8308}$ & $0.2753$ & $0.2588$ & $1.646$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\textbf{First, it is not monotone in $\lambda$.} The maximum is at $\lambda=100$, and it gets worse above or below that. The difference between the maximum and the minimum, $0.3207$, rivals the difference between methods ($0.3264$). So ``the performance of IRM'' cannot be stated apart from the choice of $\lambda$.
+
+\textbf{Second, the protocols choose different $\lambda$.} Choosing by validation on the training environments picks $\lambda=1$, giving a test accuracy of $0.2645$, while choosing by validation on the test environment (the oracle) picks $\lambda=100$, giving $0.5852$. The difference is $+0.3207$.
+
+\begin{kaobox}[title=What the measurement overturned --- under a realistic protocol there is no ground even for choosing IRM]
+	Look at the last row of the training-environment validation column. ERM, at $0.8308$, is equal to or higher than IRM at every $\lambda$ (the closest is $\lambda=1$, at $0.8298$). Under the only protocol available before deployment, \textbf{no evidence emerges that IRM is better than ERM.} So on these data IRM would never be selected, unless test-environment data was used surreptitiously. This is the concrete form of the ``flaw in the comparison'' that \refsubsec{49.5.3} described. \rqspec
+\end{kaobox}
+
+\subsection{The Result of Failing to Beat the Baseline in a Controlled Comparison}\labsubsec{49.5.7}
+To be fair, it is not that IRM can do nothing. Adding training environments changes things.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Adding Environments]{As the environments become more diverse, IRM approaches the oracle ($0.7390$). But ERM improves along with it.}
+	\labtab{49.5.7-envs}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{30mm}cccc@{}}
+		\toprule
+		\bfseries Training environments & \bfseries ERM test & \bfseries ERM ratio & \bfseries IRM test & \bfseries IRM ratio \\
+		\midrule
+		two $(0.9, 0.8)$ & $0.2588$ & $1.65$ & $0.5852$ & $0.55$ \\
+		three $(0.9, 0.8, 0.6)$ & $0.3862$ & $1.09$ & $0.7080$ & $0.17$ \\
+		four $(0.9, 0.8, 0.6, 0.4)$ & $0.5552$ & $0.67$ & $\mathbf{0.7317}$ & $0.05$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+This is this book's \textbf{twelfth reproducibility case}, and it belongs to the strand in which the method was not invalidated but \emph{its conditions of validity were narrow} (\refapx{app-repro}).
+
+With four environments, IRM reaches $0.7317$, nearly touching the oracle's $0.7390$, and the spurious-feature coefficient ratio drops to $0.05$. \textbf{The method works.} But two conditions are attached: the environments must be diverse enough, and $\lambda$ must be choosable. And over the same range, ERM also improves from $0.2588$ to $0.5552$.
+
+\begin{kaobox}[title=Norm 5 set by this section]
+	\textbf{When reporting a domain generalization method, state together (1) the model-selection protocol, (2) an ERM baseline under the same protocol, and (3) the number and diversity of the environments.} \rqctrl\ If even one of the three is missing, one cannot tell whether the reported gain belongs to the method or to the protocol.
+\end{kaobox}
+
+\begin{exercise}\labexercise{49.5}
+	In \reftab{49.5.6-lambda}, validation on the training environments cannot select IRM because that validation set has the same distribution as the training environments. Design a protocol that holds out one whole training environment for validation (leave-one-environment-out), and check whether it selects $\lambda=100$. Then discuss why this protocol does not work well when there are only two environments.
+\end{exercise}
+
+%  The two empty \marginpar below flush the margin queue.
+%  In kaobook, \clearpage discards margin items that have not yet been placed,
+%  so two empty items must be sent through first for the margin citation just above to survive. Do not delete.
+\marginpar{}\marginpar{}\marginpar{}\marginpar{}%
+\clearpage
+
+\section{Detecting Performance Degradation without Labels}\labsec{49.6}
+Every section so far measured something on the premise that we could see the target labels. A deployed system lacks that premise. This section measures what can be known under that condition.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How do diagnosis and monitoring differ?
+	\item Why does the disagreement of two models give an estimate of the error?
+	\item When does confidence-based estimation break down?
+\end{enumerate}
+
+\subsection{The Problem of Estimating Performance without Labels after Deployment}\labsubsec{49.6.1}
+Inputs $x_1,\dots,x_m\sim Q$ keep arriving, and labels do not. The goal is to estimate $\bbE_Q[\bbone(f(x)\ne y)]$.
+
+\emph{Diagnosis} is finding out what went wrong; \emph{monitoring} is noticing that something went wrong. What this section deals with is monitoring, and the conclusion of \refsubsec{49.6.7} is that monitoring cannot replace diagnosis.
+
+\subsection{Three Families: Confidence-Based, Distribution-Distance-Based, and Disagreement-Based}\labsubsec{49.6.2}
+\textbf{Confidence-based} methods use the model's output probabilities. If calibration is perfect, the mean confidence is an unbiased estimator of accuracy. ATC sets a threshold on a validation set and estimates the accuracy as the fraction of samples above it\sidecite{garg2022leveraging}.
+
+\textbf{Distribution-distance-based} methods measure how far the input distribution has moved. Their weakness is that they have no scale. A large-scale survey found that uncertainty estimates in general deteriorate under distribution shift\sidecite{ovadia2019can}.
+
+\textbf{Disagreement-based} methods use the rate at which the predictions of two independently trained models differ\sidecite{jiang2022assessing}.
+
+\subsection{The Theoretical Basis for Disagreement as an Error Estimate, and Its Conditions}\labsubsec{49.6.3}
+\begin{proposition}[Disagreement and Error]\labprop{49.6.3-disagree}
+	If the error events of two classifiers $f_1,f_2$ are independent of each other, each has error rate $\epsilon$, and the wrong answers are uniformly distributed, then in binary classification
+	$\Pr[f_1\ne f_2]=2\epsilon(1-\epsilon)$
+	Hence for small $\epsilon$ the disagreement rate is about twice the error rate.
+\end{proposition}\index{disagreement-based estimation}
+
+\begin{proof}
+	The two differ exactly when only one of them is wrong. By independence, that probability is $2\epsilon(1-\epsilon)$.
+\end{proof}
+
+\textbf{The premise is the independence of errors.} If the two models learned from the same data, that premise does not hold. Under a different premise the relation changes: if the ensemble formed by the two models is calibrated, the disagreement rate \emph{equals} the error rate in expectation (the generalization disagreement equality)\sidecite{jiang2022assessing}. The errors of two real models are positively correlated, failing together on the same inputs, so the disagreement rate is less than twice the error rate and usually close to the error rate itself. This is why \refalg{49.6.4-monitor} and the experiment of \refsubsec{49.6.5} use $1-$disagreement rate as the accuracy estimate. In the experiment, too, $1-$disagreement rate was closer to the actual accuracy than $1-$disagreement rate$/2$, which follows the independent-error model. So in the experiment we use a pair trained on disjoint halves and with different widths, and keep a pair that differs only in seed as the control. \rqctrl
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95, font=\scriptsize]
+		\begin{scope}
+			\draw[fill=okSky!10, draw=okSky!70] (0,0) circle (1.15);
+			\draw[fill=okVerm!10, draw=okVerm!70] (1.25,0) circle (1.15);
+			\node[anchor=south, font=\scriptsize] at (0,1.2) {$f_1$ wrong};
+			\node[anchor=south, font=\scriptsize] at (1.25,1.2) {$f_2$ wrong};
+			\node[font=\scriptsize] at (0.62,0) {overlap};
+			\node[anchor=north, align=center, font=\scriptsize, text width=40mm] at (0.62,-1.3)
+				{if \textbf{independent}, the overlap is small, $\epsilon^2$\\$\Rightarrow$ disagreement $\approx2\epsilon$};
+		\end{scope}
+		\begin{scope}[xshift=6.2cm]
+			\draw[fill=okSky!10, draw=okSky!70] (0,0) circle (1.15);
+			\draw[fill=okVerm!10, draw=okVerm!70] (0.18,0) circle (1.15);
+			\node[anchor=south, font=\scriptsize] at (0.1,1.2) {$f_1$, $f_2$ wrong};
+			\node[anchor=north, align=center, font=\scriptsize, text width=50mm] at (0.1,-1.3)
+				{with the same data and architecture, they nearly coincide\\$\Rightarrow$ disagreement $\approx0$, yet the error is large};
+		\end{scope}
+		\node[draw, rounded corners=2pt, fill=gray!8, font=\scriptsize, align=center,
+			text width=94mm, anchor=north] at (3.2,-2.95)
+			{The premise of \refprop{49.6.3-disagree} is \textbf{the independence of errors}. The right-hand picture is the situation of \reftab{49.6.5-collapse}.};
+	\end{tikzpicture}
+	\caption[When Disagreement Measures Error]{When the errors of two models overlap, disagreement underestimates the error.}
+	\labfig{49.6.3-disagree}
+\end{figure}
+
+\subsection{Confirming That Mean Confidence Is an Unbiased Estimator under Perfect Calibration}\labsubsec{49.6.4}
+Perfect calibration means that $\Pr[y=\hat y\mid \hat p=p]=p$ holds for every $p$. Then
+
+\begin{equation}
+	\bbE[\hat p]=\bbE\big[\Pr[y=\hat y\mid\hat p]\big]=\Pr[y=\hat y]
+	\labeq{49.6.4-conf}
+\end{equation}
+
+so the mean confidence is an unbiased estimator of accuracy. In the experiment, the ECE on clean data after temperature scaling was $0.0037$; the premise of \refeq{49.6.4-conf} nearly holds on those data.
+
+The question is whether that premise holds \emph{under shift}.
+
+\begin{algorithm}[!htbp]
+	\caption{Label-free performance monitoring and reporting its limits}\labalg{49.6.4-monitor}
+	\KwIn{deployed model $f_1$, independently trained $f_2$, validation set $(X_v,y_v)$, deployment inputs $X_t$}
+	\KwOut{performance signals and \textbf{a verdict on whether those signals can be trusted}}
+	set the temperature $T$ and the ATC threshold $t$ on the validation set\;
+	$s_{\text{conf}}\leftarrow$ mean confidence;\quad $s_{\text{dis}}\leftarrow1-$disagreement rate;\quad $s_{\text{mmd}}\leftarrow$ input distribution distance\;
+	\textbf{Collapse check.} Are the predictions of $f_1$ skewed toward one class?\;
+	\lIf{skewed}{mark all confidence and disagreement signals \textbf{invalid}}
+	\textbf{Concordance check.} Was $f_2$ trained on different data and with a different architecture from $f_1$? \rqctrl\;
+	\lIf{no}{mark $s_{\text{dis}}$ as optimistically biased}
+	\lIf{$s_{\text{mmd}}\approx0$ but $s_{\text{dis}}$ drops}{suspect concept shift (\refsubsec{49.1.2})}
+	\KwHyper{\textbf{no signal gives absolute accuracy} (use them only for ranking and alarms)}
+	\Return{the three signals and the invalid or biased marks}
+\end{algorithm}
+
+\subsection{Correlation of Each Estimator with the Actual Accuracy under Distribution Shift}\labsubsec{49.6.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH49/49_6_5_label_free_monitoring.ipynb}.} We apply the five corruptions of \refch{CH48} at three strengths to create $15$ conditions, and in each condition we measure the actual accuracy (using labels) together with four estimators (without labels).
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Estimators and Their Correlation with the Actual Accuracy]{Collapse refers to the three conditions in which the actual accuracy is $0.55$ or below ($3$ of $15$). The mean absolute error (MAE) is measured over all $15$ conditions.}
+	\labtab{49.6.5-corr}
+	\begin{tabular}{@{}L{30mm}ccc@{}}
+		\toprule
+		\bfseries Estimator & \bfseries Correlation & \bfseries Correlation & \bfseries MAE \\ & \bfseries (all) & \bfseries (no collapse) & \\
+		\midrule
+		calibrated confidence & $-0.133$ & $+0.424$ & $0.1385$ \\
+		ATC & $-0.083$ & $+0.455$ & $0.1389$ \\
+		disagreement (two independent models) & $+0.136$ & $\mathbf{+0.977}$ & $0.1302$ \\
+		disagreement (differing only in seed) \rqctrl & $+0.081$ & $+0.927$ & $0.1351$ \\
+		MMD (distance) & $-0.617$ & $-0.331$ & --- \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Three things can be read.
+
+\textbf{First, excluding the collapses, the disagreement of two independent models is overwhelming} ($+0.977$). Where the premise of \refprop{49.6.3-disagree} holds, the theory is right. The pair differing only in seed is a little lower, at $+0.927$: independence actually makes a difference.
+
+\textbf{Second, even so, the values are not right.} The mean absolute errors in the table all exceed $0.13$, but these are values over all $15$ conditions and are dominated by the collapse conditions. Measured on the same $12$ conditions as the correlation, they range from $0.046$ (disagreement of two independent models) to $0.054$ (calibrated confidence). Where the accuracy moves within $0.69$--$0.98$, an error of $5$ percentage points is not small. Estimating with $1-$disagreement rate$/2$, following the independent-error model, makes the error larger still, $0.0705$. \emph{It gives the ranking but not the values.} It is not a tool that can say ``the accuracy is so many percent.''
+
+\textbf{Third, the overall correlations of all four accuracy estimators are near $0$.} Only MMD, a distance measure, is an exception, at $-0.617$. Three of the $15$ conditions wipe out the overall correlation.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_49_6_5.pdf}
+	\caption[Label-Free Performance Monitoring]{(a) Disagreement of two independent models. (b) Calibrated mean confidence. (c) The three collapse conditions wipe out the overall correlation. (d) As the accuracy falls, calibration collapses along with it.}
+	\labfig{49.6.5-fig}
+\end{figure*}
+
+Looking at what happens in those three conditions yields the conclusion of this section.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Collapsed Conditions]{The accuracy is at chance, yet the confidence and the agreement ($1-$disagreement) are close to $1$.}
+	\labtab{49.6.5-collapse}
+	\small\setlength{\tabcolsep}{3.5pt}
+	\begin{tabular}{@{}L{17.5mm}ccccp{15mm}@{}}
+		\toprule
+		\bfseries Corruption & \bfseries Strength & \bfseries Actual & \bfseries Calibrated & \bfseries Agreement & \bfseries Fraction in \\ & & \bfseries accuracy & \bfseries confidence & & \bfseries one class \\
+		\midrule
+		brightness & $0.50$ & $0.5123$ & $0.9984$ & $0.9697$ & $0.9993$ \\
+		brightness & $1.00$ & $0.5117$ & $1.0000$ & $1.0000$ & $1.0000$ \\
+		shift & $1.00$ & $0.5053$ & $0.9564$ & $0.9577$ & $0.5017$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The first two rows are cases in which the model collapsed into a constant predictor. The third row is different: its fraction of predictions in one class is $0.5017$, so it is not a collapse. Rolling the image by four pixels moves the blobs into other quadrants, and \textbf{the two models read the wrong quadrant side by side.} Both are confident, both agree, and both are wrong.
+
+\begin{kaobox}[title=In one sentence]
+	\textbf{Disagreement-based estimation breaks down where the two models are wrong in the same way.} And that is no accident: it happens because the two models share the same data, the same architecture, and the same inductive bias. It has the same cause as the ensemble-disagreement detector staying at the random level ($0.499$) on the far (smooth) data in \refsubsec{49.4.5}.
+\end{kaobox}
+
+\subsection{The Circular Problem of Calibration Deteriorating under Distribution Shift}\labsubsec{49.6.6}
+Confidence-based estimation stands on the premise of \refeq{49.6.4-conf}. Yet that premise collapses under shift.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Shift Strength and Calibration Error]{As the accuracy goes down, the calibration error goes up.}
+	\labtab{49.6.6-ece}
+	\begin{tabular}{@{}ccc@{}}
+		\toprule
+		\bfseries Corruption strength & \bfseries Mean accuracy & \bfseries Mean ECE \\
+		\midrule
+		clean & $0.9787$ & $0.0037$ \\
+		$0.25$ & $0.9126$ & $0.0580$ \\
+		$0.50$ & $0.8361$ & $0.1364$ \\
+		$1.00$ & $0.7301$ & $0.2273$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The maximum ECE is $0.4883$, $132$ times that of the clean data. \textbf{The moment confidence becomes least trustworthy is precisely the moment it is most needed.}
+
+Here is the circularity. Fixing calibration requires target labels, and with target labels one could simply measure the accuracy directly in the first place.
+
+\subsection{Monitoring Cannot Replace Diagnosis}\labsubsec{49.6.7}
+Joining the six sections of this chapter shows exactly where the limits of monitoring lie.
+
+The input distribution distance signals that something has changed. But as we saw in \refsubsec{49.1.5}, \textbf{it does not respond to concept shift}: while the MMD stayed put, going from $0.00131$ to $0.00131$, the accuracy collapsed from $0.7830$ to $0.4987$. Disagreement-based estimation is much better, but it breaks down where the two models are wrong together, and that is precisely the most dangerous place.
+
+And even if monitoring were perfect and told us exactly that ``the accuracy has dropped,'' it would not tell us what to do. What the type is (\refsec{49.1}), whether a shortcut has broken (\refsec{49.3}), which environment has newly come in (\refsec{49.5}): none of this is contained in the monitoring signal.
+
+\begin{kaobox}[title=Norm 6 set by this section]
+	\textbf{When reporting a label-free performance estimate, state (1) the kind of estimator and the grounds for the independence of the two models, (2) the rank correlation together with the absolute error, and (3) the collapse conditions separately.} \rqspec\ And do not use monitoring results as prescriptions. That something has changed and what should be done are different pieces of information.
+\end{kaobox}
+
+\begin{exercise}\labexercise{49.6}
+	The third row of \reftab{49.6.5-collapse} (shift, strength $1.00$) is not a constant predictor, yet the two models agreed. Design a monitoring signal that can catch this failure. Hint: since it happened because the two models use \emph{the same architecture}, what happens if a model with a different inductive bias (for example, a fully connected network without shift invariance) is added as a third model? What is the cost?
+\end{exercise}
+
+\clearpage
+
+\section*{Chapter Summary}
+\addcontentsline{toc}{section}{Chapter Summary}
+
+This chapter started from a single distinction. The three events referred to by ``the distribution has changed'' require different information. Covariate shift is fixed by importance weighting and label shift by BBSE, both without target labels; concept shift is not fixed. We confirmed the last in an extreme form: with $P(x)$ held fixed to the last digit and only $P(y\mid x)$ rotated, the accuracy collapsed from $0.7830$ to $0.4987$ while the input distribution distance did not change, going from $0.00131$ to $0.00131$.
+
+The next three sections measured where each response stops. In importance weighting, the effective sample size collapses as $\exp(-\delta^2 d)$ (at $d=10$, $\delta=0.5$, $20\,000$ samples become $1\,875$), and when the supports separate, the definition itself disappears. Shortcuts are planted before any shift arrives: raising $\rho$ from $0.5$ to $1.0$ raises the i.i.d. accuracy from $0.9020$ to $1.0000$, while the worst-group accuracy falls from $0.8783$ to $0.5164$ ($\rho=0.95$). In out-of-distribution detection, ``the best method'' differs for each data pair, and the likelihood of a generative model gives smooth outside data a higher value than inside data (AUROC $0.081$).
+
+\refsec{49.5} and \refsec{49.6} told the same story from two angles. With four environments, IRM nearly reaches the causal oracle ($0.7317$ against $0.7390$), but under the model-selection protocol available before deployment, ERM beats IRM, so no ground arises even for choosing IRM. And monitoring after deployment gives the ranking ($+0.977$) but not the values ($\mathrm{MAE}>0.13$), and it is fooled along with the models where the two models are wrong in the same way.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Reporting Protocol for Distribution-Shift Claims]{What must accompany each kind of claim.}
+	\labtab{49.7-report}
+	\begin{tabular}{@{}L{36mm}L{62mm}@{}}
+		\toprule
+		\bfseries Claim & \bfseries What must be reported with it \\
+		\midrule
+		``robust to distribution shift''
+		& which type (covariate, label, concept), and the grounds for that type \rqspec \\
+		``corrected with importance weighting''
+		& ESS, maximum weight, whether truncated and at what threshold, support overlap \\
+		``handled covariate shift''
+		& whether the model is misspecified --- if correctly specified, there is nothing to correct \\
+		``mitigated a shortcut''
+		& the assumed shortcut, the worst-group accuracy, and a check for other remaining correlations \rqctrl \\
+		``detects out-of-distribution inputs''
+		& all inside--outside pairs, with near and far reported separately \rqspec \\
+		``the domain generalization method is better''
+		& the model-selection protocol, ERM under the same protocol, and the number and diversity of environments \rqctrl \\
+		``performance has not dropped''
+		& the kind of estimator, the grounds for the independence of the two models, and the collapse conditions separated out \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+One form repeated throughout this chapter. \textbf{The number seen before deployment improves while the number one should actually worry about worsens}, and this appeared in different clothes in each section: in shortcuts, the i.i.d. accuracy and the worst group; in domain generalization, training-environment validation and test-environment performance; in monitoring, confidence and actual accuracy. In all three cases, the number we can see and the number we want to know are different.
+
+\begin{kaobox}[title=Conclusion of Chapter 49]
+	\textbf{The response to distribution shift depends on what has changed, and the information needed to know what has changed is usually absent after deployment.} So the tools of this chapter should be read not as methods that solve the problem but as \emph{devices that force one to state what is being assumed}.
+\end{kaobox}
+
+The next chapter asks the same question again from the opposite side. If this chapter asked ``when is a model wrong?'', \refch{CH50} asks ``does a model know when it will be wrong?'' And what was deferred here is paid back there: the circularity of \refsubsec{49.6.6} (when calibration breaks, confidence-based estimation collapses, and checking that requires labels) is dealt with head-on in \refsubsec{50.6.7}, and the place where distribution shift invalidates finite-sample guarantees in \refsubsec{50.7.7}.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_49_snow.jpg}
+	\caption{John Snow}
+\end{marginfigure}
+
+\begin{kaobox}[title=Not the smell but the water]
+	In the late summer of 1854, more than 500 people died of cholera within ten days around Broad Street in London's Soho. The medical consensus of the time was that bad air, the miasma, carried the disease. Since stench and cholera clustered in the same neighborhoods, the theory seemed to fit the data well. John Snow (1813--1858) drew the distribution instead of the consensus. When he marked the addresses of the dead as dots on a map, the dots gathered around a single public pump on Broad Street.
+
+	More important than the map were the cases that deviated from it. At the brewery next to the pump, none of its seventy-odd workers fell seriously ill. They drank their ration of beer and did not drink the pump's water, and the brewery had its own well. Conversely, a woman who died far away in Hampstead had liked the taste of this pump's water so much that she had it fetched every day. The exceptions that broke the correlation pointed to the cause. On the evening of September 7, Snow persuaded the local board, and the next day the pump handle was removed.
+
+	In the language of this chapter, miasma was a shortcut feature. The stench was certainly correlated with cholera, but both were merely entangled with contamination. Finding the subgroups in which the correlation breaks, and so separating the cause from the spurious correlation, is what Snow did on foot a hundred and seventy years ago. And he was honest: he himself wrote that, since the epidemic had already been subsiding before the handle was removed, the effect of that measure could not be asserted.
+
+	Snow was born into a laboring family in Yorkshire, worked from boyhood as a surgeon's apprentice, and was a teetotal vegetarian. He was also a pioneer of anesthesia: he was the physician who administered chloroform to Queen Victoria at the births of 1853 and 1857. He died of a stroke in 1858, at forty-five. It was only afterward that medicine accepted his conclusion.
+\end{kaobox}

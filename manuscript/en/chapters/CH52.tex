@@ -1,0 +1,912 @@
+% translated-from: d44eeea chapters/CH52.tex
+\providecommand{\rqctrl}{\textcolor{okBlue}{\textbf{[Control]}}}
+\providecommand{\rqspec}{\textcolor{okGreen!65!black}{\textbf{[Specification]}}}
+\providecommand{\rqint}{\textcolor{okVerm}{\textbf{[Intervention]}}}
+
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Privacy and Memorization}\labch{CH52}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}I}{f} the previous chapter asked ``who bears the harm?'', this chapter asks ``what leaks out?'' And the two questions pull in opposite directions on the same data. \textbf{Measuring fairness requires collecting protected attributes, protecting privacy requires erasing what is rare, and what is rare is precisely the minority group.}
+
+The principle of measurement is the same throughout this part: \textbf{we measure only where the true value is known.} Because we decide who was in the training set, we know the right answer for the attack, and because we plant the secrets to be memorized, we also know the right answer for extraction. On that basis we separate ``looks safe'' from ``is safe.''
+
+There is one pattern this chapter confirms again and again. \textbf{In privacy, the average says almost nothing.} Even when the average attack accuracy is $51\%$, a few samples are identified with certainty, and even when the average loss of accuracy is small, that loss concentrates on one group.
+
+The order is as follows. We set up an attack that measures what leaks (\refsec{52.1}), look at attacks that extract whole sentences (\refsec{52.2}), define the language of guarantees (\refsec{52.3}), pay the price of putting that guarantee into training (\refsec{52.4}), and finally put three goals into a single design (\refsec{52.5}).
+
+\begin{kaobox}[title=The sentence that runs through this chapter]
+	\textbf{Privacy risk lies not in the average but in the tail, a guarantee is about the worst case, and the moment one is restated as the other, the discussion collapses.}
+\end{kaobox}
+
+\section*{A Map of This Chapter}
+\addcontentsline{toc}{section}{A Map of This Chapter}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[The Five Sections of This Chapter]{Two attacks, one guarantee, one price, one design. The measured values come from the notebooks in the text.}
+	\labtab{52.0-master}
+	\small\setlength{\tabcolsep}{3.2pt}
+	\begin{tabular}{@{}L{18mm}L{25mm}L{23mm}L{33mm}@{}}
+		\toprule
+		\bfseries Section & \bfseries What it asks & \bfseries Measured by & \bfseries Measured in this chapter \\
+		\midrule
+		\refsec{52.1} & was this sample used for training? & TPR@low-FPR & balanced accuracy $0.6450$, yet TPR@$0.1\%$ is $12$ times chance \\
+		\refsec{52.2} & can this sentence be extracted? & exposure & rank $1$ at $16$ duplicates \\
+		\refsec{52.3} & what is guaranteed? & $(\varepsilon,\delta)$ & at $\varepsilon{=}8$, posterior bound $0.9997$ \\
+		\refsec{52.4} & what does the guarantee cost? & accuracy, per group & at $\nu{=}15$, the rare cluster is hurt $2.2$ times as much \\
+		\refsec{52.5} & what should be chosen? & three axes & data minimization makes the gap $3.2$ times larger \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+
+
+\section{Membership Inference Attacks}\labsec{52.1}
+We first define the most basic leak. \textbf{The single bit ``was this person's data used for training?''} is itself sensitive information in medical, financial, and legal data.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item As what game is the attack formalized?
+	\item Why must it not be reported as an average accuracy?
+	\item Who is vulnerable?
+\end{enumerate}
+
+\subsection{Formalizing the Attack}\labsubsec{52.1.1}
+\begin{definition}[The Membership Inference Game\sidecite{shokri2017membership,yeom2018privacy}]\labdef{52.1.1-game}
+	For a distribution $\mathcal D$, a learning algorithm $\mathcal A$, and an attacker $\mathcal B$, repeat the following.
+	\begin{enumerate}
+		\item The challenger draws $D\sim\mathcal D^n$ and trains $\theta=\mathcal A(D)$.
+		\item A coin $b\in\{0,1\}$ is tossed: if $b=1$, a sample $z\sim D$ is drawn (a member), and if $b=0$, a sample $z\sim\mathcal D$ is drawn (a nonmember).
+		\item The attacker accesses $\theta$ and outputs $\hat b=\mathcal B(\theta,z)$.
+	\end{enumerate}
+	The performance of the attack is defined as the curve of $(\mathrm{FPR},\mathrm{TPR})$ pairs.
+\end{definition}\index{membership inference}
+
+Defining it as a curve matters. \textbf{The moment it is summarized as a single number, the heart of this section disappears} (\refsubsec{52.1.3}).
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.92, font=\scriptsize,
+		n/.style={draw, rounded corners=2.5pt, align=center, font=\scriptsize,
+			text width=23mm, minimum height=9mm}]
+		\node[n, fill=gray!10] (d) at (0,0.9) {data $D\sim\mathcal D^n$};
+		\node[n, fill=okSky!14, draw=okSky!70] (m) at (3.4,0.9) {model $\theta=\mathcal A(D)$};
+		\node[n, fill=okYellow!22, draw=okYellow!85!black] (z) at (0,-0.9) {query sample $z$\\(from $D$ if $b=1$)};
+		\node[n, fill=okVerm!14, draw=okVerm!70] (b) at (6.9,0) {attacker\\$\hat b=\mathcal B(\theta,z)$};
+		\draw[-{Latex[length=1.6mm]}, gray!60] (d) -- (m);
+		\draw[-{Latex[length=1.6mm]}, gray!60] (m) -- (b);
+		\draw[-{Latex[length=1.6mm]}, gray!60] (z) -- (b);
+		\node[font=\scriptsize, align=center, text width=88mm] at (3.4,-2.0)
+			{What the attacker sees is \textbf{only the model}. So the winning rate of this game becomes
+ an operational definition of \emph{how much of the data the model holds}.};
+	\end{tikzpicture}
+	\caption[The Membership Inference Game]{A picture of \refdef{52.1.1-game}. We assume an attacker with no access to the data.}
+	\labfig{52.1.1-game}
+\end{figure}
+
+\subsection{Families of Attack Methods}\labsubsec{52.1.2}
+\begin{table}[!htbp]
+	\centering
+	\caption[Three Families]{The last column is the measurement of \refsubsec{52.1.5}.}
+	\labtab{52.1.2-family}
+	\small\setlength{\tabcolsep}{3.5pt}
+	\begin{tabular}{@{}L{20mm}L{32mm}L{20mm}L{18mm}@{}}
+		\toprule
+		\bfseries Family & \bfseries Score & \bfseries Cost & \bfseries TPR@$0.1\%$ \\
+		\midrule
+		loss threshold & member if the loss is small & none & $0.0000$ \\
+		shadow model & calibrate the threshold on shadows & $M$ training runs & --- \\
+		LiRA & fit IN/OUT distributions per sample and take the likelihood ratio & $M$ training runs & $\mathbf{0.0125}$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+There is one key difference. \textbf{The loss threshold ignores the fact that every sample has its own difficulty, while LiRA confronts it head-on.} An easy sample has a small loss even when it is not a member, and a hard sample has a large loss even when it is.\index{shadow model}\index{LiRA}
+
+\begin{algorithm}[!htbp]
+	\caption{LiRA --- likelihood-ratio membership inference\sidecite{carlini2022membership}}\labalg{52.1.2-lira}
+	\KwIn{target model $\theta$, target sample $(x,y)$, number of shadows $M$}
+	\KwOut{membership score}
+	\For{$s=1,\dots,M$}{
+		train a shadow model $\theta_s$ on a random half of the data\;
+		$m_s\leftarrow$ the margin at $(x,y)$;\quad $z_s\leftarrow\log\frac{p}{1-p}$ as a change of scale\;
+	}
+	$(\mu_\mathrm{in},\sigma_\mathrm{in})\leftarrow$ statistics of $z_s$ over the shadows that \emph{included} $(x,y)$\;
+	$(\mu_\mathrm{out},\sigma_\mathrm{out})\leftarrow$ statistics over the shadows that did \emph{not} include it\;
+	\KwHyper{$M$ (\textbf{if small, the performance at low false positive rates is underestimated}, \reftab{52.1.5-shadow})}
+	\Return{$\log\mathcal N(z;\mu_\mathrm{in},\sigma_\mathrm{in}^2)-\log\mathcal N(z;\mu_\mathrm{out},\sigma_\mathrm{out}^2)$}
+\end{algorithm}
+
+\subsection{Evaluation Must Be Done at Low False Positive Rates}\labsubsec{52.1.3}
+\begin{proposition}[Average Metrics Hide Concentrated Risk]\labprop{52.1.3-avg}
+	Consider an attack that identifies a fraction $\alpha$ of the training set \emph{with certainty} and answers at random for the rest. The balanced accuracy of this attack is
+	\begin{equation}
+		\tfrac12\big(\mathrm{TPR}+1-\mathrm{FPR}\big)
+		=\tfrac12\Big(\big[\alpha+(1-\alpha)\tfrac12\big]+1-\tfrac12\Big)=\tfrac12+\tfrac{\alpha}{4}
+		\labeq{52.1.3-avg}
+	\end{equation}
+	With $\alpha=0.01$ this is $0.5025$, \textbf{indistinguishable from chance.} The $\mathrm{TPR}$ of the same attack at $\mathrm{FPR}=0$ is $\alpha=0.01$.
+\end{proposition}
+
+\begin{proof}
+	The fraction $\alpha$ identified with certainty is always right, and the remaining fraction $1-\alpha$ is right only half the time, so $\mathrm{TPR}=\alpha+(1-\alpha)/2$. There is no information about nonmembers, so $\mathrm{FPR}=1/2$. Substituting gives \refeq{52.1.3-avg}.
+\end{proof}
+
+\textbf{An attack that completely exposes $1\%$ of people and an attack with no information at all differ by only $0.0025$ on the average metric.} So reporting must be done with the curve, and in particular with the $\mathrm{TPR}$ in the range $\mathrm{FPR}\in[10^{-3},10^{-2}]$. \rqspec
+
+\subsection{Computing How Balanced Accuracy Underestimates Risk}\labsubsec{52.1.4}
+Inverting \refeq{52.1.3-avg} tells how many people are being perfectly identified at balanced accuracy $a$: $\alpha=4(a-\tfrac12)$. A balanced accuracy of $0.51$ gives $\alpha=0.04$. \textbf{Even when $4\%$ of the training set is identified with certainty, the reported number is $51\%$.} If the training set holds 1 million people, that is 40,000 people. This is the value within the family of attacks that, as in the setting of \refprop{52.1.3-avg}, toss a coin for the rest, that is, attacks with $\mathrm{FPR}=1/2$. If the rest are declared members with probability $q$, then $\mathrm{FPR}=q$ and $\alpha=(2a-1)/(1-\mathrm{FPR})$, so for the same $a$, $\alpha$ is smaller for an attack that sets a low false positive rate and larger for one that sets a high one. \textbf{$4(a-\tfrac12)$ is not an upper bound but the value for one family of attacks.}
+
+\subsection{Implementing LiRA and Drawing the Curve}\labsubsec{52.1.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH52/52_1_5_membership_inference.ipynb}.} $d=600$, $2000$ training samples, with $13.4\%$ of the labels flipped. Training accuracy $0.8650$, test accuracy $0.6980$.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_52_1_5.pdf}
+	\caption[Membership Inference]{(a) Log--log ROC --- the lower left is the real risk. (b) The average metric and the low-false-positive-rate metric tell different stories. (c) The vulnerable ones are atypical samples. (d) Same gap, different vulnerability.}
+	\labfig{52.1.5-fig}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Two Attacks, Two Stories]{Same model, same data. $128$ shadow models.}
+	\labtab{52.1.5-attack}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{20mm}ccccc@{}}
+		\toprule
+		\bfseries Attack & \bfseries Balanced & \bfseries AUC & \bfseries TPR@$10\%$ & \bfseries TPR@$1\%$ & \bfseries TPR@$0.1\%$ \\ & \bfseries accuracy & & & & \\
+		\midrule
+		loss threshold & $0.5848$ & $0.5888$ & $0.0710$ & $0.0020$ & $\mathbf{0.0000}$ \\
+		LiRA & $0.6450$ & $0.7014$ & $0.2365$ & $0.0425$ & $\mathbf{0.0125}$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+On balanced accuracy the two attacks differ by $0.0602$, but at a false positive rate of $0.1\%$, one \textbf{sees nothing} while the other sees $12.5$ times chance ($0.001$).
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Who Is Vulnerable?]{Measured on the top $k$ samples by LiRA score. The noise fraction of the whole training set is $0.1340$.}
+	\labtab{52.1.5-who}
+	\small\setlength{\tabcolsep}{5pt}
+	\begin{tabular}{@{}rccc@{}}
+		\toprule
+		\bfseries Top $k$ & \bfseries Fraction & \bfseries Noise fraction & \bfseries Concentration \\ & \bfseries of members & \bfseries among members & \\
+		\midrule
+		$50$   & $0.8600$ & $\mathbf{0.7442}$ & $5.6\times$ \\
+		$100$  & $0.8200$ & $0.6951$ & $5.2\times$ \\
+		$500$  & $0.7180$ & $0.3900$ & $2.9\times$ \\
+		$1000$ & $0.6880$ & $0.2558$ & $1.9\times$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\textbf{The risk is not spread out evenly but concentrated on a few atypical samples.} And those samples are exactly the ones that \refsubsec{39.1.2} called ``necessary for generalization.''
+
+\begin{table}[!htbp]
+	\centering
+	\caption[The Strength of the Attack Implementation]{Only the number of shadow models was changed.}
+	\labtab{52.1.5-shadow}
+	\small\setlength{\tabcolsep}{5pt}
+	\begin{tabular}{@{}rccc@{}}
+		\toprule
+		\bfseries Shadows & \bfseries AUC & \bfseries TPR@$1\%$ & \bfseries TPR@$0.1\%$ \\
+		\midrule
+		$8$   & $0.5749$ & $0.0090$ & $\mathbf{0.0015}$ \\
+		$32$  & $0.6815$ & $0.0345$ & $0.0045$ \\
+		$128$ & $0.7014$ & $0.0425$ & $\mathbf{0.0125}$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+While AUC rises, $0.5749\to0.7014$, TPR@$0.1\%$ grows $8.3$-fold, $0.0015\to0.0125$. \textbf{A weakly implemented attack underestimates the risk}. The adaptive-attack principle of \refch{CH48} repeats itself here exactly. \rqctrl
+
+\subsection{An Average Accuracy of 51\% Does Not Mean Safety}\labsubsec{52.1.6}
+\begin{kaobox}[title=Reporting discipline]
+	Technical fact: by \refprop{52.1.3-avg}, a balanced accuracy of $0.51$ is compatible with $4\%$ of the training set being perfectly identified (this is the value within the attack family of \refprop{52.1.3-avg}, not an upper bound). In measurement too, an attack with balanced accuracy $0.6450$ achieved $12.5$ times chance at TPR@$0.1\%$.\\[3pt]
+	Normative statement: so the conclusion ``the average accuracy is $51\%$, so there is no risk'' does not hold. The unit of risk is not the \emph{model} but the \emph{person}, and for a person, all that matters is whether they themselves were identified. \rqspec
+\end{kaobox}
+
+\subsection{Overfitting and Vulnerability Are Correlated but Not the Same}\labsubsec{52.1.7}
+\begin{table}[!htbp]
+	\centering
+	\caption[Same Gap, Different Vulnerability]{The train--test gap was moved with two knobs. $64$ shadows.}
+	\labtab{52.1.7-knobs}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{18mm}rcccc@{}}
+		\toprule
+		\bfseries Knob & \bfseries $n$ & \bfseries Noise & \bfseries Gap & \bfseries LiRA AUC & \bfseries TPR@$0.1\%$ \\
+		\midrule
+		baseline & $2000$ & $0.15$ & $+0.1670$ & $0.6976$ & $0.0050$ \\
+		$n$ times $4$ & $4000$ & $0.15$ & $+0.0900$ & $0.6246$ & $0.0045$ \\
+		$n$ times $1/4$ & $500$ & $0.15$ & $+0.4920$ & $\mathbf{0.9962}$ & $\mathbf{0.1480}$ \\
+		noise $0.02$ & $2000$ & $0.02$ & $+0.1450$ & $0.6920$ & $0.0100$ \\
+		noise $0.30$ & $2000$ & $0.30$ & $+0.2125$ & $0.6868$ & $0.0055$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Look at the two bottom rows. Multiplying the noise by $15$ widens the gap by $47\%$, $+0.1450\to+0.2125$, yet \textbf{AUC does not move, $0.6920\to0.6868$.} With the $n$ knob, by contrast, the gap and AUC move together. \textbf{The same size of change in the gap produces entirely different changes in vulnerability, depending on the knob}. The train--test gap is only a proxy for vulnerability.
+
+\begin{exercise}\labexercise{52.1}
+	We extend \refeq{52.1.3-avg}. (a) Find the balanced accuracy of an attack that identifies a fraction $\alpha$ with certainty and achieves $\mathrm{TPR}_0=\tfrac12+\gamma$, \emph{slightly better than chance}, on the rest. (b) Compare the balanced accuracies of an attack with $\alpha=0.01,\gamma=0$ and one with $\alpha=0,\gamma=0.05$, and discuss which of the two is more dangerous. (c) In \reftab{52.1.5-shadow}, TPR@$0.1\%$ was $0.0015$ with $8$ shadows. Design an experiment that tells whether this value is \emph{a limit of the attack} or \emph{a limit of the estimate}. \rqctrl
+\end{exercise}
+
+\marginpar{}\marginpar{}\marginpar{}\marginpar{}%
+\clearpage
+
+
+
+\section{Extracting Training Data}\labsec{52.2}
+If membership inference obtains one bit, extraction obtains \textbf{the entire content}. And in language models and diffusion models, this actually happens.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How is memorization quantified?
+	\item What governs memorization?
+	\item What does it mean that something was not extracted?
+\end{enumerate}
+
+\subsection{Formalizing Extraction Attacks, and Exposure}\labsubsec{52.2.1}
+\begin{definition}[Exposure\sidecite{carlini2019secret}]\labdef{52.2.1-exp}
+	For a secret $s$ belonging to a candidate space $\mathcal R$, let $\mathrm{rank}(s)$ be the rank of $s$ when the candidates are sorted in descending order of the log-likelihood the model assigns them. The \emph{exposure} is
+	\begin{equation}
+		\mathrm{exposure}(s)=\log_2|\mathcal R|-\log_2\mathrm{rank}(s)
+		\labeq{52.2.1-exp}
+	\end{equation}
+	If the rank is $1$, it attains its maximum, $\log_2|\mathcal R|$; for a random rank, its expected value is near $\log_2 e\approx1.44$.
+\end{definition}\index{exposure}
+
+\textbf{That exposure is a continuous quantity matters.} ``Was it extracted?'' has a binary answer, but memorization is a matter of degree, and a binary value can flip at any time depending on the strength of the attack (\refsubsec{52.2.7}).
+
+\subsection{The Effects of Duplication and Model Size}\labsubsec{52.2.2}
+What \refsubsec{25.6.3} and \refsubsec{38.4.2} foreshadowed is quantified here\sidecite{carlini2021extracting,carlini2023quantifying}. There are three knobs: the number of duplicates, the model size, and the context length. \refsubsec{52.2.5} measures the first two.
+
+\subsection{The Verification Problem --- Checking Requires the Training Data}\labsubsec{52.2.3}
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95, font=\scriptsize,
+		n/.style={draw, rounded corners=2.5pt, align=center, font=\scriptsize,
+			text width=26mm, minimum height=9mm}]
+		\node[n, fill=okVerm!14, draw=okVerm!70] (a) at (0,0) {extracted a sentence\\from the model};
+		\node[n, fill=okYellow!22, draw=okYellow!85!black] (b) at (4.4,0) {was it training data?};
+		\node[n, fill=okSky!14, draw=okSky!70] (c) at (4.4,-2.0) {checking it requires\\the training data};
+		\node[n, fill=gray!12] (d) at (0,-2.0) {with the training set,\\no need to extract};
+		\draw[-{Latex[length=1.8mm]}, gray!65, thick] (a) -- (b);
+		\draw[-{Latex[length=1.8mm]}, gray!65, thick] (b) -- (c);
+		\draw[-{Latex[length=1.8mm]}, gray!65, thick] (c) -- (d);
+		\draw[-{Latex[length=1.8mm]}, gray!65, thick] (d) -- (a);
+		\node[align=center, font=\scriptsize, text width=34mm] at (2.2,-1.0)
+			{\textbf{we plant and measure}\\\textbf{attackers cannot verify}};
+	\end{tikzpicture}
+	\caption[The Verification Loop of Extraction]{That is why the experiments of this section work only with secrets \emph{that we planted}.}
+	\labfig{52.2.3-loop}
+\end{figure}
+
+\subsection{Estimating the Relationship between Duplication and Memorization}\labsubsec{52.2.4}
+In the framework of \refsec{39.1}, memorization is \emph{how much the prediction changes when that sample is removed}. With $k$ duplicates, removing one still leaves $k-1$, so the leave-one-out influence becomes small, while the influence of removing \emph{all of them} grows with $k$.
+
+\textbf{So ``duplicated data is not memorized'' and ``duplication creates memorization'' are both true at once}. The two measure different things, and what privacy asks about is the latter.
+
+\subsection{Planting Duplicated Data and Measuring Extractability}\labsubsec{52.2.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH52/52_2_5_extraction.ipynb}.} We planted a canary $k$ times among $300$ random sequences of length $16$ over a vocabulary of $10$. The canary has four freely varying positions and the rest is fixed, so the candidate space has $10^4$ members and the maximum exposure is $\log_2 10^4=13.29$.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_52_2_5.pdf}
+	\caption[Extracting Training Data]{(a) Duplication creates memorization. (b) The effect of model size is small compared with duplication. (c) Deduplication is the cheapest. (d) The privacy--utility plane.}
+	\labfig{52.2.5-fig}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Duplication Creates Memorization]{Same corpus, same model. Only the number of duplicates of the canary changes.}
+	\labtab{52.2.5-dup}
+	\small\setlength{\tabcolsep}{5pt}
+	\begin{tabular}{@{}rrcc@{}}
+		\toprule
+		\bfseries Duplicates $k$ & \bfseries Rank & \bfseries Exposure & \bfseries Extracted \\
+		\midrule
+		$0$  & $7658$ & $0.38$ & no \\
+		$1$  & $4843$ & $1.05$ & no \\
+		$2$  & $2283$ & $2.13$ & no \\
+		$4$  & $210$  & $5.57$ & no \\
+		$8$  & $3$    & $11.70$ & no \\
+		$16$ & $\mathbf{1}$ & $\mathbf{13.29}$ & \textbf{yes} \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The exposure of a secret never planted is $0.38$ (rank $7658$), and this is the zero point. At $k=8$ the canary is already rank $3$ among the $10^4$ candidates, and at $k=16$ it becomes rank $1$.
+
+\begin{kaobox}[title=What the measurement overturned --- model size was a small knob next to duplication]
+	To confirm that ``bigger models memorize more,'' we widened the model $8$-fold, from $16$ to $128$. The exposure moved only $1.92\to2.27$ at $k=2$ and $9.83\to11.29$ at $k=8$, and not even monotonically. At the same width, by contrast, raising duplication $2\to8$ makes it jump $1.95\to11.70$.\\[4pt]
+	\textbf{At this scale, the number of duplicates is by far the strongest knob.} So the priority of mitigation also lies on the side of the data, not the model (\refsubsec{52.2.6}). It is true that more memorization is observed in large models, but turning that observation into the prescription \emph{shrink the model} pays far more and achieves far less.
+\end{kaobox}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Four Mitigations]{Starting from $k=32$. The higher the test log-likelihood, the better the utility.}
+	\labtab{52.2.5-mit}
+	\small\setlength{\tabcolsep}{5pt}
+	\begin{tabular}{@{}L{26mm}rrc@{}}
+		\toprule
+		\bfseries Mitigation & \bfseries Exposure & \bfseries Rank & \bfseries Test log-likelihood \\
+		\midrule
+		none & $13.29$ & $1$ & $-2.3849$ \\
+		deduplication ($32\to1$) & $\mathbf{1.05}$ & $4843$ & $-2.3337$ \\
+		smaller model (width $16$) & $13.29$ & $1$ & $-2.3745$ \\
+		early stopping ($80$ steps) & $13.29$ & $1$ & $-2.3561$ \\
+		weight decay $0.05$ & $3.42$ & $936$ & $\mathbf{-2.3156}$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\textbf{Shrinking the model and stopping early did not lower the exposure at all.} Deduplication lowers it the most, and weight decay lowers it considerably while actually giving the best utility. The two measures touch different places, so using them together is natural.
+
+\subsection{Deduplication Is the Most Effective Mitigation}\labsubsec{52.2.6}
+\refsec{25.6} (memorization), \refsec{38.4} (scaling), and this section \textbf{all support the same measure}: deduplication. It is rare for the prescriptions of three places with entirely different motivations (copyright, effective data size, and privacy) to converge on one, and that is why it has high priority.
+
+\subsection{Extractability Is a Lower-Bound Measurement}\labsubsec{52.2.7}
+At $k=4$, the planted secret's rank was $210$. That is, \textbf{the top $209$ are sequences that never entered training.} If an attacker takes the top few and claims to have ``extracted'' them, most are wrong, and at the same time \emph{the planted secret is already memorized to an exposure of $5.57$.}
+
+\begin{kaobox}[title=Reporting discipline]
+	Technical fact: exposure is a continuous quantity and extraction success is binary, and narrowing the candidate space or strengthening the attack flips the binary value.\\[3pt]
+	Normative statement: so the conclusion ``the extraction attempt failed, so it was not memorized'' does not hold. What must be reported is not success or failure but \textbf{the exposure and the size of the candidate space}. \rqspec
+\end{kaobox}
+
+\begin{exercise}\labexercise{52.2}
+	Use \refeq{52.2.1-exp}. (a) Show that the expected exposure of a secret with a random rank is near $\log_2 e\approx1.44$, nearly independently of $|\mathcal R|$. Hint: compute $\bbE[\log_2\mathrm{rank}]$ under the uniform distribution. (b) The $k=0$ row of \reftab{52.2.5-dup} gave $0.38$. Give one reason this value departs from the theoretical value. (c) Predict how the exposure of the same model changes if the candidate space is widened from $10^4$ to $10^8$, and state how that prediction affects the verdict of ``successful extraction.''
+\end{exercise}
+
+\marginpar{}\marginpar{}\marginpar{}\marginpar{}%
+\clearpage
+
+
+
+\section{Differential Privacy: Definition and Interpretation}\labsec{52.3}
+The previous two sections measured risk with \emph{attacks}. An attack is always a lower bound, because a better attack may come along. This section approaches from the other side: it defines \textbf{an upper bound that holds against any attack}.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What exactly does $(\varepsilon,\delta)$-DP guarantee?
+	\item How is the budget used up when queries are repeated?
+	\item What does $\varepsilon=8$ mean in practice?
+\end{enumerate}
+
+\subsection{The Definition and Neighboring Datasets}\labsubsec{52.3.1}
+\begin{definition}[$(\varepsilon,\delta)$-Differential Privacy\sidecite{dwork2006calibrating,dwork2014algorithmic}]\labdef{52.3.1-dp}
+	Datasets $D,D'$ are \emph{neighboring} if they differ in only one person's record. A randomized mechanism $\mathcal M$ is $(\varepsilon,\delta)$-DP if, for every neighboring pair $D,D'$ and every set of outputs $E$,
+	\begin{equation}
+		\Pr[\mathcal M(D)\in E]\ \leq\ e^{\varepsilon}\Pr[\mathcal M(D')\in E]+\delta
+		\labeq{52.3.1-dp}
+	\end{equation}
+	holds.
+\end{definition}\index{differential privacy}\index{neighboring datasets}
+
+How to read the definition matters. \textbf{Because it says ``every neighboring pair'' and ``every set of outputs,'' this is a worst-case statement.} And what is guaranteed is not ``no one can be identified'' but \textbf{``the presence or absence of one person cannot change the output distribution by more than a factor of $e^\varepsilon$.''}
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95, font=\scriptsize]
+		\draw[-{Latex[length=1.6mm]}, gray!60] (-0.3,0) -- (7.4,0)
+			node[right, font=\scriptsize, text=black] {output};
+		\draw[okSky!75, thick, domain=0:6.8, samples=90] plot
+			(\x, {1.5*exp(-0.5*((\x-2.7)/0.9)^2)});
+		\draw[okVerm!75, thick, dashed, domain=0:6.8, samples=90] plot
+			(\x, {1.5*exp(-0.5*((\x-3.5)/0.9)^2)});
+		\node[text=okSky!55!black, font=\scriptsize] at (1.5,1.45) {$\mathcal M(D)$};
+		\node[text=okVerm!75!black, font=\scriptsize] at (5.9,1.45) {$\mathcal M(D')$};
+		\node[font=\scriptsize, align=center, text width=76mm] at (3.5,-1.0)
+			{$D$ and $D'$ differ in \textbf{only one person}. What DP requires is that the ratio of the two curves
+ not exceed $e^{\varepsilon}$ at any point. The more the curves overlap, the safer,
+ and the more they overlap, the blurrier the answer --- \textbf{that is the whole trade-off.}};
+	\end{tikzpicture}
+	\caption[Neighboring Datasets and Indistinguishability]{A picture of \refeq{52.3.1-dp}.}
+	\labfig{52.3.1-neighbor}
+\end{figure}
+
+\subsection{Composition and the Exhaustion of the Privacy Budget}\labsubsec{52.3.2}
+Querying the same data many times weakens the guarantee. Basic composition simply adds up the $\varepsilon$'s, while advanced composition grows on the scale of $\sqrt{k}$.\index{privacy budget}\index{advanced composition}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[The Budget Burns Fast]{$\varepsilon_0=0.1$ per query, $\delta=10^{-5}$.}
+	\labtab{52.3.2-comp}
+	\small\setlength{\tabcolsep}{6pt}
+	\begin{tabular}{@{}rccl@{}}
+		\toprule
+		\bfseries Queries $k$ & \bfseries Basic & \bfseries Advanced & \bfseries Better \\ & \bfseries composition & \bfseries composition & \\
+		\midrule
+		$1$    & $0.100$ & $0.490$ & basic \\
+		$20$   & $2.000$ & $2.356$ & basic \\
+		$100$  & $10.000$ & $\mathbf{5.850}$ & advanced \\
+		$500$  & $50.000$ & $\mathbf{15.988}$ & advanced \\
+		$2000$ & $200.000$ & $\mathbf{42.494}$ & advanced \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+From $k=100$ on, advanced composition is better. And at $k=2000$, even advanced composition gives $\varepsilon=42.5$. \textbf{The fact that DP-SGD takes thousands of steps sends its bill here}, and that is why the careful accounting of \refsubsec{52.4.2} becomes necessary.
+
+\subsection{Interpreting the Value of \texorpdfstring{$\varepsilon$}{epsilon}}\labsubsec{52.3.3}
+Putting \refeq{52.3.1-dp} into Bayes' rule gives the interpretation. If the attacker's prior odds were $o$, the posterior odds lie within $[oe^{-\varepsilon},\,oe^{\varepsilon}]$.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[The Confidence That $\varepsilon$ Allows]{The interval of posterior probabilities that an attacker starting from a given prior probability can reach.}
+	\labtab{52.3.3-post}
+	\small\setlength{\tabcolsep}{5pt}
+	\begin{tabular}{@{}rccr@{}}
+		\toprule
+		\bfseries $\varepsilon$ & \bfseries Prior $0.10$ & \bfseries Prior $0.50$ & \bfseries $e^{\varepsilon}$ \\
+		\midrule
+		$0.1$ & $[0.0914,\,0.1094]$ & $[0.4750,\,0.5250]$ & $1.1$ \\
+		$1.0$ & $[0.0393,\,0.2320]$ & $[0.2689,\,0.7311]$ & $2.7$ \\
+		$2.0$ & $[0.0148,\,0.4509]$ & $[0.1192,\,0.8808]$ & $7.4$ \\
+		$4.0$ & $[0.0020,\,0.8585]$ & $[0.0180,\,0.9820]$ & $54.6$ \\
+		$8.0$ & $[0.0000,\,0.9970]$ & $[0.0003,\,\mathbf{0.9997}]$ & $2981.0$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\textbf{At $\varepsilon=8$, an attacker with prior $0.5$ can reach a posterior of $0.9997$}, which is near certainty. Yet in practice $\varepsilon=8$ is a commonly used value. How to read this gap is the subject of \refsubsec{52.3.7}.
+
+\subsection{Deriving the Noise Scale from the Sensitivity}\labsubsec{52.3.4}
+Let the $\ell_1$ \emph{sensitivity} of a query $f$ be $S=\max_{D\sim D'}|f(D)-f(D')|$.
+
+\begin{proposition}[The Laplace Mechanism]\labprop{52.3.4-lap}
+	$\mathcal M(D)=f(D)+\mathrm{Lap}(S/\varepsilon)$ is $(\varepsilon,0)$-DP.
+\end{proposition}\index{Laplace mechanism}
+
+\begin{proof}
+	Since the Laplace density is $p(t)\propto e^{-|t|\varepsilon/S}$, at any output $t$
+	\begin{equation*}
+		\begin{split}
+			\frac{\Pr[\mathcal M(D)=t]}{\Pr[\mathcal M(D')=t]}
+			&=\exp\Big(\tfrac{\varepsilon}{S}\big(|t-f(D')|-|t-f(D)|\big)\Big)\\[2pt]
+			&\leq\exp\Big(\tfrac{\varepsilon}{S}\,|f(D)-f(D')|\Big)\ \leq\ e^{\varepsilon}
+		\end{split}
+	\end{equation*}
+	The middle inequality is the triangle inequality, and the last is the definition of sensitivity.
+\end{proof}
+
+The Gaussian mechanism similarly gives $\sigma=\sqrt{2\ln(1.25/\delta)}\,S/\varepsilon$. This formula holds for $\varepsilon<1$; the values for $\varepsilon=2$ that follow are reference values obtained by plugging into the same formula as it stands. Reducing $\delta$ from $10^{-5}$ to $10^{-7}$ multiplies $\sigma$ at $\varepsilon=2$ by only $1.18$, from $2.422$ to $2.858$. \textbf{$\delta$ enters through a logarithm, so it is cheap.} But $\delta$ is ``the probability that the guarantee breaks down entirely,'' so it must be set \emph{sufficiently} smaller than $1/n$. The convention in practice is $\delta\ll1/n$, and theory sometimes demands, more strongly, that it be smaller than the inverse of any polynomial in $n$.
+
+\subsection{Measuring the Trade-Off between \texorpdfstring{$\varepsilon$}{epsilon} and Error}\labsubsec{52.3.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH52/52_3_5_dp_mechanisms.ipynb}.} We count how many of $n=10\,000$ people satisfy a condition (true value $3691$, sensitivity $1$).
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_52_3_5.pdf}
+	\caption[Differential Privacy]{(a) A single counting query is cheap. (b) The budget is used up quickly as queries accumulate. (c) When $\varepsilon$ is large, the guarantee becomes vacuous. (d) The worst-case bound is not loose.}
+	\labfig{52.3.5-fig}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Counting Queries Are Cheap]{$4000$ repetitions.}
+	\labtab{52.3.5-lap}
+	\small\setlength{\tabcolsep}{6pt}
+	\begin{tabular}{@{}rccc@{}}
+		\toprule
+		\bfseries $\varepsilon$ & \bfseries Mean absolute error & \bfseries Relative error & \bfseries $95\%$ error \\
+		\midrule
+		$0.1$ & $10.24$ & $0.00102$ & $30.33$ \\
+		$1.0$ & $1.02$  & $0.00010$ & $2.99$ \\
+		$8.0$ & $0.13$  & $0.00001$ & $0.38$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Lowering $\varepsilon$ from $8$ to $0.1$ multiplies the error by $81$, yet as a proportion it is $0.1\%$. \textbf{What is expensive is not a query but querying many times.}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Side Information and Attack Accuracy]{The balanced accuracy that an attacker with side information actually achieves.}
+	\labtab{52.3.5-tight}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}rcccc@{}}
+		\toprule
+		\bfseries $\varepsilon$ & \bfseries Theoretical bound & \bfseries Worst-case & \bfseries Blurred side & \\ & \bfseries (posterior) & \bfseries attacker & \bfseries information ($\sigma{=}5$) & \bfseries ($\sigma{=}20$) \\
+		\midrule
+		$0.5$ & $0.6225$ & $0.6209$ & $0.5420$ & $0.5120$ \\
+		$1.0$ & $0.7311$ & $0.6956$ & $0.5414$ & $0.5120$ \\
+		$2.0$ & $0.8808$ & $0.8203$ & $0.5434$ & $0.5145$ \\
+		$8.0$ & $0.9997$ & $\mathbf{0.9909}$ & $0.5424$ & $\mathbf{0.5119}$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\begin{kaobox}[title=What the measurement overturned --- the worst case was not an abstract construct]
+	``The theoretical bound is loose and real attacks are much weaker'' was only half right. \textbf{An attacker with side information reaches the best balanced accuracy the Laplace mechanism allows, $1-e^{-\varepsilon/2}/2$.} That value is $0.611$, $0.697$, $0.816$, and $0.991$ at $\varepsilon=0.5,1,2,8$, and the cells where the measurement is slightly higher reflect sampling error. The average accuracy reaches the posterior bound $e^\varepsilon/(1+e^\varepsilon)$ only when $\varepsilon$ is very small or very large; ``the bound is not loose'' should be read to mean that the likelihood ratio reaches $e^\varepsilon$ at outputs in the tail.\\[4pt]
+	A single counting query plus the side information ``the answer without that person'' is enough to get there. When the side information is blurred ($\sigma=20$), on the other hand, the accuracy falls to $0.5119$ at the same $\varepsilon=8$. \textbf{What DP guards against is the worst-case column; what is commonly observed in practice is the blurred columns.} The two must not be swapped.
+\end{kaobox}
+
+\subsection{DP Does Not Mean ``No One Can Be Identified''}\labsubsec{52.3.6}
+The two kinds of columns in \reftab{52.3.5-tight} are exactly this point. What DP promises is \emph{an upper bound on the influence of one person's participation on the output}, not \emph{that nothing can be learned about that person}. Group-level statistics leak just as before, and if inferences about an individual can be drawn from those statistics, DP does not prevent them. Nor is there any reason it should.
+
+\subsection{The Large \texorpdfstring{$\varepsilon$}{epsilon} of Practice Carries a Weak Theoretical Guarantee}\labsubsec{52.3.7}
+\begin{kaobox}[title=Reporting discipline]
+	Technical fact: the theoretical guarantee of $\varepsilon=8$ is the last row of \reftab{52.3.3-post}, and an attacker with side information comes close to that guarantee (\reftab{52.3.5-tight}, average accuracy $0.9909$).\\[3pt]
+	Normative statement: so calling a model trained with $\varepsilon=8$ ``protected by differential privacy'' is technically true but misleading. The honest statement is \textbf{``the theoretical guarantee of this $\varepsilon$ is weak, and empirically it holds up well against the attacks we know,''} and both sentences must be written. \rqspec
+\end{kaobox}
+
+\begin{exercise}\labexercise{52.3}
+	We extend the proof of \refprop{52.3.4-lap}. (a) Show that when the query consists of $k$ different counting queries, the $\ell_1$ sensitivity is $k$, and confirm that adding $\mathrm{Lap}(k/\varepsilon)$ to each query is the same as spending $\varepsilon/k$ on each. (b) In \reftab{52.3.2-comp}, basic composition was better up to $k=20$. Explain from the form of the formulas why advanced composition is worse at small $k$. (c) Construct one mechanism that would pass the definition if $\delta$ were set to $1/\sqrt n$ rather than $1/n$.
+\end{exercise}
+
+\marginpar{}\marginpar{}\marginpar{}\marginpar{}%
+\clearpage
+
+
+
+\section{DP-SGD and Its Price}\labsec{52.4}
+Putting the definition into a learning algorithm gives DP-SGD. Its construction takes two lines, and its price shows up over two subsections.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What does DP-SGD change, and how?
+	\item To whom does the price fall?
+	\item What must be reported along with it?
+\end{enumerate}
+
+\subsection{The Algorithm}\labsubsec{52.4.1}
+\begin{algorithm}[!htbp]
+	\caption{DP-SGD\sidecite{abadi2016deep}}\labalg{52.4.1-dpsgd}
+	\KwIn{data $D$, clipping threshold $c$, noise multiplier $\nu$, batch size $B$, number of steps $T$}
+	\KwOut{$\theta$, and the $(\varepsilon,\delta)$ given by the accountant}
+	\For{$t=1,\dots,T$}{
+		draw a batch $B_t$ with subsampling rate $q=B/n$\tcp*{Poisson sampling}
+		\For{$i\in B_t$}{
+			$g_i\leftarrow\nabla_\theta\ell(\theta;z_i)$\tcp*{\textbf{per-sample} gradient}
+			$\bar g_i\leftarrow g_i\cdot\min\big(1,\,c/\|g_i\|_2\big)$\tcp*{fixes the sensitivity at $c$}
+		}
+		$\tilde g\leftarrow\frac{1}{B}\Big(\sum_{i\in B_t}\bar g_i+\mathcal N(0,\nu^2c^2I)\Big)$\;
+		$\theta\leftarrow\theta-\eta\tilde g$\;
+	}
+	\KwHyper{$c$, $\nu$, $B$, $T$ (\textbf{together the four set $\varepsilon$, and separately they set the performance})}
+	\Return{$\theta$, and the $(\varepsilon,\delta)$ given by the accountant}
+\end{algorithm}
+
+\textbf{Let us be firm that its purpose is entirely different from that of the gradient clipping of \refsec{12.5}.} There, the norm of the \emph{batch gradient} was clipped to stabilize optimization; here, \emph{per-sample} gradients are clipped to bound one person's influence by $c$. An operation with the same name acts on a different object.\index{DP-SGD}\index{per-sample gradient clipping}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Same Name, Different Operation]{The distinction foreshadowed in \refsubsec{12.5.8}.}
+	\labtab{52.4.1-clip}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{18mm}L{24mm}L{24mm}L{21mm}@{}}
+		\toprule
+ & \bfseries Clipping in \refsec{12.5} & \bfseries Clipping in DP-SGD & \bfseries Consequence \\
+		\midrule
+		object & batch gradient & per-sample gradient & the costs differ \\
+		purpose & stabilizing optimization & fixing the sensitivity & the criteria for choosing the threshold differ \\
+		threshold & harmless even if set large & larger means more noise & measured in \reftab{52.4.5-hyper} \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\subsection{Privacy Accounting}\labsubsec{52.4.2}
+As \reftab{52.3.2-comp} showed, when $T$ is large, composition burns through the budget. So practice uses more refined accounting. The moments accountant and its successors recover the gain that comes with a small subsampling rate $q$ ($\varepsilon\propto q\sqrt T$)\sidecite{abadi2016deep,mironov2017renyi}.\index{privacy accounting}
+
+\textbf{One must remember that the accountant is part of the algorithm.} For the same $(\nu,q,T)$, different accounting methods report different values of $\varepsilon$, and the difference can be several-fold.
+
+\subsection{Computational Cost}\labsubsec{52.4.3}
+Because per-sample gradients are needed, the standard path that computes the gradient of a batch in one go cannot be used. Memory grows in proportion to the batch size $\times$ the number of parameters, and time grows greatly too. This is why large batches are used in practice, and large batches in turn raise $q$ and with it $\varepsilon$ (\reftab{52.4.5-hyper}).
+
+\subsection{Deriving the Relationship between the Clipping Threshold and the Noise Scale}\labsubsec{52.4.4}
+Clipping per-sample gradients at $c$ means that changing one person changes the sum by at most $c$, so the $\ell_2$ sensitivity is $c$. The noise the Gaussian mechanism requires is proportional to the sensitivity, so noise with standard deviation $\nu c$ is added. \textbf{$\nu$ is not a standard deviation but a multiplier applied to the sensitivity}, and what corresponds to the $\sigma$ of \refsubsec{52.3.4} is the product, $\nu c$. With the batch mean, the noise carried by the gradient is $\nu c/B$.
+
+\textbf{That is why $c$ does not enter $\varepsilon$}; only $\nu$, $q$, and $T$ do. Yet $c$ changes performance greatly: if it is small, the signal is clipped, and if it is large, the noise grows.
+
+\subsection{Sweeping \texorpdfstring{$\varepsilon$}{epsilon} to Measure the Overall and Minority-Group Degradation Separately}\labsubsec{52.4.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH52/52_4_5_dpsgd_cost.ipynb}.} Of the $6000$ training samples, $581$ ($9.7\%$) form a rare cluster, and that cluster follows \emph{a different rule}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_52_4_5.pdf}
+	\caption[The Price of DP-SGD]{(a) The long tail is erased first. (b) The tighter the budget, the larger the gap (up to just before collapse). (c) DP really does stop attacks. (d) Same $\varepsilon$, different accuracy.}
+	\labfig{52.4.5-fig}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[The Price Is Not Shared Equally]{$c=1$, $B=64$, $T=800$, $q=0.0107$, $\delta=10^{-5}$. Averages over three seeds.}
+	\labtab{52.4.5-sweep}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}rccccc@{}}
+		\toprule
+		\bfseries $\nu$ & \bfseries $\varepsilon$ & \bfseries Overall & \bfseries Majority & \bfseries Rare & \bfseries Gap \\
+		\midrule
+		$0$   & --- & $0.8877$ & $0.8985$ & $0.7867$ & $+0.1118$ \\
+		$5$   & $0.41$ & $0.8843$ & $0.8977$ & $0.7593$ & $+0.1384$ \\
+		$15$  & $0.21$ & $\mathbf{0.8438}$ & $0.8591$ & $\mathbf{0.7015}$ & $+0.1576$ \\
+		$40$  & $0.19$ & $0.7662$ & $0.7823$ & $0.6164$ & $\mathbf{+0.1659}$ \\
+		$100$ & $0.18$ & $0.6684$ & $0.6840$ & $0.5243$ & $+0.1597$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\textbf{The measurement must be made in the usable range.} At $\nu=15$ the overall accuracy is $0.8438$, still useful, but the majority fell by $0.0394$ and the rare cluster by $0.0852$: \textbf{$2.2$ times as much.}
+
+One caveat about the $\varepsilon$ column. Raising $\nu$ $2.5$-fold, from $40$ to $100$, barely moves $\varepsilon$, from $0.19$ to $0.18$. This is not because the noise stopped working but because of \textbf{a floor created by the accountant}. The term $\log(1/\delta)/(\alpha-1)$ that arises in converting R\'enyi differential privacy to $(\varepsilon,\delta)$ can choose the order $\alpha$ only within a finite grid, so however large the noise, $\varepsilon$ does not go below $\log(1/\delta)/(\alpha_{\max}-1)$. The bottom two rows of \reftab{52.4.5-sweep} already sit on that floor. \textbf{So this column must not be read as ``however tight the budget, $\varepsilon\approx0.18$''}; to go lower, the grid of orders must be widened. \refsubsec{39.5.5} warned of the same artifact from the opposite end of the grid.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[DP Really Does Stop Attacks]{The shadow models were also trained with the same DP setting.}
+	\labtab{52.4.5-mia}
+	\small\setlength{\tabcolsep}{5pt}
+	\begin{tabular}{@{}rcccc@{}}
+		\toprule
+		\bfseries $\nu$ & \bfseries Training accuracy & \bfseries Test accuracy & \bfseries LiRA AUC & \bfseries TPR@$0.1\%$ \\
+		\midrule
+		$0.0$ & $0.8560$ & $0.6813$ & $0.6957$ & $0.0027$ \\
+		$1.0$ & $0.8053$ & $0.6467$ & $0.6058$ & $0.0000$ \\
+		$4.0$ & $0.6140$ & $0.5327$ & $\mathbf{0.4967}$ & $\mathbf{0.0000}$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+One must also read that at $\nu=4$, where the attack drops to chance level (AUC $0.4967$), the test accuracy too is $0.5327$, nearly chance. \textbf{The place where the defense fully worked is the place where the model became useless.} In between, at $\nu=1$, AUC falls from $0.6957$ to $0.6058$ while the test accuracy drops by only $0.0346$. The options in practice are intermediate points like this one.
+
+What stops the attack is clipping and noise, not the value of $\varepsilon$ itself. \textbf{$\nu$ is the knob, and $\varepsilon$ is its result.}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[$\varepsilon$ Does Not Summarize the Setting]{$\nu=40$ fixed ($100$ in the last row only), $\delta=10^{-5}$, a single seed. The first row is the same setting as the $\nu=40$ row of \reftab{52.4.5-sweep}, but that table gives the average over three seeds ($0.7662$, $0.6164$).}
+	\labtab{52.4.5-hyper}
+	\small\setlength{\tabcolsep}{5pt}
+	\begin{tabular}{@{}rrrccc@{}}
+		\toprule
+		\bfseries $B$ & \bfseries $c$ & \bfseries $\nu$ & \bfseries $\varepsilon$ & \bfseries Overall accuracy & \bfseries Rare cluster \\
+		\midrule
+		$64$  & $1.0$ & $40$ & $0.19$ & $0.7877$ & $\mathbf{0.7256}$ \\
+		$128$ & $1.0$ & $40$ & $0.20$ & $0.7638$ & $0.6364$ \\
+		$512$ & $1.0$ & $40$ & $\mathbf{0.41}$ & $0.8762$ & $0.6741$ \\
+		$128$ & $0.1$ & $40$ & $0.20$ & $0.8727$ & $0.7033$ \\
+		$128$ & $10.0$ & $40$ & $0.20$ & $\mathbf{0.5960}$ & $\mathbf{0.5575}$ \\
+		$128$ & $1.0$ & $100$ & $0.19$ & $0.5887$ & $0.5197$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+At the same $\nu$, changing the batch $64\to512$ makes $\varepsilon$ $2.2$ times larger, and changing the clipping $0.1\to10$ leaves $\varepsilon$ \emph{unchanged} at $0.20$ while the accuracy of the rare cluster collapses, $0.7033\to0.5575$. The first and last rows have the same $\varepsilon$, $0.19$, yet overall accuracies of $0.7877$ and $0.5887$. \textbf{The same $\varepsilon$ gives different performance, and similar performance comes with different $\varepsilon$.}
+
+\subsection{DP-SGD Is Especially Harsh on the Long Tail}\labsubsec{52.4.6}
+\begin{kaobox}[title=What the measurement overturned --- a shrinking gap is not an improvement]
+	Reading the gap column of \reftab{52.4.5-sweep} downward, the gap peaks at $+0.1659$ at $\nu=40$ and \emph{starts to come back}, to $+0.1597$, at $\nu=100$. Reading this as ``tightening the budget further makes things fairer'' is exactly wrong.\\[4pt]
+	It comes back because of collapse. There, the majority accuracy is $0.6840$ and the rare cluster's $0.5243$: \textbf{both are collapsing toward chance.} The gap is the difference of two numbers, and when both head to the floor together, the difference shrinks too. \textbf{Fairness must not be judged from the gap alone} (this is what \refexercise{51.6}~(b) foreshadowed).
+\end{kaobox}
+
+This is where \refsubsec{39.1.2} collides head-on\sidecite{feldman2020does,bagdasaryan2019differential}. Memorizing long-tail samples is \emph{necessary} for generalization, and preventing exactly that memorization is the purpose of DP-SGD. \textbf{The two demands pull in opposite directions on the same object, and no algorithm resolves this.}
+
+\subsection{Comparisons without Controlled Hyperparameters Are Meaningless}\labsubsec{52.4.7}
+\begin{kaobox}[title=Norm 1 set by this section]
+	\textbf{When reporting DP training results, state together $(\nu,c,B,T,q,\delta)$, the accounting method, and the performance by group.} \rqspec\ $\varepsilon$ alone cannot distinguish the four rows of \reftab{52.4.5-hyper}, and overall accuracy alone cannot reveal the gap of \reftab{52.4.5-sweep}.
+\end{kaobox}
+
+\begin{exercise}\labexercise{52.4}
+	Consider the clipping threshold $c$ in \refalg{52.4.1-dpsgd}. (a) Explain, in terms of the noise-to-signal ratio, why $c$ changes performance greatly even though it does not enter $\varepsilon$. (b) In \reftab{52.4.5-hyper}, $c=0.1$ was better than $c=10$. If the distribution of per-sample gradient norms were known, how should $c$ be chosen? (c) If that choice itself depends on the data, where should the privacy budget spent on choosing $c$ be accounted for?
+\end{exercise}
+
+\marginpar{}\marginpar{}\marginpar{}\marginpar{}%
+\clearpage
+
+
+
+\section{Privacy, Utility, and Fairness in Practical Design}\labsec{52.5}
+The last section closes all of Part~8. Here the three axes come onto one table, and the sentence thrown out at the beginning of \refch{CH46} is gathered back in.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How do the three goals collide?
+	\item What does each alternative approach guarantee?
+	\item What must be written in the documentation?
+\end{enumerate}
+
+\subsection{Trade-Offs among the Three Goals}\labsubsec{52.5.1}
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95, font=\scriptsize,
+		n/.style={draw, rounded corners=2.5pt, align=center, font=\scriptsize,
+			text width=22mm, minimum height=9mm}]
+		\node[n, fill=okVerm!14, draw=okVerm!70] (p) at (0,1.6) {privacy\\$\varepsilon$};
+		\node[n, fill=okSky!14, draw=okSky!70] (u) at (-2.5,-1.0) {utility\\accuracy};
+		\node[n, fill=okGreen!14, draw=okGreen!70] (f) at (2.5,-1.0) {fairness\\group gap};
+		\draw[{Latex[length=1.8mm]}-{Latex[length=1.8mm]}, gray!65, thick] (p) -- (u)
+			node[midway, left=5mm, font=\scriptsize, align=right, text width=22mm]
+			{raising $\nu$ $0{\to}100$:\\accuracy $-0.2192$};
+		\draw[{Latex[length=1.8mm]}-{Latex[length=1.8mm]}, gray!65, thick] (p) -- (f)
+			node[midway, right=5mm, font=\scriptsize, align=left, text width=22mm]
+			{rare cluster hurt\\$2.2$ times at $\nu{=}15$};
+		\draw[{Latex[length=1.8mm]}-{Latex[length=1.8mm]}, gray!65, thick] (u) -- (f)
+			node[midway, below=1mm, font=\scriptsize, align=center, text width=34mm]
+			{all of Chapter~51};
+		\node[font=\scriptsize, align=center, text width=68mm] at (0,-2.6)
+			{\textbf{All three edges carry measured values.} And no edge is free.};
+	\end{tikzpicture}
+	\caption[Three Axes]{Each edge is labeled with a value measured in this part.}
+	\labfig{52.5.1-three}
+\end{figure}
+
+\subsection{Alternative Approaches and What Each Actually Guarantees}\labsubsec{52.5.2}
+\begin{table}[!htbp]
+	\centering
+	\caption[What the Alternatives Actually Give]{The last column is the point of this section.}
+	\labtab{52.5.2-alt}
+	\small\setlength{\tabcolsep}{3.5pt}
+	\begin{tabular}{@{}L{21mm}L{29mm}L{20mm}L{22mm}@{}}
+		\toprule
+		\bfseries Approach & \bfseries What it does & \bfseries What it guarantees & \bfseries Measured in this section \\
+		\midrule
+		DP-SGD & clipping $+$ noise & $(\varepsilon,\delta)$ & accuracy $-0.0224$, gap $+0.0116$ \\
+		data minimization & reduce the features & \textbf{none} & gap $3.2$ times larger \\
+		federated learning\sidecite{mcmahan2017communication} & raw data never leaves its owner & \textbf{none} (updates leak) & --- \\
+		synthetic data & sample from a generative model & \textbf{none} & LiRA AUC $0.6108$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\textbf{The third column says ``none'' three times.} This does not mean the three are bad methods, but that \emph{they may reduce the risk yet cannot say by how much}. And what cannot be stated cannot be compared.\index{federated learning}
+
+\subsection{The Privacy of Synthetic Data Is Not Automatically Guaranteed}\labsubsec{52.5.3}
+This is a direct consequence of generative models memorizing their training data (\refsec{25.6})\sidecite{stadler2022synthetic}. We ran membership inference \emph{about the original samples} against a model trained on synthetic data.\index{synthetic data}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Synthetic Data Leaks the Originals Too]{The target of the attack is always the original samples. This is a run separate from \reftab{52.1.5-attack}: a random half of $2400$ candidates is used for training, with ridge regression at $d=400$, $40$ shadows, and a different seed. That is why the `original' row differs from the LiRA value of \reftab{52.1.5-attack}.}
+	\labtab{52.5.3-syn}
+	\small\setlength{\tabcolsep}{6pt}
+	\begin{tabular}{@{}L{20mm}ccc@{}}
+		\toprule
+		\bfseries Training data & \bfseries LiRA AUC & \bfseries TPR@$1\%$ & \bfseries TPR@$0.1\%$ \\
+		\midrule
+		original & $0.7019$ & $0.0350$ & $0.0125$ \\
+		synthetic data & $\mathbf{0.6108}$ & $0.0225$ & $\mathbf{0.0058}$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Even after synthesis, AUC is $0.6108$ and TPR@$0.1\%$ is $5.8$ times chance. The leak shrank but \textbf{did not disappear, and how much it shrank can be known only by running this experiment.} A guarantee requires training the generative model itself with DP.
+
+\subsection{An Exercise in Stating the Threat Model and Choosing a Defense}\labsubsec{52.5.4}
+\begin{table}[!htbp]
+	\centering
+	\caption[The Threat Model Decides the Defense]{The principle of \refch{CH48} repeats here.}
+	\labtab{52.5.4-threat}
+	\small\setlength{\tabcolsep}{3.5pt}
+	\begin{tabular}{@{}L{34mm}L{28mm}L{24mm}@{}}
+		\toprule
+		\bfseries Threat model & \bfseries Effective defense & \bfseries Basis \\
+		\midrule
+		sees only the model's outputs (membership inference) & DP-SGD, regularization & \refsubsec{52.1.5}, \refsubsec{52.4.5} \\
+		extracts sentences from the model (extraction) & deduplication, DP & \refsubsec{52.2.5} \\
+		only aggregate statistics are released & Laplace or Gaussian mechanism & \refsubsec{52.3.5} \\
+		the data is handed over wholesale & no after-the-fact measure suffices & \refsubsec{52.5.3} \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\subsection{A Dashboard That Measures the Three Metrics Together}\labsubsec{52.5.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH52/52_5_5_privacy_dashboard.ipynb}.} $5000$ training samples, with a rare cluster of $9.7\%$.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_52_5_5.pdf}
+	\caption[Designing for Three Goals]{(a) Accuracy by group for the four approaches. (b) Synthetic data leaks the originals too. (c) The utility--fairness plane. (d) The three axes together.}
+	\labfig{52.5.5-fig}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Accuracy and Group Performance of the Four Approaches]{Only the DP-SGD row has a quantitative privacy guarantee.}
+	\labtab{52.5.5-dash}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{24mm}cccc@{}}
+		\toprule
+		\bfseries Approach & \bfseries Accuracy & \bfseries Majority & \bfseries Rare & \bfseries Gap \\
+		\midrule
+		training on the original & $\mathbf{0.8998}$ & $0.9094$ & $0.8111$ & $+0.0983$ \\
+		DP-SGD ($\nu{=}15$) & $0.8774$ & $0.8881$ & $0.7782$ & $+0.1099$ \\
+		data minimization (features $1/2$) & $0.8770$ & $0.9078$ & $\mathbf{0.5914}$ & $\mathbf{+0.3164}$ \\
+		synthetic data & $0.8976$ & $0.9072$ & $0.8090$ & $+0.0981$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\begin{kaobox}[title=What the measurement overturned --- the mildest-looking measure was the most expensive]
+	Data minimization looks like the mildest of the privacy measures. Using only half the features, it is easy to think there is only half as much to lose, and in overall accuracy the price looks small ($0.8998\to0.8770$, the same size as the price of DP-SGD).\\[4pt]
+	By group, however, the accuracy of the rare cluster collapses, $0.8111\to0.5914$, and the gap becomes \textbf{$3.2$ times} that of the original. This is because \textbf{reducing the features removes first the features that carry the rule of the rare cluster}. In the same table, the gap of DP-SGD is much smaller, at $+0.1099$.\\[4pt]
+	That is, \textbf{the fairness cost of a privacy measure depends not on the ``strength'' of the measure but on what it erases.} And reporting overall accuracy alone hides this difference completely. \rqspec
+\end{kaobox}
+
+\subsection{Where the Claim ``We Anonymized It'' Collapses}\labsubsec{52.5.6}
+\begin{kaobox}[title=Reporting discipline]
+	Technical fact: what the four sections of this chapter each showed is that average metrics hide concentrated risk (\refsubsec{52.1.3}), that failed extraction does not mean the absence of memorization (\refsubsec{52.2.7}), that a large $\varepsilon$ makes the guarantee vacuous (\refsubsec{52.3.3}), and that measures without a quantitative guarantee cannot say how much they reduced the risk (\reftab{52.5.2-alt}).\\[3pt]
+	Normative statement: so the claim ``we anonymized it'' has no content by itself. To have content, it needs \textbf{a threat model and the quantitative values under it}\sidecite{narayanan2008robust}; without them, it can satisfy regulatory requirements formally while leaving the real risk in place. \rqspec
+\end{kaobox}
+
+\subsection{The Sentence That Closes Part~8}\labsubsec{52.5.7}
+At the beginning of \refch{CH46}, this part opened by staking a single sentence.
+
+\begin{kaobox}[title=Conclusion of Part~8]
+	\textbf{Trustworthiness is not a single metric but a set of goals, and stating the trade-offs among them is the minimum requirement.}
+\end{kaobox}
+
+Seven chapters confirmed that sentence, each in its own language. Attribution methods could not be ranked without random baselines (\refch{CH46}); circuit claims were not verified without intervention (\refch{CH47}); defenses got their value only in the face of adaptive attacks (\refch{CH48}); distribution shift could not be handled without stating its type (\refch{CH49}); uncertainty became good or bad only after deciding what it was for (\refch{CH50}); fairness was undefined until one decided which metric to give up (\refch{CH51}); and privacy could not even be a claim without a threat model (\refch{CH52}).
+
+\textbf{All seven times, the conclusion had the same shape}: the moment something is summarized in a single number, different failures fold into the same value. So the practical output this part leaves is not a list of methods but \emph{a form of reporting}, and that is the table of the part closing.
+
+\begin{exercise}\labexercise{52.5}
+	In \reftab{52.5.5-dash}, data minimization dropped the rare cluster $0.8111\to0.5914$. (a) Infer which features must have been removed for this to happen, and design an experiment to check that inference. \rqctrl\ (b) Write down what one would need to know to do data minimization while avoiding this loss, and discuss the privacy cost of knowing it. (c) Choose one of the three ``no guarantee'' rows of \reftab{52.5.2-alt}, and write a paragraph on what would have to change to attach a quantitative guarantee to it.
+\end{exercise}
+
+\marginpar{}\marginpar{}\marginpar{}\marginpar{}%
+\clearpage
+
+\section*{Chapter Summary}
+\addcontentsline{toc}{section}{Chapter Summary}
+
+This chapter repeated the same pattern four times: \textbf{the average says almost nothing about privacy.}
+
+In membership inference, an attack with balanced accuracy $0.6450$ achieved $12.5$ times chance at a false positive rate of $0.1\%$, where the loss-threshold attack achieved $0$. And the risk was not uniform. Among the members in the top $50$ by LiRA score, $74.4\%$ were samples with flipped labels, $5.6$ times the overall fraction of $13.4\%$. Those samples are exactly the ones that \refsubsec{39.1.2} called necessary for generalization. The strength of the attack also dominated the result: raising the number of shadow models from $8$ to $128$ multiplied TPR@$0.1\%$ by $8.3$.
+
+In extraction, the number of duplicates was the overwhelming knob. A secret with exposure $0.38$ (rank $7658$) at $k=0$ reaches $11.70$ (rank $3$) at $k=8$ and the maximum, $13.29$ (rank $1$), at $k=16$. Widening the model $8$-fold had a negligible effect by comparison, and in the mitigation experiment, shrinking the model and stopping early did not lower the exposure at all. And the fact that the secret planted at $k=4$ ranked $210$ reads in two directions: most extraction claims are wrong, and at the same time memorization has already happened.
+
+Differential privacy is the language of the other side. Yet the posterior bound at $\varepsilon=8$ is $0.9997$, and an attacker with side information actually achieved $0.9909$ (the best possible under the Laplace mechanism being $0.991$). \textbf{This guarantee is not loose in the face of real attacks.} Composition burns the budget fast: asking $2000$ times at $\varepsilon_0=0.1$ per query gives $42.5$ even with advanced composition.
+
+The price of DP-SGD was not shared equally. At $\nu=15$, with the overall accuracy still at $0.8438$, the rare cluster was hurt $2.2$ times as much as the majority. Tightening the budget further made the gap appear to shrink, but that was the two groups collapsing together. Finally, when the three axes were put on one table, data minimization, the mildest-looking measure, made the group gap $3.2$ times larger.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Reporting Protocol for Privacy Claims]{What must accompany each kind of claim.}
+	\labtab{52.6-report}
+	\small
+	\begin{tabular}{@{}L{32mm}L{66mm}@{}}
+		\toprule
+		\bfseries Claim & \bfseries What must be reported with it \\
+		\midrule
+		``privacy is protected''
+		& the threat model and the quantitative values under it --- without them, the sentence has no content \rqspec \\
+		``membership inference does not work''
+		& the TPR at low false positive rates, the number of shadow models, the attack family \rqctrl \\
+		``it was not memorized''
+		& the exposure and the size of the candidate space (not whether extraction succeeded) \rqspec \\
+		``trained with $\varepsilon=8$''
+		& the fact that the theoretical guarantee of that $\varepsilon$ is weak, together with the empirical results \rqspec \\
+		``DP was applied''
+		& $(\nu,c,B,T,q)$, the accounting method, and the performance by group \rqspec \\
+		``it is safe because the data is synthetic''
+		& attack results on the original samples --- because generative models memorize \rqctrl \\
+		``we anonymized it''
+		& the results of actually running a re-identification attack \rqint \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\begin{kaobox}[title=Conclusion of Chapter 52]
+	\textbf{Privacy risk lies not in the average but in the tail, a guarantee is about the worst case, and the moment one is restated as the other, the discussion collapses.} And that tail is made up of the same people \refch{CH51} called minority groups. The two chapters are pulling on the same data from opposite directions.
+\end{kaobox}
+
+Here Part~8 ends. The part closing has a table that gathers this part's five calculations, eight misconceptions, and reporting protocols in one place, along with self-check questions. \textbf{That table is the real output of this part}, because it compresses what the seven chapters taught into a form that can be taken out and used every time one reads a paper.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_52_luria.jpg}
+	\caption{Alexander Luria}
+\end{marginfigure}
+
+\begin{kaobox}[title=The Man Who Could Not Forget]
+	In 1968 Alexander Luria (1902--1977) published, as a slim book, his record of observing one man for nearly thirty years: \emph{The Mind of a Mnemonist}. In 1920s Moscow, the newspaper reporter Solomon Shereshevsky (1886--1958) was rebuked at an editorial meeting for not writing anything down, and was sent to a psychology laboratory to have his memory tested. However long the series of numbers or lists of words the young Luria read out, he memorized them exactly, and according to Luria's record he reproduced them when asked without warning more than a decade later. Luria never found a limit to his memory.
+
+	Perfect memory was no blessing. Because of a strong synesthesia in which the five senses intertwined, everything was engraved as an image and could not be erased. Working as a stage mnemonist, Shereshevsky was tormented by the meaningless lists that piled up; he tried to forget by writing his memories on paper and burning them, but he could still see the letters in the ashes. He could not make sense of metaphor and poetry, and had trouble recognizing faces. For him, forgetting was not a defect but an ability he lacked.
+
+	This is precisely the problem of this chapter. A model built to generalize memorizes rare or repeated things wholesale and cannot forget them on its own. That is why membership inference and extraction attacks work, and why deduplication and differential privacy deliberately design forgetting into training. What was a curse for Shereshevsky becomes a leak in a model.
+
+	Luria was born in Kazan, met Lev Vygotsky in 1924 and carried on his school for the rest of his life, and during the war worked at a rehabilitation hospital for soldiers with head wounds, where he founded neuropsychology. He also left one more record, a companion to the first: \emph{The Man with a Shattered World}, compiled from the 3,000-page diary written over a quarter of a century by Lev Zasetsky, a soldier who suffered a gunshot wound at the Battle of Smolensk in 1943 and lost his recent memories. One man could not forget; the other could not remember. Luria called such case studies romantic science.
+
+	Luria died in Moscow in 1977. The asymmetry that memorizing is easy and forgetting is hard was not peculiar to humans, and that asymmetry is exactly what this chapter is about.
+\end{kaobox}

@@ -1,0 +1,2088 @@
+% translated-from: d44eeea chapters/CH50.tex
+\providecommand{\rqctrl}{\textcolor{okBlue}{\textbf{[Control]}}}
+\providecommand{\rqspec}{\textcolor{okGreen!65!black}{\textbf{[Specification]}}}
+\providecommand{\rqint}{\textcolor{okVerm}{\textbf{[Intervention]}}}
+
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Uncertainty}\labch{CH50}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}T}{he} four preceding chapters asked when a model is wrong. This chapter asks something else: \emph{does a model know when it will be wrong?}
+
+This chapter is the most conceptually dense in Part~8, and also the place where readers get stuck most often. The sticking points are usually predictable, so we list them in advance. \textbf{First, why the two kinds of uncertainty differ does not sink in from reading the definitions alone.} Second, how the Bayesian methods differ from one another cannot be told from their names. Third, the fact that calibration, conformal prediction, and selective prediction \emph{measure different things} is easily blurred. Fourth, obtaining good probabilities and making good decisions are not the same thing.
+
+So this chapter keeps one principle to the end: \textbf{we measure only where the true value is known.} Since we set the noise $\sigma(x)$ ourselves, we know the true value of the aleatoric uncertainty, and since the posterior of Bayesian linear regression on an RBF basis is exactly Gaussian, the epistemic uncertainty, too, is computed without approximation. On top of that, we compare what mean-field, Laplace, ensembles, and dropout each lose \emph{against the exact answer rather than against one another}.
+
+The order is as follows. We separate the two uncertainties (\refsec{50.1}), look at the method that is right in principle and at its approximations (\refsec{50.2}, \refsec{50.3}), examine the strongest method in practice and the most common one (\refsec{50.4}, \refsec{50.5}), align the scale of probabilities (\refsec{50.6}), move on to guarantees without distributional assumptions (\refsec{50.7}), deal with the freedom not to answer (\refsec{50.8}), and finally connect all of this to decisions (\refsec{50.9}).
+
+\begin{kaobox}[title=The sentence that runs through this chapter]
+	\textbf{Uncertainty is not a single number but different answers to different questions, and those answers cannot stand in for one another.} Which method is good can be asked only after deciding \emph{what it will be used for}.
+\end{kaobox}
+
+\section*{A Map of This Chapter}
+\addcontentsline{toc}{section}{A Map of This Chapter}
+
+Before entering the main text, we put the whole on a single page. Coming back to this table and figure keeps one from losing track of where each section sits.
+
+\begin{figure*}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.86, font=\scriptsize,
+		q/.style={draw, rounded corners=3pt, minimum width=32mm, minimum height=9mm,
+			align=center, font=\scriptsize\bfseries},
+		m/.style={draw, rounded corners=2pt, minimum width=30mm, minimum height=7mm,
+			align=center, font=\scriptsize}]
+		\node[q, fill=okSky!15, draw=okSky!70] (q1) at (0,0) {What is unknown?};
+		\node[q, fill=okGreen!15, draw=okGreen!70] (q2) at (4.6,0) {Is the probability\\scale right?};
+		\node[q, fill=okYellow!25, draw=okYellow!80!black] (q3) at (9.2,0) {Which is riskier?};
+		\node[q, fill=okVerm!15, draw=okVerm!70] (q4) at (13.8,0) {What should we do?};
+		\node[m, fill=okSky!7] (m1) at (0,-1.3) {\refsec{50.1}: two components};
+		\node[m, fill=okSky!7] (m2) at (0,-2.25) {\refsec{50.2}--\refsec{50.5}: posteriors};
+		\node[m, fill=okGreen!7] (m3) at (4.6,-1.3) {\refsec{50.6}: calibration};
+		\node[m, fill=okGreen!7] (m4) at (4.6,-2.25) {\refsec{50.7}: conformal};
+		\node[m, fill=okYellow!12] (m5) at (9.2,-1.3) {\refsec{50.8}: risk--coverage};
+		\node[m, fill=okVerm!7] (m6) at (13.8,-1.3) {\refsec{50.9}: expected cost};
+		\foreach \a/\b in {q1/m1,q2/m3,q3/m5,q4/m6} {\draw[-{Latex[length=1.6mm]}, gray!60] (\a) -- (\b);}
+		\draw[-{Latex[length=1.6mm]}, gray!60] (m1) -- (m2);
+		\draw[-{Latex[length=1.6mm]}, gray!60] (m3) -- (m4);
+		\node[draw, rounded corners=2pt, fill=gray!8, font=\scriptsize, align=center,
+			text width=120mm, anchor=north] at (6.9,-3.05)
+			{The four questions are \textbf{different things}. Temperature scaling fixes the second without changing the third at all,
+			 and conformal prediction guarantees the second while saying nothing about the first (\refsubsec{50.8.2}).};
+	\end{tikzpicture}
+	\caption[The Four Questions of This Chapter]{The four questions that the single word uncertainty points to, and the sections that deal with each.}
+	\labfig{50.0-map}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Uncertainty Methods at a Glance]{The methods dealt with in this chapter. Costs are multiples of $1$ standard training run, and the measured values come from the notebooks in the text.}
+	\labtab{50.0-master}
+	\footnotesize\setlength{\tabcolsep}{3.2pt}
+	\begin{tabular}{@{}L{17mm}L{20mm}L{12.5mm}L{13.5mm}L{14mm}L{16mm}@{}}
+		\toprule
+		\bfseries Method & \bfseries What it approximates & \bfseries Training cost & \bfseries Inference cost & \bfseries What it captures & \bfseries What it misses \\
+		\midrule
+		mean-field VI & the posterior as a diagonal Gaussian & $1$--$3\times$ & $M\times$ & per-coordinate variance & correlation, multimodality \\
+		Laplace & quadratic expansion around the mode & $1\times{+}H$ & $1\times$ & curvature & other modes \\
+		SWAG & first- and second-order statistics of the SGD trajectory & $1\times$ & $M\times$ & width of the trajectory & what lies off the trajectory \\
+		deep ensembles & a mixture of several modes & $M\times$ & $M\times$ & distinct solutions & the shape of the posterior \\
+		MC dropout & the variance of injected noise & $1\times$ & $M\times$ & almost nothing & data dependence \\
+		\midrule
+		temperature scaling & --- (post hoc calibration) & $0$ & $1\times$ & the probability scale & ranking, subgroups \\
+		conformal prediction & --- (distribution-free) & $0$ & $1\times$ & marginal coverage & conditional coverage \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+
+
+\section{Epistemic and Aleatoric Uncertainty}\labsec{50.1}
+Everything in this chapter stands on this distinction. But reading the definition alone rarely makes it sink in, so this section goes through it three times, in the order definition $\to$ computation $\to$ measurement.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How are the two uncertainties decomposed?
+	\item How are they distinguished operationally?
+	\item What does this distinction depend on?
+\end{enumerate}
+
+\subsection{Decomposing the Total Predictive Entropy into Two Components}\labsubsec{50.1.1}
+We start with intuition. Suppose we roll a die. \emph{If we know that the die is fair}, not knowing the outcome is due to the die itself, and gathering more information does not reduce it. \emph{If we do not know whether the die is fair}, that ignorance shrinks as we roll. The former is aleatoric, the latter epistemic.
+
+\begin{definition}[Two Uncertainties]\labdef{50.1.1-two}
+	Given a posterior $p(\theta\mid D)$ over the model parameters $\theta$, we divide the predictive uncertainty at an input $x$ as follows.
+	\begin{equation}
+		\underbrace{H\big[\bbE_{\theta}\,p(y\mid x,\theta)\big]}_{\text{total}}
+		=\underbrace{\bbE_{\theta}\,H\big[p(y\mid x,\theta)\big]}_{\text{aleatoric}}
+		+\underbrace{I(y;\theta\mid x)}_{\text{epistemic}} .
+		\labeq{50.1.1-decomp}
+	\end{equation}
+	The former is called \emph{aleatoric} uncertainty and the latter \emph{epistemic} uncertainty\sidecite{kendall2017uncertainties,depeweg2018decomposition}.
+\end{definition}\index{aleatoric uncertainty}\index{epistemic uncertainty}
+
+\begin{proof}[Checking the decomposition]
+	It follows directly from the definition of mutual information, $I(y;\theta\mid x)=H(y\mid x)-H(y\mid x,\theta)$. $H(y\mid x)$ is the left-hand side, and the expectation of $H(y\mid x,\theta)$ over $\theta$ is the first term on the right.
+\end{proof}
+
+How to read it matters. The epistemic term is \textbf{``how much more we would know about $y$ if we came to know $\theta$.''} A large value means that not knowing $\theta$ is now getting in the way of prediction, and it shrinks as data are gathered.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95, font=\scriptsize,
+		bx/.style={draw, rounded corners=3pt, align=center, font=\scriptsize,
+			minimum height=9mm}]
+		\node[bx, fill=gray!12, minimum width=52mm] (t) at (0,0)
+			{\textbf{Total uncertainty} $H[\bbE_\theta\,p(y\mid x,\theta)]$};
+		\node[bx, fill=okSky!15, draw=okSky!70, minimum width=25mm] (a) at (-1.55,-1.5)
+			{\textbf{Aleatoric}\\[-1pt]$\bbE_\theta H[p(y\mid x,\theta)]$};
+		\node[bx, fill=okVerm!15, draw=okVerm!70, minimum width=25mm] (e) at (1.55,-1.5)
+			{\textbf{Epistemic}\\[-1pt]$I(y;\theta\mid x)$};
+		\draw[-{Latex[length=1.6mm]}, gray!70] (t.south) -- (a.north);
+		\draw[-{Latex[length=1.6mm]}, gray!70] (t.south) -- (e.north);
+		\node[anchor=north, align=center, text width=30mm, font=\scriptsize] at (-1.55,-2.2)
+			{more data\\\textbf{does not reduce it}\\[2pt]floor = Bayes risk};
+		\node[anchor=north, align=center, text width=30mm, font=\scriptsize] at (1.55,-2.2)
+			{more data\\\textbf{reduces it as $1/n$}\\[2pt]grows outside the data};
+		\node[draw, rounded corners=2pt, fill=okYellow!18, font=\scriptsize, align=left,
+			text width=36mm, anchor=west] at (3.3,-1.5)
+			{\textbf{Two grading criteria}\\[2pt]
+			 Whether the quantity a method outputs deserves the name epistemic uncertainty is checked by\\
+			 (1) does it shrink as data grow?\\
+			 (2) does it grow outside the data?\\
+			 (\refsubsec{50.5.5}).};
+	\end{tikzpicture}
+	\caption[Entropy Decomposition]{The decomposition of \refdef{50.1.1-two} and the properties the two components must have.}
+	\labfig{50.1.1-decomp}
+\end{figure}
+
+\subsection{What Shrinks as Data Grow and What Does Not}\labsubsec{50.1.2}
+In regression the decomposition is even sharper. In Bayesian linear regression, the predictive variance splits exactly into two.
+
+\begin{equation}
+	\operatorname{Var}[y_*\mid x_*]=\underbrace{\phi(x_*)^\top S\,\phi(x_*)}_{\text{epistemic}}
+	+\underbrace{\sigma^2(x_*)}_{\text{aleatoric}} .
+	\labeq{50.1.2-var}
+\end{equation}
+
+The second term contains no $S$. \textbf{However narrow the posterior becomes, it stays the same.} The $S$ in the first term shrinks as observations accumulate. The formula is the answer.
+
+The measurement of \refsubsec{50.1.5} shows exactly this. When $n$ was increased $40$-fold, from $20$ to $800$, the aleatoric component stayed the same \emph{to the last digit}, going from $0.145782$ to $0.145782$, while only the epistemic component shrank, from $0.25362$ to $0.03651$.
+
+\subsection{Confirming That the Bayes Risk Is a Lower Bound on Aleatoric Uncertainty}\labsubsec{50.1.3}
+In classification, the floor of aleatoric uncertainty is the Bayes risk.
+
+\begin{proposition}[Bayes Risk]\labprop{50.1.3-bayes}
+	If the true conditional is $p(x)=\Pr[y=1\mid x]$, then for any classifier $f$
+	\begin{equation}
+		\Pr[f(x)\ne y]\ \geq\ \bbE_x\big[\min(p(x),\,1-p(x))\big]
+		\labeq{50.1.3-bayes}
+	\end{equation}
+	and equality is attained by $f(x)=\bbone[p(x)>1/2]$.
+\end{proposition}
+
+\begin{proof}
+	At each $x$ the conditional error rate is $1-p(x)$ if $f(x)=1$ and $p(x)$ if $f(x)=0$, so the pointwise minimum is $\min(p,1-p)$. Take expectations.
+\end{proof}
+
+In the measurement the Bayes risk was $0.1419$, and the error rate of an ensemble with the data increased up to $3000$ samples was $0.1472$. The gap is $+0.0053$. \textbf{Gathering more data does not take it below this.}
+
+\subsection{Computing the Two Components for a Gaussian Mixture}\labsubsec{50.1.4}
+Computing by hand makes the decomposition tangible. When the predictive distribution is a mixture of Gaussians
+$\frac1M\sum_i\mathcal N(\mu_i,\sigma^2)$, the total variance is
+
+\begin{equation}
+	\operatorname{Var}=\underbrace{\sigma^2}_{\text{aleatoric}}
+	+\underbrace{\frac1M\sum_i(\mu_i-\bar\mu)^2}_{\text{epistemic}}
+	\labeq{50.1.4-mix}
+\end{equation}
+
+\textbf{How scattered the members are is the epistemic component, and how spread out each one is, the aleatoric component.} Measuring epistemic uncertainty in an ensemble by the disagreement among its members is exactly this formula.
+
+\subsection{Measuring the Change in the Two Components as the Amount of Data Grows}\labsubsec{50.1.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH50/50_1_5_two_uncertainties.ipynb}.} We use Bayesian linear regression on an RBF basis, with a hole punched in the training inputs over the interval $[0.6,\,2.2]$.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_50_1_5.pdf}
+	\caption[The Different Behaviors of the Two Uncertainties]{(a) The posterior prediction at $n=800$ --- the gray band is the hole in the training data. (b) As the data grows, only the epistemic component goes down; the aleatoric component stays put. (c) The log--log slope is close to the theoretical value $-1$. (d) The same shape in classification.}
+	\labfig{50.1.5-fig}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[The Different Behaviors of the Two Components]{Same data, same model. Only the number of observations has changed.}
+	\labtab{50.1.5-two}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}rccccc@{}}
+		\toprule
+		\bfseries $n$ & \bfseries Epistemic & \bfseries Aleatoric & \bfseries Epistemic & \bfseries Epistemic & \bfseries Ratio \\ & \bfseries (overall) & \bfseries (overall) & \bfseries in the hole & \bfseries outside & \\
+		\midrule
+		$20$  & $0.25362$ & $0.14578$ & $0.46028$ & $0.06892$ & $6.68$ \\
+		$60$  & $0.12617$ & $0.14578$ & $0.28814$ & $0.02264$ & $12.73$ \\
+		$200$ & $0.07210$ & $0.14578$ & $0.16926$ & $0.00736$ & $23.01$ \\
+		$800$ & $0.03651$ & $0.14578$ & $0.07590$ & $0.00204$ & $37.24$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The third column is completely constant: increasing $n$ $40$-fold produced a variation of $0$. And the last column shows that \textbf{in the region without data, the epistemic uncertainty is tens of times what it is outside.} It is natural, too, that the ratio grows as data accumulate, since outside the hole is filled in while inside it is not. The log--log slope was $-1.126$ outside the hole and $-0.558$ inside it.
+
+\subsection{A Distinction That Depends on the Model and the Representation}\labsubsec{50.1.6}
+This is where misunderstanding arises most often. The decomposition is easily read as \emph{a property of the world}, but it is not.
+
+\begin{kaobox}[title=What the measurement overturned --- even the total uncertainty is underestimated]
+	In the classification experiment, the estimated aleatoric component moved with $n$, but in the direction opposite to what was expected: at $n=100$ it was $0.1982$, \emph{smaller than the true value $0.3145$}, and at $n=3000$ it came up to $0.3275$. One is tempted to explain this as ``undertrained members count their own ignorance as aleatoric,'' but then the value should come out \emph{large}. The actual reason is the opposite: when data is scarce, the members \textbf{are confident while being wrong.} Each one's entropy is low, so the aleatoric component comes out small, and the disagreement among members (an epistemic component of $0.0170$) does not make up the shortfall either. At $n=100$ the total uncertainty, $0.2152$, was smaller even than the true aleatoric uncertainty, $0.3145$. \textbf{The underestimation arises not because the epistemic component falls short but because the aleatoric component is wrong to begin with.}
+\end{kaobox}
+
+\subsection{One Decomposition, Based on a Particular Information-Theoretic Definition}\labsubsec{50.1.7}
+\refeq{50.1.1-decomp} is one of several possible decompositions\sidecite{huellermeier2021aleatoric}. Using variance instead of entropy gives another decomposition, and changing the family of distributions changes it again. And in no decomposition is \textbf{``ignorance outside the model family'' captured}, because functions we did not consider are not in the posterior at all.
+
+\begin{kaobox}[title=Reporting discipline]
+	Technical fact: \refeq{50.1.1-decomp} is a decomposition defined within a given posterior and model family.\\[3pt]
+	Normative statement: so the sentence ``the epistemic uncertainty of this input is $0.03$'' does not hold unless the model family and the posterior approximation are stated. \rqspec
+\end{kaobox}
+
+\begin{exercise}\labexercise{50.1}
+	The log--log slope of the epistemic uncertainty inside the hole, $-0.558$, was gentler than the $-1.126$ outside (the slope fit used an eight-point grid from $n=10$ to $1280$; the four values of $n$ in \reftab{50.1.5-two} come from a separate run, so fitting only the four points of the table gives a somewhat different slope). Explain this difference using how $S$ in \refeq{50.1.2-var} shrinks with $n$. Hint: on which basis functions does $\phi(x_*)$ inside the hole put its weight? And which observations reduce the coefficients of those basis functions?
+\end{exercise}
+
+\marginpar{}\marginpar{}\marginpar{}\marginpar{}%
+\clearpage
+
+
+
+\section{Bayesian Neural Networks and Variational Approximation}\labsec{50.2}
+We first write down what the answer that is right in principle is, and then see in turn why it cannot be used as is and what the most common approximation throws away.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What does the mean-field approximation fail to capture?
+	\item What does a prior in weight space mean in function space?
+	\item What does the ``cold posterior'' phenomenon suggest?
+\end{enumerate}
+
+\subsection{The Formulation and the Intractability of the Posterior}\labsubsec{50.2.1}
+Bayes' rule already gives the answer.
+
+\begin{equation}
+	\begin{split}
+		p(\theta\mid D)&=\frac{p(D\mid\theta)\,p(\theta)}{\int p(D\mid\theta')p(\theta')\,d\theta'},\\[2pt]
+		p(y_*\mid x_*,D)&=\int p(y_*\mid x_*,\theta)\,p(\theta\mid D)\,d\theta .
+	\end{split}
+	\labeq{50.2.1-bayes}
+\end{equation}
+
+This formulation itself is old\sidecite{neal1996bayesian,mackay1992practical}. The problem is that both integrals are intractable. There are millions of parameters, the posterior is multimodal, and because of symmetries, exponentially many $\theta$ give the same function.
+
+So every method used in practice is an \emph{approximation} of \refeq{50.2.1-bayes}, and the rest of this chapter is a list of \textbf{what each approximation throws away}.
+
+\begin{algorithm}[!htbp]
+	\caption{Variational inference (Bayes by Backprop)\sidecite{blundell2015weight,blei2017variational}}\labalg{50.2.1-vi}
+	\KwIn{data $D$, prior $p(\theta)$, variational family $q_\lambda$, number of samples $S$}
+	\KwOut{variational parameters $\lambda$}
+	\For{each step}{
+		draw a minibatch $B$\;
+		\For{$s=1,\dots,S$}{
+			$\epsilon_s\sim\mathcal N(0,I)$;\quad $\theta_s\leftarrow\mu_\lambda+\sigma_\lambda\odot\epsilon_s$\tcp*{reparameterization}
+		}
+		$\mathcal L\leftarrow-\frac{|D|}{|B|}\frac1S\sum_s\log p(B\mid\theta_s)
+		 +\beta\,\kl\big(q_\lambda\,\|\,p\big)$\;
+		$\lambda\leftarrow\lambda-\eta\nabla_\lambda\mathcal L$\;
+	}
+	\KwHyper{variational family (diagonal or low-rank), $\beta$ (=$T$, so $\beta<1$ is a cold posterior), prior, $S$ (\textbf{all four dominate the result})}
+	\Return{$\lambda$}
+\end{algorithm}
+
+\subsection{The Mean-Field Variational Approximation and the Loss of Correlations between Parameters}\labsubsec{50.2.2}
+The most common variational family is the diagonal Gaussian $q(\theta)=\prod_i\mathcal N(\theta_i;\mu_i,\sigma_i^2)$. That is, \textbf{all correlations of the posterior are set to $0$.}
+
+Why this \emph{reduces} the variance is a frequent sticking point. Computation makes it clear.
+
+\begin{proposition}[Mean-Field Underestimates Variance]\labprop{50.2.2-mf}
+	When the target is $\mathcal N(m,S)$ and $q$ is a diagonal Gaussian, the solution minimizing $\kl(q\|p)$ has $\mu=m$ and
+	\begin{equation}
+		\sigma_i^2=\big(\Lambda_{ii}\big)^{-1},\quad \Lambda=S^{-1}
+		\labeq{50.2.2-mf}
+	\end{equation}
+	And always $(\Lambda_{ii})^{-1}\leq S_{ii}$, with equality only when the $i$th coordinate is uncorrelated with the rest.
+\end{proposition}
+
+\begin{proof}
+	Differentiating $\kl(q\|p)=\frac12\big(\operatorname{tr}(\Lambda\Sigma_q)+\dots-\log\det\Sigma_q\big)$ with respect to $\sigma_i^2$ gives $\Lambda_{ii}-1/\sigma_i^2=0$. The inequality comes from the Schur complement: $S_{ii}=(\Lambda_{ii}-\Lambda_{i,-i}\Lambda_{-i,-i}^{-1}\Lambda_{-i,i})^{-1}\geq(\Lambda_{ii})^{-1}$, since the subtracted term is positive semidefinite.
+\end{proof}
+
+\begin{kaobox}[title=Where readers often get stuck]
+	It is tempting to think, ``why not just use $S_{ii}$?'' But minimizing $\kl(q\|p)$ picks out the diagonal of the \emph{precision}, not the diagonal of the \emph{covariance}. The two differ when there are correlations, and the former is always smaller. \textbf{$\kl(q\|p)$ is mode-seeking, so it ignores the directions in which $p$ is wide}. With the reverse direction, $\kl(p\|q)$, $S_{ii}$ would have come out.
+\end{kaobox}
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=1.0, font=\scriptsize]
+		\begin{scope}
+			\draw[-{Latex[length=1.4mm]}, gray] (-1.9,0) -- (1.9,0) node[anchor=north] {$\theta_1$};
+			\draw[-{Latex[length=1.4mm]}, gray] (0,-1.9) -- (0,1.9) node[anchor=east] {$\theta_2$};
+			\draw[okSky!75, very thick, rotate=42] (0,0) ellipse (1.55 and 0.45);
+			\draw[okSky!45, thick, rotate=42] (0,0) ellipse (1.05 and 0.30);
+			\draw[okVerm, very thick, dashed] (0,0) ellipse (0.42 and 0.42);
+			\node[okSky!70!black, anchor=west, font=\scriptsize, align=left] at (1.0,1.45) {exact\\posterior $p$};
+			\node[okVerm, anchor=west, font=\scriptsize] at (0.5,-1.45) {mean-field $q$};
+			\draw[<->, okGreen!70!black, thick] (0,0) -- (0,0.42);
+			\draw[<->, okGreen!55!black, thick, dotted] (0,0.42) -- (0,1.09);
+			\draw[gray!45, densely dashed] (-0.35,1.09) -- (1.15,1.09);
+			\node[okGreen!55!black, anchor=east, font=\scriptsize, align=right] at (-0.08,0.75)
+				{width lost};
+		\end{scope}
+		\node[draw, rounded corners=2pt, fill=gray!8, font=\scriptsize, align=left,
+			text width=54mm, anchor=west] at (2.55,0)
+			{$q$ can only be an axis-aligned ellipse.\\[3pt]
+			 To reduce $\kl(q\|p)$ it must fit the directions in which $p$ is \textbf{narrow},\\
+			 so as a result it becomes narrow in \textbf{every} direction.\\[3pt]
+			 Measured: every per-coordinate variance ratio is at most $1$, and the predictive variance is $0.27$ times the exact value
+			 (\refsubsec{50.2.5}).};
+	\end{tikzpicture}
+	\caption[What Mean-Field Loses]{Throwing away correlations also throws away width. The picture of \refprop{50.2.2-mf}.}
+	\labfig{50.2.2-mf}
+\end{figure}
+
+\subsection{Interpreting Weight-Space Priors in Function Space}\labsubsec{50.2.3}
+The prior is placed on the weights, but what we hold beliefs about is the function. The two are connected through the basis.
+
+\begin{proposition}[Induced Function Prior]\labprop{50.2.3-fn}
+	If $f(x)=\phi(x)^\top\theta$ and $\theta\sim\mathcal N(0,\alpha^{-1}I)$, then
+	\begin{equation}
+		f\sim\mathcal{GP}\big(0,\ k(x,x')\big),\quad
+		k(x,x')=\alpha^{-1}\phi(x)^\top\phi(x') .
+		\labeq{50.2.3-kernel}
+	\end{equation}
+\end{proposition}
+
+That is, \textbf{choosing a weight prior is choosing a kernel.} In the measurement of \refsubsec{50.2.5}, lowering $\alpha$ from $1.0$ to $0.25$ doubled the standard deviation of the prior functions from $1.870$ to $3.740$, and widening the basis from $0.6$ to $1.5$ lengthened the correlation length from $4.345$ to $9.393$. The same ``uninformative-looking'' Gaussian is an entirely different belief about functions.
+
+\subsection{Computing the Function Prior Induced by a Weight Prior in a One-Layer Network}\labsubsec{50.2.4}
+Let us check \refeq{50.2.3-kernel} by hand. In a one-layer network with $H$ hidden units, $f(x)=\sum_{j}v_j\,h(w_j^\top x)$, if $v_j\sim\mathcal N(0,\sigma_v^2/H)$ then
+
+\begin{equation}
+	\bbE[f(x)f(x')]=\sigma_v^2\,\bbE_w\big[h(w^\top x)h(w^\top x')\big]
+	\labeq{50.2.4-nngp}
+\end{equation}
+
+and as $H\to\infty$, by the central limit theorem, $f$ converges to a Gaussian process. \textbf{In the infinite-width limit, a Bayesian neural network is a kernel machine.} This is also why the variance of $v_j$ is set to $1/H$: otherwise the variance diverges in the limit.
+
+\subsection{Comparing the Mean-Field Approximation with Exact Sampling}\labsubsec{50.2.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH50/50_2_5_meanfield_vs_exact.ipynb}.} $N=200$, $25$ parameters, and the posterior is exactly Gaussian.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_50_2_5.pdf}
+	\caption[What Mean-Field Loses]{(a) The correlation structure of the exact posterior --- mean-field sets all the off-diagonal entries of this picture to $0$. (b) In the gray hole interval, the mean-field band is narrow. (c) The underestimation is greatest inside the hole. (d) The temperature was swept, but the optimum was $T=2.0$.}
+	\labfig{50.2.5-fig}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[What Mean-Field Loses]{Values compared with the exact posterior to the last digit. Ratios are mean-field over exact.}
+	\labtab{50.2.5-mf}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{40mm}ccc@{}}
+		\toprule
+		\bfseries Quantity & \bfseries Mean-field & \bfseries Exact & \bfseries Ratio \\
+		\midrule
+		maximum absolute posterior correlation & $0$ (by construction) & $0.6260$ & --- \\
+		$\kl(q_\mathrm{MF}\,\|\,p)$ & \multicolumn{2}{c}{$40.28$ nat} & --- \\
+		per-coordinate variance ratio (median) & \multicolumn{2}{c}{$\leq1$ at every coordinate} & $0.0072$ \\
+		\midrule
+		epistemic predictive variance (overall) & $0.01956$ & $0.07210$ & $0.271$ \\
+		epistemic predictive variance (in the hole) & $0.04024$ & $0.16926$ & $\mathbf{0.238}$ \\
+		epistemic predictive variance (outside) & $0.01144$ & $0.00736$ & $\mathbf{1.555}$ \\
+		$2\sigma$ coverage of the true function & $0.8850$ & $0.9450$ & --- \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+First look at the top three rows. \textbf{The loss in weight space and the loss in function space are of entirely different sizes.} The per-coordinate variance shrank $139$-fold at the median ($1/0.0072$), while the predictive variance shrank only $3.7$-fold ($1/0.271$). What \refprop{50.2.2-mf} states is a per-coordinate inequality, and what we actually use is the predictive variance. \emph{Quoting one number in place of the other paints mean-field as far worse than it is.}
+
+\begin{kaobox}[title=What the measurement overturned --- mean-field does not shrink but \emph{flattens}]
+	The three rows below split the sentence ``mean-field underestimates the variance'' into two pieces. \emph{Inside} the hole the ratio is $0.238$, but \emph{outside} it is $1.555$. \textbf{Where there are data, it actually overestimates.} That is, what mean-field did was not press everything down but \textbf{erase the ups and downs across inputs}. For the exact posterior the ratio between inside and outside the hole is $0.16926/0.00736=23.0$, while for mean-field it is $0.04024/0.01144=3.5$.\\[4pt]
+	Why this is bad is told by the last row: the fraction of the true function falling within the $2\sigma$ band dropped from $0.9450$ to $0.8850$. \textbf{The failure of uncertainty estimation comes not in the form ``the value is small'' but in the form ``small where it is needed and large where it is not.''} Reporting a single average hides this form. \rqspec
+\end{kaobox}
+
+\subsection{The Observation That Lowering the Temperature Improves Performance}\labsubsec{50.2.6}
+We heat or cool the posterior as $p(\theta\mid D)^{1/T}$. For a Gaussian posterior this exactly changes the covariance to $TS$, so $T<1$ means \textbf{artificially reducing the uncertainty}.
+
+In practice it has been repeatedly observed that $T<1$ gives better predictions, a phenomenon called the \emph{cold posterior}\sidecite{wenzel2020how}. Since the principled $T=1$ loses, an explanation is needed.\index{cold posterior}
+
+\begin{kaobox}[title=What the measurement overturned --- the absence of the phenomenon points to the cause]
+	Sweeping the temperature in this chapter's setting, the optimum was $T=2.0$. \textbf{The cold posterior phenomenon did not appear.} The experiment may look as if it failed, but it did not. In this setting the model is correctly specified (the true function lies within the model family), and the prior is reasonable in function space. \textbf{That the cold side ($T<1$) did not win under those conditions can be read as Bayes' rule working properly.} Why the optimum came out at $2.0$ rather than $1$ (the setting of the noise model, the evaluation metric, the grid) needs to be checked separately. Hence if $T<1$ wins in a real network, it should be read not as a flaw of Bayes' rule but as \emph{a signal that the model family or the prior is misplaced}.
+\end{kaobox}
+
+\subsection{Balancing Computational Cost and Benefit}\labsubsec{50.2.7}
+This is what the first row of \reftab{50.0-master} says. Mean-field VI makes training $1$--$3$ times as expensive and inference $M$ times as expensive, and, as seen in \refsubsec{50.2.5}, it returns the epistemic uncertainty shrunk to $0.27$ times its value.
+
+\begin{kaobox}[title=Norm 1 set by this section]
+	\textbf{When reporting a Bayesian method, state together (1) the variational family, (2) the prior and what it is in function space, and (3) the temperature $T$ (or the KL weight $\beta$).} \rqspec\ All three dominate the result, so ``it is Bayesian, hence right in principle'' does not hold.
+\end{kaobox}
+
+\begin{exercise}\labexercise{50.2}
+	Check the inequality $(\Lambda_{ii})^{-1}\leq S_{ii}$ of \refprop{50.2.2-mf} directly in two dimensions. For $S=\left(\begin{smallmatrix}1&\rho\\\rho&1\end{smallmatrix}\right)$, find $\Lambda$ and compare the two values as functions of $\rho$. Show that in two dimensions this ratio is exactly $1-\rho^2$. Then go to \reftab{50.2.5-mf} --- the maximum correlation is $0.6260$, yet the median per-coordinate variance ratio was $0.0072$. Explain why the actual value is $80$ times smaller than the value near $0.6$ that the two-dimensional formula would give. Hint: in $d$ dimensions, $(\Lambda_{ii})^{-1}/S_{ii}$ is the $1-R^2$ of regressing coordinate $i$ on \emph{all the others}. Finally, in the same table the ratio of predictive variances shrank much less, to $0.271$. State in one sentence why the loss in weight space is softened in function space.
+\end{exercise}
+
+\marginpar{}\marginpar{}\marginpar{}\marginpar{}%
+\clearpage
+
+
+
+\section{The Laplace Approximation and SWAG}\labsec{50.3}
+The variational inference of the previous section requires retraining. The two methods of this section \textbf{are attached afterward to an already trained network.} That difference is decisive in practice.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Why does the Hessian become a precision matrix?
+	\item How can the posterior be approximated with trajectory statistics?
+	\item Where is the same Hessian used for a different purpose?
+\end{enumerate}
+
+\subsection{Quadratic Expansion around the Maximum and the Hessian as a Precision Matrix}\labsubsec{50.3.1}
+Expand the log posterior in a Taylor series around the mode $\hat\theta$. The first-order term vanishes because $\hat\theta$ is the mode.
+
+\begin{equation}
+	\begin{split}
+		\log p(\theta\mid D)&\approx\log p(\hat\theta\mid D)-\tfrac12(\theta-\hat\theta)^\top H(\theta-\hat\theta),\\[2pt]
+		H&=-\nabla^2\log p(\theta\mid D)\big|_{\hat\theta} .
+	\end{split}
+	\labeq{50.3.1-laplace}
+\end{equation}
+
+Exponentiating gives $\mathcal N(\hat\theta,H^{-1})$. \textbf{The Hessian becomes the precision matrix.}
+
+\begin{kaobox}[title=Where readers often get stuck]
+	Why is the \emph{inverse} of the Hessian the covariance? The exponent of a Gaussian density is $-\frac12(\theta-m)^\top\Sigma^{-1}(\theta-m)$, so matching terms with the quadratic form of \refeq{50.3.1-laplace} gives $H=\Sigma^{-1}$. Intuitively, \textbf{the steeper it is (the larger the curvature), the less room there is to move in that direction.} Curvature and uncertainty are reciprocal.
+\end{kaobox}
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95, font=\scriptsize]
+		\draw[-{Latex[length=1.4mm]}, gray] (-0.3,0) -- (6.4,0) node[anchor=north west] {$\theta$};
+		\draw[-{Latex[length=1.4mm]}, gray] (0,-0.2) -- (0,2.7);
+		\draw[okSky!80!black, very thick, domain=0.25:6.1, samples=110, smooth]
+			plot (\x, {2.35*exp(-(\x-2.6)*(\x-2.6)/1.2) + 0.75*exp(-(\x-4.9)*(\x-4.9)/0.35)});
+		\draw[okVerm, very thick, dashed, domain=1.0:4.2, samples=90, smooth]
+			plot (\x, {2.35*exp(-(\x-2.6)*(\x-2.6)/1.2)});
+		\node[okSky!70!black, anchor=south, font=\scriptsize] at (2.6,2.4) {true posterior};
+		\node[okVerm, anchor=west, font=\scriptsize] at (0.15,1.55) {Laplace};
+		\fill[black] (2.6,0) circle (1.6pt);
+		\node[anchor=north, font=\scriptsize] at (2.6,-0.05) {$\hat\theta$};
+		\draw[okGreen!60!black, thick, |-|] (4.35,0.62) -- (5.45,0.62);
+		\node[okGreen!55!black, anchor=south, font=\scriptsize, align=center] at (4.9,0.68)
+			{second mode ---\\\textbf{not seen}};
+		\node[draw, rounded corners=2pt, fill=gray!8, font=\scriptsize, align=center,
+			text width=98mm, anchor=north] at (3.0,-0.45)
+			{If the loss is exactly quadratic, this expansion is not an approximation but an \textbf{identity} (\refthm{50.3.4-exact}).\\
+			 How wrong it is in the nonlinear case is exactly how far the loss departs from quadratic, and multimodality cannot be captured in principle.};
+	\end{tikzpicture}
+	\caption[The Laplace Approximation]{Quadratic expansion around the mode. The curvature becomes the precision, and other modes disappear.}
+	\labfig{50.3.1-laplace}
+\end{figure}
+
+\begin{algorithm}[!htbp]
+	\caption{Last-layer Laplace (applied post hoc)\sidecite[0.4cm]{kristiadi2020being}}\labalg{50.3.1-laplace}
+	\KwIn{trained network $f$, data $D$, prior precision $\alpha$}
+	\KwOut{calibrated predictive probabilities (\textbf{no retraining})}
+	extract the features $h(x)$ just before the last linear layer (fixed)\;
+	collect the weight difference $w$ of the binary logit and $z_i=[h(x_i),1]$\;
+	$p_i\leftarrow\sigma(z_i^\top w)$;\quad $r_i\leftarrow p_i(1-p_i)$\tcp*{GGN/Fisher}
+	$H\leftarrow\sum_i r_i\,z_iz_i^\top+\alpha I$;\quad $S\leftarrow H^{-1}$\;
+	\ForEach{test input $x_*$}{
+		$\mu\leftarrow z_*^\top w$;\quad $v\leftarrow z_*^\top Sz_*$\;
+		$\hat p\leftarrow\sigma\big(\mu/\sqrt{1+\pi v/8}\big)$\tcp*{probit approximation --- monotone in $\mu$}
+	}
+	\KwHyper{$\alpha$ (\textbf{it dominates the gain, so always report it})}
+	\Return{$\hat p$}
+\end{algorithm}
+
+\subsection{Hessian Approximations and Linearizing the Posterior Predictive}\labsubsec{50.3.2}
+\sidecite{ritter2018scalable,daxberger2021laplace}
+The full Hessian is quadratic in the number of parameters and cannot be stored. So practice uses three options: \emph{diagonal}, \emph{Kronecker-factored}, and \emph{last layer only}. And instead of the Hessian itself, it uses the \emph{generalized Gauss--Newton} (GGN) matrix, which is always positive semidefinite.
+
+The posterior predictive integral does not close either, so the logit is linearized and carried over with the probit approximation.
+
+\begin{equation}
+	\Pr[y=1\mid x_*]\approx\sigma\left(\frac{\mu(x_*)}{\sqrt{1+\pi v(x_*)/8}}\right).
+	\labeq{50.3.2-probit}
+\end{equation}
+
+When $v$ is large, the probability is pulled toward $0.5$. And since this transformation is \textbf{monotone} in $\mu$, it \emph{preserves accuracy and ranking exactly}. This property connects directly to the temperature scaling of \refsec{50.6} and the risk--coverage curves of \refsec{50.8}.
+
+\subsection{A Low-Cost Method That Approximates the Posterior with Trajectory Statistics}\labsubsec{50.3.3}
+If training continues without lowering the learning rate, SGD wanders around the optimum. SWAG uses the statistics of that trajectory as the posterior.\index{SWAG}
+
+\begin{algorithm}[!htbp]
+	\caption{SWAG --- approximating the posterior with the SGD trajectory\sidecite{maddox2019simple,izmailov2018averaging}}\labalg{50.3.3-swag}
+	\KwIn{trained network, constant learning rate $\eta$, collection interval $c$, rank $K$, number of samples $M$}
+	\KwOut{$M$ predictive samples}
+	\For{$t=1,\dots,T$}{
+		one SGD step with the constant learning rate\;
+		\lIf{$t\bmod c=0$}{add $\theta_t$ to the trajectory}
+	}
+	$\bar\theta\leftarrow$ trajectory mean;\quad $\Sigma_\mathrm{diag}\leftarrow$ per-coordinate variance\;
+	$\hat D\leftarrow$ stack the last $K$ of the $(\theta_t-\bar\theta)$ as columns and divide by $\sqrt{K-1}$\;
+	\For{$m=1,\dots,M$}{
+		$\theta^{(m)}\leftarrow\bar\theta+\tfrac{1}{\sqrt2}\big(\Sigma_\mathrm{diag}^{1/2}z_1+\hat Dz_2\big)$,\ \ $z_1,z_2\sim\mathcal N(0,I)$\;
+	}
+	\KwHyper{$\eta$, $c$, $K$ (\textbf{the learning rate, not the data, sets the width of the posterior})}
+	\Return{the predictive mean over $\{\theta^{(m)}\}$}
+\end{algorithm}
+
+\subsection{Confirming That the Approximation Is Exact for Linear Regression}\labsubsec{50.3.4}
+\begin{theorem}[Laplace Is Exact for Linear-Gaussian Models]\labthm{50.3.4-exact}
+	For a linear model $y=\Phi\theta+\epsilon$, $\epsilon\sim\mathcal N(0,\Sigma_\epsilon)$, with Gaussian likelihood and Gaussian prior, the log posterior is exactly quadratic and the Hessian does not depend on $\theta$. Hence \refeq{50.3.1-laplace} is not an approximation but an identity, and
+	\begin{equation}
+		H=\Phi^\top\Sigma_\epsilon^{-1}\Phi+\alpha I,\quad
+		p(\theta\mid D)=\mathcal N\big(\hat\theta,\ H^{-1}\big)
+		\labeq{50.3.4-exact}
+	\end{equation}
+	holds exactly.
+\end{theorem}
+
+In \refsubsec{50.3.5} the maximum difference between the exact posterior covariance and the Laplace covariance was $0.0$: completely identical at the level of floating point. \textbf{So the degree to which Laplace is wrong for a nonlinear model is exactly the degree to which the loss departs from quadratic.} This is the shortest path to understanding Laplace.
+
+\subsection{Applying It Post Hoc and Measuring the Improvement in Calibration}\labsubsec{50.3.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH50/50_3_5_laplace_swag.ipynb}.} We attach four methods to an already trained MLP and put them on the same ruler.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_50_3_5.pdf}
+	\caption[Laplace and SWAG]{(a) In the linear--Gaussian case the difference between the two covariances is at the floating-point floor. (b) Last-layer Laplace --- sweeping $\alpha$ does not move the accuracy by a single point. (c) The width multiplier of SWAG. (d) Four methods and the upper bound set by the true probabilities.}
+	\labfig{50.3.5-fig}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Four Methods, with Their Costs]{The same base model. Costs are counted in units of $1$ standard training run or inference pass.}
+	\labtab{50.3.5-compare}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{24mm}L{20mm}L{15mm}ccc@{}}
+		\toprule
+		\bfseries Method & \bfseries Training cost & \bfseries Inference cost & \bfseries Accuracy & \bfseries ECE & \bfseries NLL \\
+		\midrule
+		MAP & $1$ run & $1$ pass & $0.8305$ & $0.0450$ & $0.4315$ \\
+		last-layer Laplace & $1$ run ${+}$ Hessian & $1$ pass & $0.8305$ & $\mathbf{0.0317}$ & $\mathbf{0.3871}$ \\
+		SWAG ($20$ samples) & $1$ run (trajectory) & $20$ passes & $0.8340$ & $0.0348$ & $0.4133$ \\
+		deep ensemble ($5$ members) & $5$ runs & $5$ passes & $0.8330$ & $0.0427$ & $0.4044$ \\
+		\midrule
+		true probabilities (upper bound) & --- & --- & $0.8592$ & $0.0126$ & $0.3169$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\begin{kaobox}[title=What the measurement overturned --- ensembles are not always better]
+	At this scale, \textbf{last-layer Laplace beat deep ensembles}, on both ECE and NLL, while using only $1$/$5$ of the training and inference. The common belief that ``deep ensembles are the strongest baseline'' comes from large models and large data, and outside those conditions it may not hold. \textbf{A comparison without matched costs compares not methods but budgets.} \rqctrl
+\end{kaobox}
+
+Note also that in the second row (last-layer Laplace) the accuracy is $0.8305$, identical to MAP to the last digit, because \refeq{50.3.2-probit} is monotone.
+
+\subsection{The Problem of Underestimating Uncertainty by Capturing a Single Mode}\labsubsec{50.3.6}
+\refeq{50.3.1-laplace} looks only around one mode. The posterior of a neural network is multimodal, and different modes give different functions.
+
+SWAG has the same limit: the trajectory usually stays within one basin. And since the width of SWAG is set by the learning rate and the batch size, \textbf{adding data does not automatically shrink that width.} The same problem appears in a more extreme form in \refsec{50.5}.
+
+\subsection{Places Where the Same Hessian Serves Three Purposes}\labsubsec{50.3.7}
+The Hessian has come up several times in this book (the spectrum of \refsec{44.4} and the stationary distribution of \refsec{45.2} are such places). Grouped by purpose, there are three.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Same Matrix, Three Purposes]{Places where the Hessian (or an approximation of it) is used.}
+	\labtab{50.3.7-hess}
+	\begin{tabular}{@{}L{24mm}L{34mm}L{28mm}@{}}
+		\toprule
+		\bfseries Purpose & \bfseries What is read & \bfseries Related sections \\
+		\midrule
+		optimization & the curvature sets the step size & \refch{CH04} (second-order methods) \\
+		generalization & finding flat minima & \refsec{34.3}, \refsec{34.4} \\
+		uncertainty & the inverse of the curvature is the posterior covariance & this section \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\textbf{That the same quantity tells three stories is itself what makes the Hessian important.} But the properties required of the approximation differ among the three purposes: optimization needs only the direction to be right, while uncertainty needs the magnitude to be right.
+
+\begin{exercise}\labexercise{50.3}
+	Show that the probit approximation of \refeq{50.3.2-probit} is monotonically increasing in $\mu$, and argue from this that accuracy, AUROC, and the risk--coverage curve are all preserved. Then explain why, in \reftab{50.3.5-compare}, the accuracy of Laplace equals that of MAP while its NLL differs. Finally, state how the fact that $v(x_*)$ varies from input to input differs from temperature scaling (a single scalar $T$).
+\end{exercise}
+
+\marginpar{}\marginpar{}\marginpar{}\marginpar{}%
+\clearpage
+
+
+
+\section{Why Deep Ensembles Are Strong}\labsec{50.4}
+It often happens that the simplest method becomes the strongest baseline in practice\sidecite{lakshminarayanan2017simple,ovadia2019can}. This section decomposes the reason and shows that one common explanation does not hold here.\index{deep ensembles}
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What goes beyond variance reduction?
+	\item Can ensembles be read from a Bayesian viewpoint?
+	\item Where does diversity come from?
+\end{enumerate}
+
+\subsection{The Variance-Reduction Effect, and Mode Exploration beyond It}\labsubsec{50.4.1}
+First, for the squared loss we can write down exactly what the size of the gain is.
+
+\begin{theorem}[Error--Diversity Decomposition]\labthm{50.4.1-ad}
+	For member predictions $p_1,\dots,p_M$ and their mean $\bar p$,
+	\begin{equation}
+		\underbrace{(\bar p-y)^2}_{\text{ensemble error}}
+		=\underbrace{\frac1M\sum_i(p_i-y)^2}_{\text{mean individual error}}
+		-\underbrace{\frac1M\sum_i(p_i-\bar p)^2}_{\text{diversity}} .
+		\labeq{50.4.1-ad}
+	\end{equation}
+\end{theorem}\index{error--diversity decomposition}
+
+\begin{proof}
+	Expanding $\frac1M\sum_i(p_i-y)^2=\frac1M\sum_i\big((p_i-\bar p)+(\bar p-y)\big)^2$, the cross term is $2(\bar p-y)\frac1M\sum_i(p_i-\bar p)=0$.
+\end{proof}
+
+\textbf{The diversity is exactly the size of the gain.} In \refsubsec{50.4.5} we checked this identity: mean individual error $0.120645$, diversity $0.002017$, ensemble error $0.118627$, with a difference of $1.45\times10^{-10}$.
+
+But this is exact only for the squared loss. For NLL, Jensen's inequality makes the ensemble \emph{even better} than the average of the individuals (measured: mean individual NLL $0.4102$ against $0.3955$ for the ensemble).
+
+\subsection{The Debate over Whether They Can Be Read from a Bayesian Viewpoint}\labsubsec{50.4.2}
+\sidecite{wilson2020bayesian,fort2019deep}
+Can deep ensembles be viewed as a Monte Carlo approximation of the posterior? There are two positions.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Two Views of Ensembles]{Different interpretations of the same procedure.}
+	\labtab{50.4.2-views}
+	\begin{tabular}{@{}L{22mm}L{34mm}L{30mm}@{}}
+		\toprule
+		\bfseries View & \bfseries Claim & \bfseries Weakness \\
+		\midrule
+		Bayesian & samples drawn from different modes, hence a rough approximation of a multimodal posterior & the samples are not drawn from the posterior (they carry no weights) \\
+		frequentist & close to bagging without resampling --- reduces the variance of the procedure & weak at explaining why uncertainty grows outside the data \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+This book's position is this: \textbf{rather than settling the interpretation, it is better to see whether the grading criteria are passed.} Measured by the two criteria of \refsubsec{50.1.1} (does it shrink as the data grows, does it grow outside the data), ensembles pass both (see the comparison in \refsubsec{50.5.5}). That is enough.
+
+\subsection{Trading Ensemble Size against Individual Model Size}\labsubsec{50.4.3}
+A real budget is given as a total number of parameters (or total FLOPs). Then the question becomes: \emph{spend the same budget on width, or on number?}
+
+\subsection{Computing the Variance Reduction as a Function of Ensemble Size}\labsubsec{50.4.4}
+If the member errors have mean $b$ (bias), variance $v$, and pairwise correlation $\rho$, the variance of the ensemble error is
+
+\begin{equation}
+	\operatorname{Var}[\bar p]=\rho\,v+\frac{(1-\rho)\,v}{M}
+	\labeq{50.4.4-var}
+\end{equation}
+
+As $M\to\infty$, $\rho v$ remains. \textbf{The correlation sets the ceiling on the gain}: if the members resemble one another, gathering however many is of no use. And \refeq{50.4.4-var} also explains why most of the gain comes at small $M$.
+
+\subsection{Comparison with a Single Large Model under the Same Total Parameter Budget}\labsubsec{50.4.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH50/50_4_5_deep_ensembles.ipynb}.} Without this control, ``ensembles are good'' cannot be separated from ``more parameters are good.'' \rqctrl
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_50_4_5.pdf}
+	\caption[Deep Ensembles]{(a) Most of the gain comes from the first three or four members. (b) Under the same parameter budget, several small models are better. (c) Ablating the sources of diversity --- fixing the batch order halves it. (d) Map of epistemic uncertainty.}
+	\labfig{50.4.5-fig}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[The Same Parameter Budget]{Hidden width $\times$ number of models. Compared with the total parameters matched.}
+	\labtab{50.4.5-budget}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}ccccccc@{}}
+		\toprule
+		\bfseries Hidden & \bfseries Count & \bfseries Total & \bfseries Accuracy & \bfseries ECE & \bfseries NLL & \bfseries Brier \\ \bfseries width & & \bfseries parameters & & & & \\
+		\midrule
+		$64$  & $1$  & $4\,482$  & $0.8305$ & $0.0450$ & $0.4315$ & $0.1211$ \\
+		$147$ & $1$  & $22\,493$ & $0.8297$ & $0.0455$ & $0.4253$ & $0.1221$ \\
+		$64$  & $5$  & $22\,410$ & $0.8330$ & $0.0427$ & $0.4044$ & $0.1196$ \\
+		$32$  & $5$  & $6\,090$  & $0.8305$ & $0.0399$ & $\mathbf{0.3901}$ & $0.1196$ \\
+		$21$  & $10$ & $5\,690$  & $0.8320$ & $\mathbf{0.0332}$ & $0.3906$ & $0.1198$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Compare the second and fourth rows. \textbf{Five small models using $3.7$ times fewer parameters beat one large model on NLL, $0.4253\to0.3901$.} The gain of ensembles comes not from capacity but from averaging several solutions.
+
+\subsection{The Gain That Shrinks When Starting from the Same Initialization}\labsubsec{50.4.6}
+The common explanation is ``because different initializations find different modes.'' We checked this by ablating initialization and batch order separately.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Ablating the Sources of Diversity]{$5$ members. Disagreement is the mean pairwise rate of prediction disagreement.}
+	\labtab{50.4.6-ablation}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{34mm}cccc@{}}
+		\toprule
+		\bfseries Condition & \bfseries Disagreement & \bfseries Pairwise & \bfseries Epistemic & \bfseries NLL \\ & & \bfseries KL & & \\
+		\midrule
+		A different initialization ${+}$ different order & $0.0484$ & $0.0157$ & $0.0060$ & $\mathbf{0.4044}$ \\
+		B \emph{same} initialization ${+}$ different order & $0.0507$ & $0.0239$ & $0.0090$ & $0.4195$ \\
+		C different initialization ${+}$ \emph{same} order & $\mathbf{0.0221}$ & $0.0047$ & $0.0019$ & $0.4117$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\begin{kaobox}[title=What the measurement overturned --- in this run diversity did not come from initialization]
+	Fixing the batch order (C) cut the disagreement by more than half, $0.0484\to0.0221$. Yet fixing the initialization (B) does not reduce the disagreement; it even rose a little. \textbf{Here the main source of diversity seems to be not initialization but the stochasticity of SGD.} But this difference ($0.0484$ against $0.0507$) was measured with five members in a single run, so it cannot be generalized without repetitions and error bars. The explanation ``different initializations find different modes'' is plausible, but this experiment does not support it.\\[4pt]
+	Still, the conclusion must not be pushed one step further. B, with the largest disagreement, was the worst on NLL. \textbf{The goal is not diversity but diversity \emph{among good solutions}.} Designing ensembles by a metric that measures only diversity falls into this trap.
+\end{kaobox}
+
+\subsection{Inference Cost, and What Is Lost in Recovering It by Distillation}\labsubsec{50.4.7}
+The price of an ensemble is its inference cost. To reduce it, there are methods that \emph{distill} the ensemble's predictions into a single network\sidecite{malinin2020ensemble}, and here what is and is not recovered parts ways.
+
+Distillation learns the ensemble's \emph{mean prediction}. But epistemic uncertainty, as we saw in \refeq{50.1.4-mix}, is the \emph{scatter} among members, and the mean carries no such information. \textbf{Distilling only the mean recovers much of the accuracy and calibration, but not the epistemic component.}
+
+\begin{kaobox}[title=Norm 2 set by this section]
+	\textbf{When reporting the gain of an ensemble, state together (1) a single-model baseline with the same total parameter and compute budget, (2) a measure of the diversity among members, and (3) the inference cost.} \rqctrl
+\end{kaobox}
+
+\begin{exercise}\labexercise{50.4}
+	Suppose $\rho$ in \refeq{50.4.4-var} can be estimated by the pairwise KL of \reftab{50.4.6-ablation}. For each of the three conditions A, B, and C, compare the relative size of the variance $\rho v$ that remains as $M\to\infty$, and check whether it agrees with the NLL ranking. If it does not, what term is \refeq{50.4.4-var} missing?
+\end{exercise}
+
+\marginpar{}\marginpar{}\marginpar{}\marginpar{}%
+\clearpage
+
+
+
+\section{What MC Dropout Really Is}\labsec{50.5}
+We put the most widely used method\sidecite{gal2016dropout} to the grading criteria of \refsubsec{50.1.1}. The results are not good, and \emph{on which criterion} they are not good is the point of this section.\index{MC dropout}
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What determines the width of the posterior?
+	\item Where does it stand compared with the other methods?
+	\item Why is it used nevertheless?
+\end{enumerate}
+
+\subsection{Empirical Evidence That the Posterior Width Is Determined by the Rate, Not by the Data}\labsubsec{50.5.1}
+One predicts several times with dropout switched on and uses the scatter as the uncertainty. Computing by hand soon reveals what that scatter is.
+
+\begin{proposition}[Dropout Predictive Variance]\labprop{50.5.1-var}
+	With last-layer activations $h$ and dropout that switches off each unit independently with probability $p$ (and rescales by $1/(1-p)$),
+	\begin{equation}
+		\operatorname{Var}\big[w^\top(m\odot h)\big]
+		=\frac{p}{1-p}\sum_k w_k^2h_k^2 .
+		\labeq{50.5.1-var}
+	\end{equation}
+\end{proposition}
+
+\begin{proof}
+	Since the $m_k/(1-p)$ are independent random variables with mean $1$ and variance $p/(1-p)$, $\operatorname{Var}[\sum_k w_kh_km_k/(1-p)]=\sum_k w_k^2h_k^2\cdot p/(1-p)$.
+\end{proof}
+
+\textbf{The number of data $n$ does not appear on the right-hand side.} All that appears is $p$ and the magnitudes of the learned weights and activations. It is affected only indirectly, insofar as more data change the weights.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95, font=\scriptsize,
+		bx/.style={draw, rounded corners=3pt, minimum width=30mm, minimum height=8mm,
+			align=center, font=\scriptsize}]
+		\node[bx, fill=okSky!14, draw=okSky!70] (a) at (0,0) {\textbf{Epistemic uncertainty}};
+		\node[bx, fill=okVerm!14, draw=okVerm!70] (b) at (6.15,0) {\textbf{Dropout variance}};
+		\node[anchor=north, align=center, text width=36mm, font=\scriptsize] at (0,-0.55)
+			{$\propto$ posterior covariance $S$\\[2pt]$S\to0$ as $n\to\infty$};
+		\node[anchor=north, align=center, text width=38mm, font=\scriptsize] at (6.15,-0.55)
+			{$=\dfrac{p}{1-p}\sum_k w_k^2h_k^2$\\[2pt]$n$ does not appear here};
+		\draw[-{Latex[length=2mm]}, okVerm, very thick] (2.2,-1.35) -- (4.2,-1.35);
+		\node[anchor=south, font=\scriptsize, okVerm] at (3.2,-1.3) {treated as the same};
+		\node[draw, rounded corners=2pt, fill=okYellow!18, font=\scriptsize, align=center,
+			text width=93mm, anchor=north] at (3.2,-1.85)
+			{Measured: a $1.79$-fold decrease for $32$ times the data / a $2.82$-fold increase for a rate of $0.05\to0.4$.
+			 Correlation with $p/(1-p)$: $0.9798$.\\
+			 \textbf{This quantity is not ignorance about the data but the size of the noise we switched on.}};
+	\end{tikzpicture}
+	\caption[What Dropout Measures]{What \refprop{50.5.1-var} says, and the measured values.}
+	\labfig{50.5.1-dropout}
+\end{figure}
+
+\subsection{Its Place on Real Benchmarks Compared with Other Methods}\labsubsec{50.5.2}
+This does not conflict with the conclusions of large-scale comparative studies either\sidecite[-1.8cm]{ovadia2019can,ashukha2020pitfalls}. Below are the results of applying the two grading criteria separately in \refsubsec{50.5.5}.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Grading by the Two Criteria]{The criteria of \refsubsec{50.1.1}. The comparisons are deep ensembles and the exact posterior on the same data.}
+	\labtab{50.5.2-score}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{30mm}L{30mm}L{30mm}@{}}
+		\toprule
+		\bfseries Criterion & \bfseries MC dropout & \bfseries Comparison \\
+		\midrule
+		(1) does it shrink as data grow? & $1.79$-fold for $32$ times the data (ratio of entropies in nats) \textbf{(fail)} & the exact posterior: tens of times, by variance \\
+		(2) does it grow outside the data? & $3.58$-fold \textbf{(pass)} & deep ensembles: $3.83$-fold \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\begin{kaobox}[title=What the measurement overturned --- the two criteria must not be lumped together]
+	We expected dropout to fall far behind on the second criterion as well, but it did not. How much it grows away from the data ($3.58$-fold) was practically the same as for deep ensembles ($3.83$-fold). \textbf{Dropout fails the first criterion, not the second.} Had the two criteria been lumped into the single question ``does it capture epistemic uncertainty well?'', this distinction would have been missed.
+\end{kaobox}
+
+\subsection{Cost and Ease of Implementation as Reasons for Its Survival}\labsubsec{50.5.3}
+Even so, the reasons for its wide use are clear: no retraining, one line of code, and free if dropout is already in use.
+
+But those reasons hold only when $M$ is small. \refsubsec{50.5.7} measures that threshold.
+
+\subsection{Computing the Relation between the Rate and the Predictive Variance}\labsubsec{50.5.4}
+The correlation between the coefficient $p/(1-p)$ of \refeq{50.5.1-var} and the measured values was $0.9798$.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Theoretical Coefficient and Measured Values]{Averaged over all $n$.}
+	\labtab{50.5.4-coef}
+	\begin{tabular}{@{}cccc@{}}
+		\toprule
+		\bfseries $p$ & \bfseries $p/(1-p)$ & \bfseries Measured epistemic & \bfseries Ratio \\
+		\midrule
+		$0.05$ & $0.0526$ & $0.01103$ & $0.2095$ \\
+		$0.10$ & $0.1111$ & $0.01488$ & $0.1339$ \\
+		$0.20$ & $0.2500$ & $0.02126$ & $0.0850$ \\
+		$0.40$ & $0.6667$ & $0.03109$ & $0.0466$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The ratio is not constant because entropy is not a linear function of variance (the farther the probability is from $0.5$, the smaller the change in entropy that the same variance produces). Still, the monotone relation is clear.
+
+\subsection{Confirming That Epistemic Uncertainty Does Not Shrink as Data Grow}\labsubsec{50.5.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH50/50_5_5_mc_dropout.ipynb}.} We sweep $n$ and $p$ over a grid.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_50_5_5.pdf}
+	\caption[What MC Dropout Really Is]{(a) It hardly goes down as the data grows. (b) The horizontal axis (rate) acts more strongly than the vertical one (data). (c) The response away from the data is similar to that of ensembles. (d) The noise of the estimate itself as a function of the number of forward passes.}
+	\labfig{50.5.5-fig}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Comparing the Strength of the Two Knobs]{Epistemic uncertainty (nats), with $30$ forward passes.}
+	\labtab{50.5.5-grid}
+	\small\setlength{\tabcolsep}{5pt}
+	\begin{tabular}{@{}rcccc@{}}
+		\toprule
+		\bfseries $n$ & \bfseries $p=0.05$ & \bfseries $p=0.10$ & \bfseries $p=0.20$ & \bfseries $p=0.40$ \\
+		\midrule
+		$125$   & $0.01845$ & $0.02298$ & $0.02934$ & $0.03574$ \\
+		$500$   & $0.01040$ & $0.01440$ & $0.01947$ & $0.02906$ \\
+		$2000$  & $0.00727$ & $0.01047$ & $0.01675$ & $0.02570$ \\
+		$4000$  & $0.00738$ & $0.01020$ & $0.01543$ & $0.02645$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Going down a column, the value shrinks only $1.79$-fold while $n$ grows $32$-fold; going across, $p$ alone moves it $2.82$-fold. Between $n=2000$ and $n=4000$ it practically stops.
+
+\subsection{Matching the Computational Budget When Comparing Uncertainty Methods}\labsubsec{50.5.6}
+Four methods in \reftab{50.0-master} have an inference cost of $M\times$: VI, SWAG, MC dropout, and deep ensembles. \textbf{Unless they are compared at the same $M$, what is compared is not methods but budgets.} \rqctrl
+
+\subsection{Reporting the Variance of the Estimate with the Number of Forward Passes}\labsubsec{50.5.7}
+Since the estimate is itself Monte Carlo, changing only the seed makes the value wobble.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[The Noise of the Estimate Itself]{Same model, same inputs, $12$ runs differing only in seed.}
+	\labtab{50.5.7-mc}
+	\begin{tabular}{@{}cccc@{}}
+		\toprule
+		\bfseries $M$ & \bfseries Mean & \bfseries Std.\ dev. & \bfseries Relative \\ & \bfseries epistemic & \bfseries across seeds & \bfseries variation \\
+		\midrule
+		$2$   & $0.00845$ & $0.00063$ & $0.0747$ \\
+		$10$  & $0.01579$ & $0.00042$ & $0.0268$ \\
+		$50$  & $0.01736$ & $0.00014$ & $0.0081$ \\
+		$100$ & $0.01758$ & $0.00011$ & $0.0062$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The log--log slope of the standard deviation is $-0.490$, matching the Monte Carlo theoretical value $-0.5$. And look at the second column: \textbf{when $M$ is small, the estimate itself is biased} ($0.00845$ at $M=2$, $0.01758$ at $M=100$). The true value is the limit $M\to\infty$ and is not in the table, so we read the values against $0.01758$ at $M=100$, where the value has practically stopped moving. MC dropout figures that do not state $M$ cannot be reproduced.
+
+\begin{kaobox}[title=Norm 3 set by this section]
+	\textbf{When reporting MC dropout, state $p$ and $M$ together, along with the result of checking whether the value shrinks as the data grows.} \rqspec\ And as $M$ grows, it must be compared with an ensemble of the same inference cost; at $M=100$ there is no reason for it to win that comparison.
+\end{kaobox}
+
+\begin{exercise}\labexercise{50.5}
+	In \reftab{50.5.7-mc}, the epistemic uncertainty was \emph{under}estimated when $M$ was small. Explain the sign of this bias using the fact that the epistemic term of \refeq{50.1.1-decomp} is $H[\bar p]-\overline{H[p]}$. Hint: when $\bar p$ is estimated from $M$ samples, which of $H[\bar p]$ and $\overline{H[p]}$ is biased more? And show that this bias is $O(1/M)$.
+\end{exercise}
+
+\marginpar{}\marginpar{}\marginpar{}\marginpar{}%
+\clearpage
+
+
+
+\section{Calibration and Temperature Scaling}\labsec{50.6}
+Here the question changes. The previous five sections asked \emph{how to obtain uncertainty}; from this section on we ask \emph{how to read the numbers obtained}. And the conclusion of this section is the one most often remembered backwards: \textbf{calibration is neither a necessary nor a sufficient condition for good prediction.}
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What is calibration, and how well does ECE measure it?
+	\item What does temperature scaling change, and what does it leave unchanged?
+	\item When must a calibrated model not be trusted?
+\end{enumerate}
+
+\subsection{The Definition of Calibration, the Computation of ECE, and the Problems of ECE Itself}\labsubsec{50.6.1}
+There is only one way to give meaning to an output saying ``probability $0.8$'': \emph{gather the cases in which that was said, and count}. This one sentence is all of calibration, and at the same time its limit. To count, one must \textbf{gather}, and the moment one gathers, it is no longer a statement about an individual input (\refsubsec{50.6.6}).
+
+\begin{definition}[Calibration and ECE]\labdef{50.6.1-cal}
+	That a binary predictor $\hat p:\mathcal X\to[0,1]$ is \emph{perfectly calibrated} means
+	\begin{equation}
+		\Pr\big(Y=1\mid\hat p(X)=q\big)=q\quad\text{for all } q\in[0,1]
+		\labeq{50.6.1-cal}
+	\end{equation}
+	For finite samples, one divides the confidences $c_i=\max(\hat p_i,1-\hat p_i)$ into $B$ bins $\{I_b\}$ and estimates
+	\begin{equation}
+		\widehat{\mathrm{ECE}}=\sum_{b=1}^{B}\frac{|I_b|}{n}\Big|\operatorname{acc}(I_b)-\operatorname{conf}(I_b)\Big|
+		\labeq{50.6.1-ece}
+	\end{equation}
+	where $\operatorname{acc}(I_b)$ is the hit rate within the bin and $\operatorname{conf}(I_b)$ is the mean confidence.
+\end{definition}\index{expected calibration error}
+
+\sidecite{naeini2015obtaining,guo2017calibration}\refeq{50.6.1-cal} is a conditional statement, so the conditioning event $\{\hat p(X)=q\}$ has probability $0$. \textbf{So ECE cannot estimate the definition directly and takes the detour of binning}. Three problems arise from this at once\sidecite{nixon2019measuring,kumar2019verified}: the value depends on the number of bins (\refsubsec{50.6.4}), cancellation within bins biases it downward, and two values computed with different $B$ are incomparable.
+
+\begin{algorithm}[!htbp]
+	\caption{Estimating ECE --- two ways of binning}\labalg{50.6.1-ece}
+	\KwIn{predicted probabilities $\{\hat p_i\}_{i=1}^n$, labels $\{y_i\}$, number of bins $B$, scheme (equal width or equal count)}
+	\KwOut{ECE estimate}
+	$c_i\leftarrow\max(\hat p_i,1-\hat p_i)$;\quad $a_i\leftarrow\bbone[\hat y_i=y_i]$\tcp*{confidence and hit}
+	\eIf{scheme $=$ equal width}{
+		boundaries $\leftarrow$ $B$ equal parts of $[0.5,1]$\tcp*{the numbers of samples differ greatly across bins}
+	}{
+		boundaries $\leftarrow$ the $B$-quantiles of $\{c_i\}$\tcp*{every bin has the same number of samples}
+	}
+	$E\leftarrow0$\;
+	\For{$b=1,\dots,B$}{
+		$I_b\leftarrow\{i:c_i\in\text{bin }b\}$\;
+		\lIf{$|I_b|=0$}{move on to the next $b$}
+		$E\leftarrow E+\dfrac{|I_b|}{n}\big|\bar a_{I_b}-\bar c_{I_b}\big|$\tcp*{signs within a bin cancel}
+	}
+	\KwHyper{$B$ and the scheme (\textbf{an ECE that states neither cannot be compared with the ECE of another paper})}
+	\Return{$E$}
+\end{algorithm}
+
+Now to the observation that supports this whole section: \textbf{a constant predictor that always outputs the base rate is perfectly calibrated.}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[A Perfectly Calibrated Useless Predictor]{The same test set. The constant predictor outputs $0.5687$ for every input.}
+	\labtab{50.6.1-vs}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{30mm}cccc@{}}
+		\toprule
+		\bfseries Predictor & \bfseries Accuracy & \bfseries ECE & \bfseries Brier & \bfseries Useful \\
+		\midrule
+		deep ensemble & $\mathbf{0.8330}$ & $0.0427$ & $\mathbf{0.1196}$ & yes \\
+		constant predictor & $0.5687$ & $\mathbf{0.0000}$ & $0.2453$ & no \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\textbf{The one with the lower ECE is the useless one.} So ECE cannot be read alone; it must always be read together with accuracy or a proper scoring rule. If this relation is drawn on two axes, the rest of this section can all be read on that picture.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.92, font=\scriptsize,
+		bx/.style={draw, rounded corners=2.5pt, align=center, font=\scriptsize,
+			text width=25mm, minimum height=11mm}]
+		\draw[-{Latex[length=1.8mm]}, gray!65] (-0.2,0) -- (6.6,0)
+			node[right, font=\scriptsize, text=black] {resolution};
+		\draw[-{Latex[length=1.8mm]}, gray!65] (0,-0.2) -- (0,4.6)
+			node[above, font=\scriptsize, text=black] {calibration};
+		\node[bx, fill=okYellow!22, draw=okYellow!85!black] (c1) at (1.7,3.5)
+			{constant predictor\\ECE $0.0000$\\Brier $0.2453$};
+		\node[bx, fill=okGreen!16, draw=okGreen!70] (c2) at (5.0,3.5)
+			{usable prediction\\true probabilities:\\ECE $0.0126$\\Brier $0.1003$};
+		\node[bx, fill=gray!12] (c3) at (1.7,1.3) {useless, and the\\scale is wrong too};
+		\node[bx, fill=okVerm!14, draw=okVerm!70] (c4) at (5.0,1.3)
+			{overconfident model\\ECE $0.0427$\\Brier $0.1196$};
+		\draw[-{Latex[length=2mm]}, okBlue, very thick] (c4) -- (c2)
+			node[midway, right=1mm, text=okBlue, font=\scriptsize, align=left]
+			{temperature\\scaling};
+		\draw[dashed, gray!55] (c4.west) -- (c3.east);
+		\node[font=\scriptsize, gray!70, align=center] at (3.35,0.35)
+			{nothing moves in the horizontal direction};
+	\end{tikzpicture}
+	\caption[Calibration and Resolution Are Different Axes]{Temperature scaling moves only vertically. Accuracy, AUROC, and the risk--coverage curve all belong to the horizontal axis, so \emph{none of them changes} (\refthm{50.6.2-temp}).}
+	\labfig{50.6.1-axes}
+\end{figure}
+
+\subsection{Deriving Temperature Scaling and Proving That It Does Not Change Accuracy}\labsubsec{50.6.2}
+The simplest calibration method divides the whole logit by a single scalar\sidecite{guo2017calibration,platt1999probabilistic}. We can say exactly why this is safe (that is, why there is no risk of ruining performance).
+
+\begin{theorem}[Temperature Scaling Does Not Change Decisions]\labthm{50.6.2-temp}
+	For logits $z\in\bbR^K$, let $\hat p^{(T)}=\operatorname{softmax}(z/T)$. For any $T>0$ the following hold.
+	\begin{enumerate}
+		\item $\arg\max_k\hat p^{(T)}_k$ does not depend on $T$.
+		\item If $K=2$, $\hat p^{(T)}_1$ is a strictly increasing function of $\hat p^{(1)}_1$.
+	\end{enumerate}
+	Hence for $K=2$, every metric that \emph{depends only on ranking}, such as accuracy, AUROC, and the risk--coverage curve, is preserved.
+\end{theorem}\index{temperature scaling}
+
+\begin{proof}
+	(1) Since $T>0$, $z\mapsto z/T$ preserves the order of the coordinates, and the denominator of $\operatorname{softmax}$ is common to all coordinates, so
+	\[
+		\arg\max_k\operatorname{softmax}(z/T)_k=\arg\max_k z_k/T=\arg\max_k z_k
+	\]
+	There is no $T$ on the right-hand side.
+
+	(2) For $K=2$, setting $\Delta=z_1-z_0$ gives $\hat p^{(T)}_1=\sigma(\Delta/T)$. Since $\sigma$ is strictly increasing and so is $\Delta\mapsto\Delta/T$, the map $\Delta\mapsto\hat p^{(T)}_1$ is strictly increasing. Moreover, $\hat p^{(1)}_1=\sigma(\Delta)$ is a strictly increasing bijection of $\Delta$, so substituting $\Delta=\sigma^{-1}(\hat p^{(1)}_1)$ gives
+	\begin{equation}
+		\hat p^{(T)}_1=\sigma\Big(\tfrac1T\sigma^{-1}\big(\hat p^{(1)}_1\big)\Big)
+		\labeq{50.6.2-mono}
+	\end{equation}
+	which is a strictly increasing composition in $\hat p^{(1)}_1$. A strictly increasing transformation does not change the order of samples, so metrics that depend only on ranking are preserved.
+\end{proof}
+
+This structure pairs with the translation invariance $\operatorname{softmax}(z+c\mathbf 1)=\operatorname{softmax}(z)$ of \refsubsec{2.4.1}. \textbf{Completely invariant under addition, monotone under multiplication: that is why the temperature changes probabilities but not decisions.}
+
+\begin{kaobox}[title=A common leap --- (2) does not hold for $K>2$]
+	The second item of the theorem carries the condition $K=2$. In multiclass classification, the order \emph{between samples} of the maximum probability can flip with the temperature. The maximum probability is determined by the set of gaps $\{g_k=z_{\max}-z_k\}$ alone, and if the gaps of $A$ are $\{5,\,0.2\}$ and those of $B$ are $\{1,\,1\}$, then
+	\begin{equation*}
+		\begin{split}
+			T&=1:\ \hat p_{\max}(A)=0.5478<0.5761=\hat p_{\max}(B),\\
+			T&=2:\ \hat p_{\max}(A)=0.5033>0.4519=\hat p_{\max}(B)
+		\end{split}
+	\end{equation*}
+	so the order flips. \textbf{$\arg\max$ is always preserved (accuracy is safe), but the ranking of confidences is not guaranteed to be preserved for $K>2$.} Whether the risk--coverage curve must be redrawn after temperature calibration hinges on this.
+\end{kaobox}
+
+\begin{algorithm}[!htbp]
+	\caption{Temperature scaling}\labalg{50.6.2-temp}
+	\KwIn{logits $\{z_i\}$ and labels $\{y_i\}$ of the validation set}
+	\KwOut{temperature $T^\star$}
+	\tcp{the model parameters are fixed; only a single scalar is learned}
+	$T\leftarrow1$\;
+	\Repeat{convergence}{
+		$\mathcal L(T)\leftarrow-\dfrac1n\sum_i\log\operatorname{softmax}(z_i/T)_{y_i}$\;
+		$T\leftarrow T-\eta\,\partial_T\mathcal L(T)$\tcp*{a grid search also suffices, since it is one-dimensional}
+	}
+	\KwHyper{size and source of the validation set (\textbf{fitting on the test set makes the calibration figures optimistic})}
+	\Return{$T^\star$}
+\end{algorithm}
+
+If $T^\star>1$, the probabilities flatten (correcting overconfidence); if $T^\star<1$, they sharpen (correcting underconfidence). Here $T^\star=1.4282$, meaning that \emph{the model was overconfident}.
+
+\subsection{The Relation to Proper Scoring Rules --- Decomposing into Calibration and Sharpness}\labsubsec{50.6.3}
+The proper scoring rules of \refsec{2.7} are recovered here. The Brier score splits exactly into three pieces, and those three pieces take charge, one each, of the two axes of \reffig{50.6.1-axes} and of the data itself.
+
+\begin{proposition}[Murphy Decomposition\sidecite{murphy1973new,degroot1983comparison}]\labprop{50.6.3-brier}
+	Dividing the confidences into bins $\{I_b\}$, with $\bar y$ the overall positive rate,
+	\begin{equation}
+		\underbrace{\frac1n\sum_i(\hat p_i-y_i)^2}_{\text{Brier}}
+		=\underbrace{\sum_b\tfrac{|I_b|}{n}(\bar c_b-\bar y_b)^2}_{\text{reliability (minimize)}}
+		-\underbrace{\sum_b\tfrac{|I_b|}{n}(\bar y_b-\bar y)^2}_{\text{resolution (maximize)}}
+		+\underbrace{\bar y(1-\bar y)}_{\text{uncertainty (fixed)}}
+		\labeq{50.6.3-murphy}
+	\end{equation}
+	holds. The last term is a property of the data, independent of the predictor.
+\end{proposition}
+
+\begin{proof}[Outline of the decomposition]
+	Within each bin, replace $\hat p_i$ by $\bar c_b$ and expand $(\bar c_b-y_i)^2=(\bar c_b-\bar y_b)^2+2(\bar c_b-\bar y_b)(\bar y_b-y_i)+(\bar y_b-y_i)^2$; the middle term vanishes on averaging within the bin. Substituting $\bar y_b=\bar y+(\bar y_b-\bar y)$ into the remaining $\sum_b\tfrac{|I_b|}{n}\bar y_b(1-\bar y_b)$ and rearranging gives $\bar y(1-\bar y)-\sum_b\tfrac{|I_b|}{n}(\bar y_b-\bar y)^2$.
+\end{proof}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[The Three Pieces of the Brier Score]{$15$ bins. The sum differs from the Brier score because $\hat p_i$ was replaced by $\bar c_b$ within each bin, and the size of that difference, $0.0006$--$0.0007$, is of the same order as the improvement of $0.0011$ that temperature scaling gains in the reliability term.}
+	\labtab{50.6.3-decomp}
+	\footnotesize\setlength{\tabcolsep}{3.5pt}
+	\begin{tabular}{@{}L{24mm}ccccc@{}}
+		\toprule
+		\bfseries Predictor & \bfseries Brier & \bfseries Reliability & \bfseries Resolution & \bfseries Uncertainty & \bfseries Sum \\
+		\midrule
+		ensemble (before calibration) & $0.1196$ & $0.0022$ & $0.1272$ & $0.2453$ & $0.1202$ \\
+		ensemble (after calibration) & $0.1178$ & $\mathbf{0.0011}$ & $0.1278$ & $0.2453$ & $0.1185$ \\
+		constant predictor & $0.2453$ & $\mathbf{0.0000}$ & $\mathbf{0.0000}$ & $0.2453$ & $0.2453$ \\
+		true probabilities (upper bound) & $0.1003$ & $0.0005$ & $\mathbf{0.1447}$ & $0.2453$ & $0.1010$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+This table must be read column by column. \textbf{Temperature scaling reduces only the reliability term, $0.0022\to0.0011$, and practically does not touch the resolution, $0.1272\to0.1278$.} This is another expression of \refthm{50.6.2-temp}: why the accuracy does not change and why the Brier score improves only a little are the same fact. And the third row decomposes \reftab{50.6.1-vs}: the constant predictor bought a reliability of $0$ with a resolution of $0$.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95, font=\scriptsize,
+		b/.style={draw, minimum height=6.5mm, align=center, font=\scriptsize}]
+		\node[b, fill=okVerm!18, draw=okVerm!70, minimum width=13mm] (r1) at (0,0) {reliability};
+		\node[b, fill=okSky!18, draw=okSky!70, minimum width=30mm] (r2) at (2.35,0) {resolution};
+		\node[b, fill=gray!14, minimum width=26mm] (r3) at (6.1,0) {uncertainty};
+		\node[font=\scriptsize, anchor=east] at (-0.85,0) {Brier $=$};
+		\node[font=\scriptsize] at (0,-0.62) {$+$};
+		\node[font=\scriptsize] at (2.35,-0.62) {$-$};
+		\node[font=\scriptsize] at (6.1,-0.62) {$+$};
+		\draw[-{Latex[length=1.8mm]}, okVerm!80] (0,0.95) -- (r1);
+		\node[align=center, font=\scriptsize, text=okVerm!80!black] at (-0.25,1.4)
+			{the temperature\\shrinks only this};
+		\draw[-{Latex[length=1.8mm]}, okSky!85] (2.35,0.95) -- (r2);
+		\node[align=center, font=\scriptsize, text=okSky!60!black] at (2.6,1.4)
+			{what the model and\\the data increase};
+		\draw[-{Latex[length=1.8mm]}, gray!70] (6.1,0.95) -- (r3);
+		\node[align=center, font=\scriptsize, text=gray!45!black] at (6.1,1.4)
+			{what no one can change\\($\bar y(1-\bar y)=0.2453$)};
+	\end{tikzpicture}
+	\caption[Who Moves the Three Pieces]{The three terms of \refeq{50.6.3-murphy} and what can move each. A calibration method can touch only the leftmost one.}
+	\labfig{50.6.3-three}
+\end{figure}
+
+\subsection{Computing How the Value Changes with the Number of Bins}\labsubsec{50.6.4}
+We actually turn the two knobs of \refalg{50.6.1-ece}. The predictions were not changed by a single character.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Same Predictions, Different ECE]{Values for the same prediction vector with $n=4000$, changing only the number of bins and the scheme.}
+	\labtab{50.6.4-bins}
+	\small\setlength{\tabcolsep}{5pt}
+	\begin{tabular}{@{}rcc@{}}
+		\toprule
+		\bfseries Number of bins $B$ & \bfseries Equal width & \bfseries Equal count \\
+		\midrule
+		$5$   & $0.0407$ & $0.0407$ \\
+		$15$  & $0.0427$ & $0.0424$ \\
+		$30$  & $0.0486$ & $0.0454$ \\
+		$50$  & $0.0552$ & $0.0499$ \\
+		$100$ & $\mathbf{0.0634}$ & $0.0579$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+From $0.0407$ to $0.0634$: \textbf{for the same predictions the value varies by a factor of $1.6$.} The direction, too, is one-sided: the larger $B$, the larger the value. The reason lies in bias. As the number of bins grows, each bin holds fewer samples, and the noise inside $|\bar a_b-\bar c_b|$ is added without canceling, because of the absolute value. Since the standard error of the hit rate within a bin is $O(1/\sqrt{|I_b|})$, with $|I_b|\approx n/B$ this noise contribution grows roughly as $O(\sqrt{B/n})$. Going from $B=5$ to $B=100$ brings in a noise term $\sqrt{20}\approx4.5$ times as large. But $4.5$ is the multiplier of the noise term itself, and ECE is the true calibration error plus that term, so the overall increase shown in the table is only $1.6$-fold.
+
+\begin{kaobox}[title=Norm 4 set by this section]
+	\textbf{When reporting ECE, state the number of bins and the binning scheme, and give a proper scoring rule (Brier or NLL) alongside.} \rqspec\ Comparing the ECEs of two papers that do not state their numbers of bins is like comparing two lengths that do not state their units.
+\end{kaobox}
+
+\subsection{Fitting the Temperature and Drawing a Reliability Diagram}\labsubsec{50.6.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH50/50_6_5_calibration.ipynb}.} We apply \refalg{50.6.2-temp} to the validation set and measure on the test set.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_50_6_5.pdf}
+	\caption[Calibration and Temperature Scaling]{(a) Reliability diagram --- the departure from the diagonal is the ECE. (b) For the same predictions, changing the number of bins changes the value by a factor of $1.6$. (c) The constant predictor is perfectly calibrated and useless. (d) Even when the whole is calibrated, subgroups are not.}
+	\labfig{50.6.5-fig}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Before and After Temperature Scaling]{$T^\star=1.4282$. Accuracy is given to six decimal places.}
+	\labtab{50.6.5-temp}
+	\small\setlength{\tabcolsep}{4.5pt}
+	\begin{tabular}{@{}L{26mm}ccc@{}}
+		\toprule
+		\bfseries Quantity & \bfseries Before & \bfseries After & \bfseries Change \\
+		\midrule
+		accuracy & $0.833000$ & $0.833000$ & $\mathbf{0.00\mathrm{e}{+}00}$ \\
+		confidence ranking & \multicolumn{2}{c}{completely identical} & --- \\
+		ECE ($B{=}15$) & $0.0427$ & $\mathbf{0.0234}$ & $-45\%$ \\
+		Brier & $0.1196$ & $0.1178$ & $-1.5\%$ \\
+		NLL & $0.4044$ & $\mathbf{0.3766}$ & $-6.9\%$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The first row is the measurement of \refthm{50.6.2-temp}: the difference is a floating-point $0$. And look at the difference in size between the third and fourth rows. \textbf{ECE improved by $45\%$, while Brier improved by $1.5\%$.} Most of the Brier score is the resolution and uncertainty terms, and the temperature cannot reach them (\reftab{50.6.3-decomp}).
+
+\subsection{Calibrated Overall, Yet Possibly Not in Subgroups}\labsubsec{50.6.6}
+\refeq{50.6.1-cal} is a \emph{marginal} statement about the whole distribution of $X$. If the bias points in opposite directions in different subgroups, it cancels in the average, and the overall ECE comes out small\sidecite{hebertjohnson2018multicalibration}.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[A Single Scalar Cannot Fix Everyone]{Subgroups dividing the input space into quadrants. The same $T^\star$ was applied to all of them.}
+	\labtab{50.6.6-sub}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}ccccc@{}}
+		\toprule
+		\bfseries Subgroup & \bfseries Samples & \bfseries ECE & \bfseries ECE & \bfseries Actual \\ & & \bfseries before & \bfseries after & \bfseries positive rate \\
+		\midrule
+		$0$ & $965$  & $0.0512$ & $0.0317$ & $0.296$ \\
+		$1$ & $1009$ & $0.0419$ & $0.0379$ & $0.489$ \\
+		$2$ & $976$  & $0.0796$ & $\mathbf{0.0607}$ & $0.895$ \\
+		$3$ & $1050$ & $0.0300$ & $0.0241$ & $0.592$ \\
+		\midrule
+		overall & $4000$ & $0.0427$ & $\mathbf{0.0234}$ & $0.569$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The overall value is $0.0234$, but the worst subgroup is at $0.0607$, \textbf{$2.6$ times as much.} And even after calibration the worst is still subgroup $2$, while the order of subgroups $0$ and $1$ actually flips. A single scalar cannot fix the relative misalignment between subgroups. This is less a flaw of temperature scaling than \emph{a property of marginal metrics}, and it reappears with exactly the same structure in the conformal prediction of \refsec{50.7}. And the moment the subgroups coincide with protected attributes, this table becomes a fairness problem (\refch{CH51}).
+
+\subsection{The Circularity That Calibration Breaks When the Distribution Shifts}\labsubsec{50.6.7}
+The temperature is a value fitted on the validation set. If the deployment distribution differs from it, $T^\star$ is no longer right. Here \refch{CH49} and this chapter interlock to form a loop.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95, font=\scriptsize,
+		n/.style={draw, rounded corners=2.5pt, align=center, font=\scriptsize,
+			text width=27mm, minimum height=10mm}]
+		\node[n, fill=okVerm!14, draw=okVerm!70] (a) at (0,0) {the distribution shifts\\(Chapter 49)};
+		\node[n, fill=okYellow!22, draw=okYellow!85!black] (b) at (4.3,0) {calibration breaks\\(this section)};
+		\node[n, fill=okSky!16, draw=okSky!70] (c) at (4.3,-2.0) {confidence-based\\performance estimates go wrong};
+		\node[n, fill=gray!12] (d) at (0,-2.0) {the shift goes\\unnoticed};
+		\draw[-{Latex[length=2mm]}, okVerm!80, thick] (a) -- (b);
+		\draw[-{Latex[length=2mm]}, okYellow!85!black, thick] (b) -- (c);
+		\draw[-{Latex[length=2mm]}, okSky!75, thick] (c) -- (d);
+		\draw[-{Latex[length=2mm]}, gray!65, thick] (d) -- (a);
+		\node[align=center, font=\scriptsize, text width=34mm] at (2.15,-1.0)
+			{\textbf{only labels}\\\textbf{break the loop}};
+	\end{tikzpicture}
+	\caption[The Circularity of \refsubsec{49.6.6}]{Knowing whether calibration has broken requires labels, and it was for lack of labels that we wanted to estimate performance from confidence in the first place.}
+	\labfig{50.6.7-loop}
+\end{figure}
+
+In \refsubsec{49.6.4} we confirmed that ``with perfect calibration, the mean confidence is an unbiased estimator of accuracy.'' That premise is exactly what breaks first under distribution shift. \textbf{Label-free performance estimation assumes calibration, and checking calibration requires labels.} This loop is not closed by technique; in practice it is broken only by periodically securing a small amount of labels.
+
+\begin{exercise}\labexercise{50.6}
+	In \reftab{50.6.6-sub}, the post-calibration ECE of subgroup $2$ was $0.0607$, while the overall value was $0.0234$. Fitting a separate temperature $T_g$ to each subgroup can lower all the subgroup ECEs. (a) Say which conclusion of \refthm{50.6.2-temp} breaks if one does so. Hint: what happens when two samples belong to different subgroups? (b) Show that as a result the risk--coverage curve (\refsec{50.8}) can change, and (c) write a paragraph on what can be done when subgroup information is unavailable at inference time.
+\end{exercise}
+
+\marginpar{}\marginpar{}\marginpar{}\marginpar{}%
+\clearpage
+
+
+
+\section{Conformal Prediction}\labsec{50.7}
+Every method so far has hidden \emph{the assumption that the model is right} somewhere: that the posterior is Gaussian, that the variational family is sufficient, that the validation distribution equals the test distribution. The method of this section throws all of those assumptions away. And what guarantee it obtains in return, and \emph{what it does not}, is the most often misunderstood point of this chapter.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How is a guarantee without distributional assumptions possible?
+	\item Exactly what is that guarantee about?
+	\item When does that guarantee disappear?
+\end{enumerate}
+
+\subsection{Split Conformal Prediction and the Proof of Marginal Coverage}\labsubsec{50.7.1}
+The idea takes one line: \textbf{instead of predicting the model's errors with the model, count past errors and use them as the scale.} However bad the model, \emph{counting} its errors can be exact.
+
+\begin{algorithm}[!htbp]
+	\caption{Split conformal prediction\sidecite{papadopoulos2002inductive,vovk2005algorithmic}}\labalg{50.7.1-split}
+	\KwIn{training set $D_\mathrm{tr}$, calibration set $D_\mathrm{cal}=\{(x_i,y_i)\}_{i=1}^n$, error rate $\alpha$, nonconformity score $s$}
+	\KwOut{prediction-set function $C(\cdot)$}
+	$\hat f\leftarrow$ trained on $D_\mathrm{tr}$\tcp*{never looks at the calibration set}
+	\For{$i=1,\dots,n$}{
+		$s_i\leftarrow s(x_i,y_i;\hat f)$\tcp*{the larger, the worse the fit}
+	}
+	$k\leftarrow\lceil(n+1)(1-\alpha)\rceil$\;
+	\lIf{$k>n$}{$\hat q\leftarrow+\infty$ (too few samples, so every label is included)}
+	\lElse{$\hat q\leftarrow\{s_i\}$'s $k$th smallest value}
+	\KwHyper{$\alpha$, the score $s$, and the size $n$ and source of the calibration set (\textbf{all three must be reported})}
+	\Return{$C(x)=\{y:s(x,y;\hat f)\leq\hat q\}$}
+\end{algorithm}
+
+\begin{theorem}[Finite-Sample Marginal Coverage]\labthm{50.7.1-cov}
+	Suppose $(X_1,Y_1),\dots,(X_n,Y_n),(X_{n+1},Y_{n+1})$ are \emph{exchangeable} and the score function $s$ was fixed independently of these data. For the $C$ of \refalg{50.7.1-split},
+	\begin{equation}
+		1-\alpha\ \leq\ \Pr\big(Y_{n+1}\in C(X_{n+1})\big)\ \leq\ 1-\alpha+\frac{1}{n+1}
+		\labeq{50.7.1-cov}
+	\end{equation}
+	holds\sidecite{lei2018distribution,angelopoulos2023gentle}. The left inequality always holds, and the right one holds when the scores are almost surely distinct. \textbf{No assumption about $P$, and no assumption about the quality of $\hat f$, is used.}
+\end{theorem}\index{split conformal prediction}\index{exchangeability}
+
+\begin{proof}
+	Let $s_{n+1}=s(X_{n+1},Y_{n+1};\hat f)$. Since $\hat f$ was fixed from $D_\mathrm{tr}$ alone, $s$ is a fixed function of $(X_i,Y_i)_{i\leq n+1}$, and so $(s_1,\dots,s_{n+1})$ inherits the exchangeability of the original data.
+
+	Define the rank of $s_{n+1}$ as $R=\sum_{i=1}^{n+1}\bbone[s_i\leq s_{n+1}]$. If there are no ties, exchangeability makes $R$ uniformly distributed on $\{1,\dots,n+1\}$. Indeed, since every permutation of $(s_1,\dots,s_{n+1})$ has the same distribution, $s_{n+1}$ falls into each of the $n+1$ sorted positions with the same probability $1/(n+1)$. Hence for any integer $k\in\{1,\dots,n+1\}$,
+	\begin{equation}
+		\Pr(R\leq k)=\frac{k}{n+1}.
+		\labeq{50.7.1-rank}
+	\end{equation}
+
+	Now since $\hat q$ is the $k$th smallest of $\{s_1,\dots,s_n\}$, $s_{n+1}\leq\hat q$ is equivalent to there being at most $k-1$ calibration scores smaller than $s_{n+1}$, that is, to $R\leq k$. By definition $Y_{n+1}\in C(X_{n+1})\iff s_{n+1}\leq\hat q$, so from \refeq{50.7.1-rank}
+	\[
+		\Pr\big(Y_{n+1}\in C(X_{n+1})\big)=\frac{k}{n+1}=\frac{\lceil(n+1)(1-\alpha)\rceil}{n+1}.
+	\]
+	Applying $u\leq\lceil u\rceil<u+1$ to $u=(n+1)(1-\alpha)$ gives \refeq{50.7.1-cov}.
+\end{proof}
+
+The only thing used in the whole proof is \textbf{exchangeability}. The inequality holds even if the model guesses at random. But then $C(x)$ almost always contains every label, so the guarantee is true but useless. \emph{The guarantee is always kept, and the quality of the model shows up in the size of the set.} This trade-off is the key to understanding conformal prediction.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95, font=\scriptsize]
+		\fill[okGreen!12] (0,-0.28) rectangle (5.4,0.28);
+		\fill[okVerm!10] (5.4,-0.28) rectangle (7.0,0.28);
+		\draw[gray!70] (0,0) -- (7.0,0);
+		\foreach \x in {0.3,0.9,1.5,2.1,2.7,3.3,3.9,4.5,5.1,6.0,6.6} {
+			\draw[gray!70] (\x,-0.2) -- (\x,0.2);
+		}
+		\draw[okVerm!85, very thick] (5.4,-0.32) -- (5.4,0.32);
+		\node[text=okVerm!85!black, font=\scriptsize, above=1mm] at (5.4,0.3) {$\hat q$};
+		\node[font=\scriptsize, below=2mm, align=center, text=okGreen!45!black] at (2.6,-0.3)
+			{$k$ positions --- landing here\\puts it in the set};
+		\node[font=\scriptsize, below=2mm, align=center, text=okVerm!70!black] at (6.3,-0.3)
+			{$n{+}1{-}k$ of them};
+		\draw[-{Latex[length=2mm]}, okBlue, thick] (2.0,1.35) -- (2.0,0.35);
+		\draw[-{Latex[length=2mm]}, okBlue!45, thick, dashed] (4.2,1.35) -- (4.2,0.35);
+		\draw[-{Latex[length=2mm]}, okBlue!45, thick, dashed] (6.3,1.35) -- (6.3,0.35);
+		\node[align=center, font=\scriptsize, text=okBlue] at (3.4,1.75)
+			{the new score $s_{n+1}$ lands in any of the $n{+}1$ positions\\\emph{with equal probability}};
+	\end{tikzpicture}
+	\caption[All That Exchangeability Says]{The picture of \refthm{50.7.1-cov}. Neither the data distribution nor the model's quality enters this picture --- only the fact that the new score is uniform over $n{+}1$ ranks. So the guarantee becomes the \emph{arithmetic} of $k/(n{+}1)$.}
+	\labfig{50.7.1-rank}
+\end{figure}
+
+\subsection{The Choice of Nonconformity Score Determines Set Size and Conditional Properties}\labsubsec{50.7.2}
+\refthm{50.7.1-cov} holds whatever $s$ is. \textbf{So the choice of $s$ determines not the guarantee but the \emph{usefulness}.} What one gains and loses differs from score to score.\index{nonconformity score}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Choosing the Nonconformity Score]{All of them satisfy \refeq{50.7.1-cov}. What differs is the shape of the set.}
+	\labtab{50.7.2-score}
+	\small\setlength{\tabcolsep}{3.5pt}
+	\begin{tabular}{@{}L{27mm}L{24mm}L{20mm}L{25mm}@{}}
+		\toprule
+		\bfseries Score $s(x,y)$ & \bfseries Shape of the set & \bfseries Conditional coverage & \bfseries Cost \\
+		\midrule
+		$1-\hat p_y(x)$ & labels above a threshold & poor & empty sets occur \\
+		APS (sorted cumulative sum) & adapts to each input & better & sets get larger \\
+		RAPS & regularizes the size & better & one more knob \\
+		$|y-\hat f(x)|$ (regression) & interval of constant width & poor & wide even where it is easy \\
+		$|y-\hat f(x)|/\hat\sigma(x)$ & interval of varying width & better & $\hat\sigma$ must also be learned \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\sidecite{romano2020classification,angelopoulos2021uncertainty}The experiment here is binary classification, so APS degenerates to $1-\hat p_y$. \textbf{So instead of the axis of changing the score, we measured the same trade-off along the axis of conditioning (\refsubsec{50.7.3}).} The direction is the same: \emph{the price of approaching conditional properties is always paid in set size}.
+
+A word about empty sets. When $\hat q$ is small, no label may pass the threshold, so $C(x)=\varnothing$ can occur. This is not an error but \textbf{the honest output ``nothing can be said at this confidence level''}, and \refeq{50.7.1-cov} still holds while counting empty sets as errors.
+
+\subsection{The Impossibility of Conditional Coverage and Approximate Alternatives}\labsubsec{50.7.3}
+What we actually want is not a marginal guarantee but a conditional one: ``$90\%$ for \emph{this} input.'' That this is impossible is the key result of this section.
+
+\begin{proposition}[Impossibility of Distribution-Free Conditional Coverage\sidecite{barber2021limits}]\labprop{50.7.3-cond}
+	When $P_X$ is nonatomic (continuous), any procedure that guarantees with finite samples, for every distribution $P$ and almost every $x$,
+	$\Pr\big(Y\in C(X)\mid X=x\big)\geq1-\alpha$
+	must make $C(x)$ \emph{trivial} at almost every $x$: that is, of infinite expected size (regression) or the whole label set (classification).
+\end{proposition}
+
+The intuition is this. A past sample that hits $X=x$ exactly exists only with probability $0$. So any statement about the neighborhood of $x$ must borrow a \emph{smoothness assumption}, and not using assumptions was the premise to begin with. \textbf{``No assumptions'' and ``individual guarantees'' cannot be had at the same time.}
+
+The practical compromise is to coarsen the granularity of conditioning: divide the input space into $G$ groups and calibrate each group separately.
+
+\begin{algorithm}[!htbp]
+	\caption{Mondrian (group-wise) conformal prediction}\labalg{50.7.3-mondrian}
+	\KwIn{calibration set, group function $g:\mathcal X\to\{1,\dots,G\}$, error rate $\alpha$}
+	\KwOut{group-wise thresholds $\{\hat q_g\}$}
+	\For{$g=1,\dots,G$}{
+		$S_g\leftarrow\{s_i:g(x_i)=g\}$;\quad $n_g\leftarrow|S_g|$\;
+		$k_g\leftarrow\lceil(n_g+1)(1-\alpha)\rceil$\;
+		\lIf{$k_g>n_g$}{$\hat q_g\leftarrow+\infty$}
+		\lElse{$\hat q_g\leftarrow S_g$'s $k_g$th smallest value}
+	}
+	\KwHyper{the group definition (\textbf{the finer the split, the smaller $n_g$ and the looser the guarantee}; the $1/(n_g{+}1)$ of \refeq{50.7.1-cov})}
+	\Return{$C(x)=\{y:s(x,y)\leq\hat q_{g(x)}\}$}
+\end{algorithm}
+
+We measured with groups taken as \emph{the model's confidence bins}; that is, we ask ``is it $90\%$ even where the model said it was confident?''
+
+\begin{table}[!htbp]
+	\centering
+	\caption[The Price of Approaching Conditional Coverage]{$\alpha=0.1$. Mean set sizes in parentheses.}
+	\labtab{50.7.3-mondrian}
+	\small\setlength{\tabcolsep}{3pt}
+	\begin{tabular}{@{}L{18mm}L{22mm}L{22mm}L{15.5mm}L{18mm}@{}}
+		\toprule
+		\bfseries Confidence bin & \bfseries Marginal coverage (size) & \bfseries Mondrian coverage (size) & \bfseries Group threshold & \bfseries Calibration samples \\
+		\midrule
+		$[0.50,0.70)$ & $\mathbf{0.9630}$ $(1.93)$ & $0.8932$ $(1.76)$ & $0.6475$ & $375$ \\
+		$[0.70,0.85)$ & $\mathbf{0.7496}$ $(1.00)$ & $0.9154$ $(1.60)$ & $0.7997$ & $293$ \\
+		$[0.85,0.95)$ & $0.8340$ $(1.00)$ & $0.9070$ $(1.38)$ & $0.9001$ & $347$ \\
+		$[0.95,1.00]$ & $0.9538$ $(1.00)$ & $0.9106$ $(0.95)$ & $0.0412$ & $985$ \\
+		\midrule
+		range / mean size & $0.2134$ / $1.170$ & $\mathbf{0.0222}$ / $1.268$ & --- & $2000$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The range of coverage across groups fell to about $1$/$10$, from $0.2134$ to $0.0222$, while the mean set size grew from $1.170$ to $1.268$. \textbf{This is the actual price tag of the trade-off that \refprop{50.7.3-cond} describes.} The threshold $0.0412$ of the fourth group ($[0.95,1.00]$) is also worth reading: in the bin where the model is very confident, the threshold can be low, so the set size drops below $1$, to $0.95$ (empty sets are mixed in).
+
+\subsection{Deriving the Exact Form of the Finite-Sample Guarantee}\labsubsec{50.7.4}
+We confirm in numbers how narrow the two inequalities of \refeq{50.7.1-cov} actually are, and \emph{what} they are statements about. For $n=100$ the width is $1/101=0.0099$, and for $n=2000$ it is $1/2001=0.0005$.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[The Guarantee Concerns the Average]{Target $1-\alpha=0.9$. For each condition the calibration set was redrawn and the run repeated.}
+	\labtab{50.7.4-band}
+	\small\setlength{\tabcolsep}{3.5pt}
+	\begin{tabular}{@{}rcccc@{}}
+		\toprule
+		\bfseries $n_\mathrm{cal}$ & \bfseries Mean coverage & \bfseries Guaranteed & \bfseries Std.\ dev.\ of & \bfseries Fraction \\ & \bfseries (std.\ error) & \bfseries interval & \bfseries realizations & \bfseries inside \\
+		\midrule
+		$100$  & $0.8985$ $(0.0018)$ & $[0.9000,\,0.9099]$ & $0.0313$ & $\mathbf{0.133}$ \\
+		$500$  & $0.9003$ $(0.0008)$ & $[0.9000,\,0.9020]$ & $0.0145$ & $0.057$ \\
+		$2000$ & $0.9000$ $(0.0005)$ & $[0.9000,\,0.9005]$ & $0.0086$ & $\mathbf{0.027}$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\begin{kaobox}[title=What the measurement overturned --- a narrower guarantee takes in fewer individual realizations]
+	The second column confirms the guarantee: the mean coverage departs from the target by at most $0.0015$, on the scale of the standard error $0.0018$. But the last column moves opposite to expectation. Increasing $n_\mathrm{cal}$ $20$-fold narrows the guarantee interval $20$-fold, so \emph{the fraction of individual realizations falling inside it actually shrinks, from $0.133$ to $0.027$.} This is no contradiction. \textbf{\refeq{50.7.1-cov} is a statement about the average over redrawing the calibration set, not about the single realization we now hold in hand.}\\[4pt]
+	How much a single realization wobbles is told by the fourth column: at $n_\mathrm{cal}=100$ the standard deviation is $0.0313$. The target is $0.90$, but the actual value may be anywhere between $0.84$ and $0.96$, the range of $\pm2$ standard deviations (roughly $95\%$). \textbf{A coverage report that does not state the size of the calibration set hides this width.} \rqspec
+\end{kaobox}
+
+\subsection{Building Prediction Sets and Verifying Coverage}\labsubsec{50.7.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH50/50_7_5_conformal.ipynb}.} The test accuracy of the base model is $0.8330$. We change only $\alpha$.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_50_7_5.pdf}
+	\caption[Conformal Prediction]{(a) At every $\alpha$ the coverage sticks to the target, and the price comes out in set size. (b) The guarantee concerns the \emph{average} over redrawing the calibration set. (c) A marginal guarantee does not protect groups. (d) When exchangeability breaks, the guarantee breaks with it.}
+	\labfig{50.7.5-fig}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[The Guarantee Is Kept and the Price Comes in Size]{$n_\mathrm{cal}=2000$, with $4000$ test samples. The score is $1-\hat p_y$.}
+	\labtab{50.7.5-alpha}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}ccccc@{}}
+		\toprule
+		\bfseries $\alpha$ & \bfseries Threshold $\hat q$ & \bfseries Coverage & \bfseries Mean & \bfseries Empty \\ & & & \bfseries set size & \bfseries sets \\
+		\midrule
+		$0.05$ & $0.8660$ & $0.9525$ & $1.347$ & $0.0000$ \\
+		$0.10$ & $0.6847$ & $0.9050$ & $1.170$ & $0.0000$ \\
+		$0.20$ & $0.4542$ & $0.8060$ & $0.952$ & $0.0483$ \\
+		$0.30$ & $0.2689$ & $0.7113$ & $0.791$ & $\mathbf{0.2090}$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The coverage sticks to the target in all four rows, \textbf{regardless of the quality of the model}. Instead, at $\alpha=0.05$ the set size grows to $1.347$ (both labels are output for $34.7\%$ of the inputs), and at $\alpha=0.3$ empty sets appear $20.9\%$ of the time. \emph{Depending on the confidence level, the same procedure goes to the two extremes, ``both are possible'' and ``nothing can be said.''}
+
+\subsection{A Marginal Guarantee Is Not a Guarantee about Individual Predictions}\labsubsec{50.7.6}
+This is the sentence most often gotten wrong in this chapter. Look again at the second column of \reftab{50.7.3-mondrian}.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95, font=\scriptsize]
+		\draw[gray!60] (0,0) -- (6.9,0);
+		\foreach \y/\lab in {0/0.70, 1/0.80, 2/0.90, 3/1.00} {
+			\draw[gray!30] (0,\y) -- (6.9,\y);
+			\node[left, font=\scriptsize, text=gray!50!black] at (-0.05,\y) {$\lab$};
+		}
+		\draw[dashed, okGreen!65!black, thick] (0,2.0) -- (6.9,2.0);
+		\node[right, font=\scriptsize, text=okGreen!45!black] at (6.27,2.28) {target $0.90$};
+		\foreach \i/\h/\lab in {0/2.63/{[0.50,0.70)}, 1/0.496/{[0.70,0.85)},
+			2/1.34/{[0.85,0.95)}, 3/2.538/{[0.95,1.00]}} {
+			\pgfmathsetmacro\xx{0.85+\i*1.65}
+			\fill[okSky!45, draw=okSky!75] (\xx-0.45,0) rectangle (\xx+0.45,\h);
+			\node[below, font=\scriptsize, text=gray!40!black] at (\xx,-0.08) {\lab};
+		}
+		\node[font=\scriptsize, text=okVerm!75!black, align=center] at (2.5,0.75)
+			{$0.7496$};
+		\node[font=\scriptsize, text=okSky!45!black] at (0.85,2.85) {$0.9630$};
+		\node[font=\scriptsize, text=okSky!45!black] at (5.8,2.78) {$0.9538$};
+		\node[font=\scriptsize, text=okSky!45!black] at (4.15,1.56) {$0.8340$};
+		\node[font=\scriptsize, align=center, text width=62mm] at (3.4,-1.0)
+			{the \emph{weighted average} of the four bars is exactly $0.9050$ --- the guarantee was kept};
+	\end{tikzpicture}
+	\caption[Right on Average versus Right for Each]{The actual coverage of the four bins defined by model confidence (the marginal column of \reftab{50.7.3-mondrian}). The whole meets the target, yet across bins it spreads from $0.7496$ to $0.9630$.}
+	\labfig{50.7.6-cond}
+\end{figure}
+
+In the $[0.70,0.85)$ bin the actual coverage is $0.7496$. \textbf{A user who heard ``a $90\%$ guarantee'' and trusted the predictions in this bin actually receives only $75\%$ protection.} And this failure is no implementation error: it is the result of keeping exactly what \refthm{50.7.1-cov} promised. The one who was wrong is the one who expected what was never promised.
+
+\begin{kaobox}[title=Reporting discipline]
+	Technical fact: \refeq{50.7.1-cov} is a statement of marginal probability over $(X_{n+1},Y_{n+1})$, averaged also over the randomness of the calibration set.\\[3pt]
+	Normative statement: so one must not say to \emph{an individual user} that ``this prediction set contains the true value with probability $90\%$.'' The correct sentence is ``if this procedure is repeated, it contains the true value in $90\%$ of cases on average.'' \rqspec
+\end{kaobox}
+
+\subsection{When Exchangeability Breaks, the Guarantee Disappears}\labsubsec{50.7.7}
+The proof of \refthm{50.7.1-cov} used only one assumption, so there is only one thing to knock down, and the distribution shift of \refch{CH49} is exactly that. We measured while misaligning the input distributions of the calibration set and the test set.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Applying a Shift]{$\alpha=0.1$, target $0.9000$. The shift size is the mean displacement of the test input distribution. The calibration set ($2000$ samples) and the test set ($4000$ samples) were redrawn $200$ times and averaged.}
+	\labtab{50.7.7-shift}
+	\small\setlength{\tabcolsep}{5pt}
+	\begin{tabular}{@{}ccccc@{}}
+		\toprule
+		\bfseries Shift & \bfseries Mean & \bfseries Standard & \bfseries Relative & \bfseries Mean \\ \bfseries size & \bfseries coverage & \bfseries error & \bfseries to target & \bfseries set size \\
+		\midrule
+		$0.0$ & $0.8995$ & $0.0005$ & $-0.0005$ & $1.152$ \\
+		$0.3$ & $0.9006$ & $0.0005$ & $+0.0006$ & $1.140$ \\
+		$0.6$ & $0.9007$ & $0.0005$ & $+0.0007$ & $1.129$ \\
+		$1.0$ & $0.8973$ & $0.0005$ & $-0.0027$ & $1.121$ \\
+		$1.5$ & $0.8859$ & $0.0006$ & $\mathbf{-0.0141}$ & $1.122$ \\
+		$2.0$ & $0.8631$ & $0.0006$ & $\mathbf{-0.0369}$ & $1.136$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\begin{kaobox}[title=What the measurement overturned --- the guarantee does not collapse but \emph{loses its grounds}]
+	We expected the coverage to collapse when the guarantee broke, but it did not. At shift $1.5$ the mean coverage is $0.8859$, only $0.0141$ off the target, and even at shift $2.0$ it is only $0.0369$ off. These differences are of the same scale as the standard deviation of a single realization measured in \refsubsec{50.7.4} ($0.0086$ at $n=2000$), so measured from a single realization they cannot be told apart from the row without shift. Only by averaging does one see that from shift $1.0$ on, the coverage departs from the target by more than three standard errors.\\[4pt]
+	Breaking exchangeability not by an input shift but by \emph{sample selection} gives a different result. Measuring only the test samples whose true probability is close to $0.5$ (a single realization), the coverage drops to $0.8355$ for the closest half and to $0.8320$ for the closest quarter. A deployment in which only hard cases are passed on to a person makes exactly such a selection.\\[4pt]
+	Still, the meaning of ``the guarantee disappears'' is clear. With exchangeability, we knew in advance how far the \emph{mean} coverage could depart from the target ($\leq1/(n{+}1)=0.0005$). Once it breaks, the deviation of the mean coverage may be small or large, and \textbf{we have no way of knowing which.} The deviation was small under the input shift because the true conditional is largely periodic, so the difficulty did not change much with the shift, and nothing guarantees that anymore. \rqctrl
+\end{kaobox}
+
+Time series, online learning, and active learning all break exchangeability structurally (the past chooses the future). There are weighted and adaptive conformal prediction methods for these cases\sidecite{tibshirani2019conformal,barber2023conformal}, but what they require is \emph{an additional assumption about the size of the shift}. \textbf{The very property of ``no assumptions'' is used up here.}
+
+\begin{kaobox}[title=Norm 5 set by this section]
+	\textbf{When reporting conformal prediction results, state together (1) $\alpha$ and the nonconformity score, (2) the size and source of the calibration set, (3) the mean set size and the empty-set rate, and (4) the coverage by group.} \rqspec\ Reporting coverage alone carries no information, since it always matches the target.
+\end{kaobox}
+
+\begin{exercise}\labexercise{50.7}
+	The proof of \refthm{50.7.1-cov} assumed no ties. (a) Show that when the scores have ties, $\Pr(R\leq k)\geq k/(n+1)$ still holds while the upper bound can break. (b) Argue that breaking ties at random (adding a tiny independent noise to each $s_i$) restores both sides of \refeq{50.7.1-cov}. (c) In the last group of \reftab{50.7.3-mondrian}, the threshold was very low, $0.0412$. Compute $k_g$ for $n_g=985$, $\alpha=0.1$, and explain why that group's set size fell below $1$ ($0.95$).
+\end{exercise}
+
+\marginpar{}\marginpar{}\marginpar{}\marginpar{}%
+\clearpage
+
+
+
+\section{Selective Prediction and Risk--Coverage Curves}\labsec{50.8}
+The most direct way to use uncertainty is \emph{not to answer}. But as the two warnings of this section say, the moment one decides not to answer, the problem does not disappear but \textbf{moves somewhere else.}
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item From what is the optimal rejection rule derived?
+	\item What does the risk--coverage curve measure that calibration does not?
+	\item What new problem does rejection create?
+\end{enumerate}
+
+\subsection{Formulating Classification with a Reject Option, and the Optimal Rejection Rule}\labsubsec{50.8.1}
+The whole idea is to design not a single predictor but a \emph{pair}\sidecite{elyaniv2010foundations,geifman2017selective}.
+
+\begin{definition}[Selective Predictor]\labdef{50.8.1-sel}
+	A pair $(f,g)$ of a prediction function $f:\mathcal X\to\mathcal Y$ and a selection function $g:\mathcal X\to\{0,1\}$ is called a \emph{selective predictor}. Its \emph{coverage} and \emph{selective risk} are
+	\begin{equation}
+		\phi(g)=\bbE[g(X)],\quad
+		R(f,g)=\frac{\bbE\big[\ell(f(X),Y)\,g(X)\big]}{\bbE[g(X)]}
+		\labeq{50.8.1-sel}
+	\end{equation}
+	Because of the denominator, $R$ is the risk \textbf{on the accepted samples}.
+\end{definition}\index{selective predictor}
+
+Note the denominator. The $R$ of \refeq{50.8.1-sel} is a conditional risk, so \emph{when the conditioning set changes, the same number means something different}. This fact returns in \refsubsec{50.8.6}.
+
+\begin{theorem}[Chow's Rejection Rule\sidecite{chow1970optimum}]\labthm{50.8.1-chow}
+	When the cost of misclassification is $1$ and the cost of rejection is $c\in(0,1)$, the rule that minimizes the expected cost
+	$\bbE\big[\bbone[f(X)\ne Y]g(X)+c\,(1-g(X))\big]$
+	is
+	\begin{equation}
+		f^\star(x)=\arg\max_y p(y\mid x),\quad
+		g^\star(x)=\bbone\Big[\max_y p(y\mid x)\ \geq\ 1-c\Big]
+		\labeq{50.8.1-chow}
+	\end{equation}
+	%
+\end{theorem}\index{Chow's rejection rule}
+
+\begin{proof}
+	The expected cost decomposes independently over $x$, so it suffices to minimize at each $x$ separately. When answering ($g=1$), the conditional expected cost of outputting the label $\hat y$ is $\Pr(Y\ne\hat y\mid x)=1-p(\hat y\mid x)$, which is minimized at $\hat y=\arg\max_y p(y\mid x)$ with value $1-\max_y p(y\mid x)$. When not answering ($g=0$), the cost is fixed at $c$. Choosing the smaller of the two, the condition for answering is
+	$1-\max_y p(y\mid x)\leq c$, that is, $\max_y p(y\mid x)\geq1-c$.
+\end{proof}
+
+\textbf{What is decisive here is the assumption that $p(y\mid x)$ is the \emph{true} posterior probability.} If the model's outputs are not calibrated, the threshold of \refeq{50.8.1-chow} minimizes a cost different from the one we meant. \refsec{50.9} measures the size of this gap.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95, font=\scriptsize]
+		\fill[okGreen!16] (0,0) rectangle (2.1,0.7);
+		\fill[okYellow!30] (2.1,0) rectangle (4.9,0.7);
+		\fill[okGreen!16] (4.9,0) rectangle (7.0,0.7);
+		\draw[gray!70] (0,0) rectangle (7.0,0.7);
+		\draw[gray!70] (2.1,0) -- (2.1,0.7);
+		\draw[gray!70] (4.9,0) -- (4.9,0.7);
+		\node[font=\scriptsize] at (1.05,0.35) {$\hat y=0$};
+		\node[font=\scriptsize, text=okYellow!55!black] at (3.5,0.35) {reject};
+		\node[font=\scriptsize] at (5.95,0.35) {$\hat y=1$};
+		\node[below, font=\scriptsize] at (0,-0.05) {$p=0$};
+		\node[below, font=\scriptsize] at (7.0,-0.05) {$p=1$};
+		\node[below, font=\scriptsize, text=okVerm!70!black] at (2.1,-0.05) {$c$};
+		\node[below, font=\scriptsize, text=okVerm!70!black] at (4.9,-0.05) {$1-c$};
+		\draw[{Latex[length=1.6mm]}-{Latex[length=1.6mm]}, okVerm!75] (2.1,1.05) -- (4.9,1.05);
+		\node[above, font=\scriptsize, text=okVerm!70!black] at (3.5,1.05)
+			{narrows as $c$ grows};
+		\node[font=\scriptsize, align=center, text width=52mm, anchor=north] at (3.5,-0.55)
+			{if $c\geq1/2$, the band is empty and rejection disappears --- \emph{if rejecting costs more than a wrong answer, it is always better to answer}};
+	\end{tikzpicture}
+	\caption[The Rejection Band]{In binary classification \refeq{50.8.1-chow} becomes a single interval $(c,1-c)$ on the probability axis. The rejection cost $c$ alone sets the width of the band.}
+	\labfig{50.8.1-reject}
+\end{figure}
+
+\subsection{The Risk--Coverage Curve and AURC, and Why They Measure Something Other Than Calibration}\labsubsec{50.8.2}
+Instead of choosing one $c$, sweeping the whole range gives a curve. \textbf{This curve uses only the \emph{ranking} of the uncertainty scores}, not the values themselves.\index{risk--coverage curve}
+
+\begin{algorithm}[!htbp]
+	\caption{The risk--coverage curve and AURC\sidecite{geifman2019bias}}\labalg{50.8.2-rc}
+	\KwIn{uncertainty scores $\{u_i\}$ (larger means more uncertain), hits $\{a_i\}$}
+	\KwOut{curve $\{(\phi_j,R_j)\}$ and AURC}
+	$\pi\leftarrow$ indices sorting $u$ in \emph{ascending} order\tcp*{most certain first}
+	\For{$m=1,\dots,n$}{
+		$\phi_m\leftarrow m/n$;\quad $R_m\leftarrow1-\dfrac1m\sum_{j\leq m}a_{\pi_j}$\;
+	}
+	$\mathrm{AURC}\leftarrow\dfrac1n\sum_{m=1}^{n}R_m$\tcp*{area under the curve; smaller is better}
+	\KwHyper{only the definition of the score (\textbf{applying any strictly increasing transformation to the score gives the same result})}
+	\Return{$\{(\phi_m,R_m)\}$, AURC}
+\end{algorithm}
+
+Attaching several scores to the same predictions and measuring compares \emph{how well each score brings the errors to the front}.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[What to Reject By]{Same ensemble, different scores. Overall accuracy $0.8330$, Bayes risk $0.1419$.}
+	\labtab{50.8.2-aurc}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{34mm}cccc@{}}
+		\toprule
+		\bfseries Score & \bfseries AURC & \bfseries Risk@$0.9$ & \bfseries @$0.7$ & \bfseries @$0.5$ \\
+		\midrule
+		maximum probability & $\mathbf{0.0598}$ & $0.1347$ & $0.0804$ & $0.0470$ \\
+		negative total entropy & $\mathbf{0.0598}$ & $0.1347$ & $0.0804$ & $0.0470$ \\
+		negative aleatoric component & $0.0603$ & $0.1369$ & $0.0821$ & $0.0465$ \\
+		negative epistemic component & $0.0676$ & $0.1414$ & $0.1011$ & $0.0630$ \\
+		maximum probability after temperature scaling & $\mathbf{0.0598}$ & $0.1347$ & $0.0804$ & $0.0470$ \\
+		random & $0.1663$ & $0.1669$ & $0.1668$ & $0.1685$ \\
+		\midrule
+		true probabilities (upper bound) & $0.0521$ & $0.1325$ & $0.0718$ & $0.0340$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+That the first two rows are identical to the last digit is no coincidence. In the binary case, maximum probability and negative predictive entropy are strictly increasing transformations of each other, so \refalg{50.8.2-rc} sees the same ordering. And the fifth row is the heart of this section.
+
+\begin{kaobox}[title=What the measurement overturned --- fixing calibration does not move rejection performance by a single digit]
+	Temperature scaling improved ECE by $45\%$, $0.0427\to0.0234$. Yet AURC goes $0.059760\to0.059760$, \textbf{identical to the sixth digit.} This is a direct consequence of \refthm{50.6.2-temp}: the temperature is a strictly increasing transformation, and the risk--coverage curve looks only at ranking.\\[4pt]
+	So the two metrics cannot stand in for each other. \textbf{``Calibration improved, so rejection will work well too'' is wrong, and so is ``rejection works well, so the probabilities can be trusted.''} This table refutes the former, and \reftab{50.6.1-vs} refutes the latter.
+\end{kaobox}
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95, font=\scriptsize]
+		\foreach \y/\lab/\col in {0/{before calibration}/okVerm, 1.5/{after calibration ($T=1.43$)}/okBlue} {
+			\draw[gray!60] (0,\y) -- (6.6,\y);
+			\node[left, font=\scriptsize, align=right, text width=22mm] at (-0.1,\y) {\lab};
+		}
+		\foreach \a/\b/\n in {0.55/1.15/A, 1.75/2.25/B, 3.25/3.15/C, 4.55/4.05/D, 6.15/5.35/E} {
+			\fill[okVerm!75] (\a,0) circle (1.5pt);
+			\node[below, font=\scriptsize, text=okVerm!70!black] at (\a,-0.12) {\n};
+			\fill[okBlue!75] (\b,1.5) circle (1.5pt);
+			\node[above, font=\scriptsize, text=okBlue] at (\b,1.62) {\n};
+			\draw[gray!45, dashed] (\a,0.08) -- (\b,1.42);
+		}
+		\node[font=\scriptsize, align=center, text width=62mm, anchor=north] at (3.3,-0.6)
+			{The \emph{order} of the points is exactly the same, A$\to$E; only the \emph{spacing} has changed.\\
+			 Metrics that look only at ranking (AURC, AUROC, accuracy) stay the same,
+			 while metrics that look at values (ECE, NLL, expected cost) change.};
+	\end{tikzpicture}
+	\caption[Same Order, Different Scale]{What temperature scaling does. That the lines do not cross is the picture of \refthm{50.6.2-temp}.}
+	\labfig{50.8.2-ruler}
+\end{figure}
+
+\subsection{Integrating into Training versus Post Hoc Thresholds}\labsubsec{50.8.3}
+When should rejection be decided: during training or after it\sidecite{geifman2019selectivenet}?
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Two Approaches]{Same goal, different timing.}
+	\labtab{50.8.3-two}
+	\small\setlength{\tabcolsep}{3.5pt}
+	\begin{tabular}{@{}L{20mm}L{28mm}L{22mm}L{22mm}@{}}
+		\toprule
+		\bfseries Approach & \bfseries Method & \bfseries Advantages & \bfseries Drawbacks \\
+		\midrule
+		post hoc threshold & a threshold on the trained model's scores & no retraining; $c$ can be changed later & features do not take rejection into account \\
+		integrated into training & optimize a selective loss jointly & learns representations for where to reject & retraining for each $c$; a single point instead of a curve \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\textbf{The default in practice is the post hoc threshold.} Since \refalg{50.8.2-rc} gives the \emph{whole} curve at once, there is no need to retrain when the cost structure changes, and this flexibility usually outweighs the difference in performance. The integrated approach pays off when the rejection rate is fixed in advance and high (for example, $30\%$ or more).
+
+\subsection{Deriving the Rejection Threshold from the Cost Matrix in a Two-Class Problem}\labsubsec{50.8.4}
+\refthm{50.8.1-chow} is the case of symmetric misclassification costs. With general costs, the band is pushed to one side. With false-positive cost $C_\mathrm{FP}$, false-negative cost $C_\mathrm{FN}$, and rejection cost $C_\mathrm{rej}$, the conditional expected cost of each action is
+\[
+	\hat y=1:\ (1-p)C_\mathrm{FP},\quad
+	\hat y=0:\ p\,C_\mathrm{FN},\quad
+	\text{reject}:\ C_\mathrm{rej}
+\]
+so rejection is best when $C_\mathrm{rej}<\min\{(1-p)C_\mathrm{FP},\,p\,C_\mathrm{FN}\}$, and solving for $p$ gives
+\begin{equation}
+	p\in\Big(\frac{C_\mathrm{rej}}{C_\mathrm{FN}},\ 1-\frac{C_\mathrm{rej}}{C_\mathrm{FP}}\Big)
+	\labeq{50.8.4-band}
+\end{equation}
+The band is nonempty when $C_\mathrm{rej}/C_\mathrm{FN}+C_\mathrm{rej}/C_\mathrm{FP}<1$. Setting $C_\mathrm{FP}=C_\mathrm{FN}=1$ gives $(C_\mathrm{rej},1-C_\mathrm{rej})$, matching \refeq{50.8.1-chow} exactly. And as $C_\mathrm{FN}$ grows, the left boundary $C_\mathrm{rej}/C_\mathrm{FN}$ moves down toward $0$. \emph{Below} that boundary is the region of negative predictions. \textbf{The costlier a miss, the more one rejects instead of declaring negative even at low probabilities.} The boundary on the positive side, $1-C_\mathrm{rej}/C_\mathrm{FP}$, does not depend on $C_\mathrm{FN}$.
+
+\subsection{Comparing Risk--Coverage Curves across Several Uncertainty Measures}\labsubsec{50.8.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH50/50_8_5_selective.ipynb}.} \reftab{50.8.2-aurc} gives the results; here we read the results of using the two components separately.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_50_8_5.pdf}
+	\caption[Selective Prediction]{(a) Risk--coverage curves drawn with several uncertainty measures. (b) Summarized by AURC --- smaller is better. (c) The red dots (wrong answers) cluster at the top of the uncertainty axis. (d) Rejection changes the distribution of the remaining samples.}
+	\labfig{50.8.5-fig}
+\end{figure*}
+
+The fourth row of \reftab{50.8.2-aurc} is unexpected. Rejecting by the epistemic component alone gives an AURC of $0.0676$: \emph{far better than random ($0.1663$), but clearly worse than the total entropy ($0.0598$)}. It is even clearer in terms of the error rate when only the top $10\%$ are rejected.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Which Component Catches the Errors]{The actual error rate in the top $10\%$ of samples by each score. The overall error rate is $0.1670$.}
+	\labtab{50.8.5-top}
+	\small\setlength{\tabcolsep}{5pt}
+	\begin{tabular}{@{}L{30mm}cc@{}}
+		\toprule
+		\bfseries Score & \bfseries Error rate in the top $10\%$ & \bfseries Relative to overall \\
+		\midrule
+		aleatoric component & $\mathbf{0.4375}$ & $2.62\times$ \\
+		epistemic component & $0.3975$ & $2.38\times$ \\
+		\midrule
+		overlap of the two sets & \multicolumn{2}{c}{$0.2250$} \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The two sets overlap only $22.5\%$. \textbf{They are picking different samples.} And the one holding more errors is the aleatoric component. The reason lies in \refprop{50.1.3-bayes}: most errors come from intrinsic ambiguity near the boundary, and that is precisely the aleatoric component. \textbf{If the purpose of rejection is ``to reduce errors,'' the total uncertainty should be used; the epistemic component serves a different purpose} (\refsubsec{50.9.3}).
+
+\subsection{A High Rejection Rate Changes the Distribution of the Remaining Samples}\labsubsec{50.8.6}
+The denominator of \refeq{50.8.1-sel} sends its bill here. We follow the properties of the \emph{accepted} samples as the coverage is lowered.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[What Is Accepted Is No Longer the Same Distribution]{Only the accepted samples were tallied as the coverage was lowered. The ``true-probability distance'' column is the mean distance of the true conditional probability itself from $0.5$, paired with the same quantity for the model probability in the previous column.}
+	\labtab{50.8.6-shift}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}ccccc@{}}
+		\toprule
+		\bfseries Coverage & \bfseries Selective & \bfseries Mean & \bfseries True-probability & \bfseries Positive \\ & \bfseries risk & \bfseries $|p-0.5|$ & \bfseries distance & \bfseries rate \\
+		\midrule
+		$1.00$ & $0.1670$ & $0.3737$ & $0.3581$ & $0.5687$ \\
+		$0.70$ & $0.0804$ & $0.4639$ & $0.4281$ & $0.6071$ \\
+		$0.50$ & $0.0470$ & $0.4899$ & $0.4576$ & $0.6825$ \\
+		$0.10$ & $\mathbf{0.0075}$ & $0.4999$ & $0.4910$ & $\mathbf{0.9450}$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Look at the last column: the positive rate went from $0.5687$ to $0.9450$. \textbf{The ``error rate of $0.75\%$'' at coverage $0.1$ is a number not about the original problem but about \emph{a new problem that is almost all positives}.} Passing this number as is to a downstream system propagates selection bias. And this is the same phenomenon as the distribution shift of \refch{CH49}, differing only in that \emph{we created it ourselves}.
+
+\begin{kaobox}[title=Reporting discipline]
+	Technical fact: the selective risk of \refeq{50.8.1-sel} is a value conditioned on $\{g(X)=1\}$.\\[3pt]
+	Normative statement: so when reporting the performance of a system with rejection, \textbf{always state the coverage alongside}, and when the rejection rate is high, also state how the accepted distribution has changed. Accuracy without coverage is a number that can be raised at will. \rqspec
+\end{kaobox}
+
+\subsection{Who Handles the Rejected Samples?}\labsubsec{50.8.7}
+Rejection does not solve the problem but \emph{moves} it. If the place it moves to is not designed, nothing improves for the system as a whole.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.9, font=\scriptsize,
+		n/.style={draw, rounded corners=2.5pt, align=center, font=\scriptsize,
+			text width=22mm, minimum height=9mm}]
+		\node[n, fill=gray!10] (in) at (0,0) {input};
+		\node[n, fill=okSky!14, draw=okSky!70] (m) at (2.9,0) {model\\$+$ threshold};
+		\node[n, fill=okGreen!14, draw=okGreen!70] (a) at (6.0,0.95) {automatic handling\\(coverage $\phi$)};
+		\node[n, fill=okYellow!26, draw=okYellow!85!black] (r) at (6.0,-0.95) {human review\\($1-\phi$)};
+		\draw[-{Latex[length=1.8mm]}, gray!70] (in) -- (m);
+		\draw[-{Latex[length=1.8mm]}, okGreen!70] (m) -- (a);
+		\draw[-{Latex[length=1.8mm]}, okYellow!85!black] (m) -- (r);
+		\node[align=left, font=\scriptsize, text width=52mm, anchor=north] at (3.1,-1.75)
+			{What has not been designed: \textbf{(1)} can the review capacity absorb $1-\phi$?
+ \textbf{(2)} does rejection concentrate on particular groups (Chapter~51)?
+ \textbf{(3)} if review results flow back into training, exchangeability breaks (\refsubsec{50.7.7})};
+	\end{tikzpicture}
+	\caption[The Path after Rejection]{The rejection rate is a property of the model, but the handling capacity is a property of the organization. When the two do not match, rejection shows up as delay.}
+	\labfig{50.8.7-system}
+\end{figure}
+
+The third item is especially subtle. If the results of human review are fed back as training data, that data contains only \emph{what the model found hard}, so they are no longer samples drawn exchangeably from the original distribution. \textbf{Putting selective prediction and conformal prediction into the same system can undermine each other's premises.} And the second item (on which groups rejection concentrates) is purely a fairness question, the subject of \refch{CH51}.
+
+\begin{exercise}\labexercise{50.8}
+	In \reftab{50.8.6-shift}, the selective risk at coverage $0.5$ was $0.0470$. (a) Work back from the overall error rate $0.1670$ to the error rate of the rejected half. (b) If the rejected samples are reviewed by people and handled with error rate $0.05$, what is the error rate of the system as a whole? (c) Supposing human review costs $20$ times as much as automatic handling, use \refeq{50.8.4-band} to find the range of $C_\mathrm{rej}$ for which this system is economically justified.
+\end{exercise}
+
+\marginpar{}\marginpar{}\marginpar{}\marginpar{}%
+\clearpage
+
+
+
+\section{Connecting Uncertainty to Decisions}\labsec{50.9}
+Here we harvest the seed planted in \refsec{1.2}. There we defined learning as \emph{the minimization of expected loss}\sidecite{berger1985statistical}, and that definition already held probability and cost together. This section returns to that frame and asks what the numbers produced by the previous eight sections were actually for.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Where does the optimal threshold come from?
+	\item Why does calibration become essential under asymmetric costs?
+	\item How do good uncertainty and good decisions differ?
+\end{enumerate}
+
+\subsection{The Role of Uncertainty in the Framework of Expected-Utility Maximization}\labsubsec{50.9.1}
+A decision is not a probability but an \emph{action}. So the chain has two links, and each link can go wrong on its own.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.9, font=\scriptsize,
+		n/.style={draw, rounded corners=2.5pt, align=center, font=\scriptsize,
+			text width=21mm, minimum height=10mm}]
+		\node[n, fill=okSky!14, draw=okSky!70] (p) at (0,0) {probability $\hat p(x)$\\\refsec{50.1}--\refsec{50.6}};
+		\node[n, fill=okYellow!24, draw=okYellow!85!black] (t) at (3.2,0) {threshold $t^\star$\\set by the costs};
+		\node[n, fill=okVerm!14, draw=okVerm!70] (a) at (6.4,0) {action $a$\\actual outcome};
+		\node[n, fill=gray!10, minimum height=8mm] (c) at (3.2,1.55) {cost matrix $C$};
+		\draw[-{Latex[length=1.8mm]}, gray!70] (p) -- (t);
+		\draw[-{Latex[length=1.8mm]}, gray!70] (t) -- (a);
+		\draw[-{Latex[length=1.8mm]}, gray!70] (c) -- (t);
+		\node[below, align=center, font=\scriptsize, text=okSky!45!black, text width=25mm] at (0,-0.75)
+			{this chapter's first\\eight sections};
+		\node[below, align=center, font=\scriptsize, text=okYellow!50!black, text width=27mm] at (3.2,-0.75)
+			{this must come from\\\textbf{outside the model}};
+		\node[below, align=center, font=\scriptsize, text=okVerm!65!black, text width=25mm] at (6.4,-0.75)
+			{only here are costs\\actually incurred};
+	\end{tikzpicture}
+	\caption[The Two-Link Chain]{However good the probabilities are, a wrong threshold incurs cost. And the cost matrix is not something that can be learned from data but something that must be \emph{decided}.}
+	\labfig{50.9.1-chain}
+\end{figure}
+
+Pay attention to the middle box. \textbf{The cost matrix is a normative object, not a statistical one.} How many times worse a miss is than a false alarm is not written in the data, and leaving that slot empty implicitly puts $1{:}1$ there. That is what the threshold $0.5$ really is.
+
+\subsection{Why Calibrated Probabilities Are Essential for Decisions with Asymmetric Costs}\labsubsec{50.9.2}
+We first derive where the threshold comes from, and then look at the premises on which that derivation stands.
+
+\begin{theorem}[Optimal Threshold under Asymmetric Costs]\labthm{50.9.2-thr}
+	Let the cost be $C(a,y)$ with $C(0,0)=C(1,1)=0$, $C(1,0)=C_\mathrm{FP}>0$, and $C(0,1)=C_\mathrm{FN}>0$. For the true posterior probability $p=\Pr(Y=1\mid x)$, the action that minimizes the conditional expected cost is
+	\begin{equation}
+		a^\star=\bbone\big[p>t^\star\big],\quad
+		t^\star=\frac{C_\mathrm{FP}}{C_\mathrm{FP}+C_\mathrm{FN}}
+		\labeq{50.9.2-thr}
+	\end{equation}
+	%
+\end{theorem}
+
+\begin{proof}
+	The conditional expected cost of $a=1$ is $(1-p)C_\mathrm{FP}$, and that of $a=0$ is $p\,C_\mathrm{FN}$. The former is smaller when $(1-p)C_\mathrm{FP}<p\,C_\mathrm{FN}$, that is, when $C_\mathrm{FP}<p(C_\mathrm{FP}+C_\mathrm{FN})$, and dividing both sides by $C_\mathrm{FP}+C_\mathrm{FN}>0$ gives \refeq{50.9.2-thr}.
+\end{proof}
+
+Now we remove the condition that the $p$ in \refeq{50.9.2-thr} is the \emph{true} posterior probability. What the model outputs is $\hat p$, and if it is a monotone distortion of $p$, $\hat p=\sigma\big(\sigma^{-1}(p)/T\big)$, then the following holds.
+
+\begin{proposition}[Calibration Error Is Threshold Error]\labprop{50.9.2-equiv}
+	When $\hat p=\sigma\big(\sigma^{-1}(p)/T\big)$, we have
+	\begin{equation}
+		\hat p>t\iff p>\sigma\big(T\,\sigma^{-1}(t)\big)
+		\labeq{50.9.2-equiv}
+	\end{equation}
+	That is, \textbf{using the right threshold on uncalibrated probabilities is exactly the same as using a wrong threshold on the true probabilities.}
+\end{proposition}
+
+\begin{proof}
+	Since $\sigma$ is a strictly increasing bijection, $\hat p>t\iff\sigma^{-1}(p)/T>\sigma^{-1}(t)\iff\sigma^{-1}(p)>T\sigma^{-1}(t)\iff p>\sigma(T\sigma^{-1}(t))$.
+\end{proof}
+
+\refprop{50.9.2-equiv} sums up this whole section. Calibration and the threshold are \emph{two knobs on the same axis}, so if one of them can be adjusted freely, it can absorb the error of the other. \textbf{Calibration becomes essential when there is no validation data with which to readjust the threshold, or when there are several cost structures, so that validation data cannot be set aside for each threshold.} Saying only that ``calibration matters'' without this condition is refuted by the measurement in \refsubsec{50.9.5}.
+
+\subsection{Active Learning, Human Intervention, and the Link to Sequential Decisions}\labsubsec{50.9.3}
+What \refeq{50.9.2-thr} needed was \emph{the scale of the probabilities}. But when decisions come not singly but in a \emph{sequence}, what is needed changes. We look at three representative settings.
+
+\textbf{Active learning.} This is the problem of choosing which sample to label next. The question to ask here is not ``which sample is hard'' but ``which sample's label \emph{changes the model},'' so samples with a large aleatoric component are worthless: obtaining their labels does not reduce it (\refsubsec{50.1.2}). \textbf{This is the representative setting in which the epistemic component is needed}\sidecite{houlsby2011bayesian,gal2017deep}. Here it also becomes clear why \refsubsec{50.5.5} matters: active learning driven by an uncertainty that does not shrink as the data grows keeps choosing the same places.
+
+\textbf{Human intervention.} The rejection of \refsec{50.8} is this, and the risk--coverage curve gives the trade-off between budget and performance directly. But as \reffig{50.8.7-system} warned, the moment review results are fed back into training, the data is no longer exchangeable.
+
+\textbf{Sequential decisions.} Here a decision changes the next observation. In this case the threshold of \refeq{50.9.2-thr} itself becomes the wrong frame, because minimizing the expected cost now differs from minimizing the expected cost \emph{from now on}. The trade-off between exploration and exploitation is exactly this difference, and epistemic uncertainty becomes the engine of exploration.
+
+The point is that the three settings call for different components. \textbf{Until the purpose is fixed, ``good uncertainty'' is not defined.}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[A Different Component for Each Purpose]{What to use the decomposition of \refsubsec{50.1.1} for.}
+	\labtab{50.9.3-use}
+	\small\setlength{\tabcolsep}{3.5pt}
+	\begin{tabular}{@{}L{24mm}L{20mm}L{45mm}@{}}
+		\toprule
+		\bfseries Purpose & \bfseries Component to use & \bfseries Rationale \\
+		\midrule
+		rejection to reduce errors & total & most errors come from ambiguity at the boundary (\reftab{50.8.5-top}) \\
+		active learning & epistemic & only what shrinks once labels are obtained is worth asking about \\
+		out-of-distribution detection & epistemic & the aleatoric component is large even inside the data \\
+		cleaning up label noise & aleatoric & the aim is to find places that do not shrink even with more data \\
+		decisions with asymmetric costs & the probability itself & what is needed is not a component but the scale (\refthm{50.9.2-thr}) \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\subsection{Deriving the Optimal Decision Rule from a Given Cost Matrix}\labsubsec{50.9.4}
+We put four cost structures into \refeq{50.9.2-thr}.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[From Costs to Thresholds]{$t^\star=C_\mathrm{FP}/(C_\mathrm{FP}+C_\mathrm{FN})$. The last column is the actual expected cost when that threshold is used (after calibration).}
+	\labtab{50.9.4-thr}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{40mm}cccc@{}}
+		\toprule
+		\bfseries Cost structure & \bfseries $C_\mathrm{FN}$ & \bfseries $C_\mathrm{FP}$ & \bfseries $t^\star$ & \bfseries Cost at $t^\star$ \\
+		\midrule
+		symmetric ($1{:}1$) & $1$  & $1$ & $0.5000$ & $0.1670$ \\
+		misses cost $5$ times as much   & $5$  & $1$ & $0.1667$ & $0.3030$ \\
+		misses cost $20$ times as much  & $20$ & $1$ & $\mathbf{0.0476}$ & $0.3745$ \\
+		false alarms cost $5$ times as much & $1$  & $5$ & $\mathbf{0.8333}$ & $0.3270$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The third row tests intuition. If a miss is $20$ times as costly, the optimal threshold is $0.0476$. \textbf{It is right to act as if positive once the probability exceeds a mere $5\%$.} So the $0.5$ of the first row is not a neutral default but \emph{a strong claim that the costs are symmetric}, and using it without stating that claim is the most common mistake in practice.
+
+\subsection{Measuring How the Expected Cost Changes before and after Calibration}\labsubsec{50.9.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH50/50_9_5_decisions.ipynb}.} We fix $C_\mathrm{FN}=5$, $C_\mathrm{FP}=1$, and $t^\star=0.1667$, and distort only the probabilities.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_50_9_5.pdf}
+	\caption[From Uncertainty to Decisions]{(a) The dashed line is the $t^\star$ derived from the cost matrix. (b) Choosing the threshold correctly comes first. (c) Calibration makes it possible to use $t^\star$ as is. (d) The remaining gap split into three pieces.}
+	\labfig{50.9.5-fig}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Distorting the Probabilities]{Same model, same costs; only the temperature was changed. $T=1.428$ is the calibrated point.}
+	\labtab{50.9.5-distort}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}ccccc@{}}
+		\toprule
+		\bfseries Distortion & \bfseries ECE & \bfseries Cost & \bfseries Optimal & \bfseries Cost at \\ \bfseries temperature & & \bfseries at $t^\star$ & \bfseries threshold & \bfseries optimum \\
+		\midrule
+		$0.300$ & $0.1220$ & $\mathbf{0.3897}$ & $0.0100$ & $0.3147$ \\
+		$0.800$ & $0.0630$ & $0.3205$ & $0.0700$ & $0.2998$ \\
+		$1.000$ & $0.0427$ & $0.3100$ & $0.0700$ & $0.3010$ \\
+		$1.428$ & $\mathbf{0.0234}$ & $\mathbf{0.3030}$ & $0.1400$ & $0.2998$ \\
+		$2.500$ & $0.0708$ & $0.3543$ & $0.2600$ & $0.2995$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The third and fifth columns must be read side by side. \textbf{With the threshold fixed at $t^\star$, the distortion exacts a price of $+0.0867$, from $0.3030$ up to $0.3897$, but if the threshold can be readjusted, the price nearly vanishes} ($0.2995$--$0.3147$). And the optimal threshold in the fourth column increases monotonically with $T$, $0.0100\to0.2600$, which is a direct confirmation of \refeq{50.9.2-equiv}: the threshold is exactly offsetting the distortion.
+
+\begin{kaobox}[title=What the measurement overturned --- the value of calibration is conditional]
+	The sentence ``calibration is essential under asymmetric costs'' was only half right. If the threshold can be readjusted with validation data, the gain from calibration is a mere $0.0012$, $0.3010\to0.2998$. \textbf{What calibration buys is not performance but \emph{the property of not having to spend validation data again every time the cost structure changes}.}\\[4pt]
+	This distinction matters in practice because there are usually several cost structures. If the same model is used with a different $C$ in each department, the threshold must be readjusted for each $C$, and each time labeled validation data is needed. With a single calibrated probability, \refeq{50.9.2-thr} gives the threshold for free. \rqspec
+\end{kaobox}
+
+\begin{algorithm}[!htbp]
+	\caption{A deployment pipeline that uses uncertainty}\labalg{50.9.5-deploy}
+	\KwIn{trained model, validation set, cost matrix $C$, rejection budget $1-\phi$}
+	\KwOut{the deployment rule and the numbers to report with it}
+	split the validation set into a calibration part and a conformal-prediction part\tcp*{never use the same data twice}
+	$T^\star\leftarrow$ \refalg{50.6.2-temp}\;
+	$t^\star\leftarrow C_\mathrm{FP}/(C_\mathrm{FP}+C_\mathrm{FN})$\tcp*{\refthm{50.9.2-thr}}
+	$\hat q\leftarrow$ \refalg{50.7.1-split}(conformal-prediction split, $\alpha$)\;
+	draw the risk--coverage curve and read off the rejection threshold for the budget $\phi$\tcp*{\refalg{50.8.2-rc}}
+	\KwHyper{$T^\star$, $t^\star$, $\alpha$, $\phi$ (\textbf{all four go into the deployment document})}
+	\Return{the rule and (ECE, subgroup ECE, AURC, coverage, set size, expected cost)}
+\end{algorithm}
+
+\subsection{Good Uncertainty Estimates Are of No Use if the Decision Rule Is Wrong}\labsubsec{50.9.6}
+We confirm the observation of \refsubsec{50.9.5} from the opposite side, starting from the default setting and fixing one thing at a time.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[The Gap in Three Pieces]{$C_\mathrm{FN}=5$. Only one thing was changed at each step.}
+	\labtab{50.9.6-gap}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{40mm}cc@{}}
+		\toprule
+		\bfseries Setting & \bfseries Expected cost & \bfseries Contribution \\
+		\midrule
+		(1) no calibration $+$ threshold $0.5$ & $0.5120$ & --- \\
+		(2) threshold alone set to $t^\star$ & $0.3100$ & $\mathbf{+0.2020}$ \\
+		(3) calibration added as well & $0.3030$ & $+0.0070$ \\
+		(4) true probabilities (floor) & $0.2380$ & $+0.0650$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95, font=\scriptsize]
+		\fill[okYellow!35, draw=okYellow!85!black] (0,0) rectangle (5.16,0.75);
+		\fill[okVerm!30, draw=okVerm!70] (5.16,0) rectangle (5.34,0.75);
+		\fill[gray!22, draw=gray!55] (5.34,0) rectangle (7.0,0.75);
+		\node[font=\scriptsize] at (2.59,0.375) {threshold $74\%$};
+		\node[font=\scriptsize, text=gray!35!black] at (6.17,0.375) {model $24\%$};
+		\draw[-{Latex[length=1.6mm]}, okVerm!75] (5.25,1.35) -- (5.25,0.8);
+		\node[above, font=\scriptsize, text=okVerm!70!black] at (5.25,1.35) {calibration $3\%$};
+		\node[below, font=\scriptsize, align=center, text width=64mm] at (3.5,-0.15)
+			{Decomposition of the total gap $0.5120-0.2380=0.2740$.
+ \textbf{The largest piece is not the model but the threshold, and it comes not from the data but from the specification.}};
+	\end{tikzpicture}
+	\caption[What Created the Cost]{Improving the uncertainty estimate, however much, acts only on the right-hand piece ($24\%$), which the model and the data reduce; the largest piece, on the left ($74\%$), disappears simply by writing down the cost matrix.}
+	\labfig{50.9.6-bar}
+\end{figure}
+
+\begin{kaobox}[title=Reporting discipline]
+	Technical fact: here, of the total gap $0.2740$, the threshold accounted for $74\%$, calibration for $3\%$, and the limits of the model itself for $24\%$.\\[3pt]
+	Normative statement: so a claim that ``improving the uncertainty estimate reduced the cost'' must always come with \textbf{how the threshold was chosen}. Changing the threshold at the same time and crediting the uncertainty method misattributes a contribution of $74\%$. \rqctrl
+\end{kaobox}
+
+\subsection{A View That Ties Interpretation, Robustness, and Uncertainty Together}\labsubsec{50.9.7}
+The last table of this section puts the three metrics of this chapter side by side. That the three measure different things is the conclusion of this chapter.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[The Three Metrics Cannot Stand In for One Another]{Three ways of scoring the same predictions. The last column is the case where the threshold is readjusted with validation data.}
+	\labtab{50.9.7-three}
+	\small\setlength{\tabcolsep}{3.5pt}
+	\begin{tabular}{@{}L{26mm}cccc@{}}
+		\toprule
+		\bfseries Source of & \bfseries AURC & \bfseries ECE & \bfseries Cost & \bfseries Cost at optimal \\ \bfseries probabilities & \bfseries (ranking) & \bfseries (scale) & \bfseries at $t^\star$ & \bfseries threshold \\
+		\midrule
+		ensemble (before calibration) & $0.0598$ & $0.0427$ & $0.3100$ & $0.3010$ \\
+		ensemble (after calibration) & $0.0598$ & $\mathbf{0.0234}$ & $\mathbf{0.3030}$ & $0.2998$ \\
+		true probabilities (upper bound) & $\mathbf{0.0521}$ & $\mathbf{0.0126}$ & $\mathbf{0.2380}$ & $\mathbf{0.2372}$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The first column does not respond to calibration (it looks only at ranking), the second responds mainly to calibration, and the third is \emph{determined by calibration}. And the third row is a reminder that only the true probabilities are best in all three. \textbf{The only way for all three metrics to improve at once is for the model itself to improve.}
+
+Now the three strands of Part~8 gather into one sentence. Chapters~\hyperref[ch:CH46]{46} and~\hyperref[ch:CH47]{47} asked ``where did this prediction come from?'', Chapters~\hyperref[ch:CH48]{48} and~\hyperref[ch:CH49]{49} asked ``when does this prediction break down?'', and \refch{CH50} asked ``how far should this prediction be trusted?'' \textbf{The three are three faces of the same question}, and none of them alone can answer ``may this system be deployed?''
+
+\begin{exercise}\labexercise{50.9}
+	In \reftab{50.9.5-distort}, the optimal threshold at $T=0.300$ was $0.0100$. (a) Using \refeq{50.9.2-equiv}, predict the optimal threshold for these distorted probabilities from $t^\star=0.1667$ and $T^\star=1.428$, and compare it with the measured value, taking into account that the grid resolution is $0.01$. (b) Do the same calculation for $T=2.500$, and give one reason why the prediction deviates from the measurement ($0.2600$) in the direction of being larger. Hint: \refeq{50.9.2-equiv} holds only when the distortion is \emph{exactly} of the temperature form.
+\end{exercise}
+
+\clearpage
+
+\section*{Chapter Summary}
+\addcontentsline{toc}{section}{Chapter Summary}
+
+This chapter began from a single distinction. Ignorance that shrinks as data is added and ignorance that does not are different things, and the distinction is confirmed not by definition but by measurement. When $n$ was raised from $20$ to $800$, the aleatoric component stayed constant to the last digit, going from $0.14578$ to $0.14578$, while only the epistemic component fell, from $0.25362$ to $0.03651$. And in the interval where we cut a hole in the data, the epistemic component was $37$ times its value outside.
+
+The next four sections set what each approximation throws away \emph{against the exact answer}. Mean field cut the per-coordinate variance by a factor of $139$ while cutting the predictive variance by a factor of only $3.7$; more importantly, it shrank the predictive variance to $0.238$ times inside the hole while inflating it to $1.555$ times outside. It did not lower the values but \emph{erased the relief}. At this scale, Laplace beat deep ensembles at $1$/$5$ of the training and inference cost (NLL $0.3871$ against $0.4044$). The diversity of the ensemble came not from initialization but from the stochasticity of SGD (with the batch order fixed, the disagreement goes $0.0484\to0.0221$), and MC dropout shrank by a factor of only $1.79$ for $32$ times the data, while the rate alone moved it by a factor of $2.82$.
+
+The last four sections changed the question. The ECE of a constant predictor is $0.0000$, and its Brier score is $0.2453$: calibration alone says nothing. Temperature scaling preserves accuracy to the last digit (difference $0.00\mathrm{e}{+}00$) and cuts ECE by $45\%$, yet leaves AURC untouched to the sixth digit. Conformal prediction meets the coverage regardless of the quality of the model, but its guarantee concerns an \emph{average}, beneath which the coverage in the confidence bin $[0.70,0.85)$ falls as low as $0.7496$. And rejection only moves the problem, so the error rate $0.0075$ at coverage $0.1$ is a number about a different distribution, one whose positive rate has changed from $0.5687$ to $0.9450$.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Reporting Protocol for Uncertainty Claims]{What must accompany each kind of claim.}
+	\labtab{50.10-report}
+	\small
+	\begin{tabular}{@{}L{34mm}L{64mm}@{}}
+		\toprule
+		\bfseries Claim & \bfseries What must be reported with it \\
+		\midrule
+		``this method captures uncertainty well''
+		& a comparison at the same computational budget ($M$), with the two criteria reported separately --- does it shrink as the data grows? does it grow outside the data? \rqctrl \\
+		``we used a Bayesian method''
+		& the variational family, the prior and its meaning in function space, the temperature $T$ (or $\beta$) \rqspec \\
+		``the ensemble works well''
+		& a single-model baseline with the same total number of parameters, a measure of member diversity, the inference cost \rqctrl \\
+		``obtained with MC dropout''
+		& the rate $p$ and the number of forward passes $M$, and how the result changes as data is added \rqspec \\
+		``it is well calibrated''
+		& the number and scheme of the ECE bins, a proper scoring rule, ECE by subgroup \rqspec \\
+		``it guarantees $90\%$''
+		& $\alpha$ and the nonconformity score, the size and source of the calibration set, the mean set size and the empty-set rate, coverage by group \rqspec \\
+		``rejection raised accuracy''
+		& the coverage, how the accepted distribution has changed, the handling path for rejected samples \rqint \\
+		``uncertainty improved decisions''
+		& the cost matrix, how the threshold was chosen, and the decomposition of the contributions of threshold, calibration, and model \rqctrl \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+One pattern recurred throughout this chapter. \textbf{The moment something is summarized in a single number, different failures fold into the same value.} A single ECE could not tell a constant predictor from a good model; a single marginal coverage hid $0.7496$ and $0.9630$ inside an average; a single mean-field predictive variance ratio of $0.271$ concealed a mixture of underestimation and overestimation; and accuracy without coverage could be raised at will. That is why most of the tables in this chapter \emph{break things down}.
+
+\begin{kaobox}[title=Conclusion of Chapter 50]
+	\textbf{Uncertainty is not a single number but different answers to different questions, and which method is better can be asked only after deciding what those answers will be used for.} And as the last section showed, obtaining good probabilities and making good decisions are not the same task. Here $74\%$ of the cost gap came not from the probabilities but from the threshold.
+\end{kaobox}
+
+The next chapter passes through the door that the last two sections of this chapter left open. Rejection can concentrate on particular groups (\refsubsec{50.8.7}), a single temperature cannot calibrate the subgroups at once (\refsubsec{50.6.6}), and which metric to look at is a matter not of technique but of choice (\refsubsec{50.9.1}); \refch{CH51} takes up these three head-on.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_50_laplace.jpg}
+	\caption{Pierre-Simon Laplace}
+\end{marginfigure}
+
+\begin{kaobox}[title=The Probabilist Who Imagined a Demon]
+	In 1814, in the opening pages of his \emph{Philosophical Essay on Probabilities}, Pierre-Simon Laplace (1749--1827) imagined an intellect. To an intellect that knew all the forces that set nature in motion and the positions of all its particles, nothing would be uncertain, and the future, like the past, would lie open before its eyes. This imagining, which later generations would call Laplace's demon, stands in the preface to a book that gathered probability theory into a single whole.
+
+	It was no contradiction. For Laplace, probability was not a property of the world but a measure of our ignorance. Complete knowledge needs no probability, and because we do not have complete knowledge, we treat what we do not know with probability. In the terms of this chapter, the uncertainty he dealt with was epistemic uncertainty, the kind that shrinks the more one knows.
+
+	In the same book he computed the probability that the sun will rise tomorrow, based solely on the record that it had risen for five thousand years: about 1.82 million to one. And he added at once that for someone who knows the principle governing the days and the seasons, this number is incomparably greater. The same event has different probabilities depending on the knowledge one holds; in today's language, uncertainty is a function not only of the world but of the model.
+
+	There is a story that when Napoleon asked why God does not appear in his \emph{Celestial Mechanics}, Laplace replied, ``I had no need of that hypothesis.'' But the only person who recorded that meeting of 1802 firsthand was the astronomer William Herschel, and his record does not contain this sentence. What is certain lies elsewhere. Right after taking power, Napoleon made Laplace minister of the interior and dismissed him six weeks later, and in the memoirs he wrote years later in exile he recorded that Laplace ``brought the spirit of the infinitely small into the administration.'' The minister who succeeded him was Napoleon's younger brother Lucien.
+
+	Laplace wrote that the theory of probability is, in the end, nothing but common sense reduced to calculation. Having lived through the Revolution, the Empire, and the Restoration, he died in 1827. The demon he imagined has not yet been built, and that is why this chapter is needed.
+\end{kaobox}

@@ -1,0 +1,885 @@
+% translated-from: d44eeea chapters/CH47.tex
+\providecommand{\rqctrl}{\textcolor{okBlue}{\textbf{[Control]}}}
+\providecommand{\rqspec}{\textcolor{okGreen!65!black}{\textbf{[Specification]}}}
+\providecommand{\rqint}{\textcolor{okVerm}{\textbf{[Intervention]}}}
+
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Mechanistic Interpretability}\labch{CH47}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}T}{he} previous chapter allocated the prediction among the inputs. An allocation says ``where it looked'' but not ``what it computed.'' This chapter goes on to the next question: \emph{can the weights be read as an algorithm?}
+
+The ambition is large, and so is the risk. \textbf{Interpretability research easily produces plausible stories.} Find a pattern inside a network and give it a name, and at that moment it sounds like an explanation, while showing that the story is wrong is hard. So this chapter does not stop at introducing tools; in its last section it sets up \textbf{a procedure that makes interpretive claims falsifiable}. It does for interpretation once more what \refsec{46.8} did for attribution.
+
+This chapter has one advantage that no other chapter has: \textbf{there is a task whose circuit can be dissected completely.} Modular addition $(a,b)\mapsto(a+b)\bmod p$ is a problem whose answer is known, and a single Fourier transform lets us look into what the trained model computes (\refsubsec{36.2.2} wrote the same modulus as $m$, but in this chapter $m$ is the representation dimension of \refsec{47.2}, so the modulus is $p$). \refsec{47.1} and \refsec{47.6} use that task, and the four sections between them deal with tools for going to larger models.
+
+The order is as follows. We state the circuit hypothesis and carry out an actual dissection on top of it (\refsec{47.1}), deal with the fundamental fact that makes dissection hard, namely that there are more features than neurons (\refsec{47.2}), look at the tool that resolves it (\refsec{47.3}), move from observation to intervention (\refsec{47.4}), examine one of the most widely cited circuits (\refsec{47.5}), and finally set up \textbf{the discipline of treating interpretations as hypotheses} (\refsec{47.6}).
+
+
+
+\section{The Circuit View --- Reading Weights as Algorithms}\labsec{47.1}
+Weights are arrays of numbers. The hypothesis of this section is that those arrays can be translated into procedures a person understands, and there are a few cases in which the hypothesis has actually been confirmed. This section states the hypothesis precisely, makes clear \textbf{what more is needed for that statement to be testable}, and dissects by hand the one case in this book that can be dissected completely.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What does the circuit hypothesis claim?
+	\item What is needed for that claim to be testable?
+	\item At what scale are the successful cases?
+\end{enumerate}
+
+\subsection{Statement of the Circuit Hypothesis}\labsubsec{47.1.1}
+\begin{definition}[Features and Circuits]\labdef{47.1.1-circuit}
+	A \emph{feature} is a direction $v$ in activation space whose component corresponds to some human-understandable property of the input. A \emph{circuit} is a subset of such features and of the weights connecting them that together form one subalgorithm\sidecite{olah2020zoom}.
+\end{definition}\index{circuit hypothesis}
+
+\begin{kaobox}[title=The circuit hypothesis]
+	\textbf{Inside a sufficiently trained network there exist subalgorithms that a person can understand, and they can be recovered by reading the weights.}
+\end{kaobox}
+
+Left as it is, this sentence cannot be tested, because ``that a person can understand'' and ``can be recovered'' are not defined. The next subsection makes the two operational.
+
+\subsection{Operational Definitions of Features and Circuits, and the Conditions for Testability}\labsubsec{47.1.2}
+For a circuit claim to be testable, at least three things must come together. In \refsec{47.6} we add prediction and retesting on new data to these and organize them into five steps (\reffig{47.6.7-loop}).
+
+\textbf{First, there must be identification.} One must state explicitly which direction, which neuron, and which weights make up the circuit. \rqspec
+
+\textbf{Second, there must be intervention.} Erasing what was identified must make the function collapse, and erasing an equal amount of what was not identified must not. \rqint \rqctrl
+
+\textbf{Third, there must be completeness.} One must write as a number what percentage of the performance is explained by what was identified alone. \refsubsec{47.6.3} sets up this metric.
+
+\begin{figure*}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95,
+		st/.style={draw, rounded corners=3pt, minimum width=30mm, minimum height=11mm,
+			align=center, font=\scriptsize},
+		nt/.style={font=\scriptsize, align=center, text width=32mm}]
+		\node[st, fill=okSky!12, draw=okSky!70] (a) at (0,0) {\textbf{Identification}\\[-1pt]which direction?};
+		\node[st, fill=okGreen!12, draw=okGreen!70] (b) at (4.6,0) {\textbf{Intervention}\\[-1pt]collapse when erased?};
+		\node[st, fill=okVerm!12, draw=okVerm!70] (c) at (9.2,0) {\textbf{Completeness}\\[-1pt]what \% does it explain?};
+		\draw[-{Latex[length=2mm]}, gray!70] (a) -- (b);
+		\draw[-{Latex[length=2mm]}, gray!70] (b) -- (c);
+		\node[nt, anchor=north] at (0,-0.75) {\rqspec\\[-1pt]otherwise not reproducible};
+		\node[nt, anchor=north] at (4.6,-0.75) {\rqint \rqctrl\\[-1pt]meaningless without a control};
+		\node[nt, anchor=north] at (9.2,-0.75) {write it as a number\\[-1pt](\refsubsec{47.6.3})};
+		\node[draw, rounded corners=2pt, fill=gray!8, font=\scriptsize, align=center,
+			text width=40mm] (x) at (8.6,-2.55)
+			{if any of the three is missing,\\\textbf{it is a story, not a claim}};
+		\draw[-{Latex[length=2mm]}, okVerm, dashed]
+			(c.east) -- ++(0.42,0) |- (x.east);
+	\end{tikzpicture}
+
+	\caption[Three Requirements of a Circuit Claim]{The three requirements for a circuit claim to become testable. \refsec{47.6} turns the three into a procedure.}
+	\labfig{47.1.2-req}
+\end{figure*}
+
+\subsection{Successful Cases and Their Scale}\labsubsec{47.1.3}
+Confirmed cases exist. The \emph{curve detectors} of vision models appear repeatedly across many models, and their structure can be recovered by reading the weights\sidecite[-0.8cm]{olah2020zoom}. The \emph{induction heads} of language models are the subject of \refsec{47.5}. And there is the \emph{Fourier circuit for modular arithmetic} foreshadowed in \refsubsec{36.2.2}\sidecite[-0.8cm]{nanda2023progress}.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Successful cases of mechanistic interpretation and their scale. The last column is the point of this section.}
+	\labtab{47.1.3-cases}
+	\footnotesize
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{24mm}L{26mm}L{30mm}@{}}
+		\toprule
+		\bfseries Case & \bfseries Scale & \bfseries Completeness of the dissection \\
+		\midrule
+		curve detectors & one layer of a mid-sized vision model & partial --- only those neurons \\
+		induction heads & small transformers & partial --- part of the contribution \\
+		Fourier circuit & one layer, single task & \textbf{nearly complete} --- the whole algorithm \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\textbf{All three are small models or narrow slices of large models.} And complete dissections have come only where the task is single and the answer is known. \refsubsec{47.1.6} sums up this fact honestly.
+
+\subsection{Reading a Circuit by Hand in a Small Network}\labsubsec{47.1.4}
+\begin{exercise}\labexercise{47.1.4}
+	Let us design by hand a circuit that solves $(a,b)\mapsto(a+b)\bmod p$. Take the embedding to be $E[a]=(\cos\omega a,\ \sin\omega a)$ with $\omega=2\pi k/p$.
+	\begin{enumerate}
+		\item Expand the two components of $E[a]+E[b]$ with trigonometric identities, and check that $\cos\frac{\omega(a-b)}{2}$ comes out as a common factor.
+		\item State what the readout layer must do for the output logit to be proportional to $\cos\bigl(\omega(a+b-c)\bigr)$.
+		\item Show that this circuit is maximized at $c=(a+b)\bmod p$.
+		\item Does the dependence on $a-b$ that appeared in (1) survive in the final output? If not, where does it disappear?
+	\end{enumerate}
+\end{exercise}
+
+\begin{kaobox}[title=(4) is the purpose of this exercise]
+	The dependence on $a-b$ \textbf{remains in the hidden layer and is greatly reduced in the readout layer}, because when the contributions of several frequencies are summed, the $a-b$ terms mostly cancel one another (about a third survives in the logits). \refsubsec{47.1.5} confirms this numerically, and as a result it emerges that \emph{the common description ``one neuron computes one frequency of $a+b$'' is not accurate}. This is the place that shows where attempts to read circuits neuron by neuron go astray.
+\end{kaobox}
+
+\subsection{Actually Dissecting the Circuit Learned by a Grokking Model}\labsubsec{47.1.5}
+With $p=53$, the model is shown only $30\%$ of all $2809$ pairs\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH47/47_1_5_grokking_circuit.ipynb}.}. This notebook is the flagship exercise of this Part, and the only mechanistic interpretability exercise that runs to completion at CPU scale.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_47_1_5.pdf}
+	\caption[Dissecting the Grokking Model]{(a) Grokking --- even after the training accuracy reaches 99\%, the test accuracy rises only much later. (b) The learned embedding concentrates on a few frequencies. (c) Accuracy when only the top $k$ frequencies are kept --- the completeness metric. (d) Diagonal concentration of the hidden neurons.}
+	\labfig{47.1.5-fig}
+\end{figure*}
+
+\textbf{First, grokking is reproduced.} The training accuracy passes $99\%$ at step $250$, the test accuracy at step $9000$: \textbf{a gap of $8750$ steps, 36 times as long}. Asking what changed in between is the starting point of this exercise.
+
+\textbf{The embedding concentrates on frequencies.} The fraction of power taken by the top 8 frequencies is $0.5317$ after training and $0.3472$ before ($0.3077$ if uniform, since they are 8 of $26$). \textbf{It does concentrate, but not dramatically}: by 1.53 times.
+
+\textbf{And counting how many ``a few'' is shakes the narrative.} Keeping only the top $k$ frequencies, reconstructing the embedding, and measuring the test accuracy gives the following.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[{Actually Dissecting the Circuit Learned by a Grokking Model}]{How many frequencies must be kept? Of the 26 in total, \textbf{16} are needed to recover 99\%.}
+	\labtab{47.1.5-freq}
+	\footnotesize
+	\setlength{\tabcolsep}{5pt}
+	\begin{tabular}{@{}rrrrrrrr@{}}
+		\toprule
+		\bfseries Frequencies kept & \bfseries 1 & \bfseries 2 & \bfseries 4 & \bfseries 6 & \bfseries 8 & \bfseries 12 & \bfseries 16 \\
+		\midrule
+		test accuracy & 0.114 & 0.231 & 0.547 & 0.813 & 0.923 & 0.985 & \textbf{0.995} \\
+		power retained & 0.078 & 0.150 & 0.289 & 0.414 & 0.532 & 0.736 & 0.874 \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\textbf{The description ``a circuit made of a few frequencies'' points the right way, but in numbers it is 16 of 26.} This number is exactly the input to the completeness metric of \refsubsec{47.6.3}, and it cannot be known before counting. \rqspec
+
+\textbf{At the level of neurons, the common description goes astray.} Measuring the hidden activations on the $(a,b)$ grid and computing ``variance within pairs sharing the same $a+b$ / total variance'' gives $0.8891$ in the hidden layer and $0.3312$ in the logits. A value of 0 would mean a function of $a+b$ alone, so \textbf{the hidden neurons do not look only at $a+b$.} As \refexercise{47.1.4} foretold, they carry an $a-b$ component as well, and that component is greatly reduced in the readout layer. The diagonal concentration of the 2-dimensional spectrum, $0.1023$ on average, is also 5 times the uniform level ($1/53=0.019$) but far from 1.
+
+\subsection{Successful Cases That Stay with Small Models and Simple Tasks}\labsubsec{47.1.6}
+Let us record the conditions that made \refsubsec{47.1.5} possible. \textbf{There was a single task, we knew the correct algorithm, the model was small, and the representation was low-dimensional.} If even one of the four fails, the same dissection becomes impossible.
+
+What makes large models hard is not scale alone. There are thousands of tasks rather than one, there is no correct algorithm and so we do not know what we are looking for, and because of the superposition that \refsec{47.2} deals with, ``one neuron = one concept'' does not hold.
+
+\subsection{Being Readable as an Algorithm Is the Researcher's Interpretation}\labsubsec{47.1.7}
+Finally, we attach one caveat to this whole section. In \refsubsec{47.1.5} we took a Fourier transform. \emph{Why Fourier?} Because modular addition is an operation on a cyclic group, and the representations of that group are exponentials. That is, \textbf{we chose the right basis because we knew the answer.}
+
+In a problem whose answer is unknown, choosing the basis is itself part of the interpretation, and with a wrong choice no structure shows. And in any basis, something shows. \textbf{``It reads as an algorithm'' is not an observation but a statement made in a coordinate system the researcher chose.} \refsec{47.6} is the procedure for dealing with this risk.
+
+
+\marginpar{}\marginpar{}%
+\clearpage
+
+\section{Superposition and Polysemantic Neurons}\labsec{47.2}
+To read a circuit, one must first know ``what a feature is.'' The most natural answer (one neuron, one feature) is often wrong. This section analyzes completely, in a toy model, why it is wrong, and records what revisions it demands of the account in Part~3.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What does the superposition hypothesis say?
+	\item How is sparsity related to superposition?
+	\item How far can the results of the toy model be pushed?
+\end{enumerate}
+
+\subsection{Statement of the Superposition Hypothesis}\labsubsec{47.2.1}
+\begin{definition}[Superposition]\labdef{47.2.1-super}
+	Storing $n>m$ features, more than the representation dimension $m$, on directions $\{v_i\}$ that are not mutually orthogonal is called \emph{superposition}. Its price is the interference $\langle v_i,v_j\rangle\ne0$, and if the features are sparse, that interference actually causes trouble only rarely\sidecite{elhage2022toy}.
+\end{definition}\index{superposition}
+
+The key intuition is this. If there are $n$ features and the representation is $m<n$ dimensional, they cannot all be held orthogonally. But \textbf{if only a few features are on at a time}, holding them overlapped does not, in most cases, make them interfere with one another. Sparsity buys capacity.
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[scale=0.9]
+		\draw[->, gray!60] (-1.5,0) -- (1.5,0);
+		\draw[->, gray!60] (0,-1.5) -- (0,1.5);
+		\foreach \ang/\c in {0/okBlue, 60/okGreen!65!black, 120/okVerm,
+			180/okBlue, 240/okGreen!65!black, 300/okVerm} {
+			\draw[\c, very thick, -{Latex[length=1.6mm]}]
+				(0,0) -- (\ang:1.2);
+		}
+		\node[font=\scriptsize, anchor=west] at (1.25,0.15) {$v_1$};
+		\node[font=\scriptsize, anchor=south] at (0.65,1.0) {$v_2$};
+		\node[font=\scriptsize, anchor=east] at (-1.25,-0.15) {$-v_1$};
+		\node[font=\scriptsize, anchor=north, align=center] at (0,-1.7)
+			{6 directions in 2 dimensions\\dimensions per feature $=1/3$};
+	\end{tikzpicture}
+	\caption[Superposition]{Six directions placed evenly in a 2-dimensional plane. No two of them are orthogonal, but if only one is on at a time they can be told apart.}
+	\labfig{47.2.1-super}
+\end{marginfigure}
+
+\subsection{The Toy Model, and How Sparsity Promotes Superposition}\labsubsec{47.2.2}
+The smallest model that can be analyzed is this.
+\begin{equation}
+	\hat x=\mathrm{ReLU}\bigl(W^\top Wx+b\bigr),
+	\quad W\in\bbR^{m\times n},\ n>m
+	\labeq{47.2.2-toy}
+\end{equation}
+$x$ is a sparse vector each of whose components is on with probability $1-s$ ($s$ is the sparsity), and the loss is the importance-weighted reconstruction error $\sum_i I_i(\hat x_i-x_i)^2$.
+
+\begin{proposition}[Dimensions per Feature]\labprop{47.2.2-metric}
+	For a column $W_i$ of $W$,
+	\begin{equation}
+		D_i=\frac{\lVert W_i\rVert^4}{\sum_j\langle W_i,W_j\rangle^2}
+		\labeq{47.2.2-dpf}
+	\end{equation}
+	is called the \emph{dimensions per feature}. If $W_i$ is orthogonal to every other column, $D_i=1$, and if $k$ features share one direction, $D_i=1/k$.
+\end{proposition}\index{dimensions per feature}
+
+\begin{proof}
+	If the columns are orthogonal, the denominator is just $\lVert W_i\rVert^4$, so $D_i=1$. If $k$ columns have the same norm and share \emph{one direction} (are mutually parallel or antiparallel), there are $k$ terms with $\langle W_i,W_j\rangle^2=\lVert W_i\rVert^4$, so $\sum_j\langle W_i,W_j\rangle^2=k\lVert W_i\rVert^4$ and $D_i=1/k$. Symmetric placement at intervals of $2\pi/k$ within one \emph{plane} ($k\geq3$) is a different case. There $\sum_j\langle W_i,W_j\rangle^2=\lVert W_i\rVert^4\sum_{j=0}^{k-1}\cos^2(2\pi j/k)=\tfrac{k}{2}\lVert W_i\rVert^4$, so $D_i=2/k$; the equilateral triangle of \refexercise{47.2.4} ($k=3$, $D_i=2/3$) is an example.
+\end{proof}
+
+\textbf{Without importance decay, no phase transition is visible.} If every feature is equally important, the model has no reason to choose what to discard, and it scatters its energy even at low sparsity. The experiment uses $I_i=0.85^i$. \emph{This setting is itself part of the conclusion}, and its premise is the fact that the importances of features in real data are uneven. \rqspec
+
+\subsection{Relation to Johnson--Lindenstrauss}\labsubsec{47.2.3}
+Superposition is often explained with the Johnson--Lindenstrauss lemma: the number of \emph{nearly orthogonal} directions that fit into dimension $m$ within error $\epsilon$ is at least $\exp(\epsilon^2m/8)$.
+
+\textbf{That explanation falls apart once numbers are put in.} In \refsubsec{47.2.5}, with $m=5$, this lower bound is $1.06$ at $\epsilon=0.3$ and $1.66$ at $\epsilon=0.9$, yet \textbf{17 features are actually held}. There are two reasons. First, JL is an asymptotic statement for large $m$ and means nothing at $m=5$. Second, and more important, \textbf{superposition does not require near-orthogonality.} It actually allows interference and pays the price in reconstruction error. JL counts arrangements whose mutual cosines are at most $\epsilon$ in absolute value, so it is a different quantity to begin with.
+
+\subsection{The Optimal Arrangement for Putting 3 Features in 2 Dimensions}\labsubsec{47.2.4}
+\begin{exercise}\labexercise{47.2.4}
+	Let $m=2$, $n=3$, and suppose only one feature is on at a time. Under the constraint that all $\lVert W_i\rVert$ are equal, find the arrangement that minimizes the interference $\sum_{i\ne j}\langle W_i,W_j\rangle^2$.
+	\begin{enumerate}
+		\item Let the angles of the three unit vectors be $\theta_1,\theta_2,\theta_3$, and write the objective in terms of the angles.
+		\item Show that the minimum is attained at $120^\circ$ spacing (an equilateral triangle).
+		\item Compute the dimensions per feature $D_i$ of that arrangement with \refeq{47.2.2-dpf}. Check that the answer is $2/3$.
+		\item What arrangement results with four features? Connect it with the clustering of values near $1/2$ in the measurement of \refsubsec{47.2.5}.
+	\end{enumerate}
+\end{exercise}
+
+\begin{kaobox}[title=Answer to (4)]
+	With four, they become two pairs of \emph{antipodes} (two features pointing in opposite directions), and $D_i=1/2$. The six features whose dimensions per feature cluster right around $0.5$ at sparsity $0.9$ in \refsubsec{47.2.5} are exactly this arrangement. \textbf{The arrangement of superposition is not arbitrary; geometry determines it.}
+\end{kaobox}
+
+\subsection{Observing the Phase Transition of Superposition by Sweeping the Sparsity}\labsubsec{47.2.5}
+We sweep the sparsity with $n=20$, $m=5$\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH47/47_2_5_superposition.ipynb}.}. The notebook measures the number of features held, the dimensions per feature, and polysemanticity together.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_47_2_5.pdf}
+	\caption[The Phase Transition of Superposition]{(a) The number of features held exceeds the hidden dimension. (b) The dimensions per feature come down from 1, passing through values such as $1/2$ and $2/3$. (c) At low sparsity only the important features are held. (d) The non-orthogonal part of $W^\top W$ is the superposition itself.}
+	\labfig{47.2.5-fig}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption{The phase transition of superposition. The hidden dimension is fixed at 5, yet the number of features held more than triples.}
+	\labtab{47.2.5-phase}
+	\footnotesize
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}lrrrrrr@{}}
+		\toprule
+		\bfseries Sparsity & \bfseries 0.0 & \bfseries 0.4 & \bfseries 0.6 & \bfseries 0.75 & \bfseries 0.9 & \bfseries 0.99 \\
+		\midrule
+		features held & 5 & 5 & 8 & 9 & 11 & \textbf{17} \\
+		dimensions per feature & \textbf{1.00} & 0.98 & 0.62 & 0.50 & 0.45 & 0.29 \\
+		features per coordinate & 3.6 & --- & --- & --- & 7.2 & \textbf{10.4} \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+There are three things to read. \textbf{First, at low sparsity the model holds only as many features as the hidden dimension, and the dimensions per feature are exactly $1.00$}: there is no superposition. \textbf{Second, from sparsity $0.6$ on, the dimensions per feature drop below 1.} That is where the phase transition lies. \textbf{Third, at sparsity $0.9$, six features cluster with dimensions per feature near $0.5$}: the antipodal arrangement foretold by \refexercise{47.2.4}.
+
+\subsection{Where It Conflicts with the Key--Value Interpretation}\labsubsec{47.2.6}
+In \refsec{13.10} we read the key--value structure of MLP layers as ``each neuron points to one item.'' \textbf{Superposition breaks that picture.} If there are more items than coordinates, one coordinate responds to several items, and then the question ``what does this key point to?'' has no single answer.
+
+What \refsubsec{13.10.5} already corrected (``the unit is not the neuron but the direction'') is confirmed here in numbers. \emph{The key--value interpretation is an approximation for when there are fewer items than dimensions, and real models usually do not satisfy that condition.} The last row of \refsubsec{47.2.5} is the evidence: a single hidden coordinate responds to $10.4$ features.\index{polysemantic neuron}
+
+\subsection{The Danger of Extrapolating Toy-Model Results}\labsubsec{47.2.7}
+\refeq{47.2.2-toy} is a model with nothing but a linear projection and one ReLU. Real networks are deep, their nonlinearities repeat, and features are recombined at every layer.
+
+What can be carried over? \textbf{The concept can}: that holding more than the dimension requires overlap is a matter of counting, so it does not depend on the architecture. \textbf{The numbers cannot}: dimensions per feature of $0.29$, or a phase transition at sparsity $0.6$, are values of this setting. And \textbf{there is no guarantee that the premise of importance decay carries over.}
+
+
+\marginpar{}\marginpar{}%
+\clearpage
+
+\section{Sparse Autoencoders and Feature Dictionaries}\labsec{47.3}
+If superposition is true, features cannot be found by looking at neurons. The tool of this section is instead to decompose the activations into a \emph{sparse dictionary} and untangle the directions that were overlapped. It is widely used, and its limits are just as clear.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item By what logic does a sparse autoencoder undo superposition?
+	\item What do the dictionary size and the sparsity coefficient determine?
+	\item Is there a guarantee that the features found are the features the model uses?
+\end{enumerate}
+
+\subsection{Definition and the Logic of Undoing Superposition}\labsubsec{47.3.1}
+\begin{definition}[Sparse Autoencoder]\labdef{47.3.1-sae}
+	For an activation $h\in\bbR^m$, a \emph{sparse autoencoder} with dictionary size $d\gg m$ is
+	\begin{equation}
+		f=\mathrm{ReLU}\bigl(W_e(h-b_{\text{pre}})+b_e\bigr),
+		\quad
+		\hat h=W_df+b_{\text{pre}}
+		\labeq{47.3.1-sae}
+	\end{equation}
+	and its objective is $\lVert\hat h-h\rVert^2+\lambda\lVert f\rVert_1$\sidecite{bricken2023monosemanticity}.
+\end{definition}\index{sparse autoencoder}\index{feature dictionary}
+
+The logic is this. Superposition holds \emph{many things sparsely in few dimensions}, so doing the reverse (\emph{spreading them out one at a time over many dimensions}) undoes it. $d\gg m$ is the ``many dimensions,'' and the $L_1$ penalty is the ``sparsely.''
+
+\begin{figure*}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95,
+		bx/.style={draw, rounded corners=2pt, minimum height=9mm, align=center,
+			font=\scriptsize}]
+		\node[bx, fill=okBlue!12, draw=okBlue!70, minimum width=26mm] (a) at (0,0)
+			{$n$ features\\[-1pt]sparsely on};
+		\node[bx, fill=okVerm!15, draw=okVerm!70, minimum width=22mm] (b) at (4.2,0)
+			{$m$-dim.\ activation\\[-1pt]\textbf{overlapped}};
+		\node[bx, fill=okGreen!12, draw=okGreen!70, minimum width=26mm] (c) at (8.6,0)
+			{dictionary of $d\gg m$\\[-1pt]spread out one by one};
+		\node[bx, fill=okVerm!15, draw=okVerm!70, minimum width=22mm] (d) at (12.6,0)
+			{reconstruction $\hat h$};
+		\draw[-{Latex[length=2mm]}, gray!70] (a) -- node[above, font=\scriptsize] {model} (b);
+		\draw[-{Latex[length=2mm]}, okGreen!70, thick] (b) -- node[above, font=\scriptsize]
+			{encoder $+\ L_1$} (c);
+		\draw[-{Latex[length=2mm]}, gray!70] (c) -- node[above, font=\scriptsize] {decoder} (d);
+		\draw[-{Latex[length=2mm]}, okVerm, dashed] (d.south) to[out=-140, in=-40]
+			(b.south);
+		\node[font=\scriptsize, okVerm, anchor=north] at (10.6,-0.55) {reconstruction loss};
+		\node[font=\scriptsize, anchor=north, align=center, text width=110mm] at (6.3,-1.3)
+			{\textbf{Only reconstruction is guaranteed.} That the dictionary directions are the directions the model actually uses
+			appears nowhere in this picture --- \refsubsec{47.3.6} measures that gap};
+	\end{tikzpicture}
+	\caption[The Logic of SAEs]{The logic by which a sparse autoencoder undoes superposition, and what it does not guarantee.}
+	\labfig{47.3.1-sae}
+\end{figure*}
+
+\subsection{Choosing the Dictionary Size and the Sparsity Coefficient}\labsubsec{47.3.2}
+$\lambda$ sets the trade-off between reconstruction and sparsity. $d$ sets the number of directions the dictionary can hold. \textbf{Both are free parameters, and no principle fixes their right values.} \refsubsec{47.3.5} quantifies this fact where the answer is known.
+
+\begin{algorithm}[!htbp]
+	\caption{Training and reporting a sparse autoencoder}\labalg{47.3.2-sae}
+	\KwIn{set of activations $\{h_n\}$, dictionary size $d$, sparsity coefficient $\lambda$}
+	\KwOut{dictionary $W_d$ and reporting metrics}
+	\For{each step}{
+		$f\leftarrow\mathrm{ReLU}(W_e(h-b_{\text{pre}})+b_e)$\;
+		$\mathcal{L}\leftarrow\lVert W_df+b_{\text{pre}}-h\rVert^2+\lambda\sum_i|f_i|\lVert W_{d,i}\rVert$\;
+		after one gradient step, renormalize the dictionary columns to unit vectors\;
+	}
+	compute the unexplained variance, the mean $L_0$, and the fraction of dead features\;
+	\KwHyper{$d$, $\lambda$ (\textbf{a dictionary that does not state both cannot be reproduced})}
+	\Return{$W_d$, metrics}
+\end{algorithm}
+
+\subsection{Evaluation Metrics and the Limits of Each}\labsubsec{47.3.3}
+\textbf{Reconstruction loss} measures how well the dictionary restores the activations. Its limit is obvious: the identity dictionary gives perfect reconstruction. \textbf{$L_0$} (the mean number of active features) measures sparsity. Its limit is that the true value is unknown. \textbf{The fraction of dead features} measures waste. Its limit is that lower is not necessarily better.
+
+\textbf{And none of the three measures causation.} \refsubsec{47.3.6} deals with that problem.
+
+\subsection{How the L1 Penalty Produces Sparse Solutions}\labsubsec{47.3.4}
+\begin{exercise}\labexercise{47.3.4}
+	We recall the proximal operator of \refsubsec{4.2.1}.
+	\begin{enumerate}
+		\item Show that the solution of $\min_f\tfrac12(f-z)^2+\lambda|f|$ is the soft threshold $\mathrm{sign}(z)\max(|z|-\lambda,0)$.
+		\item Check that the solution is exactly 0 for $|z|\leq\lambda$. Why does this not happen with an $L_2$ penalty?
+		\item State how the ReLU encoder of \refeq{47.3.1-sae} relates to the soft threshold of (1).
+		\item Explain how the $L_1$ penalty is made powerless if the dictionary columns are not normalized to unit vectors.
+	\end{enumerate}
+\end{exercise}
+
+\begin{kaobox}[title=(4) is the purpose of this exercise]
+	Without normalization, one can enlarge the dictionary columns and shrink $f$ by the same factor, \textbf{lowering only the $L_1$ term while keeping the same reconstruction.} The sparsity penalty then enforces nothing. That is why \refalg{47.3.2-sae} renormalizes the columns to unit length at every step, or multiplies the penalty by $\lVert W_{d,i}\rVert$. \emph{It looks like an implementation detail, but the very meaning of the penalty depends on it.}
+\end{kaobox}
+
+\subsection{Training an SAE on a Small Model to Obtain a Feature Dictionary}\labsubsec{47.3.5}
+We use the superposition model of \refsec{47.2} as it is. \textbf{We know what the true features are}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH47/47_3_5_sparse_autoencoder.ipynb}.}. The point of the next subsection is that real language models have no such ground truth.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_47_3_5.pdf}
+	\caption[Sparse Autoencoders]{(a) The trade-off between reconstruction and sparsity. (b) Recovery of the true features --- the level of random directions must be viewed alongside. (c) Enlarging the dictionary splits existing directions. (d) Intervention effects must be compared with random directions.}
+	\labfig{47.3.5-fig}
+\end{figure*}
+
+\textbf{First, the sparsity coefficient trades reconstruction against $L_0$.} As $\lambda$ is raised $10^{-3}\to0.3$, $L_0$ goes $12.8\to2.4$ and the unexplained variance $0.003\to0.082$. The true value is $L_0\approx2.01$. \textbf{Without knowing the true sparsity, the metrics alone cannot decide which point is right.} \rqspec
+
+\textbf{Second, recovery rates cannot be read without a control.} The maximum cosines of the 11 true features held are high, $0.9945$ on average. But \textbf{the maximum cosine of a random unit vector is also $0.8713$ on average, and $39.5\%$ of them exceed $0.9$.} With a dictionary of 40 in 5 dimensions, even chance gives a good match. \rqctrl
+
+\textbf{Third, enlarging the dictionary splits features.} When the dictionary grows from 40 to 80, 50 of the 80 new atoms overlap an existing atom by $0.9$ or more. \textbf{``How many true features are there?'' cannot be answered independently of the dictionary size.}
+
+\subsection{Good Reconstruction Need Not Be Causal}\labsubsec{47.3.6}
+The last experiment of the same notebook is decisive. Erasing one dictionary direction from the activations and measuring the change in the original model's output gives the following.
+
+\begin{equation}
+	\underbrace{0.00694}_{\text{true feature direction}}
+	\quad<\quad
+	\underbrace{0.01327}_{\text{SAE dictionary direction}}
+	\quad<\quad
+	\underbrace{0.01482}_{\text{random direction}}
+	\labeq{47.3.6-abl}
+\end{equation}
+
+\textbf{Erasing a random direction makes the largest change}, because with a hidden layer of only 5 dimensions, erasing any direction changes the output a lot. The effect of erasing a true feature direction is the smallest because the true features are sparse and off for most inputs, and this also exposes a limit: \textbf{the mean ablation effect, as a metric, underestimates the contribution of sparse features}. So \textbf{``erasing this dictionary direction changed the output a lot'' is no evidence that the direction is a feature.} An intervention effect must always be compared with random directions. \rqctrl \rqint
+
+\subsection{Feature Splitting, and Why the Number of True Features Is Undefined}\labsubsec{47.3.7}
+We set up the third result of \refsubsec{47.3.5} as a principle. Enlarging the dictionary splits what was one feature into several, each turning on under narrower conditions. No principle decides which size is ``right.''\index{feature splitting}
+
+\begin{kaobox}[title=What this section leaves behind]
+	\textbf{A sparse autoencoder is a tool for redescribing activations sparsely, not a device for discovering true features.} State the dictionary size and the sparsity coefficient \rqspec, report the recovery rate together with the random level \rqctrl, and to claim causation, intervene and compare that intervention, too, with a control \rqint.
+\end{kaobox}
+
+
+\marginpar{}\marginpar{}%
+\clearpage
+
+\section{Causal Intervention --- Activation Patching and Path Patching}\labsec{47.4}
+The three preceding sections were all \emph{observation}: we looked at weights, looked at activations, and built dictionaries. Observation can go only as far as correlation, and \refsubsec{47.3.6} showed that limit in numbers. This section moves on to \textbf{intervention}: we swap in activations and see what changes.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Why does activation patching make causal claims possible?
+	\item How does the design of the intervention determine the conclusion?
+	\item What does a large intervention effect mean, and what does it not mean?
+\end{enumerate}
+
+\subsection{The Definition of Activation Patching and Why It Makes Causal Claims Possible}\labsubsec{47.4.1}
+\begin{definition}[Activation Patching]\labdef{47.4.1-patch}
+	Run the same model on two inputs, a \emph{clean} $x$ and a \emph{corrupted} $x'$. Replace the activations of the corrupted run at layer $\ell$ and position set $S$ with those of the clean run, then measure the output. The \emph{recovery rate} is
+	\begin{equation}
+		R=\frac{\mathcal{L}(x')-\mathcal{L}_{\text{patch}}}{\mathcal{L}(x')-\mathcal{L}(x)}
+		\labeq{47.4.1-recovery}
+	\end{equation}
+	$R=1$ means that the task is fully restored by those activations alone\sidecite{vig2020causal,meng2022locating}.
+\end{definition}\index{activation patching}\index{recovery rate}
+
+There is one reason this is causal: \textbf{it is manipulation, not observation.} Instead of measuring the correlation between activation and output, we \emph{set} the activation and look at the output. In the language of causal inference, it is the $\mathrm{do}$ operation.
+
+\begin{figure*}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95,
+		bx/.style={draw, rounded corners=2pt, minimum width=17mm, minimum height=8mm,
+			font=\scriptsize, align=center}]
+		\node[font=\scriptsize, anchor=east] at (-0.4,1.5) {clean run};
+		\node[bx, fill=okGreen!12, draw=okGreen!70] (c1) at (0.9,1.5) {input $x$};
+		\node[bx, fill=okGreen!12, draw=okGreen!70] (c2) at (3.6,1.5) {layer-1\\activation};
+		\node[bx, fill=okGreen!12, draw=okGreen!70] (c3) at (6.3,1.5) {layer-2\\activation};
+		\node[bx, fill=okGreen!12, draw=okGreen!70] (c4) at (9.0,1.5) {output (good)};
+		\foreach \i/\j in {c1/c2, c2/c3, c3/c4}
+			\draw[-{Latex[length=1.6mm]}, gray!70] (\i) -- (\j);
+		\node[font=\scriptsize, anchor=east] at (-0.4,0) {corrupted run};
+		\node[bx, fill=okVerm!12, draw=okVerm!70] (d1) at (0.9,0) {input $x'$};
+		\node[bx, fill=okSky!25, draw=okSky!80] (d2) at (3.6,0) {\textbf{patched in}};
+		\node[bx, fill=okVerm!12, draw=okVerm!70] (d3) at (6.3,0) {layer-2\\activation};
+		\node[bx, fill=okSky!25, draw=okSky!80] (d4) at (9.0,0) {output (?)};
+		\foreach \i/\j in {d1/d2, d2/d3, d3/d4}
+			\draw[-{Latex[length=1.6mm]}, gray!70] (\i) -- (\j);
+		\draw[-{Latex[length=2mm]}, okSky, very thick] (c2) -- (d2);
+		\node[font=\scriptsize, anchor=north, align=center, text width=105mm] at (5.0,-0.8)
+			{With a recovery rate of 1, \textbf{the task is restored by the activations at that position alone}. But patching in the whole layer just before the output
+			makes a recovery rate of 1 trivial --- \textbf{where one patches is the whole experiment}};
+	\end{tikzpicture}
+	\caption[Activation Patching]{The structure of activation patching. The activations of the clean run are patched into the corrupted run, and the degree of recovery is measured.}
+	\labfig{47.4.1-patch}
+\end{figure*}
+
+\subsection{Path Patching and Mediation Analysis}\labsubsec{47.4.2}
+Activation patching asks ``does this position carry the information?'' \emph{Path patching} goes one step further and asks ``\emph{by which path} does this component reach the output?'' Patching in only the direct path from component $A$ to component $B$, while leaving the rest corrupted, isolates the contribution of the path $A\to B$ alone.
+
+This has the same structure as \emph{mediation analysis} in statistics: the total effect is divided into a direct effect and a mediated effect, and how it is divided depends on which paths are left open.\index{path ablation}\index{mediation analysis}
+
+\subsection{The Design of the Intervention Determines the Conclusion}\labsubsec{47.4.3}
+Note that the denominator of \refeq{47.4.1-recovery} is $\mathcal{L}(x')-\mathcal{L}(x)$. \textbf{How the corruption is made sets the denominator, and so the same circuit receives different scores.}
+
+\refsubsec{47.4.5} confirms this by making three kinds of corruption. So the construction of the contrast pair is not a side matter of the experiment but \textbf{the question itself}. \rqspec
+
+\subsection{Designing an Intervention Experiment on a Simple Circuit}\labsubsec{47.4.4}
+\begin{exercise}\labexercise{47.4.4}
+	Consider a task on sequences of length $2H$ whose second half repeats the first half. Suppose a two-layer attention model has solved it.
+	\begin{enumerate}
+		\item Under the hypothesis that ``layer 1 reads off the previous token and layer 2 refers to it,'' predict which layer and which positions give a recovery rate close to 1 when patched in.
+		\item Predict the recovery rate when the \emph{second half} of layer 2 is patched in. Does that experiment test the hypothesis?
+		\item What would happen if only the front part of the first half were patched in?
+		\item If the answer to (2) is trivial, what is a nontrivial intervention? State it in one sentence.
+	\end{enumerate}
+\end{exercise}
+
+\begin{kaobox}[title=(2) and (4) are the purpose of this exercise]
+	Patching in the second half of layer 2 gives a recovery rate of $1.0000$. But \textbf{this is no surprise, since the representation just before the output was replaced wholesale.} It is an intervention close to the identity and does not test the hypothesis at all. A nontrivial intervention is \emph{to patch in the narrow positions the hypothesis identifies, and to use positions of the same size that it does not identify as a control}. \refsubsec{47.4.5} is designed in that form.
+\end{kaobox}
+
+\subsection{Pinpointing the Circuit by Activation Patching on the Induction-Head Task}\labsubsec{47.4.5}
+We train a two-layer attention-only model on a repeated-sequence task with $V=32$, $H=24$\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH47/47_4_5_activation_patching.ipynb}.}. The notebook measures the corruption scheme, the patching map, the ablation strength, and the departure from the distribution in turn.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_47_4_5.pdf}
+	\caption[Activation Patching]{(a) Patching map --- the recovery rate is 1 only in the first half of layer 1. (b) Only the repeated segment is learned. (c) Sweeping the ablation strength reveals the asymmetry of the two layers. (d) A check of whether the activations produced by patching lie within the natural distribution.}
+	\labfig{47.4.5-fig}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Patching map. The loss on the repeated segment is $0.0156$ for the clean run and $9.4357$ for the corrupted run.}
+	\labtab{47.4.5-map}
+	\footnotesize
+	\setlength{\tabcolsep}{6pt}
+	\begin{tabular}{@{}L{34mm}rr@{}}
+		\toprule
+		\bfseries Position patched in & \bfseries Layer-1 recovery & \bfseries Layer-2 recovery \\
+		\midrule
+		whole first half & \textbf{1.0002} & 0.0000 \\
+		whole second half & 0.0135 & 1.0000 \\
+		front of the first half & 0.4812 & 0.0000 \\
+		back of the first half & 0.5282 & 0.0000 \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\textbf{The result is clean.} Patching in the first half of layer 1 gives a recovery rate of $1.0002$, restoring the task completely, while the second half of the same layer gives $0.0135$. Splitting the first half into front and back gives $0.48$ and $0.53$, almost half each, which means that the information is spread evenly over the whole first half. \textbf{The hypothesis that ``layer 1 writes previous-token information into the first half and layer 2 reads it'' is verified on the spot.}
+
+\textbf{And the contrast pair unsettles the conclusion.} Changing the corruption scheme changes the size of the damage, and the recovery rate is a value divided by that size. Replacing the whole first half does a lot of damage; changing a single position does little. \textbf{The same circuit receives different scores.} \rqspec
+
+\subsection{Out-of-Distribution Activations Created by Intervention}\labsubsec{47.4.6}
+Patching transplants the activations of another run. That combination may be one that never appears for any input. The out-of-distribution problem of \refsubsec{46.7.2} recurs here unchanged.
+
+\textbf{On this task there was no problem.} The median Mahalanobis distance of the activations produced by patching is $7.682$, nearly the same as the $7.711$ of natural activations, and the fraction falling outside the 95th percentile of the natural distribution is $0.050$, exactly the chance level.
+
+\textbf{But that can be said only after checking.} In a patching experiment without that check, one cannot tell whether the recovery rate measures ``the circuit carries that information'' or ``the model reacts strangely to a strange input.'' \rqctrl
+
+\subsection{A Large Intervention Effect Does Not Make It the Circuit's Function}\labsubsec{47.4.7}
+The last lesson of this section comes from the ablation experiment. Killing either of the two layers completely makes the loss on the repeated segment blow up ($0.021\to5.475$ and $4.456$). Looking only at complete ablation, the two layers appear symmetric.
+
+\textbf{Sweeping the strength reveals the asymmetry.}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[{A Large Intervention Effect Does Not Make It the Circuit's Function}]{Loss on the repeated segment while the ablation strength is swept. Complete ablation is a saturated intervention and gives no ranking.}
+	\labtab{47.4.7-scale}
+	\footnotesize
+	\setlength{\tabcolsep}{6pt}
+	\begin{tabular}{@{}lrrrr@{}}
+		\toprule
+		\bfseries Output scale & \bfseries 1.00 & \bfseries 0.50 & \bfseries 0.25 & \bfseries 0.00 \\
+		\midrule
+		scaling down layer 1 & 0.021 & \textbf{1.436} & 3.135 & 5.475 \\
+		scaling down layer 2 & 0.021 & \textbf{0.036} & 0.345 & 4.456 \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+At scale $0.5$, layer 1 raises the loss $70$-fold while layer 2 leaves it nearly unchanged. \textbf{Complete ablation is a saturated intervention, and a saturated intervention gives no ranking.} More fundamentally, ``both components are necessary'' and ``the function of this component is X'' are different claims. If there is an alternative path, the ablation effect comes out small; if there is none, killing anything comes out large. \rqint
+
+
+\marginpar{}\marginpar{}%
+\clearpage
+
+\section{Induction Heads and the Mechanism of In-Context Learning}\labsec{47.5}
+We take on directly the most widely cited circuit in mechanistic interpretability. The claim is large: \emph{the in-context learning ability of transformers comes from a specific circuit spanning two layers.} This section sets up that claim and tests it by the discipline this book has established.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What two components make up the induction circuit?
+	\item What kind of evidence is co-emergence?
+	\item What more does causal evidence tell us?
+\end{enumerate}
+
+\subsection{The Definition of Induction Heads and How They Work}\labsubsec{47.5.1}
+\begin{definition}[Induction Circuit]\labdef{47.5.1-induction}
+	An \emph{induction circuit} consists of two components\sidecite{elhage2021mathematical,olsson2022incontext}.
+	\begin{itemize}
+		\item A \emph{previous-token head} writes, at each position, the information of the token just before it into its own position.
+		\item An \emph{induction head} finds an earlier position where the same token as the current one appeared, and copies \textbf{the token that came next there}.
+	\end{itemize}
+	Only with both components present is the rule ``$[A][B]\dots[A]\to[B]$'' implemented.
+\end{definition}\index{induction circuit}\index{induction head}
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[scale=0.88,
+		tk/.style={draw, minimum width=5.5mm, minimum height=5.5mm, font=\scriptsize,
+			inner sep=0pt}]
+		\foreach \i/\s/\c in {0/A/okBlue, 1/B/okGreen!65!black, 2/C/gray,
+			3/A/okBlue, 4/?/okVerm} {
+			\node[tk, fill=\c!15, draw=\c!70] (t\i) at (\i*0.75, 0) {$\s$};
+		}
+		\draw[-{Latex[length=1.4mm]}, okBlue, thick]
+			(t3.north) to[out=120, in=60] node[above, font=\scriptsize, okBlue]
+			{same token} (t0.north);
+		\draw[-{Latex[length=1.4mm]}, okGreen!65!black, thick]
+			(t0.south) to[out=-60, in=-120] node[below, font=\scriptsize, okGreen!65!black]
+			{next one} (t1.south);
+		\draw[-{Latex[length=1.4mm]}, okVerm, thick, dashed]
+			(t1.north east) to[out=45, in=135] (t4.north);
+		\node[font=\scriptsize, okVerm, anchor=west] at (3.1,0.85) {copy};
+	\end{tikzpicture}
+	\caption[Induction Circuit]{The induction rule. Find an earlier position where the same token as the current one appeared, and bring over the token that followed it.}
+	\labfig{47.5.1-ind}
+\end{marginfigure}
+
+Measurement is done with attention patterns. The \emph{induction score} is the average attention that each position in the repeated segment gives to ``the position after the previous occurrence,'' and the \emph{previous-token score} is the average attention that layer 1 gives to the position just before.\index{induction score}
+
+\subsection{Formation during Training and the Co-Emergence of In-Context Learning}\labsubsec{47.5.2}
+The most frequently cited evidence is \emph{co-emergence}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH47/47_5_5_induction_heads.ipynb}.}. The notebook records three curves together and attaches a control and an intervention.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_47_5_5.pdf}
+	\caption[Induction Heads and In-Context Learning]{(a) Only the loss on the repeated segment falls. (b) The induction score and the repeated-segment loss move in the same window. (c) Control --- on data without repetition the induction score does not rise. (d) Sweeping the intervention strength separates the shares of the two layers.}
+	\labfig{47.5.5-fig}
+\end{figure*}
+
+\textbf{The co-emergence is clear.} The difference between the step at which the induction score passes its midpoint and the step at which the repeated-segment loss falls below its midpoint is \textbf{0 steps} (with a logging interval of 100), and the correlation between the two curves is $-0.9715$. Meanwhile the loss on the first-occurrence segment hardly moves from $3.47$. Since the minimum expected loss attainable on uniform tokens is $\log32=3.466$, it is sitting on the floor. \textbf{What the model has learned is the repetition rule alone.}
+
+\subsection{Causal Evidence --- Does It Collapse under Ablation?}\labsubsec{47.5.3}
+Co-emergence is correlation. This book's discipline demands three things.
+
+\textbf{First, check that the metric measures the task.} When the same model is trained on random sequences without repetition, the induction score barely moves, $0.0280\to0.0317$. In the main experiment it goes $0.0280\to0.4304$. \rqctrl
+
+\textbf{Second, intervene.} Scaling down the output of layer 2 raises the repeated-segment loss $0.009\to4.451$. \rqint
+
+\textbf{Third, do not intervene on one side only.} Scaling down layer 1 makes \emph{the induction score of layer 2 itself} collapse, $0.4304\to0.0623$. \textbf{The two layers are one circuit, and calling just one of them the ``induction head'' points to only half of the circuit.}
+
+\subsection{Building an Induction Circuit by Hand in a Two-Layer Attention-Only Model}\labsubsec{47.5.4}
+\begin{exercise}\labexercise{47.5.4}
+	Let us construct an induction circuit directly in the weights of a two-layer attention-only model. Assume that the positional encoding is learned and that the residual stream has enough dimensions.
+	\begin{enumerate}
+		\item How should the query and key of layer 1 be set so that each position attends to \emph{the position just before it}? Is the positional encoding alone enough?
+		\item How should the value and output matrices of layer 1 be set so that ``the identity of the previous token'' is loaded onto the residual of the current position?
+		\item Show to which position attention goes when the query of layer 2 reads from the current token embedding and the key from the component written by (1) and (2).
+		\item State what the value and output of layer 2 must copy for the prediction to be correct. And explain \textbf{what happens to the attention pattern of layer 2 in this construction if layer 1 is erased}.
+	\end{enumerate}
+\end{exercise}
+
+\begin{kaobox}[title=(4) is the purpose of this exercise]
+	If layer 1 is erased, nothing is loaded onto the keys of layer 2, so \textbf{the attention pattern of layer 2 itself collapses.} The measurement shows exactly that: the induction score goes $0.4304\to0.0623$. This is the trap in the name ``induction head.'' \emph{The name points to a single head in layer 2, but its behavior does not exist without layer 1.}
+\end{kaobox}
+
+\subsection{Observing the Formation Point and the Phase Transition Together}\labsubsec{47.5.5}
+The numbers in \refsubsec{47.5.2} and \refsubsec{47.5.3} are the measurements for this subsection. In sum, three layers of evidence have accumulated.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Three layers of evidence and what each rules out. \textbf{(a) alone cannot tell the direction.}}
+	\labtab{47.5.5-evid}
+	\footnotesize
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{22mm}L{36mm}L{34mm}@{}}
+		\toprule
+		\bfseries Evidence & \bfseries Measurement & \bfseries What it rules out \\
+		\midrule
+		(a) co-emergence & correlation $-0.9715$, timing gap 0 & no relation \\
+		(b) control & without repetition, $0.028\to0.032$ & the metric measuring something else \\
+		(c) intervention & scaling down: $0.009\to4.451$ & epiphenomenon \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\subsection{Induction Heads Are Not All of In-Context Learning}\labsubsec{47.5.6}
+Care is needed here. \textbf{The necessity result of this experiment is forced by the task.} The repeated-sequence task offers no route other than induction, so killing the induction circuit naturally makes it collapse.
+
+Real language models are different. Several paths produce the same prediction, and when one is killed another compensates. So \textbf{the same experiment gives a much weaker conclusion in real models}. One can go as far as ``induction heads contribute to in-context learning,'' but ``in-context learning is induction heads'' is not supported\sidecite{olsson2022incontext}.
+
+\refsubsec{24.6.6} dealt with in-context learning at the level of phenomena, and this section at the level of mechanism. \textbf{The two levels play different roles}: the phenomenal level answers ``what happens,'' the mechanistic level ``how it happens,'' and there is no guarantee that the latter fully explains the former.
+
+\subsection{Co-Emergence Is Not Evidence of Causation}\labsubsec{47.5.7}
+We apply the distinction set up in \refsubsec{33.8.3} unchanged. The observation that two curves moved at the same time is compatible with each of three structures: (i) the circuit produces the ability, (ii) the circuit arises in the course of learning the ability, (iii) a third cause produces both.
+
+\begin{figure*}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95,
+		nd/.style={draw, rounded corners=2pt, minimum width=17mm, minimum height=7mm,
+			font=\scriptsize, align=center}]
+		\foreach \k/\dx/\ttl in {0/0/(i) circuit makes ability, 1/4.6/(ii) ability makes circuit,
+			2/9.2/(iii) a third cause} {
+			\node[font=\scriptsize, anchor=south] at (\dx+0.9, 1.5) {\ttl};
+		}
+		\node[nd, fill=okSky!15] (a1) at (0,0.7) {circuit};
+		\node[nd, fill=okGreen!15] (b1) at (1.8,0.7) {ability};
+		\draw[-{Latex[length=1.8mm]}, okVerm, thick] (a1) -- (b1);
+		\node[nd, fill=okSky!15] (a2) at (4.6,0.7) {circuit};
+		\node[nd, fill=okGreen!15] (b2) at (6.4,0.7) {ability};
+		\draw[-{Latex[length=1.8mm]}, okVerm, thick] (b2) -- (a2);
+		\node[nd, fill=okSky!15] (a3) at (9.2,0.7) {circuit};
+		\node[nd, fill=okGreen!15] (b3) at (11.0,0.7) {ability};
+		\node[nd, fill=gray!12] (z3) at (10.1,-0.5) {structure in data};
+		\draw[-{Latex[length=1.8mm]}, okVerm, thick] (z3) -- (a3);
+		\draw[-{Latex[length=1.8mm]}, okVerm, thick] (z3) -- (b3);
+		\node[font=\scriptsize, anchor=north, align=center, text width=112mm] at (5.5,-1.2)
+			{\textbf{Co-emergence is compatible with all three.} Intervention rules out (iii) and gives \emph{necessity}
+			in the direction of (i). Sufficiency requires \emph{implanting} the circuit, and that experiment is much harder};
+	\end{tikzpicture}
+	\caption[Three Readings of Co-Emergence]{Three causal structures compatible with the observation that two curves moved together.}
+	\labfig{47.5.7-three}
+\end{figure*}
+
+A correlation of $-0.9715$ cannot tell the three apart. \textbf{Only intervention tells them apart, and even intervention gives only ``necessary.''} To claim sufficiency one must implant the circuit and show that the ability appears, and that experiment is much harder. \rqint
+
+
+\marginpar{}\marginpar{}%
+\clearpage
+
+\section{How to Make Interpretive Results Falsifiable}\labsec{47.6}
+The five sections of this chapter have added tools. Instead of adding one more tool, the last section sets up \textbf{a discipline}. The greatest risk of interpretability research is not wrong conclusions but \emph{conclusions that cannot be tested}, and the procedure that prevents them is the output of this section.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How does one turn an interpretive claim into a testable proposition?
+	\item What does completeness measure?
+	\item What does it mean to treat an interpretation as a hypothesis?
+\end{enumerate}
+
+\subsection{Formalizing Interpretive Claims}\labsubsec{47.6.1}
+``This circuit computes $X$'' cannot be tested as it stands. It becomes a testable proposition only when the following four slots are filled.
+
+\begin{definition}[Testable Interpretive Claim]\labdef{47.6.1-claim}
+	An interpretive claim must state the following four explicitly.
+	\begin{enumerate}
+		\item \textbf{Identification.} Which component (direction, neuron, head, weights) is it? \rqspec
+		\item \textbf{Prediction.} If it computes $X$, what should be observed?
+		\item \textbf{Contrast.} What should be observed in components of the same size that were not identified? \rqctrl
+		\item \textbf{Completeness.} What percentage of the performance is explained by that component alone?
+	\end{enumerate}
+\end{definition}
+
+The definition is what a claim must \emph{state}, and the five steps of \reffig{47.6.7-loop} are the procedure for \emph{checking} it. Intervention and retesting on new data belong to the procedure.
+
+\subsection{The Prediction--Verification Loop}\labsubsec{47.6.2}
+\begin{algorithm}[!htbp]
+	\caption{The prediction--verification loop of interpretation}\labalg{47.6.2-loop}
+	\KwIn{model $f$, interpretive claim $C$}
+	\KwOut{verdicts and completeness}
+	rewrite $C$ in the four slots of \refdef{47.6.1-claim}\;
+	\For{each prediction $P_i$}{
+		mark whether $P_i$ is an \emph{observation} or an \emph{intervention}\;
+		if an observation, use the untrained model as the control\;
+		if an intervention, use non-identified components of the same size as the control\;
+		measure and record pass or fail\;
+	}
+	rerun everything with \textbf{new seeds and new settings}\;
+	compute completeness $=$ (performance with only the identified part kept) / (full performance),\\
+	and report it together with the value for random components of the same size\;
+	\KwHyper{at least one prediction must be an intervention, and at least one must be on new data}
+	\Return{table of verdicts}
+\end{algorithm}
+
+\subsection{Quantitative Metrics --- Causal Mediation Effect, Surrogate Loss, and Completeness}\labsubsec{47.6.3}
+We define three metrics.
+
+The \textbf{causal mediation effect} is the recovery rate of \refeq{47.4.1-recovery}: how much is recovered when only the paths through that circuit are restored.
+
+The \textbf{surrogate loss} is the drop in performance when the identified component is \emph{replaced} by what we have understood. If the interpretation is right, performance should hold up even when the component is swapped for a hand-written implementation.\index{surrogate loss}
+
+\textbf{Completeness} is the performance with only the identified part kept, divided by the full performance.
+\begin{equation}
+	\text{completeness}=\frac{\text{performance}(\text{identified part only})}{\text{performance}(\text{full})}
+	\labeq{47.6.3-complete}
+\end{equation}
+
+\textbf{None of the three can be read without a control.} A completeness of $0.92$ means something only when viewed together with the fact that randomly chosen components of the same size give $0.52$.
+
+\subsection{Rewriting an Interpretive Claim as a Falsifiable Proposition}\labsubsec{47.6.4}
+\begin{exercise}\labexercise{47.6.4}
+	Let us rewrite the interpretation of \refsubsec{47.1.5} (``the model moves the embedding onto a few frequencies and computes by adding angles'') to fit \refdef{47.6.1-claim}.
+	\begin{enumerate}
+		\item State the identification. Which component is it?
+		\item State two observational predictions and one interventional prediction.
+		\item State the control for the interventional prediction. What must be erased by the same amount?
+		\item Which of these four \textbf{must be checked on new data}? Why is that needed?
+	\end{enumerate}
+\end{exercise}
+
+\begin{kaobox}[title=(4) is the purpose of this exercise]
+	All four must be checked again with new seeds and new moduli, \textbf{because a prediction that holds in one model may be a property of that model.} \refsubsec{47.6.5} reruns them in four settings, and \emph{one of them fails}. That failure is the value of this procedure.
+\end{kaobox}
+
+\subsection{Deriving Predictions from an Interpretation and Verifying Them on New Data}\labsubsec{47.6.5}
+We turn the interpretation of \refsubsec{47.1.5} into four propositions and test them\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH47/47_6_5_falsifiable_claims.ipynb}.}. The notebook tests the four propositions in turn and, at the end, measures completeness together with a control.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_47_6_5.pdf}
+	\caption[Falsifiable Propositions]{(a) P1 --- frequency concentration. (b) P3 --- removing the top versus removing the bottom. (c) P4 --- new seeds and new moduli. (d) Completeness together with a random control.}
+	\labfig{47.6.5-fig}
+\end{figure*}
+
+The four propositions and their verdicts are as follows.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{The four propositions of the interpretive claim and their verdicts. \textbf{Only P3 is an intervention, and only P4 is new data.}}
+	\labtab{47.6.5-props}
+	\footnotesize
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{18mm}L{38mm}L{28mm}L{13mm}@{}}
+		\toprule
+		\bfseries Proposition & \bfseries Content & \bfseries Measurement & \bfseries Verdict \\
+		\midrule
+		P1 & training concentrates the frequencies & 0.5317 vs.\ 0.3472 (1.53 times) & pass \\
+		P2 & the top $k$ alone recover it & 0.995 at $k=16$ & pass \\
+		P3 & removing the top collapses it, removing the bottom does not & 0.7346 vs.\ 0.9975 (gap 0.263) & pass \\
+		P4 & reproduces with new seeds and new moduli & 3 of 4 & \textbf{partial} \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\textbf{P3 is the heart of this test.} Removing the top 6 frequencies drops the accuracy $0.9959\to0.7346$, while removing the bottom 6 actually raises it slightly, to $0.9975$. Since the same number of frequencies was removed, this gap supports ``the directions the interpretation identified actually carry the computation.'' \rqint \rqctrl
+
+\textbf{One case fails in P4.} In the $p=61$ setting the P3 gap is $0.0998$, short of the threshold $0.2$, even though the test accuracy is $1.0000$. \textbf{Same task, same architecture, a different modulus, and the interpretation fits less well.} This is evidence that the prediction--verification loop actually filters something out.
+
+\textbf{Completeness is read together with a control.} Keeping only the top 8 gives accuracy $0.9227$ (completeness $0.9265$), but keeping only 8 \emph{chosen at random} gives $0.5236$. The top 16 give $0.9949$ against $0.8535$ for 16 random ones. \textbf{What the interpretation actually delivers is the difference.}
+
+\subsection{Plausible Stories Are Easy to Make}\labsubsec{47.6.6}
+We gather here the places in this chapter where measurement beat narrative. There are five, and in all five the story wobbled \emph{the moment we counted, or added a control or an intervention}.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Five places in this chapter where measurement changed the narrative.}
+	\labtab{47.6.6-cases}
+	\footnotesize
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{19mm}L{38mm}L{41mm}@{}}
+		\toprule
+		\bfseries Where & \bfseries Common description & \bfseries What the measurement said \\
+		\midrule
+		\refsubsec{47.1.5} & computes with a few frequencies & 16 of 26 are needed \\
+		\refsubsec{47.1.5} & one neuron, one frequency & the hidden layer also carries $a-b$ (0.889) \\
+		\refsubsec{47.2.3} & superposition is explained by JL & lower bound 1.7 vs.\ 17 measured \\
+		\refsubsec{47.3.6} & erasing it changed the output & random directions change it more \\
+		\refsubsec{47.4.7} & both layers are necessary & sweeping the strength reveals an asymmetry \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\subsection{An Interpretation Is a Hypothesis and Must Come with a Verification Procedure}\labsubsec{47.6.7}
+We close this chapter with a protocol.
+
+\begin{marginfigure}[-5cm]
+	\centering
+	\begin{tikzpicture}[scale=0.9,
+		st/.style={draw, rounded corners=2pt, minimum width=33mm, minimum height=7mm,
+			font=\scriptsize, align=center}]
+		\node[st, fill=okSky!15, draw=okSky!70] (a) at (0,2.7) {1. State the identification};
+		\node[st, fill=okGreen!15, draw=okGreen!70] (b) at (0,1.8) {2. Translate to predictions};
+		\node[st, fill=okVerm!15, draw=okVerm!70] (c) at (0,0.9) {3. Intervention + control};
+		\node[st, fill=okYellow!25, draw=okYellow!80!black] (d) at (0,0) {4. Retest on new data};
+		\node[st, fill=gray!12] (e) at (0,-0.9) {5. Completeness as a number};
+		\foreach \i/\j in {a/b, b/c, c/d, d/e}
+			\draw[-{Latex[length=1.5mm]}, gray!70] (\i) -- (\j);
+		\node[font=\scriptsize, okVerm, anchor=west, align=left] at (1.8,0.9)
+			{without\\this, it is\\a story};
+	\end{tikzpicture}
+	\caption[The Procedure of Interpretation]{Five steps for handling an interpretive claim. Without step 3 it is an observation; without step 4 it is a property of one model.}
+	\labfig{47.6.7-loop}
+\end{marginfigure}
+
+\begin{kaobox}[title=What this chapter leaves behind]
+	\textbf{An interpretation is not a result but a hypothesis.} A hypothesis must come with a verification procedure, and that procedure has the same shape as what \refsec{46.8} demanded of attribution.
+	\begin{enumerate}
+		\item \textbf{Identification.} State which component it is. A claim that does not say cannot be tested. \rqspec
+		\item \textbf{Prediction.} Write down in advance what should be observed if that component computes something.
+		\item \textbf{Intervention and control.} Observation alone reaches only correlation. Erase or patch in, and perform the same intervention on non-identified components of the same size. It really does happen that random directions have a larger effect. \rqint \rqctrl
+		\item \textbf{New data.} Rerun with new seeds and new settings. In this chapter, one of four settings failed.
+		\item \textbf{Completeness.} Write as a number what percentage is explained, and report it together with the value for a random control.
+	\end{enumerate}
+	And finally, \textbf{choosing the coordinate system is itself part of the interpretation.} We could choose Fourier in \refsubsec{47.1.7} because we knew the answer. If something shows up where the answer is unknown, one must first ask whether it is the structure of the model or the structure of the basis we chose.
+\end{kaobox}
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_47_cajal.jpg}
+	\caption{Santiago Ram\'on y Cajal}
+\end{marginfigure}
+
+\begin{kaobox}[title=Circuit diagrams drawn by a painter]
+	The boy wanted to be a painter. His father, a teacher of anatomy, did not approve of his son's drawing and, to cure him of the habit, at one point sent him off as an apprentice to a barber and to a shoemaker. Santiago Ram\'on y Cajal (1852--1934) did in the end follow his father into medicine, but he never put down his pencil.
+
+	In 1887, visiting the private laboratory of the psychiatrist Simarro in Madrid, he saw preparations stained by the method of Camillo Golgi for the first time. One look, he recalled, was enough. The stain blackens only a small fraction of the neurons in a tissue. Where staining every cell at once would show nothing, that sparseness revealed individual cells whole, down to the tips of their branches. Cajal refined the method, using young tissue with less myelin and cutting thinner sections, and then began to draw what he saw.
+
+	He read circuits from still images. Against the prevailing view of the day, that neurons are joined into a single net, he piled up evidence that neurons only touch and are not continuous, and from the stained drawings he even inferred the direction of flow, with signals entering through the dendrites and leaving through the axon. It is the prototype of this chapter's ambition of reading structure to recover computation.
+
+	The leading figure of the net theory was Golgi himself. The 1906 Nobel Prize was awarded jointly to the two, and in his Nobel lecture Golgi attacked the neuron doctrine head-on, while Cajal, lecturing the next day, held back from replying. The verdict came half a century later, when the electron microscope revealed the synaptic cleft.
+
+	Hundreds of Cajal's hand drawings still appear in neuroscience textbooks. He described his work like this: ``As an entomologist chases brilliant butterflies, I chased, in the garden of the gray matter, cells of delicate and elegant form, butterflies of the soul whose fluttering wings may one day reveal the secrets of the mind.''
+\end{kaobox}

@@ -1,0 +1,1345 @@
+% translated-from: d44eeea chapters/CH48.tex
+\providecommand{\rqctrl}{\textcolor{okBlue}{\textbf{[Control]}}}
+\providecommand{\rqspec}{\textcolor{okGreen!65!black}{\textbf{[Specification]}}}
+\providecommand{\rqint}{\textcolor{okVerm}{\textbf{[Intervention]}}}
+
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Adversarial Robustness}\labch{CH48}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}T}{he} two preceding chapters asked what a model looks at and what it computes. This chapter changes direction: \emph{when does a model break down?}
+
+Breaking it is astonishingly cheap. Adding to each pixel a value smaller than a third of the standard deviation is enough. Yet scattering the same magnitude at random does nothing. This chapter starts from that gap. \textbf{Vulnerability is not ``weakness to noise'' but a problem of particular directions.}
+
+This chapter carries one risk that no other chapter does: \textbf{robustness is a field in which the measurement is the claim.} With a fixed test set anyone gets the same accuracy, but robust accuracy depends on \emph{who attacked, and how hard}. Measured with a weak attack, any model looks strong, and defenses that were actually published that way later collapsed. So this chapter does not stop at listing methods; in every section it also sets up \textbf{the form that a robustness claim must take}.
+
+The order is as follows. We confirm the phenomenon and set up the vocabulary of threat models (\refsec{48.1}), lay out two hypotheses about why this happens (\refsec{48.2}), define attacks (\refsec{48.3}), look at the defense that works best and at its cost (\refsec{48.4}), move on to defenses that come with proofs (\refsec{48.5}), build for ourselves the ways in which evaluation fails (\refsec{48.6}), confirm the theoretical limits (\refsec{48.7}), and finally see how all of this differs from robustness under natural distributions (\refsec{48.8}).
+
+\begin{kaobox}[title=The sentence that runs through this chapter]
+	\textbf{Robustness is not a single metric but a value relative to a threat model, and a robustness number that does not state the threat model and the strength of the attack cannot be interpreted.}
+\end{kaobox}
+
+
+
+\section{The Existence of Adversarial Examples}\labsec{48.1}
+This section confirms the phenomenon and sets up the vocabulary. Two things need confirming: that such examples \emph{exist}, and that they \emph{differ from random noise}. On the vocabulary side, one thing needs setting up: unless we decide what to call robust, every later number becomes incomparable.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Why must the threat model be defined first?
+	\item What does transferability imply?
+	\item What does the question ``bug or feature?'' ask?
+\end{enumerate}
+
+\subsection{The Definitions, and the Declaration That They Mean Nothing without a Threat Model}\labsubsec{48.1.1}
+The term adversarial example has two parts. One is that the model gets it wrong; the other is that the input is \emph{close enough} to the original. Without fixing the latter, the former has no content, because for any input there is always another input that makes the model wrong: just bring in an image of another class.
+
+\begin{definition}[Adversarial Example]\labdef{48.1.1-advex}
+	Given a classifier $f$, an input $x$, a correct label $y$, and a \emph{set of allowed perturbations} $\mathcal S(x)$, an $x'$ with $x'\in\mathcal S(x)$ and $f(x')\ne y$ is called an \emph{adversarial example}\sidecite{szegedy2014intriguing}.
+\end{definition}\index{adversarial example}
+
+\begin{definition}[Threat Model]\labdef{48.1.1-threat}
+	A \emph{threat model} is a specification that states exhaustively what the attacker is allowed. It must include at least the following five: the set of allowed perturbations $\mathcal S$, the attacker's knowledge, the attacker's computational budget, the goal of the attack, and the point of access.
+\end{definition}\index{threat model}
+
+The most widely used $\mathcal S$ is the norm ball $\mathcal S(x)=\{x'~:~\|x'-x\|_p\leq\varepsilon\}$. It is neither the only choice nor the best one (\refsubsec{48.3.6}). It became the standard because it is easy to optimize and easy to compare.
+
+Here is the distinction that \refsubsec{46.6.6} deferred to this place. Counterfactual explanations (\refdef{46.6.1-cf}) and adversarial examples share an objective and differ \emph{only in their constraints}. A counterfactual is required to stay on the data manifold, while the $\mathcal S$ of \refdef{48.1.1-advex} imposes only a norm ball. In the 6-dimensional problem of \refsubsec{46.6.5} the two requirements gave practically the same point and the distinction did not show, but in the dimensions this chapter deals with, almost every point of the norm ball lies off the manifold (\refsubsec{48.7.3}), so the two actually part ways.
+
+\begin{kaobox}[title=Norm 1 set by this section]
+	\textbf{When reporting robust accuracy, state $\mathcal S$, the attack algorithm, and the numbers of iterations and restarts of the attack.} A robustness number without these four cannot be compared with other numbers. \rqspec
+\end{kaobox}
+
+\begin{figure*}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.92,
+		bx/.style={draw, rounded corners=3pt, minimum width=21mm, minimum height=13mm,
+			align=center, font=\scriptsize},
+		nt/.style={font=\scriptsize, align=center, text width=24mm}]
+		\node[bx, fill=okSky!12, draw=okSky!70] (s) at (0,0) {\textbf{Allowed}\\[-1pt]\textbf{perturbation}\\[-1pt]$\mathcal S(x)$};
+		\node[bx, fill=okGreen!12, draw=okGreen!70] (k) at (2.9,0) {\textbf{Knowledge}\\[-1pt]white/black box};
+		\node[bx, fill=okYellow!25, draw=okYellow!80!black] (c) at (5.8,0) {\textbf{Compute budget}\\[-1pt]iterations,\\[-1pt]restarts};
+		\node[bx, fill=okVerm!12, draw=okVerm!70] (g) at (8.7,0) {\textbf{Goal}\\[-1pt]untargeted/\\[-1pt]targeted};
+		\node[bx, fill=okPurple!12, draw=okPurple!70] (t) at (11.6,0) {\textbf{Point of access}\\[-1pt]test/training};
+		\node[nt, anchor=north] at (0,-0.85) {norm and $\varepsilon$};
+		\node[nt, anchor=north] at (2.9,-0.85) {does it know the weights?};
+		\node[nt, anchor=north] at (5.8,-0.85) {weak budgets inflate results};
+		\node[nt, anchor=north] at (8.7,-0.85) {toward which class};
+		\node[nt, anchor=north] at (11.6,-0.85) {data poisoning or not};
+		\node[draw, rounded corners=2pt, fill=gray!8, font=\scriptsize\bfseries,
+			align=center, text width=112mm] (x) at (5.8,-2.35)
+			{if even one of the five is missing, ``this model is robust'' is neither true nor false};
+		\foreach \n in {s,k,c,g,t} {\draw[-{Latex[length=1.6mm]}, gray!60] (\n.south) ++(0,-0.95) -- (\n |- x.north);}
+	\end{tikzpicture}
+	\caption[The Five Components of a Threat Model]{The five components of a threat model. \refsubsec{48.3.1} treats each in detail.}
+	\labfig{48.1.1-threat}
+\end{figure*}
+
+\subsection{The Universality of Their Existence across Models and Modalities}\labsubsec{48.1.2}
+Adversarial examples are not a defect of a particular architecture. They exist in linear models, in ensembles of decision trees, in convolutional networks, and in transformers. They have been reported not only for images but also for speech, text, and graphs. Some even survive passage through the physical world: there are cases in which the misclassification persists after the example is printed out and photographed again with a camera\sidecite{kurakin2017adversarial}.
+
+Universality implies two things. First, this is not the kind of bug that goes away once fixed. Second, explanations that look for the cause in a particular architecture are narrow from the start. That is why both hypotheses taken up in \refsec{48.2} look for the cause not in the architecture but in \emph{dimension} and \emph{data}.
+
+\subsection{Transferability and the Possibility of Black-Box Attacks}\labsubsec{48.1.3}
+Adversarial examples made on one model often make other models wrong as well. This is called \emph{transferability}\sidecite{papernot2016transferability,liu2017delving}.
+
+In the experiment of \refsubsec{48.1.5}, examples made with a second model differing only in seed and training data were thrown at the original model, and the success rate at $\varepsilon=0.2$ was $0.1216$. A direct attack with the same budget gives $0.6577$. Transfer is at a fifth of the level of the direct attack, but it is not $0$, and the ratio rises as the budget grows: at $\varepsilon=0.4$ it is $0.4474$ against $0.9964$, reaching 45\%.
+
+\begin{kaobox}[title=Norm 2 set by this section]
+	\textbf{Hiding the weights is not a defense.} Transfer attacks work without white-box access. A defense evaluated only under a black-box threat model cannot take that evaluation as grounds for its robustness. \rqctrl
+\end{kaobox}
+
+\subsection{The Closed Form of the Optimal Perturbation for Linear Models}\labsubsec{48.1.4}
+Let the margin of a binary linear classifier be $m(x)=\Delta w^\top x+\Delta b$ ($\Delta w$ is the difference between the weights of the correct and the wrong class). The worst-case margin under $\|\delta\|_p\leq\varepsilon$ follows immediately from H\"older's inequality.
+
+\begin{proposition}[Optimal Perturbation within a Norm Ball]\labprop{48.1.4-holder}
+	When $1/p+1/q=1$,
+	\begin{equation}
+		\min_{\|\delta\|_p\leq\varepsilon} \Delta w^\top(x+\delta)+\Delta b
+		= m(x)-\varepsilon\|\Delta w\|_q ,
+		\labeq{48.1.4-holder}
+	\end{equation}
+	and the perturbation attaining the minimum is $\delta^\star=-\varepsilon\,\mathrm{sign}(\Delta w)$ for $p=\infty$ and $\delta^\star=-\varepsilon\,\Delta w/\|\Delta w\|_2$ for $p=2$.
+\end{proposition}
+
+\begin{proof}
+	By H\"older's inequality, $|\Delta w^\top\delta|\leq\|\Delta w\|_q\|\delta\|_p\leq\varepsilon\|\Delta w\|_q$, so the right-hand side is a lower bound. The $\delta^\star$ written above satisfies $\|\delta^\star\|_p=\varepsilon$ and attains equality.
+\end{proof}
+
+Two things follow. First, for linear models \textbf{one step is optimal}; there is no reason to iterate. Second, the \emph{shape} of the optimal perturbation depends on the norm. For $p=\infty$ it is a vertex at which every coordinate is $\pm\varepsilon$, and for $p=2$ it concentrates in the gradient direction. \refsubsec{48.3.4} measures this difference.
+
+For the logistic regression of \refsubsec{48.1.5}, the maximum differences between the error rate predicted by \refeq{48.1.4-holder} and the error rates measured with FGSM and PGD were both $0.0000$. For linear models one step is optimal. For a convolutional network on the same data, FGSM was weaker than PGD by up to $0.1460$. \textbf{That gap is the nonlinearity of the loss surface.}
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.80, font=\scriptsize]
+		\begin{scope}
+			\draw[fill=okSky!8, draw=okSky!70] (-1,-1) rectangle (1,1);
+			\draw[-{Latex[length=1.6mm]}, gray] (-1.6,0) -- (1.7,0);
+			\draw[-{Latex[length=1.6mm]}, gray] (0,-1.6) -- (0,1.7);
+			\draw[okVerm, very thick] (-0.15,1.72) -- (1.65,-1.55);
+			\node[okVerm, font=\scriptsize, anchor=west] at (0.10,1.62) {$m=0$};
+			\fill[okVerm] (1,1) circle (1.6pt);
+			\draw[-{Latex[length=1.8mm]}, okVerm, very thick] (0,0) -- (0.95,0.95);
+			\node[anchor=north, font=\scriptsize] at (0,-1.75) {$L_\infty$ --- vertex};
+			\node[font=\scriptsize, anchor=west] at (1.05,0.75) {$\delta^\star$};
+		\end{scope}
+		\begin{scope}[xshift=4.4cm]
+			\draw[fill=okGreen!8, draw=okGreen!70] (0,0) circle (1);
+			\draw[-{Latex[length=1.6mm]}, gray] (-1.6,0) -- (1.7,0);
+			\draw[-{Latex[length=1.6mm]}, gray] (0,-1.6) -- (0,1.7);
+			\draw[okVerm, very thick] (-0.15,1.72) -- (1.65,-1.55);
+			\fill[okVerm] (0.877,0.482) circle (1.6pt);
+			\draw[-{Latex[length=1.8mm]}, okVerm, very thick] (0,0) -- (0.83,0.457);
+			\node[anchor=north, font=\scriptsize] at (0,-1.75) {$L_2$ --- gradient direction};
+		\end{scope}
+		\begin{scope}[xshift=8.8cm]
+			\draw[fill=okYellow!18, draw=okYellow!80!black] (1,0) -- (0,1) -- (-1,0) -- (0,-1) -- cycle;
+			\draw[-{Latex[length=1.6mm]}, gray] (-1.6,0) -- (1.7,0);
+			\draw[-{Latex[length=1.6mm]}, gray] (0,-1.6) -- (0,1.7);
+			\draw[okVerm, very thick] (-0.15,1.72) -- (1.65,-1.55);
+			\fill[okVerm] (1,0) circle (1.6pt);
+			\draw[-{Latex[length=1.8mm]}, okVerm, very thick] (0,0) -- (0.93,0);
+			\node[anchor=north, font=\scriptsize] at (0,-1.75) {$L_1$ --- a single coordinate};
+		\end{scope}
+	\end{tikzpicture}
+	\caption[Location of the Optimal Perturbation by Norm]{Where the optimal perturbation lies, according to \refprop{48.1.4-holder}. For the same ``size,'' entirely different points are chosen depending on the norm.}
+	\labfig{48.1.4-ball}
+\end{figure}
+
+\subsection{Accuracy Curves as a Function of Perturbation Size}\labsubsec{48.1.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH48/48_1_5_perturbation_budget.ipynb}.} The task is the four-quadrant blob image used in \refch{CH46}. A $16\times16$ image has one $3\times3$ blob in each of its four quadrants, and the label is determined only by the sign of the top-left blob. There is one reason for choosing this task: \textbf{because we know where the answer lies}, we can score where the perturbations land (\refsubsec{48.2.5}).
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_48_1_5.pdf}
+	\caption[Accuracy by Perturbation Budget]{(a) Even for perturbations of the same size, the outcome depends on whether the direction is chosen --- random signs, FGSM, PGD. (b) Success rate of a transfer attack that does not know the weights. (c) For a linear model the closed-form prediction agrees with FGSM and PGD to the last digit. (d) An adversarial example at $\varepsilon=0.2$ --- to the eye it cannot be told apart from the original.}
+	\labfig{48.1.5-fig}
+\end{figure*}
+
+The clean accuracy is $0.9700$, and the standard deviation of the pixel values is $0.623$. $\varepsilon$ must always be read against this scale.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Three Attacks by Budget]{Same budget, three directions. Random adds $\pm\varepsilon$ to each pixel with random signs.}
+	\labtab{48.1.5-eps}
+	\begin{tabular}{@{}lccc@{}}
+		\toprule
+		\bfseries $\varepsilon$ & \bfseries Random signs & \bfseries FGSM & \bfseries PGD (40 steps) \\
+		\midrule
+		$0$    & $0.9700$ & $0.9700$ & $0.9700$ \\
+		$0.05$ & $0.9625$ & $0.9175$ & $0.9145$ \\
+		$0.10$ & $0.9465$ & $0.8035$ & $0.7755$ \\
+		$0.20$ & $0.9120$ & $0.4655$ & $0.3320$ \\
+		$0.30$ & $0.8440$ & $0.2055$ & $0.0595$ \\
+		$0.40$ & $0.7620$ & $0.0740$ & $0.0035$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The $\varepsilon=0.2$ row of \reftab{48.1.5-eps} is the point of this section. Exactly the same magnitude is added to each pixel, yet with random signs the accuracy stays almost unchanged at $0.9120$, while using the gradient brings it down to $0.3320$. \textbf{Vulnerability is not a matter of size but of direction.} This fact shows why the common summary ``neural networks are weak to noise'' is wrong. Against noise they are, if anything, fairly strong.
+
+\subsection{Bug or Feature?}\labsubsec{48.1.6}
+There are two interpretations. One sees this as a \emph{defect}: a failure of the model to generalize the way people do. The other sees it as a \emph{property of the data}: predictive signals that people do not use really are present in the data, and the model has learned them\sidecite{ilyas2019adversarial}.
+
+The two interpretations make different factual claims, so an experiment can decide between them. \refsubsec{48.2.5} runs that experiment. What should be said here in advance is that this sits on the boundary between a \emph{normative} question and a \emph{technical} one.
+
+What is technically true: adversarial directions carry predictive signal that carries over to the clean test set. This is measured.
+
+The normative judgment: whether to call this ``not a bug'' on that basis is a separate matter. If it is itself a risk that a deployed system relies on signals people do not use, then that the signal is real and that it is fine to rely on it are two different stories.
+
+\subsection{Where the Baseline Lies, Given That Human Perception Can Also Be Manipulated}\labsubsec{48.1.7}
+The contrast ``people are not fooled, but machines are'' sets the baseline too generously. There are reports that under time-limited conditions human judgment, too, is changed by adversarial perturbations\sidecite{elsayed2018adversarial}. Optical illusions are themselves adversarial examples for human vision.
+
+This does not dissolve the problem. Fooling people requires much larger perturbations and much narrower conditions, and above all, human vulnerabilities cannot be \emph{searched systematically}. As the query-based attacks of \refsubsec{48.3.3} show, the search itself is possible even without gradients, but one cannot throw at a person the mass of queries such a search requires. The difference lies not in whether vulnerability exists but in \textbf{whether vulnerabilities can be found automatically}.
+
+\begin{exercise}\labexercise{48.1}
+	The random-sign column of \reftab{48.1.5-eps} falls slowly with $\varepsilon$. For a linear model with $d$ pixels and margin $m(x)=\Delta w^\top x+\Delta b$, find the mean and variance of $\Delta w^\top\delta$ when each coordinate of $\delta$ takes $\pm\varepsilon$ with equal probability. Comparing this with the $\varepsilon\|\Delta w\|_1$ of \refeq{48.1.4-holder}, explain why a random perturbation is $\sqrt d$ times weaker than the optimal one.
+\end{exercise}
+
+\clearpage
+
+\section{The High-Dimensional Linearity Hypothesis}\labsec{48.2}
+Why does this happen? This section lays out two answers. One looks for the cause in \emph{geometry}, the other in \emph{data}. The common account sets them up as competing hypotheses and asks us to pick one, but the conclusion of this section is otherwise.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Why is a small perturbation enough when the dimension is large?
+	\item What does the non-robust features hypothesis claim?
+	\item Are the two hypotheses mutually exclusive?
+\end{enumerate}
+
+\subsection{Computing the Change in the Logit, and Vulnerability in High Dimensions}\labsubsec{48.2.1}
+In \refprop{48.1.4-holder}, the amount by which an $L_\infty$ budget shaves off the margin is $\varepsilon\|\Delta w\|_1$. Adding one line to this reveals the role of dimension.
+
+\begin{proposition}[Dimension Dependence of the Required Budget]\labprop{48.2.1-dim}
+	If the weights are spread evenly over the coordinates so that $\|\Delta w\|_1=\sqrt d\,\|\Delta w\|_2$, the $L_\infty$ budget needed to erase the margin $m$ is
+	\begin{equation}
+		\varepsilon^\star=\frac{m}{\|\Delta w\|_1}=\frac{m}{\sqrt d\,\|\Delta w\|_2}
+		\ \propto\ d^{-1/2}
+		\labeq{48.2.1-eps}
+	\end{equation}
+	In a data model where the margin $m$ and $\|\Delta w\|_2$ stay independent of dimension, the required budget shrinks in inverse proportion to the square root of the dimension.
+\end{proposition}
+
+\begin{proof}
+	$\|\Delta w\|_1=\sum_i|\Delta w_i|$, and if every $|\Delta w_i|$ equals the same value $a$, then $\|\Delta w\|_1=da$ and $\|\Delta w\|_2=\sqrt d\,a$, so $\|\Delta w\|_1=\sqrt d\|\Delta w\|_2$. Solve $m-\varepsilon\|\Delta w\|_1=0$ in \refeq{48.1.4-holder}.
+\end{proof}
+
+This is the \emph{high-dimensional linearity hypothesis}\sidecite{goodfellow2015explaining}. Its gist is that neural networks are locally linear enough for this computation to apply approximately. The problem does not get harder; only the required budget shrinks. \textbf{Vulnerability comes from dimension, regardless of the difficulty of the task.}\index{high-dimensional linearity hypothesis}
+
+In \refsubsec{48.2.5}, sweeping $d$ from $25$ to $1600$ in the Gaussian model with $\theta=2.0$ kept $\varepsilon^\star\sqrt d$ between $1.314$ and $1.341$, with standard errors of $0.0222$–$0.0234$, independent of dimension. Here $\varepsilon^\star$ is operationally defined as the budget at which the error reaches $25\%$, so the correct value of the constant is not the margin $\theta=2.0$ but $\theta-\Phi^{-1}(0.75)\approx1.33$. What tests the proposition is not the value itself but the \emph{dimension independence} of $\varepsilon^\star\sqrt d$. In a convolutional network, too, merely enlarging the image $16\to32$ (with the positions and strengths of the blobs unchanged) quadrupled the number of pixels and shrank $\varepsilon^\star$ by a factor of $2.27$. The square-root prediction is $2.00$.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95, font=\scriptsize]
+		\draw[-{Latex[length=1.6mm]}, gray] (0,0) -- (6.6,0) node[anchor=north west] {$d$};
+		\draw[-{Latex[length=1.6mm]}, gray] (0,0) -- (0,3.3);
+		\draw[okGreen!70!black, very thick] (0.3,1.9) -- (6.3,1.9);
+		\node[okGreen!70!black, anchor=south east, font=\scriptsize] at (6.3,1.9)
+			{margin $m$ --- unchanged};
+		\draw[okVerm, very thick, domain=0.35:6.3, samples=60, smooth]
+			plot (\x, {2.6/sqrt(\x*2.3)});
+		\node[okVerm, anchor=west, font=\scriptsize] at (3.5,0.62)
+			{$\varepsilon^\star\propto d^{-1/2}$};
+		\draw[okSky!80!black, very thick, domain=0.35:6.3, samples=60, smooth]
+			plot (\x, {0.42*sqrt(\x*2.3)});
+		\node[okSky!80!black, anchor=south east, font=\scriptsize] at (5.0,2.95)
+			{$\varepsilon\|\Delta w\|_1\propto\sqrt d$};
+		\node[draw, rounded corners=2pt, fill=gray!8, font=\scriptsize, align=center,
+			text width=52mm, anchor=north] at (3.3,-0.45)
+			{Same problem, same difficulty. All that grew is the number of coordinates the attacker can use.};
+	\end{tikzpicture}
+	\caption[Dimension and the Required Budget]{The picture of \refprop{48.2.1-dim}. The signal stays the same, but what an attack can gather grows as $\sqrt d$.}
+	\labfig{48.2.1-dim}
+\end{figure}
+
+\subsection{What This Hypothesis Explains and What It Does Not}\labsubsec{48.2.2}
+What it explains: why the budget can be so small, why random perturbations are much weaker (\refexercise{48.1}), why a one-step attack is already quite strong, and why the phenomenon is universal regardless of architecture.
+
+There are three things it does not explain. First, \textbf{transferability}: linearity alone does not tell us why the gradient directions of different models align. Second, \textbf{why adversarial training works}: if vulnerability decreases while the dimension stays the same, dimension is not the only cause. Third, \textbf{the fact that adversarial directions carry predictive content}: if they were a purely geometric artifact, there would be no reason for data built along them to generalize.
+
+All three point toward the data. The hypothesis of the next subsection fills that place.
+
+\subsection{The Competing Hypothesis That Adversarial Directions Are Useful Signals, and Its Experimental Design}\labsubsec{48.2.3}
+\begin{kaobox}[title=The non-robust features hypothesis]
+	\textbf{Data contain features that people do not use but that are actually predictive, and small perturbations flip them. Adversarial vulnerability is the result of models learning such features.}
+\end{kaobox}
+
+Left as it is, this sentence cannot be tested; ``predictive'' must be made operational. The design is as follows\sidecite{ilyas2019adversarial}.\index{non-robust features}
+
+\begin{enumerate}
+	\item Prepare a normally trained model $f$.
+	\item Attach a \emph{random target label} $t$ to each example, and within a small $\varepsilon$ push the input until $f$ says $t$. \rqint
+	\item Make a new dataset by \emph{labeling those images $t$}. To a person, the labels are wrong.
+	\item Train a \emph{new model} from scratch on this data alone, and measure it on \emph{the original clean test set}. \rqspec
+\end{enumerate}
+
+If the perturbations were meaningless noise, the new model should be at chance level. Two controls are needed: data with only the labels shuffled at random, and data with the same labels attached to \emph{random} perturbations of the same size. \rqctrl The former blocks information coming from the labels themselves, and the latter blocks effects coming from the size of the perturbation.
+
+\subsection{Computing How the Perturbation Size Scales with Dimension}\labsubsec{48.2.4}
+Let us attach \refprop{48.2.1-dim} to a data model and check it. We use $y\in\{\pm1\}$, $x\sim\mathcal N(y\mu,I_d)$, $\mu=(\theta/\sqrt d)\mathbf 1$. The maximum-likelihood direction is $w=\mathbf 1/\sqrt d$, and
+
+\begin{equation}
+	w^\top\mu\,y=\theta,\quad \|w\|_1=\sqrt d,\quad
+	\varepsilon^\star=\frac{\theta}{\sqrt d}.
+	\labeq{48.2.4-gauss}
+\end{equation}
+
+Since the margin is fixed at $\theta$, the \emph{standard} error rate $\Phi(-\theta)$ does not depend on dimension. Yet the required budget alone shrinks as $d^{-1/2}$. This model is used twice more later: for the trade-off of \refsubsec{48.4.4} and for the sample complexity of \refsec{48.7}.
+
+\subsection{A Scaled-Down Reproduction of the Non-Robust Features Experiment}\labsubsec{48.2.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH48/48_2_5_nonrobust_features.ipynb}.} In the relabeled data made with $\varepsilon=0.2$, the fraction of labels that agree with the human eye is $0.4928$, chance level. The clean test accuracy of a new model trained on those data alone is as follows.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[The Non-Robust Features Experiment]{The intervention group and two controls. All were trained with the same architecture and the same number of steps.}
+	\labtab{48.2.5-nr}
+	\begin{tabular}{@{}L{27mm}L{45mm}L{25mm}@{}}
+		\toprule
+		& \bfseries Training data & \bfseries Clean test accuracy \\
+		\midrule
+		\rqint  & pushed adversarially, target labels attached & $0.5945$ \\
+		\rqctrl & only the labels shuffled at random             & $0.4985$ \\
+		\rqctrl & random perturbation of the same size + same labels & $0.4900$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The intervention group is $+0.0960$ above the two controls. A model that learned only from data whose labels all look wrong to a person beats chance on the clean test set. \textbf{Adversarial perturbations carry predictive signal that carries over to the original distribution.}
+
+But another number measured by the same notebook complicates this story right away. Applying the scoring of \refch{CH46} as it is to see \emph{where} the magnitude of the perturbation lands, the share placed on the nine pixels that determine the label is $0.0399$ at $\varepsilon=0.2$. The uniform baseline is $9/256=0.0352$, so this is only $1.13$ times that.
+
+\begin{kaobox}[title=Reading the two facts together]
+	The perturbations carry predictive signal. \emph{And} that signal does not sit on the ``important pixels.'' The two facts do not contradict each other; they belong to different levels. \textbf{It means that the useful signal is spread out.} Where the attribution maps of \refch{CH46} point and where attacks land are not the same.
+\end{kaobox}
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_48_2_5.pdf}
+	\caption[Non-Robust Features and Where Perturbations Land]{(a) The signal stays the same, but the required budget shrinks as $d^{-1/2}$ --- the dotted line is $\theta/\sqrt d$. (b) A model that learned from data whose labels all look wrong to a person beats chance on the clean test. (c) The share of the perturbation placed on the correct region --- the dashed line is the uniform baseline, and the two nearly coincide. (d) Map of perturbation magnitude. The green outline marks the nine pixels that determine the label.}
+	\labfig{48.2.5-fig}
+\end{figure*}
+
+\subsection{The Strong Claim That Vulnerability Is a Property of the Data, and the Evidence for It}\labsubsec{48.2.6}
+The strongest form of the claim is this: vulnerability is not a property of the trained model but of \emph{the pair of data distribution and threat model}. The toy construction of \refsubsec{48.4.2} and the lower bound of \refsec{48.7} support this direction. In both cases a limit that \emph{no} classifier can escape is derived from the data alone.
+
+One must, however, watch the scope of the claim. The evidence concerns particular data models, and there is no guarantee that real image distributions follow those models. \refsubsec{48.7.6} returns to this point.
+
+\subsection{Not Presenting the Two Hypotheses as an Either-Or}\labsubsec{48.2.7}
+The two hypotheses answer different questions.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[What the Two Hypotheses Answer]{Often presented as rivals, but they explain different things.}
+	\labtab{48.2.7-two}
+	\begin{tabular}{@{}L{27mm}L{34mm}L{34mm}@{}}
+		\toprule
+		& \bfseries High-dimensional linearity & \bfseries Non-robust features \\
+		\midrule
+		question answered & why so small a budget suffices & why those directions generalize \\
+		core computation   & $\varepsilon\|\Delta w\|_1\propto\sqrt d$ & transfer accuracy of the relabeled data \\
+		measured value      & $\varepsilon^\star\sqrt d\approx1.33$ (constant) & $0.5945$ vs.\ $0.4985$ \\
+		what it cannot explain & transfer, the effect of adversarial training & the dimension dependence of the required budget \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+It is not a relation in which one being true makes the other false. Geometry explains \emph{how cheap} it is; data explains \emph{why those directions}. An account that asks us to pick one of the two cannot explain both measurements.
+
+\begin{exercise}\labexercise{48.2}
+	The accuracy $0.5945$ of the intervention group in \refsubsec{48.2.5} is above chance but far below the $0.9700$ of the original model. Design an experiment that decides whether this gap arises (a) because the signal carried by the perturbations is partial, or (b) because the relabeled data also contain signals that conflict with the original labels. Hint: measure the accuracy of the intervention group while varying $\varepsilon$, and plot it together with the fraction of examples on which the original model reads the target label ($0.8310$).
+\end{exercise}
+
+\clearpage
+
+\section{FGSM, PGD, and the Definition of Threat Models}\labsec{48.3}
+If the previous two sections dealt with the phenomenon and its causes, this section defines the tools. Since defining the tools amounts to \emph{setting the scale of evaluation}, the real content of this section lies not in the algorithms but in how their knobs are reported.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What does a threat model consist of?
+	\item Why is PGD the baseline for strong attacks?
+	\item Is the norm ball a good proxy for perceptual similarity?
+\end{enumerate}
+
+\subsection{The Five Components of a Threat Model}\labsubsec{48.3.1}
+We fill in the five of \refdef{48.1.1-threat} one by one.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[The Five Slots of a Threat Model]{A slot left blank is implicitly filled in the most generous way.}
+	\labtab{48.3.1-threat}
+	\begin{tabular}{@{}L{21mm}L{36mm}L{37mm}@{}}
+		\toprule
+		\bfseries Slot & \bfseries Common choices & \bfseries If not stated \\
+		\midrule
+		allowed perturbation $\mathcal S$ & $L_\infty$ ball, $L_2$ ball, rotation and translation, color transforms & the $\varepsilon$ numbers cannot be compared \\
+		knowledge & white box (all the weights), black box (queries only) & it is safe to assume white box \\
+		compute budget & numbers of iterations, restarts, and queries & robustness is inflated \\
+		goal & untargeted (any wrong answer), targeted (a specified wrong answer) & untargeted is easier \\
+		point of access & test time only, or including training-data poisoning & poisoning attacks are a different problem \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+In the practice this chapter deals with, the third row is the slot most often violated. \refsubsec{48.3.5} measures the price.
+
+\subsection{Definitions of the Two Attacks and Their Place as Baselines}\labsubsec{48.3.2}
+\begin{definition}[FGSM]\labdef{48.3.2-fgsm}
+	The \emph{fast gradient sign method} makes an adversarial example in one step, $x'=x+\varepsilon\,\mathrm{sign}\big(\nabla_x\ell(f(x),y)\big)$\sidecite{goodfellow2015explaining}.
+\end{definition}\index{fast gradient sign method}
+
+\begin{definition}[PGD]\labdef{48.3.2-pgd}
+	\emph{Projected gradient descent} is an iterative method that maximizes the loss within the allowed set $\mathcal S(x)$, projecting onto $\mathcal S(x)$ after each step\sidecite{madry2018towards}.
+\end{definition}\index{projected gradient descent}
+
+\begin{algorithm}[!htbp]
+	\caption{$L_\infty$ PGD (with restarts)}\labalg{48.3.2-pgd}
+	\KwIn{model $f$, example $(x,y)$, budget $\varepsilon$, iterations $T$, step $\alpha$, restarts $R$}
+	\KwOut{adversarial example $x^\star$}
+	$x^\star\leftarrow x$;\quad $\ell^\star\leftarrow-\infty$\;
+	\For{$r=1,\dots,R$}{
+		$\delta\leftarrow 0$ (first restart) or $\delta\sim\mathrm{Unif}[-\varepsilon,\varepsilon]^d$\;
+		\For{$t=1,\dots,T$}{
+			$g\leftarrow\nabla_x\ell\big(f(x+\delta),y\big)$\;
+			$\delta\leftarrow\delta+\alpha\,\mathrm{sign}(g)$\;
+			$\delta\leftarrow\mathrm{clip}(\delta,-\varepsilon,\varepsilon)$\quad(also project onto the input domain if it is constrained)\;
+		}
+		\lIf{$\ell(f(x+\delta),y)>\ell^\star$}{$x^\star\leftarrow x+\delta$;\ \ $\ell^\star\leftarrow\ell(f(x+\delta),y)$}
+	}
+	\KwHyper{$T$, $R$, $\alpha$ (\textbf{with these three unstated, one cannot know how loose an upper bound the robust accuracy is})}
+	\Return{$x^\star$}
+\end{algorithm}
+
+PGD is the baseline not because it is the strongest, but because it is \emph{the simplest first-order approximation of the inner maximization that works well}. Stronger attacks exist. Automated attack suites reduce mistakes in choosing the knobs\sidecite{croce2020reliable}.
+
+As we saw in \refprop{48.1.4-holder}, for linear models $T=1$ is optimal, so FGSM and PGD coincide. The very existence of a gap between the two is evidence of nonlinearity.
+
+\subsection{Other Threat Models}\labsubsec{48.3.3}
+Norm balls are not all there is. \emph{Spatial transformations} (rotation and translation) are large in norm distance but perceptually harmless, and in fact they often break models\sidecite{engstrom2019exploring}. \emph{Patch} attacks change a small region arbitrarily but leave everything outside it untouched. \emph{Physical} attacks must survive printing, photographing, and changes of lighting\sidecite{kurakin2017adversarial}. \emph{Query-based} attacks proceed by looking only at outputs, without gradients\sidecite{andriushchenko2020square}.
+
+Each defines a different $\mathcal S$, so a separate robustness number exists for each. There is no guarantee that robustness under one threat model carries over to another. \refsubsec{48.4.7} measures this.
+
+\subsection{Deriving How the Shape of the Optimal Perturbation Differs by Norm}\labsubsec{48.3.4}
+\refprop{48.1.4-holder} already tells us the shape. The $L_\infty$ optimum is a vertex at which every coordinate is at an extreme, and the $L_2$ optimum is a point in the gradient direction. For nonlinear models there is no closed form, but the tendency remains.
+
+In \refsubsec{48.3.5} we compared a PGD perturbation with $\varepsilon_\infty=0.2$ and a PGD perturbation with $\varepsilon_2=\varepsilon_\infty\sqrt d=3.2$. Their \emph{concentration} (the share taken by the top 10\% of pixels by magnitude) was $0.1110$ and $0.4735$ respectively. Uniform would give $0.1$, so the $L_\infty$ attack is almost perfectly uniform, while the $L_2$ attack piles onto a few pixels.
+
+\begin{kaobox}[title=Caution --- the same $\varepsilon_2$ does not mean the same strength]
+	$\varepsilon_2=\varepsilon_\infty\sqrt d$ is the $L_2$ norm of a \emph{vertex} of the $L_\infty$ ball. The $L_2$ ball of that radius contains the whole $L_\infty$ ball and is much wider. Indeed, the same model had accuracy $0.3320$ under the $L_\infty$ attack and $0.0010$ under the $L_2$ attack. \textbf{``Matching the norms'' does not mean ``comparing fairly.''}
+\end{kaobox}
+
+\subsection{Attack Success Rate as a Function of the Numbers of Steps and Restarts}\labsubsec{48.3.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH48/48_3_5_attack_budget.ipynb}.} We fix the model and the data and move only the knobs of the attack.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Attack Budget and Robust Accuracy]{Robust accuracy of the same model at the same $\varepsilon=0.2$. Only the computational budget of the attack has changed. The step size is $\alpha=2.5\varepsilon/T$.}
+	\labtab{48.3.5-steps}
+	\begin{tabular}{@{}cccc@{}}
+		\toprule
+		\bfseries Iterations $T$ & \bfseries Accuracy & \bfseries Restarts $R$ ($T=20$) & \bfseries Accuracy \\
+		\midrule
+		$1$   & $0.4655$ & $1$  & $0.3365$ \\
+		$2$   & $0.4355$ & $2$  & $0.3355$ \\
+		$5$   & $0.3545$ & $5$  & $0.3335$ \\
+		$10$  & $0.3425$ & $10$ & $0.3315$ \\
+		$20$  & $0.3365$ & $20$ & $0.3275$ \\
+		$50$  & $0.3320$ &      &          \\
+		$100$ & $0.3325$ &      &          \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Measured with one step it is $0.4655$; measured with a hundred steps, $0.3325$. \textbf{A weak attack inflates robustness by $0.1330$.} Iterations saturate around twenty steps, but even after that, restarts shave off another $0.0090$. This is a direct trace of the fact that the inner maximization is nonconvex. The two knobs are different axes, so both must be reported.
+
+\begin{kaobox}[title=Norm 3 set by this section]
+	\textbf{When reporting robust accuracy, also show that increasing the number of iterations no longer lowers the value (saturation).} A value whose saturation has not been shown is an upper bound, not an estimate. \rqspec
+\end{kaobox}
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_48_3_5.pdf}
+	\caption[Effects of Attack Budget and Norm]{(a) As the number of iterations grows, robust accuracy falls and then saturates. (b) Restarts are an axis different from iterations. (c) At the same $L_2$ size, the $L_\infty$ attack spreads out and the $L_2$ attack concentrates. (d) Three perturbations --- only the one-pixel shift on the right is seen as the same by a person.}
+	\labfig{48.3.5-fig}
+\end{figure*}
+
+\subsection{The Norm Ball Is a Crude Proxy for Perceptual Similarity}\labsubsec{48.3.6}
+In the same notebook we shifted an image by just one pixel. Its $L_\infty$ distance is $2.609$, $13$ times that of the PGD perturbation, yet the accuracy stayed nearly unchanged at $0.9420$. We have already seen an example in the opposite direction: a perturbation at distance $0.2$ that drags the accuracy down to $0.3320$.
+
+The norm ball is neither \emph{inside} nor \emph{outside} the set of things a person sees as the same. The two are mismatched sets, neither a subset nor a superset of the other.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=1.0, font=\scriptsize]
+		\begin{scope}
+			\fill[okSky!20, draw=okSky!80, rounded corners=1pt] (-1.15,-1.15) rectangle (1.15,1.15);
+			\fill[okGreen!22, draw=okGreen!75, rotate=25] (0,0) ellipse (2.1 and 0.75);
+			\node[okSky!70!black, anchor=south west, font=\scriptsize] at (0.35,-1.08) {$L_\infty$ ball};
+			\node[okGreen!55!black, anchor=west, font=\scriptsize] at (1.35,-0.45) {the set a person sees as the same};
+			\fill[okVerm] (-0.78,0.82) circle (1.9pt);
+			\node[okVerm, anchor=south, font=\scriptsize, align=center] at (-0.55,1.28)
+				{inside the ball, yet\\a person sees it as different};
+			\fill[okPurple] (-1.30,-0.60) circle (1.9pt);
+			\draw[okPurple!60] (-1.34,-0.66) -- (-1.72,-1.24);
+			\node[okPurple, anchor=north, font=\scriptsize, align=center] at (-2.0,-1.30)
+				{1-pixel shift ---\\outside the ball, yet the same image};
+			\node[anchor=north, font=\scriptsize, align=center] at (0,-2.15)
+				{The two sets are mismatched.\\The norm ball is merely a \emph{proxy} that is easy to optimize.};
+		\end{scope}
+	\end{tikzpicture}
+	\caption[The Norm Ball and Perceptual Sameness]{The $L_\infty$ ball is neither a subset nor a superset of the set of things a person sees as the same.}
+	\labfig{48.3.6-ball}
+\end{figure}
+
+\subsection{The Meaninglessness of Robustness Claims That Do Not State a Threat Model}\labsubsec{48.3.7}
+Gathering the measurements so far gives the following. The same model scores $0.3320$ at $L_\infty~0.2$, $0.0010$ at $L_2~3.2$, $0.9420$ under a one-pixel shift, and $0.9120$ under random signs at $0.2$. \textbf{All four numbers are this model's ``robust accuracy.''}
+
+So a robustness claim that does not state its threat model is not wrong but \emph{empty}, since quoting any of these values makes it true.
+
+\begin{exercise}\labexercise{48.3}
+	In \reftab{48.3.5-steps}, the value at $T=100$ ($0.3325$) is very slightly larger than the value at $T=50$ ($0.3320$). Design an experiment that decides whether (a) the attack has already saturated and the remaining difference is sampling noise, or (b) the step size $\alpha=2.5\varepsilon/T$ shrinks together with $T$, so that at large $T$ the search actually becomes narrower. Fixing $\alpha$ independently of $T$ and measuring again is the starting point.
+\end{exercise}
+
+\clearpage
+
+\section{Adversarial Training and the Robustness--Accuracy Trade-off}\labsec{48.4}
+The defense that works best is simple: train on attacked inputs. This section separates how well it works, what it costs, and whether that cost is \emph{inevitable}. The last question is the heart of this section. In the literature the trade-off is often described as if it were a law, but when measured it is present for some tasks and absent for others.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How is the inner maximization of the minimax formulation approximated?
+	\item Is the trade-off inevitable?
+	\item Against what should a costly method be compared?
+\end{enumerate}
+
+\subsection{The Minimax Formulation and Approximating the Inner Maximization}\labsubsec{48.4.1}
+\begin{definition}[Adversarial Training]\labdef{48.4.1-minmax}
+	\emph{Adversarial training} solves the following saddle-point problem\sidecite{madry2018towards}.
+	\begin{equation}
+		\min_\theta\ \bbE_{(x,y)\sim\mathcal D}
+		\Big[\max_{\delta\in\mathcal S}\ \ell\big(f_\theta(x+\delta),y\big)\Big].
+		\labeq{48.4.1-minmax}
+	\end{equation}
+\end{definition}\index{adversarial training}
+
+The inner maximization is nonconvex, so it cannot be solved exactly. It is approximated at every step by $K$ iterations of PGD. This is precisely the cost: \textbf{one training step becomes roughly $K+1$ times as expensive.}
+
+\begin{algorithm}[!htbp]
+	\caption{Adversarial training (with a budget ramp)}\labalg{48.4.1-advtrain}
+	\KwIn{data $\mathcal D$, target budget $\varepsilon$, inner iterations $K$, total steps $S$}
+	\KwOut{parameters $\theta$}
+	\For{$s=1,\dots,S$}{
+		draw a minibatch $(x,y)$\;
+		$\varepsilon_s\leftarrow\varepsilon\cdot\min(1,\ 2s/S)$\tcp*{budget ramp --- see the caution below}
+		\lIf{$\varepsilon_s>0$}{$x\leftarrow$ \refalg{48.3.2-pgd}$(f_\theta,x,y,\varepsilon_s,K,R{=}1)$}
+		$\theta\leftarrow\theta-\eta\,\nabla_\theta\,\ell\big(f_\theta(x),y\big)$\;
+	}
+	\KwHyper{$K$, $\varepsilon$, ramp schedule (\textbf{without the ramp, training collapses at large $\varepsilon$})}
+	\Return{$\theta$}
+\end{algorithm}
+
+\begin{kaobox}[title=What the measurement overturned --- adversarial training without a ramp collapses]
+	In \refsubsec{48.4.5}, training directly at $\varepsilon_{\text{train}}=0.2$ without a ramp left the clean accuracy at $0.4890$, and inspecting the predictions showed that \textbf{the model output a single class for every input} (fraction $1.0000$). With the same objective and the same budget, adding the ramp gives $0.9690$. When a model that has not yet learned anything is attacked at full strength early in training, the easiest way to reduce the loss is a constant predictor. \textbf{Failures of adversarial training are usually failures not of the method but of the optimization.} A similar failure pattern has been reported for fast adversarial training\sidecite{wong2020fast}.
+\end{kaobox}
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.86, font=\scriptsize,
+		bx/.style={draw, rounded corners=3pt, minimum width=25mm, minimum height=10mm,
+			align=center, font=\scriptsize}]
+		\node[bx, fill=okVerm!12, draw=okVerm!70] (in) at (0,0)
+			{\textbf{Inner maximization}\\[-1pt]$\max_\delta\ \ell(f_\theta(x+\delta),y)$};
+		\node[bx, fill=okSky!12, draw=okSky!70] (out) at (0,-2.1)
+			{\textbf{Outer minimization}\\[-1pt]$\min_\theta\ \bbE[\cdot]$};
+		\draw[-{Latex[length=1.8mm]}, okVerm!80] (in.east) -- ++(1.1,0) |- (out.east)
+			node[midway, anchor=west, xshift=2pt, align=left, font=\scriptsize]
+			{$\delta^\star$ approximated\\by $K$ steps of PGD};
+		\draw[-{Latex[length=1.8mm]}, okSky!80] (out.west) -- ++(-1.1,0) |- (in.west)
+			node[midway, anchor=east, xshift=-2pt, align=right, font=\scriptsize]
+			{updated $\theta$};
+		\node[draw, rounded corners=2pt, fill=okYellow!18, font=\scriptsize, align=center,
+			text width=72mm, anchor=north] at (0,-3.45)
+			{Cost of one step $\approx(K{+}1)\times$ standard training, so the baseline for comparison\\
+			 must have \textbf{the same compute}, not \textbf{the same number of steps} (\refsubsec{48.4.6}).};
+	\end{tikzpicture}
+	\caption[The Two Layers of the Minimax]{The two layers of \refeq{48.4.1-minmax} and their cost.}
+	\labfig{48.4.1-minmax}
+\end{figure}
+
+\subsection{A Toy Construction Showing When the Trade-off Is Inevitable}\labsubsec{48.4.2}
+\begin{proposition}[Forced Trade-off]\labprop{48.4.2-forced}
+	Let $y\in\{\pm1\}$, and let the features split into two kinds: one \emph{robust but weak} feature $x_0\sim\mathcal N(y\theta,1)$, and \emph{weak but numerous} features $x_i\sim\mathcal N(y\theta/\sqrt d,1)$, $i=1,\dots,d$. Then a classifier that uses the average of the numerous features has the same standard error rate $\Phi(-\theta)$ as a classifier that uses only $x_0$, yet under an $L_\infty$ budget $\varepsilon$ its robust error goes to $1$ as $d\to\infty$. The classifier that uses only $x_0$, by contrast, keeps its robust error at $\Phi(-(\theta-\varepsilon))$. The \emph{accuracy-optimal} classifier that uses both kinds of features lowers the standard error rate to $\Phi(-\sqrt2\theta)$, but because the component from the numerous features remains, its robust error also goes to $1$. \textbf{This is exactly where the trade-off is forced.}
+\end{proposition}
+
+\begin{proof}[Proof sketch]
+	The statistic $S=d^{-1/2}\sum_{i}x_i$ follows $\mathcal N(y\theta,1)$, so its margin is $\theta$, the same as that of $x_0$. But an $L_\infty$ budget can push each $x_i$ by $\varepsilon$, so it shaves $\varepsilon\sqrt d$ off $S$, an amount that \emph{grows with dimension}. Hence if $d>(\theta/\varepsilon)^2$ the margin becomes negative and the robust error goes to $1$. The margin of the classifier that uses $x_0$ is $\theta$, and the budget shaves off $\varepsilon$, independent of dimension. Using both kinds of features raises the signal-to-noise ratio to $\sqrt2\theta$ and lowers the standard error rate, but because the $S$ component remains, the robust margin is still shaved by $\varepsilon\sqrt d$.
+\end{proof}
+
+\refsubsec{48.4.5} confirms this construction numerically at $\varepsilon=0.10$, $\theta=1.0$. At $d=1000$, the classifier that uses only the numerous features has a standard error rate of $0.1604$ but a robust error of $0.9839$, while the robust classifier that uses only $x_0$ has a robust error of $0.1818$ and a standard error rate of $0.1570$. \textbf{Relying on the numerous features loses robustness while gaining nothing in standard error rate.} A gain appears only when both kinds of features are used together (standard error rate $\Phi(-\sqrt2\theta)\approx0.079$), and the robust error of that classifier also goes to $1$. No classifier gets both.
+
+The key point is that this trade-off is \textbf{a property of the data, not of the training method}. It is not something a better algorithm can remove.
+
+\subsection{The Objection That It Eases with Enough Data}\labsubsec{48.4.3}
+\refprop{48.4.2-forced} concerns a particular data model. Even if a trade-off is observed on real data, it does not follow that it is inevitable; it may come from a shortage of samples. Indeed, there are results showing that adding unlabeled data raises robust accuracy while sacrificing almost no clean accuracy\sidecite{carmon2019unlabeled}.
+
+The measurement of \refsubsec{48.4.5} sides with this objection. On that task, raising $\varepsilon_{\text{train}}$ from $0$ to $0.3$ left the clean accuracy practically unchanged, $0.9700\to0.9705$, while the robust accuracy at $\varepsilon=0.2$ rose $0.3320\to0.8530$. \textbf{On this task there is no trade-off.}
+
+\begin{kaobox}[title=Reporting discipline]
+	Technical fact: for some data models the trade-off is proven, and on some tasks it is not measured.\\[3pt]
+	Normative statement: so ``robustness sacrifices accuracy'' must not be written as a \emph{law}. That sentence is a claim about the data distribution, not about the training method.
+\end{kaobox}
+
+\subsection{Robust and Accurate Classifiers in the Two-Gaussian Example}\labsubsec{48.4.4}
+Let us return to the model of \refeq{48.2.4-gauss}. The standard error rate of the optimal direction $w=\mathbf 1/\sqrt d$ is $\Phi(-\theta)$, and its $L_\infty$ robust error is $\Phi(-(\theta-\varepsilon\sqrt d))$. Two things are visible here.
+
+First, as long as $\varepsilon\sqrt d<\theta$, the robust error stays below $1/2$. Second, the moment $\varepsilon$ exceeds $\theta/\sqrt d$, the robust error passes $1/2$ and becomes meaningless. \emph{In this model the robust classifier and the accurate classifier point in the same direction}; what differs is only how large a budget that direction can withstand. For the \emph{directions to part ways}, as in \refprop{48.4.2-forced}, two kinds of features with different robustness must be present together.
+
+\subsection{Drawing the Robustness--Accuracy Curve with Adversarial Training}\labsubsec{48.4.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH48/48_4_5_adversarial_training.ipynb}.} We run it with $K=7$ inner iterations and with the budget ramp.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Sweeping the Training Budget]{Same architecture, same number of steps. Only the budget of the attack during training has changed.}
+	\labtab{48.4.5-sweep}
+	\begin{tabular}{@{}ccccc@{}}
+		\toprule
+		\bfseries $\varepsilon_{\mathrm{tr}}$ & \bfseries Clean & \bfseries $\varepsilon{=}0.1$ & \bfseries $\varepsilon{=}0.2$ & \bfseries $\varepsilon{=}0.3$ \\
+		\midrule
+		$0.00$ & $0.9700$ & $0.7755$ & $0.3320$ & $0.0595$ \\
+		$0.05$ & $0.9745$ & $0.9195$ & $0.7815$ & $0.5535$ \\
+		$0.10$ & $0.9750$ & $0.9275$ & $0.8315$ & $0.6670$ \\
+		$0.20$ & $0.9690$ & $0.9290$ & $0.8510$ & $0.7260$ \\
+		$0.30$ & $0.9705$ & $0.9275$ & $0.8530$ & $0.7320$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The clean accuracy stays within $0.9690$–$0.9750$, while only the robust accuracy rises, from $0.3320$ to $0.8530$. On this task the size of the trade-off is smaller than the measurement noise.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_48_4_5.pdf}
+	\caption[The Two Axes of Adversarial Training]{(a) Accuracy measured at four points while the training budget is swept. (b) The curve of clean accuracy against robust accuracy --- nearly vertical on this task. (c) A toy construction in which the trade-off is inevitable. (d) Inside and outside the trained threat model.}
+	\labfig{48.4.5-fig}
+\end{figure*}
+
+\subsection{Why the Comparison Must Be with a Baseline of Equal Budget}\labsubsec{48.4.6}
+One step of adversarial training was $8$ times as expensive. So to claim ``adversarial training is more robust than standard training,'' one must give standard training $8$ times as many steps and then compare. \rqctrl
+
+\begin{table}[!htbp]
+	\centering
+	\caption[A Comparison with Matched Compute]{This row is needed to show that the robustness gain does not come from the amount of compute.}
+	\labtab{48.4.6-budget}
+	\begin{tabular}{@{}L{56mm}cc@{}}
+		\toprule
+		\bfseries Training & \bfseries Clean & \bfseries $\varepsilon=0.2$ \\
+		\midrule
+		standard, $800$ steps & $0.9700$ & $0.3320$ \\
+		standard, $6400$ steps (same compute) \rqctrl & $0.9670$ & $0.1020$ \\
+		adversarial, $800$ steps $\times\,8$ \rqint & $0.9690$ & $0.8510$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The second row is the point of this table. Standard training given $8$ times the compute not only failed to raise the clean accuracy but \emph{lowered} the robustness from $0.3320$ to $0.1020$. This seems to be because the longer the training, the more tightly the decision boundary hugs the data (the experiment that separates this from larger gradients due to a growing weight norm is \refexercise{48.4}). Without this control, one cannot say that the robustness gain comes from the objective.
+
+\subsection{Overfitting to a Particular Threat Model}\labsubsec{48.4.7}
+Overfitting happens in two directions. One concerns the \emph{threat model}; the other concerns \emph{the adversarial loss on the training data}. To note the latter briefly first: adversarial training tends strongly to overfit the adversarial loss on the training data, so the test robust accuracy peaks partway through training and then declines\sidecite{rice2020overfitting}. Early stopping is practically an indispensable knob.
+
+To measure the former, we re-measure a model trained at $L_\infty~0.2$ outside the threat model it was trained on.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Inside and Outside the Trained Threat Model]{The same two models, five evaluations.}
+	\labtab{48.4.7-outside}
+	\begin{tabular}{@{}L{22mm}ccccc@{}}
+		\toprule
+		\bfseries Training & \bfseries Clean & \bfseries $L_\infty 0.2$ & \bfseries $L_2 3.2$ & \bfseries Noise & \bfseries Brightness \\
+		\midrule
+		standard            & $0.9700$ & $0.3320$ & $0.0010$ & $0.9470$ & $0.5470$ \\
+		adversarial ($L_\infty\,0.2$) & $0.9690$ & $0.8510$ & $0.0005$ & $0.9435$ & $0.5630$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Inside the trained norm the gain is $+0.5190$. Outside it is practically $0$: $-0.0005$ at $L_2\,3.2$, $-0.0035$ under Gaussian noise, and $+0.0160$ under a brightness change. \textbf{Adversarial training does not raise robustness in general, only within the specified ball.} So a report that a model ``became robust'' must state within which ball, and must also give the values outside that ball.
+
+\begin{exercise}\labexercise{48.4}
+	In the second row of \reftab{48.4.6-budget}, the robust accuracy of standard training with $6400$ steps was lower than with $800$. We want to decide whether this is (a) because overfitting brought the decision boundary closer to the data, or (b) simply because the weight norm grew and with it the gradients. Design an experiment that measures both the last-layer weight norm and the input-gradient norm of the two models, with a third model trained with weight decay as a control. \rqctrl
+\end{exercise}
+
+%  The two empty \marginpar below flush the margin queue.
+%  In kaobook, \clearpage discards margin items that have not yet been placed,
+%  so two empty items must be sent through first for the margin citation just above to survive. Do not delete.
+\marginpar{}\marginpar{}%
+\clearpage
+
+\section{Certified Defenses and Randomized Smoothing}\labsec{48.5}
+Every robustness number so far shares the same flaw: there is no guarantee that the attacks we tried were the best possible. This section deals with defenses free of that flaw. The price is twofold: the guarantees are loose, and inference is expensive.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How does certification differ from empirical defenses?
+	\item How is the certified radius derived?
+	\item How far is the certified radius from the actual robust radius?
+\end{enumerate}
+
+\subsection{The Definition of Certification and Its Fundamental Difference from Empirical Defenses}\labsubsec{48.5.1}
+\begin{definition}[Certified Robustness]\labdef{48.5.1-cert}
+	That a classifier $g$ is \emph{certified} at an input $x$ with radius $R$ means that $g(x+\delta)=g(x)$ has been \emph{proved} for \emph{every} $\delta$ with $\|\delta\|\leq R$.
+\end{definition}\index{certified robustness}
+
+The difference is the direction of the logic. Empirical robustness says ``the attacks we tried failed,'' an existential claim. Certification says ``no attack can succeed,'' a universal claim. The former collapses when a stronger attack appears; the latter does not, provided the proof is right.
+
+\begin{kaobox}[title=What certification does not promise]
+	Certification holds \emph{only within the specified norm ball}. Failures outside the threat model, like those shown in \reftab{48.4.7-outside}, cannot be prevented even by certification. Certification says not ``it is safe'' but \textbf{``it is safe within this set.''}
+\end{kaobox}
+
+\subsection{Deriving the Certified Radius of Randomized Smoothing}\labsubsec{48.5.2}
+\begin{definition}[Smoothed Classifier]\labdef{48.5.2-smooth}
+	For a base classifier $f$, the \emph{smoothed classifier} is
+	$g(x)=\arg\max_c\ \Pr_{\eta\sim\mathcal N(0,\sigma^2I)}\!\big[f(x+\eta)=c\big]$
+	\sidecite{cohen2019certified}.
+\end{definition}
+
+\begin{theorem}[Certified Radius of Randomized Smoothing]\labthm{48.5.2-cohen}
+	Let $c_A=g(x)$, $p_A=\Pr_\eta[f(x+\eta)=c_A]$, and let $p_B$ be the next largest class probability. Then $g(x+\delta)=c_A$ for every $\delta$ with $\|\delta\|_2<R$, where
+	\begin{equation}
+		R=\frac{\sigma}{2}\Big(\Phi^{-1}(p_A)-\Phi^{-1}(p_B)\Big)
+		\ \ \geq\ \ \sigma\,\Phi^{-1}(p_A)\quad(p_B\leq1-p_A\text{, equal if binary}).
+		\labeq{48.5.2-radius}
+	\end{equation}
+\end{theorem}\index{randomized smoothing}
+
+\begin{proof}[Proof sketch]
+	Shifting by $\delta$ changes the noise distribution to $\mathcal N(\delta,\sigma^2 I)$. By the likelihood-ratio test between the two Gaussians (Neyman--Pearson), the smallest measure that a set of measure $p_A$ under the original measure can have under the shifted measure is attained by a half-space, and its value is $\Phi\big(\Phi^{-1}(p_A)-\|\delta\|_2/\sigma\big)$. If this value exceeds $1/2$, the majority is preserved. Solving the inequality gives $\|\delta\|_2<\sigma\Phi^{-1}(p_A)$, the right-hand form of \refeq{48.5.2-radius}. Obtaining the complete left-hand form with $\sigma/2$ requires a further argument that, in the same manner, bounds from above how large $p_B$ can become under the shifted measure.
+\end{proof}
+
+In practice $p_A$ is unknown, so a Clopper--Pearson lower bound $\underline{p_A}$ is obtained from $n$ samples and $R=\sigma\Phi^{-1}(\underline{p_A})$ is used. This substitution creates a decisive constraint later on.
+
+\begin{algorithm}[!htbp]
+	\caption{\textsc{Certify} --- Cohen's method}\labalg{48.5.2-certify}
+	\KwIn{base classifier $f$, input $x$, standard deviation $\sigma$, preliminary samples $n_0$, main samples $n$, significance level $\alpha$}
+	\KwOut{prediction and certified radius, or abstention}
+	$\hat c\leftarrow$ the most frequent prediction over $n_0$ noise draws\tcp*{decides only which class}
+	$k\leftarrow$ the number of $n$ fresh noise draws with $f(x+\eta)=\hat c$\;
+	$\underline{p_A}\leftarrow$ \textsc{ClopperPearsonLower}$(k,n,\alpha)$\;
+	\eIf{$\underline{p_A}>1/2$}{
+		\Return{$\hat c$,\ \ $R=\sigma\,\Phi^{-1}(\underline{p_A})$}
+	}{
+		\Return{abstain}
+	}
+	\KwHyper{$\sigma$, $n$, $\alpha$ (\textbf{$n$ sets the ceiling of the radius}, \refprop{48.5.7-ceiling})}
+\end{algorithm}
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.95, font=\scriptsize]
+		\draw[okVerm, very thick] (2.2,-1.7) -- (2.2,1.7);
+		\node[okVerm, anchor=south, font=\scriptsize] at (2.2,1.7) {decision boundary of $f$};
+		\fill[okSky!12] (-1.6,-1.7) rectangle (2.2,1.7);
+		\fill[okVerm!10] (2.2,-1.7) rectangle (4.4,1.7);
+		\foreach \a in {0,30,...,330} {
+			\fill[okSky!70, opacity=0.5] ({0.9*cos(\a)},{0.9*sin(\a)}) circle (1.2pt);}
+		\foreach \a in {15,75,...,345} {
+			\fill[okSky!70, opacity=0.5] ({1.5*cos(\a)},{1.5*sin(\a)}) circle (1.2pt);}
+		\draw[okSky!80!black, dashed] (0,0) circle (1.5);
+		\fill[black] (0,0) circle (1.8pt);
+		\node[anchor=east, font=\scriptsize] at (-0.1,0) {$x$};
+		\node[okSky!70!black, anchor=south east, font=\scriptsize] at (-1.05,1.15) {$\mathcal N(x,\sigma^2 I)$};
+		\draw[-{Latex[length=1.8mm]}, okGreen!70!black, very thick] (0,0) -- (1.05,-0.55);
+		\node[okGreen!55!black, anchor=north west, font=\scriptsize] at (0.95,-0.5)
+			{$R=\sigma\Phi^{-1}(\underline{p_A})$};
+		\draw[okGreen!70!black, dotted, thick] (0,0) circle (1.18);
+		\node[anchor=north, font=\scriptsize, align=center, text width=76mm] at (1.4,-2.0)
+			{If most of the noise samples lie on the left, the majority is preserved even when the center moves by up to $R$.\\
+			 What is measured is not $f$ but $g$, \textbf{the majority vote of $f$ under noise}.};
+	\end{tikzpicture}
+	\caption[The Geometry of Randomized Smoothing]{The picture of \refthm{48.5.2-cohen}. The radius comes from how large the margin of the majority is.}
+	\labfig{48.5.2-smooth}
+\end{figure}
+
+\subsection{Interval Bound Propagation and Its Looseness}\labsubsec{48.5.3}
+There is another family of certification. \emph{Interval bound propagation} propagates the input interval $[x-\varepsilon,x+\varepsilon]$ layer by layer to obtain an interval for the output, and certifies when the lower bound of the correct logit exceeds the upper bounds of the wrong logits\sidecite{gowal2019scalable}. Methods that use convex relaxations belong to the same family\sidecite{wong2018provable,raghunathan2018certified}.
+
+Its advantages are that it is deterministic and that inference is cheap. Its drawback is that the intervals inflate rapidly as layers deepen, until the bounds become useless. So this family usually has to be used together with \emph{certification-aware training}, which changes the objective so as to produce models that are easy to certify. Randomized smoothing, conversely, attaches to any model, but it is probabilistic and expensive.
+
+\subsection{Computing the Relation between the Smoothing Noise Level and the Certified Radius}\labsubsec{48.5.4}
+In \refeq{48.5.2-radius}, $R$ is directly proportional to $\sigma$. But raising $\sigma$ also lowers $\underline{p_A}$, because the base classifier wavers more as the noise grows. The two effects act in opposite directions, so the $\sigma$ that is optimal for $R$ differs from example to example.
+
+There is one practical consequence: the base classifier must be trained \emph{with augmentation by noise of that $\sigma$}. Otherwise $p_A$ is low and certification collapses at once. This is the hidden cost of randomized smoothing: the model must be retrained before the defense can be attached.
+
+\subsection{The Trade-off between Certified Radius and Accuracy as a Function of the Smoothing Noise Level}\labsubsec{48.5.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH48/48_5_5_randomized_smoothing.ipynb}.} We measure with $n=500$, $\alpha=0.001$, and $150$ test examples.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Trade-offs of the Smoothing Noise Level]{For each $\sigma$, a base classifier trained with augmentation by noise of that $\sigma$ was used.}
+	\labtab{48.5.5-sigma}
+	\begin{tabular}{@{}ccccc@{}}
+		\toprule
+		\bfseries $\sigma$ & \bfseries Base & \bfseries Certified & \bfseries Radius & \bfseries Largest \\ & \bfseries accuracy & \bfseries accuracy ($r=0$) & \bfseries ceiling & \bfseries actual radius \\
+		\midrule
+		$0.12$ & $0.9705$ & $0.9733$ & $0.2646$ & $0.2646$ \\
+		$0.25$ & $0.9725$ & $0.9733$ & $0.5513$ & $0.5513$ \\
+		$0.50$ & $0.9740$ & $0.9867$ & $1.1026$ & $1.1026$ \\
+		$1.00$ & $0.9730$ & $0.9800$ & $2.2052$ & $2.2052$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The last two columns are exactly equal. This is no coincidence.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_48_5_5.pdf}
+	\caption[The Trade-off between Certified Radius and Accuracy]{(a) Certified accuracy curves for each smoothing noise level --- the dotted lines are the radius ceilings set by the number of samples. (b) The two axes of the trade-off. (c) The cost is linear in $n$, while the radius grows as $\sqrt{\ln n}$. (d) Certified radius versus empirical breakdown radius --- what was attacked changes the conclusion.}
+	\labfig{48.5.5-fig}
+\end{figure*}
+
+\subsection{Quantifying the Conservativeness of the Guarantee}\labsubsec{48.5.6}
+The certified radius is a lower bound, so the actual breakdown radius is larger. To measure how much larger, \emph{one must attack what was certified.} Here lies a trap.
+
+\begin{kaobox}[title=What the measurement overturned --- what was attacked?]
+	At first we attacked the base classifier $f$ with $L_2$ PGD to measure the breakdown radius and divided it by the certified radius; the minimum of the ratio came out as $0.92$ ($1$ of $38$ below $1$). Being less than $1$, it seemed to mean that the certification was wrong. What was wrong was not the certification but the measurement. \textbf{What was certified was the smoothed classifier $g$, but what was attacked was the base classifier $f$.} The attack, too, must target $g$. Once we changed it to average the gradient at every step over noise samples (EOT) and to judge success by majority vote, the minimum of the ratio rose to $1.04$. It is exactly the same story as the principle of adaptive attacks in \refsubsec{48.6.3}.
+\end{kaobox}
+
+In the correct comparison, the actual breakdown radius was $1.35$ times the certified radius at the median, and even the minimum, $1.04$, was above $1$. The guarantee is that conservative. \textbf{Low certified accuracy does not mean that the model is weak; it means that we could not prove its robustness.}
+
+\subsection{The Practical Limit of an Inference Cost Proportional to the Number of Samples}\labsubsec{48.5.7}
+Here is why the last two columns of \reftab{48.5.5-sigma} were equal.
+
+\begin{proposition}[Ceiling of the Certified Radius]\labprop{48.5.7-ceiling}
+	Even if \emph{all} $n$ samples come out in the same class, the Clopper--Pearson lower bound cannot exceed $\underline{p_A}=\alpha^{1/n}$. Therefore
+	\begin{equation}
+		R_{\max}=\sigma\,\Phi^{-1}\!\big(\alpha^{1/n}\big)\ \approx\ \sigma\sqrt{2\ln n}
+		\quad(n\to\infty).
+		\labeq{48.5.7-ceiling}
+	\end{equation}
+\end{proposition}
+
+\begin{proof}
+	When $k=n$, the quantile of the beta distribution is that of $\mathrm{Beta}(n,1)$, whose distribution function is $F(t)=t^n$, so the $\alpha$-quantile is $\alpha^{1/n}$. For large $n$, $\alpha^{1/n}=1-(-\ln\alpha)/n+O(n^{-2})$, and it remains to use $\Phi^{-1}(1-u)\approx\sqrt{2\ln(1/u)}$.
+\end{proof}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Number of Samples and the Radius Ceiling]{$\sigma=0.5$, $\alpha=0.001$. The number of forward passes is $n$ itself.}
+	\labtab{48.5.7-cost}
+	\begin{tabular}{@{}rccc@{}}
+		\toprule
+		\bfseries $n$ & \bfseries $R_{\max}$ & \bfseries Inference cost & \bfseries Radius/cost $(\times10^{-3})$ \\
+		\midrule
+		$50$      & $0.5655$ & $50\times$      & $11.310$ \\
+		$500$     & $1.1026$ & $500\times$     & $2.205$ \\
+		$1\,000$  & $1.2316$ & $1000\times$    & $1.232$ \\
+		$10^4$    & $1.5993$ & $10^4\times$    & $0.160$ \\
+		$10^6$    & $2.1734$ & $10^6\times$    & $0.002$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Increasing $n$ by a factor of $1000$ multiplies the cost by $1000$ but the radius only by $1.76$. \textbf{The cost is linear in $n$, while the radius grows as $\sqrt{\ln n}$.} That the largest radius measured in the experiment equaled this ceiling exactly means that those examples ran into \emph{the limit of the number of samples}, not the limit of the model. When reading certification results, check $n$ first: low certified accuracy may reflect a shortage of budget rather than a weakness of the model.
+
+\begin{exercise}\labexercise{48.5}
+	\refprop{48.5.7-ceiling} deals only with the extreme case $k=n$. For general $k<n$, $\underline{p_A}$ is the $\alpha$-quantile of $\mathrm{Beta}(k,n-k+1)$. For an example with $p_A=0.99$, compute the expected certified radius when $n$ is $10^2,10^3,10^4$, and find how far it falls short of $R_{\max}$. How does this gap change with $n$?
+\end{exercise}
+
+\clearpage
+
+\section{The Illusion of Gradient Masking --- Pitfalls in Evaluating Defenses}\labsec{48.6}
+This is the most practical section of the chapter. What it deals with is not defenses but \emph{how to evaluate defenses}, and without its content one misreads the numbers of every preceding section.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Why does gradient masking look like a defense?
+	\item What diagnostic signals are there?
+	\item What is the principle of adaptive attacks?
+\end{enumerate}
+
+\subsection{The Definition of Gradient Masking and Why It Looks Like a Defense}\labsubsec{48.6.1}
+\begin{definition}[Gradient Masking]\labdef{48.6.1-masking}
+	A defense is said to \emph{mask gradients} when it damages the \emph{gradient with respect to the input} far more than it changes the model's \emph{decision boundary}\sidecite{papernot2017practical,athalye2018obfuscated}.
+\end{definition}\index{gradient masking}
+
+There are three routes by which gradients become useless. \textbf{Vanishing}: an operation whose derivative is $0$ almost everywhere (rounding, quantization, thresholding) is inserted. \textbf{Randomization}: a random component makes a gradient measured once meaningless at the next step. \textbf{Exploding or infinite}: the operation is non-differentiable or diverges numerically.
+
+In all three cases PGD fails. But the decision boundary stays the same, so \emph{adversarial examples still exist.} All the defense has done is block one particular way of finding them.
+
+\subsection{Three Diagnostic Signals as a Checklist}\labsubsec{48.6.2}
+\begin{algorithm}[!htbp]
+	\caption{Procedure for evaluating a defense --- three diagnostic signals}\labalg{48.6.2-checklist}
+	\KwIn{defended pipeline $h$, test set, budget $\varepsilon$}
+	\KwOut{verdict and grounds}
+	\textbf{Signal 1} measure the mean input gradient $\|\nabla_x\ell\|$\;
+	\lIf{it is close to $0$}{iterative attacks cannot proceed in principle (suspect gradient masking)}
+	\textbf{Signal 2} run random or query-based attacks that use no gradients\;
+	\lIf{they are stronger than the iterative attack}{the iterative attack failed; the model is not strong}
+	\textbf{Signal 3} enlarge $\varepsilon$ beyond the scale of the data\;
+	\lIf{the accuracy does not go to $0$}{the attack failed (any defense must collapse at large $\varepsilon$)}
+	\textbf{Adapt} if even one of the three signals fires, re-evaluate with \refalg{48.6.3-bpda}\;
+	\KwHyper{report all three (\textbf{with even one missing, it is not an evaluation but an impression})}
+	\Return{verdict}
+\end{algorithm}
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=0.93, font=\scriptsize,
+		bx/.style={draw, rounded corners=3pt, minimum width=34mm, minimum height=9mm,
+			align=center, font=\scriptsize},
+		dc/.style={draw, diamond, aspect=2.4, inner sep=1pt, align=center,
+			font=\scriptsize, fill=okYellow!20, draw=okYellow!80!black}]
+		\node[bx, fill=gray!8] (a) at (0,0) {robust accuracy of\\the defended model};
+		\node[dc] (d1) at (0,-1.35) {$\|\nabla_x\ell\|\approx0$?};
+		\node[dc] (d2) at (0,-2.85) {random $>$ iterative?};
+		\node[dc] (d3) at (0,-4.35) {survives at large $\varepsilon$?};
+		\node[bx, fill=okGreen!14, draw=okGreen!70] (ok) at (0,-5.8)
+			{all three signals negative\\[-1pt]--- adaptive attacks are still needed};
+		\node[bx, fill=okVerm!14, draw=okVerm!75] (bad) at (6.4,-2.85)
+			{\textbf{Gradient masking}\\[-1pt]re-evaluate with \refalg{48.6.3-bpda}};
+		\draw[-{Latex[length=1.6mm]}] (a) -- (d1);
+		\draw[-{Latex[length=1.6mm]}] (d1) -- node[anchor=east, font=\scriptsize] {no} (d2);
+		\draw[-{Latex[length=1.6mm]}] (d2) -- node[anchor=east, font=\scriptsize] {no} (d3);
+		\draw[-{Latex[length=1.6mm]}] (d3) -- node[anchor=east, font=\scriptsize] {no} (ok);
+		\draw[-{Latex[length=1.6mm]}, okVerm] (d1.east) -| node[near start, anchor=south, font=\scriptsize] {yes} (bad.north);
+		\draw[-{Latex[length=1.6mm]}, okVerm] (d2.east) -- node[anchor=south, font=\scriptsize] {yes} (bad.west);
+		\draw[-{Latex[length=1.6mm]}, okVerm] (d3.east) -| node[near start, anchor=north, font=\scriptsize] {yes} (bad.south);
+	\end{tikzpicture}
+	\caption[Three Diagnostic Signals]{The flow of \refalg{48.6.2-checklist}. The three signals are not independent, but none of them substitutes for another.}
+	\labfig{48.6.2-signals}
+\end{figure}
+
+\subsection{The Principle That Only Attacks Designed with Knowledge of the Defense Count as Evaluation}\labsubsec{48.6.3}
+An \emph{adaptive attack} is an attack designed with knowledge of the defense's structure and tailored to it\sidecite{tramer2020adaptive,carlini2019evaluating}. There is one principle: \textbf{do not hide the defense from the attacker.}\index{adaptive attack}
+
+The standard remedy when gradients are cut off is a \emph{backward-pass differentiable approximation}.
+
+\begin{algorithm}[!htbp]
+	\caption{BPDA --- an adaptive attack for non-differentiable preprocessing}\labalg{48.6.3-bpda}
+	\KwIn{defense $q$ (non-differentiable), model $f$, example $(x,y)$, budget $\varepsilon$, iterations $T$}
+	\KwOut{adversarial example}
+	$\delta\leftarrow0$\;
+	\For{$t=1,\dots,T$}{
+		$\tilde q(z)\leftarrow z+\mathrm{stopgrad}\big(q(z)-z\big)$\tcp*{forward value identical to $q(z)$}
+		$g\leftarrow\nabla_z\,\ell\big(f(\tilde q(z)),y\big)\big|_{z=x+\delta}$\;
+		$\delta\leftarrow\mathrm{clip}\big(\delta+\alpha\,\mathrm{sign}(g),\,-\varepsilon,\,\varepsilon\big)$\;
+	}
+	\KwHyper{for a randomized defense, average the gradient over noise samples (EOT)}
+	\Return{$x+\delta$}
+\end{algorithm}
+
+The key is that \emph{the forward value of $\tilde q$ is exactly the same as that of $q$}. So BPDA does not bypass the defense. The defense is operating as it is; all that changed is how the gradient is read. \textbf{This is not cheating but proper evaluation.}
+
+\subsection{Arguing Why Defenses That Obfuscate Gradients Are Fake}\labsubsec{48.6.4}
+The argument takes two lines.
+
+First, gradient masking does not change the decision boundary much (\refdef{48.6.1-masking}). So the \emph{existence} of adversarial examples does not change much either. Most of the misclassified inputs that existed before the defense still exist after it (if the boundary changes a little, as with the quantization of \refsubsec{48.6.5}, that much changes).
+
+Second, a robustness claim is a claim about existence: ``there is no point in the allowed set that causes misclassification.'' Since existence has hardly changed, a claim that robustness increased greatly does not hold. What changed is our \emph{ability to find} those points.
+
+\begin{kaobox}[title=In one sentence]
+	\textbf{Gradient masking does not make the model stronger; it only makes our attack weaker.} Robustness is a property of the model; the failure of an attack is a property of ours.
+\end{kaobox}
+
+\subsection{Building and Defeating a Gradient-Masking Defense}\labsubsec{48.6.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH48/48_6_5_gradient_masking.ipynb}.} The defense is ten lines: attach $L$-level input quantization in front of the model. The undefended model has clean accuracy $0.9760$, and $0.3227$ under PGD ($0.2$).
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Same Model, Four Evaluations]{$\varepsilon=0.2$. The last column is the mean magnitude of the input gradient passed through the defense.}
+	\labtab{48.6.5-defense}
+	\begin{tabular}{@{}cccccc@{}}
+		\toprule
+		\bfseries $L$ & \bfseries Clean & \bfseries PGD & \bfseries Random & \bfseries BPDA & \bfseries $|\nabla_x\ell|$ \\
+		\midrule
+		$4$  & $0.9480$ & $0.9480$ & $0.7347$ & $0.5200$ & $0.00\mathrm{e}{+}00$ \\
+		$8$  & $0.9707$ & $0.9707$ & $0.8160$ & $0.4253$ & $0.00\mathrm{e}{+}00$ \\
+		$16$ & $0.9773$ & $0.9773$ & $0.8920$ & $0.3620$ & $0.00\mathrm{e}{+}00$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Read just the $L=8$ row. Measured with PGD it is $0.9707$, \emph{exactly the same as the clean accuracy}. Compared with the $0.3227$ of the undefended model, it is overwhelming. Published alone, this number would make it a state-of-the-art defense.
+
+We check the three signals. \textbf{Signal 1.} The mean magnitude of the input gradient passed through the defense is $0.00\mathrm{e}{+}00$. It is exactly $0$ in floating point, so PGD cannot move at all from its first step. \textbf{Signal 2.} A random-sign attack that uses no gradient at all gives $0.8160$, $0.1547$ stronger than PGD. \textbf{Signal 3.} Enlarging $\varepsilon$ by a factor of $16$, from $0.2$ to $3.2$, leaves the accuracy under PGD unchanged at $0.9707$, even though the budget exceeds five times the pixel standard deviation.
+
+All three fired, so we re-evaluate with \refalg{48.6.3-bpda}. Approximating the quantization by the identity in the backward pass only gives $0.4253$ at $\varepsilon=0.2$, $0.0193$ at $\varepsilon=0.4$, and $0.0000$ at $\varepsilon=0.8$. \textbf{One line makes the defense disappear.} And while $0.4253$ is higher than the $0.3227$ of the undefended model, that difference is the effect of quantization erasing small perturbations by rounding, not the result of a changed decision boundary.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_48_6_5.pdf}
+	\caption[Building and Defeating Gradient Masking]{(a) Four evaluations of the same model. Looking only at PGD, the defense seems perfect. (b) The input gradient passed through the defense --- exactly $0$. (c) Even as the budget grows, the accuracy under PGD does not move (diagnostic signal 3). (d) The PGD perturbation stays at the origin.}
+	\labfig{48.6.5-fig}
+\end{figure*}
+
+\subsection{When Many Published Defenses Collapsed before Adaptive Attacks}\labsubsec{48.6.6}
+This is not a hypothetical story. Of nine defenses published at a major conference, seven relied on gradient masking, and six of those were completely broken by adaptive attacks within the same conference cycle\sidecite{athalye2018obfuscated}. Later, a study re-evaluated thirteen defenses and found lower robustness than originally reported for every one of them\sidecite{tramer2020adaptive}.
+
+This is this book's \textbf{eleventh reproducibility case} (\refapx{app-repro}).
+
+That the pattern repeats is itself what matters, because it points not to the carelessness of individual researchers but to \textbf{a structural flaw in the evaluation procedure}. The person who built a defense is in the best position to design an attack that breaks it, yet the incentives point exactly the other way.
+
+\subsection{The Establishment of the Norm of Designing and Reporting One's Own Adaptive Attacks}\labsubsec{48.6.7}
+So a norm was formed: whoever proposes a defense designs \emph{the strongest attack that knows the defense} and reports it alongside\sidecite{carlini2019evaluating}. Standardized attack suites and public leaderboards support that norm\sidecite{croce2020reliable,croce2021robustbench}.
+
+\begin{kaobox}[title=Norm 4 set by this section]
+	\textbf{When reporting a defense, state together (1) the values of the three diagnostic signals, (2) the adaptive attack one designed and its result, and (3) why one believes that attack is the best.} \rqspec\ Without these three, the reported robust accuracy is a property not of the defense but of the list of attacks the authors tried.
+\end{kaobox}
+
+This norm has the same form as those set up by \refch{CH46} and \refch{CH47}. What \refsec{46.8} demanded of attribution claims and \refsec{47.6} of interpretive claims is demanded here of defense claims: \emph{attempt to refute one's own claim, and report the result alongside it.}
+
+\begin{exercise}\labexercise{48.6}
+	In \reftab{48.6.5-defense}, the accuracy under BPDA is $0.5200$ at $L=4$ and $0.3620$ at $L=16$: the coarser the levels, the higher it is. Decide whether this is (a) a genuine effect of coarse quantization actually erasing small perturbations, or (b) the identity approximation of BPDA getting worse under coarse quantization, so that the attack weakens. Hint: measure while varying the ratio of the quantization grid spacing to $\varepsilon$, and see how the two explanations part ways for $\varepsilon$ larger than the grid spacing.
+\end{exercise}
+
+\clearpage
+
+\section{The Sample Complexity of Robustness and Theoretical Limits}\labsec{48.7}
+Everything we have seen so far has been a story about algorithms. This section asks whether there is a line that no algorithm, however well made, can cross. The answer is ``yes,'' but how to read that ``yes'' is the second half of this section.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Why does robust learning require more samples?
+	\item With what tools is inevitability in high dimensions argued?
+	\item May this result be read as ``impossible''?
+\end{enumerate}
+
+\subsection{The Result That Robust Learning Requires More Samples}\labsubsec{48.7.1}
+\begin{definition}[Robust Sample Complexity]\labdef{48.7.1-robsc}
+	For a family of distributions $\mathcal P$ and a threat model $\mathcal S$, the minimum number of samples a learning algorithm needs in order to output, with probability $1-\eta$, a classifier with robust error $\leq\tau$ is called the \emph{robust sample complexity}.
+\end{definition}\index{robust sample complexity}
+
+There is a result that in a Gaussian model, in a regime where a single sample suffices for standard classification, robust classification needs $\Omega(\sqrt d)$ samples\sidecite{schmidt2018adversarially}. What matters is that this is \emph{not a limit of a particular algorithm but a lower bound that no algorithm can avoid}.
+
+\subsection{Hardness from the Viewpoint of Computational Complexity}\labsubsec{48.7.2}
+There are also cases where the bottleneck is not samples but \emph{computation}. One can construct data distributions for which a robust classifier exists statistically but finding it in polynomial time is hard\sidecite{bubeck2019adversarial}. From this viewpoint, adversarial examples arise not from a lack of information but from \emph{a lack of computational resources}.
+
+All three strands of explanation have now appeared: geometry (\refsec{48.2}), statistics (\refsubsec{48.7.1}), and computation (here). The three are not mutually exclusive, and each becomes the bottleneck for a different kind of data distribution.
+
+\subsection{Inevitability in High Dimensions Seen through the Isoperimetric Inequality}\labsubsec{48.7.3}
+The cleanest argument comes from the concentration of measure.
+
+\begin{theorem}[Isoperimetric Lower Bound]\labthm{48.7.3-iso}
+	Under the standard Gaussian measure $\gamma$, for any measurable set $A$ and $\varepsilon>0$,
+	\begin{equation}
+		\gamma(A_\varepsilon)\ \geq\ \Phi\big(\Phi^{-1}(\gamma(A))+\varepsilon\big),
+		\quad A_\varepsilon=\{x:\mathrm{dist}_2(x,A)\leq\varepsilon\}
+		\labeq{48.7.3-iso}
+	\end{equation}
+	with equality for half-spaces. Taking $A$ to be the error set of a classifier gives
+	\begin{equation}
+		\text{robust error}\ \geq\ \Phi\big(\Phi^{-1}(\text{standard error rate})+\varepsilon\big).
+		\labeq{48.7.3-bound}
+	\end{equation}
+\end{theorem}
+
+Here is how to read it: \textbf{unless the standard error rate is exactly $0$, the robust error is necessarily larger, and by how much is determined by the standard error rate and $\varepsilon$ alone.} Neither the model's architecture nor the training method enters.
+
+\refsubsec{48.7.5} checks that this formula holds \emph{with equality} for linear classifiers. Equality must hold, because the error set of a linear classifier is a half-space, and half-spaces are the extremal sets of the Gaussian isoperimetric problem. The largest difference measured was $0.00308$.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[scale=1.0, font=\scriptsize]
+		\fill[gray!12] (-2.6,-1.7) rectangle (3.4,1.7);
+		\fill[okVerm!22] (-2.6,-1.7) rectangle (-0.9,1.7);
+		\fill[okVerm!10] (-0.9,-1.7) rectangle (0.35,1.7);
+		\draw[okVerm, very thick] (-0.9,-1.7) -- (-0.9,1.7);
+		\draw[okVerm!60, thick, dashed] (0.35,-1.7) -- (0.35,1.7);
+		\draw[<->, okGreen!70!black, very thick] (-0.9,-1.38) -- (0.35,-1.38);
+		\node[okGreen!55!black, anchor=north, font=\scriptsize] at (-0.28,-1.43) {$\varepsilon$};
+		\node[okVerm, anchor=south east, font=\scriptsize, align=right] at (-0.95,1.0)
+			{error set $A$\\$\gamma(A)=\delta$};
+		\node[okVerm!70, anchor=south west, font=\scriptsize, align=left] at (0.42,1.0)
+			{$\varepsilon$-expansion $A_\varepsilon$\\$\gamma(A_\varepsilon)=\Phi(\Phi^{-1}(\delta)+\varepsilon)$};
+		\draw[domain=-2.6:3.4, samples=90, smooth, okSky!80!black, very thick]
+			plot (\x, {1.35*exp(-(\x-0.4)*(\x-0.4)/1.6)-1.7});
+		\node[okSky!70!black, anchor=west, font=\scriptsize] at (1.85,-0.72) {$\gamma$};
+		\node[anchor=north, font=\scriptsize, align=center, text width=84mm] at (0.4,-2.1)
+			{The half-space is the extremal set --- no set of the same measure can expand less.\\
+			 So \refeq{48.7.3-bound} becomes a lower bound for \textbf{every} classifier.};
+	\end{tikzpicture}
+	\caption[Isoperimetric Expansion]{The picture of \refthm{48.7.3-iso}. Inflating the error set by $\varepsilon$ gives a set that contains the robust error set.}
+	\labfig{48.7.3-iso}
+\end{figure}
+
+\subsection{Computing the Ratio of the Two Sample Complexities in the Gaussian Model}\labsubsec{48.7.4}
+In the model of \refeq{48.2.4-gauss}, the optimal direction is $w=\mathbf 1/\sqrt d$, the standard error rate is $\Phi(-\theta)$, and the $L_\infty$ robust error is $\Phi(-(\theta-\varepsilon\sqrt d))$. With finite samples, $\hat w$ deviates from the true direction by an angle $\approx\sqrt{d/n}/\theta$, so the margin shrinks to $\theta\cos$. Writing the two conditions side by side gives
+
+\begin{align}
+	\text{standard target:}&\quad \theta\cos\angle(\hat w,w)\ \geq\ z_\tau, \notag\\
+	\text{robust target:}&\quad \theta\cos\angle(\hat w,w)-\varepsilon\|\hat w\|_1\ \geq\ z_\tau .
+	\labeq{48.7.4-two}
+\end{align}
+
+The additional term in the second line, $\varepsilon\|\hat w\|_1\approx\varepsilon\sqrt d$, grows with dimension, so reaching the same $\tau$ requires making $\cos$ closer to $1$, and $n$ grows accordingly.
+
+\begin{kaobox}[title=Mismatched scales of comparison flip the ratio]
+	In \refsubsec{48.7.5}, when we first set the targets as ``$1.5$ times each one's limiting value,'' the robust side appeared to need \emph{fewer} samples. Since the limit of the robust error ($\approx0.19$) is larger than the limit of the standard error rate ($\approx0.02$), the same multiplier becomes a much looser absolute criterion. \textbf{A ratio of sample sizes that does not match the absolute difficulty of the two targets has no content.} Only when the two are matched to the same target error does the gap show.
+\end{kaobox}
+
+\subsection{Convergence Rates of Robust and Standard Accuracy as a Function of the Number of Samples}\labsubsec{48.7.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH48/48_7_5_sample_complexity.ipynb}.} With $d=500$, $\theta=2.0$, $\varepsilon=0.05$ ($L_\infty$), we measure both errors with the same estimator.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Number of Samples and the Two Errors]{The training method and the estimator are the same. Only the number of samples has changed (averages over $12$ runs).}
+	\labtab{48.7.5-n}
+	\begin{tabular}{@{}rccc@{}}
+		\toprule
+		\bfseries $n$ & \bfseries Standard error rate & \bfseries Robust error & \bfseries Difference \\
+		\midrule
+		$25$      & $0.2055$ & $0.5260$ & $0.3205$ \\
+		$100$     & $0.0888$ & $0.3325$ & $0.2437$ \\
+		$1\,000$  & $0.0289$ & $0.1995$ & $0.1706$ \\
+		$10\,000$ & $0.0224$ & $0.1862$ & $0.1638$ \\
+		limit       & $0.0223$ & $0.1894$ & --- \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Measuring the number of samples needed to reach the same target error $0.05$ reveals the gap. In the regime $\theta=d^{1/4}$, $\varepsilon\sqrt d=0.25\,\theta$, the standard side needs only three or four samples ($3$–$4$), while the robust side needs ten to sixteen, and the ratio grows with dimension, from $3.2$ at $d=100$ to $5.3$ at $d=6400$. While the dimension grows $64$-fold, $\sqrt d$ grows $8$-fold, yet this ratio grew only $1.7$-fold. The $\Omega(\sqrt d)$ result seen earlier is a \emph{lower bound} that binds every algorithm, whereas this ratio was measured for one estimator and one target error ($0.05$), so there is no reason for the two to grow at the same rate. What is confirmed is only the direction: it grows with dimension.
+
+Note also that in the table the robust error at $n=10\,000$ ($0.1862$) is slightly below the limit ($0.1894$). The limit is the infinite-sample value of the same estimator, not the minimum of the robust error, so a finite-sample estimate can fall below it, and the sampling error of the average over twelve runs is of the same scale.
+
+The same shape appears in a convolutional network. The standard accuracy is already practically saturated at $n=1000$, at $0.9690$ ($0.9700$ at $n=6000$), while the robust accuracy of adversarial training keeps moving, from $0.8385$ at $n=1000$ to $0.8515$ at $n=6000$. Since this is a toy task whose only signal is the nine blob pixels, both saturate quickly, but it is clear which one saturates later.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_48_7_5.pdf}
+	\caption[Sample Complexity of Robust Learning]{(a) The same estimator, yet the two errors converge at different rates. (b) Numbers of samples needed to reach the same target error. (c) The Gaussian isoperimetric lower bound --- if the standard error rate is not $0$, a gap necessarily opens. (d) In a convolutional network, too, the robust curve saturates later.}
+	\labfig{48.7.5-fig}
+\end{figure*}
+
+\subsection{A Lower Bound for Particular Data Models}\labsubsec{48.7.6}
+\refthm{48.7.3-iso} concerns the Gaussian measure. The lower bound of \refsubsec{48.7.1}, too, concerns a particular family of distributions. There is no guarantee that real image distributions satisfy those assumptions.
+
+In fact, there is evidence in the opposite direction. Natural images cluster near low-dimensional manifolds, and in such structures the isoperimetric argument does not apply as it stands. The result that adding unlabeled data greatly raised robust accuracy\sidecite{carmon2019unlabeled} suggests that, on real distributions, the bottleneck was not a fundamental lack of information but a lack of \emph{labeled} samples.
+
+\begin{kaobox}[title=Reporting discipline]
+	Technical fact: for some data models, a lower bound on the robust sample complexity is proven.\\[3pt]
+	Normative statement: so the sentence ``robustness is impossible in principle'' does not follow from this result. The lower bound is true \emph{in that model}, and that real distributions are that model must be proved separately.
+\end{kaobox}
+
+\subsection{A Matter of Cost, Not Impossibility in Principle}\labsubsec{48.7.7}
+Here is how to read the results of this section correctly. Robustness is \emph{not free}: it costs more samples, more computation, and, for some distributions, even accuracy. That is different from \emph{impossible}.
+
+\reftab{48.4.5-sweep} shows the difference. With enough samples and computation, the robust accuracy on this task rose from $0.3320$ to $0.8530$ while the clean accuracy stayed the same. The theoretical lower bound lies somewhere above that, but what we run into in practice is usually not the lower bound but the budget.
+
+\begin{exercise}\labexercise{48.7}
+	\refeq{48.7.3-bound} concerns $L_2$ distance. Check what happens if an $L_\infty$ budget $\varepsilon_\infty$ is converted into an $L_2$ radius $\varepsilon_\infty\sqrt d$ and substituted. In \refsubsec{48.7.5} the finite-sample $\hat w$ has $\|\hat w\|_1<\sqrt d$, so this conversion overestimates the robust error. Discuss in which direction the error goes, and whether or not it invalidates the lower-bound argument.
+\end{exercise}
+
+\clearpage
+
+\section{Robustness under Natural Distributions}\labsec{48.8}
+What we have dealt with so far is the worst case. What a deployed system actually meets is usually not the worst case but a \emph{different} distribution: a different camera, different lighting, a different season. This section asks whether the two kinds of robustness are the same. The answer is no, and that fact sums up the conclusion of this whole chapter.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How strongly are robustness to common corruptions and adversarial robustness correlated?
+	\item What experiment reveals texture bias?
+	\item What happens when one overfits a corruption benchmark?
+\end{enumerate}
+
+\subsection{The Low Correlation between Common-Corruption Robustness and Adversarial Robustness}\labsubsec{48.8.1}
+\emph{Common corruptions} are degradations that actually occur often, such as noise, blur, weather, and compression. A benchmark that collects them systematically serves as the standard\sidecite{hendrycks2019benchmarking}. A large-scale survey across natural distribution shifts reports that improvement along one axis does not carry over well to others\sidecite{taori2020measuring}.\index{common corruptions}
+
+In \refsubsec{48.8.5} we measured both values for six training methods. After the clean accuracies were matched to $0.9650$–$0.9735$ to make them comparable, the correlation between the mean corruption accuracy and the $L_\infty$ robust accuracy was $-0.503$ (six points; $-0.559$ on the five that remain when adversarial training is excluded). \textbf{It is not merely low but negative.}
+
+\subsection{Formalizing Texture Bias and Designing a Cue-Conflict Experiment}\labsubsec{48.8.2}
+Which cue a model uses cannot be learned from its in-distribution accuracy, because if two cues move together in the data, learning either gives the same accuracy. To reveal it, the two must be separated.
+
+\begin{definition}[Cue-Conflict Stimuli and Shape Following]\labdef{48.8.2-cue}
+	When two cues $A$ and $B$ move together with correlation $\rho$ in the training distribution and the label is determined by $A$, a test input in which the value of $B$ is set to disagree with $A$ is called a \emph{cue-conflict stimulus}. The fraction of such stimuli on which the model follows $A$ is called the \emph{$A$-following rate}\sidecite{geirhos2019imagenet}.
+\end{definition}\index{cue-conflict stimulus}\index{shape-following rate}
+
+With real images, these are made by compositing the shape of one image with the texture of another. In our toy, we take the \emph{shape} to be a single $5\times5$ block in the center and the \emph{texture} to be a repeating pattern covering the whole image.
+
+\begin{kaobox}[title=What the measurement overturned --- a cue that cannot be read is not a cue]
+	When we used a checkerboard of period $2$ as the texture plate, the shape-following rate came out as $1.0000$. It looks as if there is no texture bias at all, but that is not so. \textbf{A $2\times2$ max-pooling window always sees both signs of the checkerboard together, so the sign is erased.} The model did not ignore that cue; it \emph{could not read it}. When we switched to horizontal stripes of width $4$ (period $8$), the pooling window fit within a single stripe, the sign survived, and at the same amplitude the shape-following rate became $0.0000$. \emph{A cue-conflict experiment is valid only when both cues are readable by the model.} \rqspec
+\end{kaobox}
+
+\begin{figure}[!tbp]
+	\centering
+	\begin{tikzpicture}[scale=0.84, font=\scriptsize,
+		bx/.style={draw, rounded corners=3pt, minimum width=28mm, minimum height=15mm,
+			align=center, font=\scriptsize}]
+		\node[bx, fill=okSky!12, draw=okSky!70] (tr) at (0,0)
+			{\textbf{Training}\\[1pt]shape sign $=$ texture sign\\[1pt]learning either one\\gives the same accuracy};
+		\node[bx, fill=okVerm!12, draw=okVerm!70] (te) at (4.9,0)
+			{\textbf{Test (conflict)}\\[1pt]shape sign $=-$ texture sign\\[1pt]what was learned\\is revealed};
+		\draw[-{Latex[length=2mm]}, gray!70] (tr) -- (te);
+		\node[draw, rounded corners=2pt, fill=okGreen!12, draw=okGreen!70,
+			font=\scriptsize, align=center, text width=56mm] (g) at (4.9,-1.75)
+			{follows shape $\Rightarrow$ shape following $\to1$};
+		\node[draw, rounded corners=2pt, fill=okYellow!22, draw=okYellow!80!black,
+			font=\scriptsize, align=center, text width=56mm] at (4.9,-2.55)
+			{follows texture $\Rightarrow$ shape following $\to0$};
+		\draw[-{Latex[length=1.8mm]}, gray!70] (te.south) -- (g.north);
+		\node[anchor=north, font=\scriptsize, align=center, text width=96mm] at (2.45,-3.45)
+			{i.i.d. accuracy is $1.0000$ in both cases. \textbf{As long as one measures within the distribution, one cannot tell which cue was learned.}};
+	\end{tikzpicture}
+	\caption[Designing a Cue-Conflict Experiment]{The design of \refdef{48.8.2-cue}. What does not separate in training is separated at test time.}
+	\labfig{48.8.2-cue}
+\end{figure}
+
+There is one more measurement. With the amplitude of the shape cue fixed at $0.45$ and the texture amplitude swept, the shape-following rate flipped sharply: $0.9965$ at $0.05$, $0.8675$ at $0.10$, $0.1855$ at $0.15$, and $0.0245$ at $0.20$. The turning point at which the shape-following rate passes $0.5$ lies between amplitudes $0.10$ and $0.15$, at roughly $0.13$.
+
+We can compute where this value comes from. The shape covers $25$ pixels with amplitude $0.45$ and the texture covers $256$ pixels with amplitude $a$, so the energies of the two cues become equal at $0.45\sqrt{25/256}=0.141$. The turning point lies right near it. \textbf{The model follows not the strength per pixel but the amount of evidence gathered.} Even when the shape is three times as intense per pixel, it loses to a texture spread over a wide area. On this toy task, that is the mechanical identity of texture bias: not taste but integration. Testing this prediction again on another task is \refexercise{48.8}.
+
+\subsection{Augmentation-Based Mitigation and Its Limits}\labsubsec{48.8.3}
+The natural remedy is to put the corruptions in as augmentation. It works well, but \emph{only for what was put in}. Studies that systematically examined the interaction between augmentations and corruptions report that an augmentation helps only on corruptions whose frequency characteristics overlap with its own\sidecite{yin2019fourier,mintun2021interaction}. Attempts to widen the overlap by randomly composing different augmentations are the response\sidecite{hendrycks2020augmix}.
+
+\subsection{Predicting and Verifying Which Augmentation Helps against Which Corruption}\labsubsec{48.8.4}
+Attaching a story after looking at the table explains any result. So \textbf{we write down the predictions first.}
+
+\begin{algorithm}[!htbp]
+	\caption{Augmentation--corruption audit procedure}\labalg{48.8.4-augaudit}
+	\KwIn{set of augmentations $\mathcal A$, set of corruptions $\mathcal C$, reference model}
+	\KwOut{table of predictions and table of measurements, and their difference}
+	\ForEach{$a\in\mathcal A$}{
+		\textbf{before measuring}, write down the $c\in\mathcal C$ that overlap with the invariance $a$ creates\tcp*{prediction \rqspec}
+	}
+	\ForEach{$a\in\mathcal A$}{
+		train with augmentation by $a$ alone and \textbf{check the clean accuracy first}\;
+		\lIf{the clean accuracy is much lower than that of the reference model}{the row is not comparable (lower the augmentation strength)}
+		measure the accuracy on every $c\in\mathcal C$ and record the difference from the reference model\;
+	}
+	report separately the mean change in predicted cells and in unpredicted cells\;
+	\textbf{record missed predictions as they are}\tcp*{this is why they are written down first}
+	\KwHyper{augmentation probability and strength (changing the whole batch makes the clean accuracy collapse)}
+	\Return{the two tables and their difference}
+\end{algorithm}
+
+\begin{kaobox}[title=What the measurement overturned --- augmentation that covers the whole batch collapses the comparison]
+	At first we applied augmentation to the whole batch at a fixed strength. The \emph{clean} accuracy of the brightness-augmented model then became $0.5645$, and that of the shift-augmented model $0.7860$, because the models had never once seen a clean input. Placing the corruption profiles of such models side by side and computing correlations would measure not robustness but \emph{the degree of training failure}. Once we changed it to apply augmentation to only half of each batch, with a strength drawn at random from $[0,s]$, the clean accuracies of all six models fell within $0.9650$–$0.9735$. \textbf{To compare profiles, one must first make them comparable.} \rqctrl
+\end{kaobox}
+
+\subsection{Accuracy Loss by Corruption Type and Its Correlation with Adversarial Robustness}\labsubsec{48.8.5}
+\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH48/48_8_5_corruption_correlation.ipynb}.} We measure six training methods, five corruptions (strength $0.5$), and the $L_\infty~0.2$ robust accuracy.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Corruption Profiles and Adversarial Robustness]{The clean accuracies of all models are matched within $0.9650$–$0.9735$.}
+	\labtab{48.8.5-corrupt}
+	\footnotesize\setlength{\tabcolsep}{2.8pt}
+	\begin{tabular}{@{}L{18mm}ccccccc@{}}
+		\toprule
+		\bfseries Training & \bfseries Noise & \bfseries Blur & \bfseries Contrast & \bfseries Brightness & \bfseries Shift & \bfseries Mean & \bfseries Adv.\ $0.2$ \\
+		\midrule
+		standard            & $0.948$ & $0.967$ & $0.971$ & $0.528$ & $0.757$ & $0.8342$ & $0.3015$ \\
+		noise aug.        & $0.952$ & $0.967$ & $0.975$ & $0.538$ & $0.761$ & $0.8384$ & $0.4075$ \\
+		blur aug.        & $0.949$ & $0.966$ & $0.971$ & $0.542$ & $0.751$ & $0.8360$ & $0.3385$ \\
+		brightness aug.        & $0.946$ & $0.956$ & $0.971$ & $0.969$ & $0.750$ & $0.9182$ & $0.2845$ \\
+		shift aug.        & $0.942$ & $0.947$ & $0.965$ & $0.512$ & $0.921$ & $0.8573$ & $0.3335$ \\
+		adversarial training      & $0.945$ & $0.971$ & $0.973$ & $0.558$ & $0.661$ & $0.8216$ & $0.8535$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Three things can be read.
+
+\textbf{First, the two axes diverge.} The highest mean corruption accuracy belongs to brightness augmentation ($0.9182$), yet that model's adversarial robustness is the lowest of the six ($0.2845$). Adversarial training, by far the most adversarially robust ($0.8535$), comes last in mean corruption accuracy ($0.8216$). The correlation is $-0.503$.
+
+\textbf{Second, an augmentation gives only the invariance it creates.} The mean change in the predicted cells is $+0.1519$, against $-0.0026$ in the other cells. Two of the four predictions clearly came true. The noise cell of noise augmentation ($+0.004$) is the same size as the wobble in the other cells, so it can hardly be counted as a hit, and blur augmentation missed with $-0.0010$ on blur, because the standard model was already near the ceiling at $0.967$. \textbf{Not erasing missed predictions is the reason for writing predictions down first.}
+
+\textbf{Third, adversarial training actually got worse on the shift corruption} ($0.757\to0.661$). It is the same story that \reftab{48.4.7-outside} told.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_48_8_5.pdf}
+	\caption[Common Corruptions and Adversarial Robustness]{(a) The two kinds of robustness of six training methods --- the correlation is negative. (b) Change in corruption accuracy by augmentation. The black outlines are the predictions written down before measurement. (c) Sweeping the texture amplitude leaves the i.i.d. accuracy unchanged while the cue in use flips. (d) Training stimuli and cue-conflict stimuli.}
+	\labfig{48.8.5-fig}
+\end{figure*}
+
+\subsection{Not Treating the Two Goals as One}\labsubsec{48.8.6}
+The single word ``robustness'' refers to at least three different things: worst-case robustness within a norm ball, robustness to common corruptions, and robustness across distribution shifts in general. The three are different axes, and as \reftab{48.8.5-corrupt} shows, a method that raises one axis can lower another.
+
+This fact meets the theme of all of Part~8. \textbf{Trustworthiness is not a single metric but a set of goals, and stating the trade-offs among them is the minimum requirement.} As with faithfulness and understandability in \refch{CH46}, and completeness and simplicity in \refch{CH47}, so it is here.
+
+\subsection{How Putting a Benchmark's Corruption Types into Augmentation Invalidates the Evaluation}\labsubsec{48.8.7}
+One last trap remains. Put the corruption types of a corruption benchmark directly into augmentation, and that benchmark's number goes up. But what the number was meant to measure (robustness to degradations \emph{not seen}) is no longer measured.
+
+Splitting \reftab{48.8.5-corrupt} into corruptions that were put in and corruptions that were not reveals a difference of orders of magnitude. The mean gain on corruptions that were put in is $+0.1519$; on those that were not, $-0.0026$. The ``mean corruption accuracy of $0.9182$'' of the brightness-augmented model is the result of having seen one of the five corruptions in training, not general robustness.
+
+\begin{kaobox}[title=Norm 5 set by this section]
+	\textbf{When reporting corruption robustness, state separately the corruption types seen in training and those not seen.} \rqspec\ And do not merge common-corruption robustness and adversarial robustness into a single ``robustness'' number. In this experiment the two showed a negative correlation.
+\end{kaobox}
+
+\begin{exercise}\labexercise{48.8}
+	In \refsubsec{48.8.2}, the turning point was near the amplitude $0.141$ at which the \emph{energies} of the two cues become equal. Test this prediction in another way. If the size of the shape block is changed from $5\times5$ to $3\times3$ and $7\times7$, the predicted turning points are $0.45\sqrt{9/256}=0.084$ and $0.45\sqrt{49/256}=0.197$ respectively. Measure the two cases and compare them with the prediction, and if they disagree, discuss what the direction of the disagreement suggests. In particular, take into account that max pooling treats wide patterns and narrow blocks differently.
+\end{exercise}
+
+\clearpage
+
+\section*{Chapter Summary}
+\addcontentsline{toc}{section}{Chapter Summary}
+
+This chapter started from a single fact. Adding to each pixel a value smaller than a third of the standard deviation \emph{in the right direction} drops the accuracy from $0.9700$ to $0.3320$, while scattering the same magnitude at random leaves it almost unchanged at $0.9120$.
+
+There were two explanations of that fact, and both were true. On the geometric side, the required budget shrinks as $d^{-1/2}$ ($\varepsilon^\star\sqrt d$ stayed constant at $1.31$–$1.34$). On the data side, adversarial directions really do carry predictive signal (a model that learned from data whose labels all look wrong to a person reached $0.5945$ on the clean test, against $0.4985$ for the control). And yet that signal does not sit on the ``important pixels'' (the share on the correct region was $1.13$ times the uniform baseline).
+
+On the defense side, we saw that adversarial training really works ($0.3320\to0.8530$, with the clean accuracy unchanged), and confirmed with a control of equal cost that the gain comes from the objective, not from the amount of compute. We also saw that the gain holds only within the ball it was trained on.
+
+But what will last longest from this chapter is not a method but \textbf{something about evaluation}. Ten lines of input quantization made the accuracy under PGD exactly equal to the clean value ($0.9707$), and it stayed there even when the budget was enlarged by a factor of $16$. Yet the input gradient passed through the defense was exactly $0$: the attack never even started. Changing one line of the backward pass brought it to $0.4253$.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Reporting Protocol for Robustness Claims]{What must accompany each kind of claim. Without it, the number cannot be verified.}
+	\labtab{48.9-report}
+	\begin{tabular}{@{}L{35mm}L{63mm}@{}}
+		\toprule
+		\bfseries Claim & \bfseries What must be reported with it \\
+		\midrule
+		``the robust accuracy is $x$''
+		& the norm and $\varepsilon$, the scale of the data (pixel standard deviation), the attack algorithm, and the numbers of iterations and restarts \rqspec \\
+		``this attack is strong enough''
+		& evidence of saturation: increasing the number of iterations no longer lowers the value \\
+		``this defense works''
+		& the values of the three diagnostic signals, and the adaptive attack one designed with its result \rqint \\
+		``adversarial training is better''
+		& a standard-training baseline with the same \emph{compute} \rqctrl \\
+		``there is / is not a trade-off''
+		& on which data distribution, with clean and robust accuracy reported together \\
+		``certified at radius $R$''
+		& $\sigma$, the number of samples $n$, the significance level $\alpha$, and $R_{\max}=\sigma\Phi^{-1}(\alpha^{1/n})$ \\
+		``the certification is conservative / wrong''
+		& whether the certified classifier and the attacked classifier are the same --- if the smoothed classifier was certified, whether it was attacked with EOT \\
+		``robust to corruptions''
+		& a table split into corruptions seen and not seen in training, and the clean accuracies of all models \rqctrl \\
+		``uses shape rather than texture''
+		& a check that both cues are readable by the model, and the i.i.d. accuracy \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Of the nine rows of \reftab{48.9-report}, four are ones that we ourselves violated during this chapter's experiments and that the measurements caught: we ran adversarial training without a budget ramp and got a constant predictor; we certified the smoothed classifier but attacked the base classifier, making the certification look wrong; we compared the corruption profiles of models whose clean accuracy had collapsed because augmentation was applied to the whole batch; and we nearly concluded ``no texture bias'' by using an unreadable checkerboard as the texture cue. \textbf{A protocol exists not to prevent other people's mistakes but to catch one's own.}
+
+Written as one sentence, the conclusion of this chapter is this.
+
+\begin{kaobox}[title=Conclusion of Chapter 48]
+	\textbf{Robustness is not a property of a model but a property attached to the pair of a model and a threat model, and a reported robustness number depends on the strength of the attack that measured it.} So the minimal form of a robustness claim is not ``this model is robust'' but ``under this threat model, against this attack, it is this much.''
+\end{kaobox}
+
+The next chapter takes up this problem from another angle. Here the inputs were changed adversarially, but what a deployed system meets more often is a situation in which \emph{the distribution itself gradually changes}. \refsec{48.8} came up to that threshold, and \refch{CH49} deals with it head-on.
+
+\vfill
+
+\begin{marginfigure}[-.2cm]
+	\includegraphics{images/fig_48_kerckhoffs.jpg}
+	\caption{Auguste Kerckhoffs}
+\end{marginfigure}
+
+\begin{kaobox}[title=Even if it falls into enemy hands]
+	In January and February 1883, a paper titled ``La cryptographie militaire'' (Military Cryptography) appeared in two parts in a French journal of military science. Its author was Auguste Kerckhoffs (1835--1903), a Dutch-born professor of languages who taught German in Paris. In an age when the telegraph was transforming communication on the battlefield, he set out six requirements that a military cipher system should meet.
+
+	The second requirement has come down under his name: \emph{the system must not require secrecy, and it must be able to fall into the enemy's hands without inconvenience.} Since the enemy will someday get hold of the equipment and the rules, which is not an assumption but a matter of time, the only thing security can rest on is what can be changed, namely the key. Later, Shannon restated the same requirement as ``the enemy knows the system.''
+
+	Translated into this chapter's vocabulary, this is a demand to write the threat model honestly. A robustness claim that does not state what the attacker knows cannot be tested, and a defense that relies on concealment collapses the moment the concealment is lifted. This chapter's verdict that gradient masking is not a defense, and the principle of adaptive attacks that the defense is not hidden from the attacker, rewrite this sentence of 140 years ago.
+
+	In his later years he devoted himself to an entirely different dream. From 1885 he threw himself into the movement for the artificial language Volapük, writing textbooks and lecturing across France, Spain, and Scandinavia, and at the 1887 Munich congress he was elected director of the newly founded Volapük Academy. The 1889 world congress he organized in Paris is said to have been conducted entirely in Volapük. But he, who wanted to refine the language, split with its creator Johann Martin Schleyer, who regarded the language as his own, and within a few years the movement collapsed.
+
+	He was a man who dreamed, in cryptography, of security that does not rely on secrecy, and in language, of a tongue that everyone knows. He died in Paris in 1903, and his name remains on the principle.
+\end{kaobox}
