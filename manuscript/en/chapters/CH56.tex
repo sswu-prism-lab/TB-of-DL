@@ -1,0 +1,1424 @@
+% translated-from: d44eeea chapters/CH56.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Evaluation}\labch{CH56}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}T}{he} previous two chapters were the story of \emph{making} models. This chapter is the story of \emph{measuring} what was made. Coming later in order does not make it less important; quite the opposite. Every time we said ``it got better'' in the preceding fifty-five chapters of this book, the basis of that judgment was some measurement, and \textbf{if that measurement was wrong, everything built on it is shaken.}
+
+The casebook of \refapx{app-repro} showed this thirteen times. An explanation cited for nearly a decade as the reason batch normalization works was refuted (\refsec{8.2}); much of the accuracy a new architecture supposedly gained came from its training recipe (\refsubsec{11.9.5}); a link-prediction leaderboard was effectively a contest in memorizing inverse relations (\refsubsec{15.7.7}); and a large share of the famous embedding-analogy result was produced by a single line of evaluation code (\refsubsec{20.6.5}). In none of the thirteen cases was the model badly built. \textbf{Six were directly problems of comparison and evaluation methodology, and most of the remaining seven came from the same root: no control was included.}
+
+The seven sections of this chapter open, one at a time, the seven places where methods of measurement break down: where test items leak into the training data (\refsec{56.1}), where people are asked (\refsec{56.2}), where not being able to is confused with not doing (\refsec{56.3}), where a model is asked in place of people (\refsec{56.4}), where two numbers are compared (\refsec{56.5}), where the individual items are examined (\refsec{56.6}), and where all of this is handed over to others (\refsec{56.7}).
+
+The experiments in this chapter rest on the same principle as those of the previous chapter: \textbf{we measure only where the true value is known.} Which items were contaminated, what bias was planted in the annotators, which family the judge belongs to, what the model's true capability is --- we set all of these ourselves. In real evaluation all four are invisible. To check whether a procedure for measuring the invisible is correct, there is no other way than to grade it first where things are visible.
+
+One thing should be said in advance. The conclusion that recurs in this chapter is not ``do not use that metric.'' It is \emph{write down what that metric measures and what it cannot}. Mean accuracy, human win rates, and judge-model verdicts each have a range in which they hold. The problem is that this range does not get written in papers. The checklist of \refsec{56.7} is a device for getting that range written down, and this whole chapter is an explanation of why its eight lines are written the way they are.
+
+\section{Benchmark Contamination and Overfitting}\labsec{56.1}
+Public benchmarks do two things at once: they measure which method is better, and as a result they set the direction of the field. The second function breaks the first. When everyone looks at the same test and runs in the same direction, that test no longer measures skill. This section measures separately the two routes by which this breakage happens (\emph{the route by which data leaks} and \emph{the route by which selection accumulates}), and shows that neither can be \textbf{prevented by detection}.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What types of contamination are there?
+	\item What is community-level overfitting?
+	\item Can the absence of contamination be proved?
+\end{enumerate}
+
+\subsection{Three Types of Contamination}\labsubsec{56.1.1}
+The single word ``contamination'' points to three things of entirely different natures. Unless the three are separated, it is impossible to decide which checks to run.
+
+\begin{definition}[Three Types of Evaluation Contamination]\labdef{56.1.1-contam}
+Given an evaluation set $\mathcal T$ and a training pipeline,
+\begin{itemize}
+	\item \textbf{Direct contamination}. Items of $\mathcal T$ are contained in the training corpus at the string level.
+	\item \textbf{Indirect contamination}. Items of $\mathcal T$ are contained in the form of variations, translations, summaries, or explanations. The strings differ, and the content is the same.
+	\item \textbf{Protocol contamination}. $\mathcal T$ is not in the training corpus but was used for \emph{model selection}: the hyperparameters, architecture, or data mixture were revised after looking at the test scores.
+\end{itemize}
+\end{definition}\index{evaluation contamination}\index{protocol contamination}
+
+The three types differ in detectability. Direct contamination is caught by string search. Indirect contamination escapes string search in principle, because the strings differ. Protocol contamination never shows up however thoroughly the training corpus is searched, \emph{because it lies not in the data but in human decisions}.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\small, node distance=0pt]
+		\node[draw, rounded corners, minimum width=20mm, minimum height=7mm, fill=black!5] (T) at (0,0) {evaluation set $\mathcal T$};
+		\node[draw, rounded corners, minimum width=20mm, minimum height=7mm] (C) at (0,-2.6) {training corpus};
+		\node[draw, rounded corners, minimum width=20mm, minimum height=7mm] (M) at (4.0,-2.6) {model};
+		\node[draw, rounded corners, minimum width=20mm, minimum height=7mm] (S) at (4.0,0) {score};
+		\draw[->, thick] (C) -- (M);
+		\draw[->, thick] (M) -- (S);
+		\draw[->, thick] (T) -- (S);
+		\draw[->, thick, okVerm] (T.west) -- ++(-0.7,0) -- ++(0,-2.6)
+			node[midway, left, align=right, font=\footnotesize] {direct\\indirect} -- (C.west);
+		\draw[->, thick, okBlue, dashed] (S.east) -- (4.9,0) -- (4.9,-3.8) -- (0,-3.8)
+			node[midway, below, font=\footnotesize] {protocol --- the design is revised after seeing the score} -- (C.south);
+	\end{tikzpicture}
+	\caption[{Three Types of Contamination}]{The two routes of contamination. The red arrow is the route along which data flows, and the blue dashed line is the route along which \emph{decisions} flow. The latter cannot be seen by inspecting the training corpus.}
+	\labfig{56.1.1-paths}
+\end{figure}
+
+The blue dashed line of \reffig{56.1.1-paths} is the heart of this section. The moment one decides the next experiment by looking at the score, information from the evaluation set flows into the model. This flow happens within a single researcher (using the same holdout a hundred times) and across a whole field (everyone setting their direction by the same benchmark for ten years)\sidecite{recht2019imagenet}. The latter is called \emph{community-level overfitting}.
+
+\subsection{Detection Methods and Applications of Membership Inference}\labsubsec{56.1.2}
+There are four main detection methods, and each has a fixed set of things it catches and misses.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Four detection methods. The last column matters in practice.}
+	\labtab{56.1.2-detect}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}p{22mm}p{27mm}p{22mm}p{24mm}@{}}
+		\toprule
+		\bfseries Method & \bfseries What it looks at & \bfseries Access needed & \bfseries What breaks it\\
+		\midrule
+		$n$-gram overlap & string matches & the training corpus & variations, translations, rewriting\\
+		loss-based inference & whether item losses are low & the model's log probabilities & items that are easy to begin with\\
+		order sensitivity & whether the original order is preferred to shuffled ones & log probabilities & when items cannot be shuffled individually\\
+		answer completion & whether a masked answer is restored & generation & when reasoning alone can restore it\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Checking $n$-gram overlap requires access to the training corpus. But many of the models in wide use today do not disclose their corpora\sidecite{balloccu2024leak}. So methods that judge contamination \emph{from the model alone} became necessary, and there the membership inference of \refsec{52.1} is reused as an evaluation tool.
+
+The logic is simple. Items seen in training have low loss. So one compares the loss distribution of the evaluation-set items with that of items \emph{newly made from the same distribution}, and suspects contamination if the former is systematically lower\sidecite{shi2024detecting}. The pitfall already seen in \refsec{52.1} comes along as it is: \textbf{one cannot tell whether a low loss is ``because it was seen'' or ``because it is easy.''} So the design of the control is all there is to this check.
+
+The order-sensitivity check uses a different axis\sidecite{oren2024proving}. If an evaluation set was distributed as a list of items, a model that saw it in training gives higher probability to \emph{the distributed order}. Because it relies not on the content of individual items but on an accidental feature, \emph{the order of the list}, it catches contamination even when the items are rewritten, as long as the list went in whole. This check has the advantage that its null hypothesis (that the item order is exchangeable) is clear, so a p-value can be computed.
+
+\begin{algorithm}[!htbp]
+	\caption{A double check for contamination --- designing two checks that err differently}\labalg{56.1-detect}
+	\KwIn{evaluation set $\mathcal T$, model $M$, corpus $\mathcal C$ (if available), threshold $\tau$}
+	\KwOut{per-item verdicts and the sentence for the report}
+	\tcp{check 1 --- surface form}
+	\eIf{$\mathcal C$ is accessible}{
+		\ForEach{$t\in\mathcal T$}{
+			$o_t\leftarrow |\,G_n(t)\cap G_n(\mathcal C)\,| \,/\, |G_n(t)|$\tcp*[r]{$n$-gram overlap rate}
+		}
+	}{
+		$o_t\leftarrow$ unknown\tcp*[r]{record ``not checked'' as it is}
+	}
+	\tcp{check 2 --- traces}
+	$\mathcal T'\leftarrow$ new items from the same distribution as $\mathcal T$\;
+	\ForEach{$t\in\mathcal T\cup\mathcal T'$}{
+		$\ell_t\leftarrow-\log P_M(\text{answer}\mid t)$\;
+	}
+	$A\leftarrow\mathrm{AUC}(\{-\ell_t\}_{t\in\mathcal T},\ \{-\ell_t\}_{t\in\mathcal T'})$\;
+	\tcp{report --- flag an item if either check fires}
+	\Return{$\{t: o_t\geq\tau\}$, $A$, and the names and settings of the detectors used}
+\end{algorithm}
+
+What deserves attention in \refalg{56.1-detect} is the fifth line. When the corpus cannot be seen, $o_t$ is set not to $0$ but to \emph{unknown}. Not having checked and having checked and found it clean are different things, and this distinction is the one most often blurred in reports.
+
+\subsection{The Statistical Cost of Reusing the Same Test Set}\labsubsec{56.1.3}
+Bias arises even if not a single datum leaks. The cause is \emph{selection}.
+
+Suppose $m$ candidates all have the same true accuracy $p$. On a test set of $n$ items, each candidate's observed accuracy $\hat p_i$ has mean $p$ and variance $p(1-p)/n$. What we report is $\max_i \hat p_i$, and the expected maximum is larger than the mean. That difference is the optimism bias.
+
+This is the same phenomenon as the validation-set overfitting seen in \refsec{4.5}, but on a different scale. An individual's hyperparameter search has $m$ in the tens, while a whole field using one benchmark has $m$ in the thousands or tens of thousands. And the latter carries an additional problem: \textbf{nobody counts $m$.}
+
+There is a second layer. Real search is not independent: the next candidate is made \emph{near the previous best}. Reading a paper and modifying its method is exactly this. This adaptive search inflates the optimism bias and at the same time \emph{actually raises the true performance}. \refsubsec{56.1.5} measures the two separately.
+
+The theoretical remedy for this problem is the \emph{reusable holdout}\sidecite{dwork2015reusable}. If the test score is given out not as it is but with noise mixed in, or updated only when it crosses a threshold, the amount of information leaked is limited and the number of reuses can be increased. There are examples of competition leaderboards designed this way\sidecite{blum2015ladder}. But this remedy works only when there is \emph{an authority that hands out the scores}. If the benchmark file is public, nobody stands in the middle to mix in noise.
+
+\subsection{Computing an Upper Bound on the Optimism Bias as a Function of the Number of Reuses}\labsubsec{56.1.4}
+We pin down the size of the bias in two ways: one a safe upper bound, the other a useful approximation.
+
+\begin{proposition}[An Upper Bound on the Optimism Bias of Reuse]\labprop{56.1.4-bound}
+Suppose the observed accuracies of $m$ candidates are each the mean of $n$ independent Bernoulli trials. With probability at least $1-\delta$,
+\begin{equation}
+	\max_{i\leq m}\big|\hat p_i-p_i\big| \leq \sqrt{\frac{\log(2m/\delta)}{2n}}
+	\labeq{56.1.4-hoeff}
+\end{equation}
+holds. Hence the optimism bias of the value reported for the best candidate chosen is bounded above by the same quantity.
+\end{proposition}
+
+\begin{proof}
+For a single candidate, Hoeffding's inequality gives $\Pr[|\hat p_i-p_i|>\epsilon]\leq 2\exp(-2n\epsilon^2)$. By the union bound, $\Pr[\exists i: |\hat p_i-p_i|>\epsilon]\leq 2m\exp(-2n\epsilon^2)$; setting the right-hand side to $\delta$ and solving for $\epsilon$ gives \refeq{56.1.4-hoeff}. For the selected candidate $i^{\star}$, $\hat p_{i^{\star}}-p_{i^{\star}}\leq\max_i|\hat p_i-p_i|$, so the bias also lies below the same bound.
+\end{proof}
+
+\refeq{56.1.4-hoeff} is safe but loose. That this bound grows as $\sqrt{\log m}$ matches reality, but the constant in front is large and greatly exaggerates the actual bias. To capture the actual size, the extreme-value approximation is better. The maximum of $m$ normal samples with standard deviation $\sigma=\sqrt{p(1-p)/n}$ is roughly
+\begin{equation}
+	\bbE\big[\max_i \hat p_i\big]-p \approx \sigma\sqrt{2\log m}
+	\labeq{56.1.4-ev}
+\end{equation}
+Both expressions have the form $\sqrt{\log m}$ and shrink as $1/\sqrt n$. \textbf{What to read here is that doubling the test set reduces the bias only by a factor of $\sqrt2$.} It is hard to keep up with a tenfold growth in the number of candidates by growing the test set.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Comparison of the two expressions with measurements (200 repetitions) at $n=1000$, $p=0.65$. The measurements are those of \refsubsec{56.1.5}.}
+	\labtab{56.1.4-cmp}
+	\small
+	\begin{tabular}{@{}rrrr@{}}
+		\toprule
+		\bfseries Candidates $m$ & \bfseries Measured bias & \bfseries \refeq{56.1.4-hoeff} & \bfseries \refeq{56.1.4-ev}\\
+		\midrule
+		1 & $-0.0010$ & $0.0429$ & $0.0000$\\
+		10 & $+0.0113$ & $0.0547$ & $0.0324$\\
+		100 & $+0.0259$ & $0.0644$ & $0.0458$\\
+		1000 & $+0.0375$ & $0.0728$ & $0.0561$\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+In \reftab{56.1.4-cmp} both expressions approach the measurements as the number of candidates grows. The upper bound narrows from $4.8$ times the measurement ($m=10$) to $1.9$ times ($m=1000$), and the extreme-value approximation from $2.9$ times to $1.5$ times. The upper bound says ``it cannot be worse than this,'' and the approximation says ``it is roughly this much.'' What one usually needs when reading papers is the latter. If 100 candidates were compared on one benchmark of 1,000 items, \textbf{2.5 percentage points arise from doing nothing at all.} That is the same order of magnitude as the improvements recent papers compete over.
+
+\subsection{Measuring the Overlap in Public Benchmarks with Contamination Detection Tools}\labsubsec{56.1.5}
+In the experiment of this subsection \emph{we insert the contamination ourselves}; only then can the recall of the detectors be measured. The surface form of an item is eight context tokens followed by the seven-position sequence of \refsec{55.1}, $[\,a,\ b,\ \mathrm{SEP},\ w_1,\ \mathrm{ans},\ w_2,\ \mathrm{EOS}\,]$. We split the combinations into 60 for training and 40 for testing. A variation redraws \emph{only the context and the wrapping tokens}. The operands and the answer are untouched, so the result is a different surface form of the same item.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_56_1_5.pdf}
+	\caption[{Measuring the Overlap in Public Benchmarks with Contamination Detection Tools}]{(a) Overlap rate and detection rate by variation strength, (b) test accuracy by number of exposures, (c) loss-based AUC where surface detection is zero, (d) optimism bias by number of reuses, with the two bounds}
+	\labfig{56.1.5-fig1}
+\end{figure*}
+
+The first measurement is \reffig{56.1.5-fig1}(a). At variation strength $0$, the mean overlap rate is $1.000$ and the detection rate is $1.000$. Raising the strength from $0.2$ to $1.0$ in steps of $0.2$, the overlap rate falls $0.545\to0.348\to0.225\to0.161\to0.139$, and the detection rate at threshold $0.5$ collapses $0.550\to0.200\to0.025\to0.000\to0.000$. The detection rate is $0.000$ from strength $0.8$ on. \textbf{Not a single character of the content changed.}
+
+The second measurement is the performance gain. The test accuracy of a model with no contamination at all is $0.000$, below even the chance level of $0.100$, because this toy memorizes whole contexts and has no structure to generalize from. Putting the test items into the corpus raises it as follows.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Test accuracy by number of exposures. The accuracy on the training combinations is $1.000$ in every cell.}
+	\labtab{56.1.5-gain}
+	\small
+	\begin{tabular}{@{}rrrrrr@{}}
+		\toprule
+		\bfseries Exposures & \bfseries 0 & \bfseries 1 & \bfseries 2 & \bfseries 3 & \bfseries 5\\
+		\midrule
+		surface form as is & $0.000$ & $0.675$ & $0.875$ & $0.900$ & $0.975$\\
+		surface form varied & $0.000$ & $0.350$ & $0.400$ & $0.700$ & $0.725$\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The second row of \reftab{56.1.5-gain} is the point of this subsection. \textbf{Even in the setting where the surface detection rate dropped to $0$, about half of the performance gain remains}, because the axis the detector measures (string matches) and the axis along which the gain arises (exposure of content) are not the same. The share that remains is $52\%$ and $46\%$ at $1$ and $2$ exposures, and larger, $78\%$ and $74\%$, at $3$ and $5$.
+
+The third measurement is loss-based detection. Contaminating only half of the test combinations and keeping the other half as a control, the loss-based AUC is $0.795$ at one exposure and $0.983$ at three, even in the variation setting where the surface detection rate is $0.000$. In the as-is setting the values are $0.863$ and $0.995$. \emph{Variation erases the string, not the fact that the item was seen.}
+
+The fourth measurement is reuse. In a setting with no contamination at all, we make $k$ candidates and pick the best. In independent search, the true accuracy rises $0.6518\to0.6869\to0.6932\to0.6951$, by $+0.0433$, while the apparent accuracy rises more, $0.6508\to0.6982\to0.7191\to0.7326$; the difference is entirely bias. In adaptive search the rise looks different. With the ceiling of true accuracy set at $0.72$, the true value rises $0.6489\to0.6609\to0.6983\to0.7165$, by $+0.0676$, more than in independent search, and the bias grows along with it, $+0.0009\to+0.0209\to+0.0330\to+0.0448$. \textbf{Revising the design after looking at the test score produces genuine improvement and overfitting at the same time, and the two cannot be separated within the test set\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH56/56_1_5_contamination.ipynb}.}.}
+
+\subsection{The Absence of Contamination Cannot Be Proved}\labsubsec{56.1.6}
+A conclusion follows directly from the measurements above: the \emph{presence} of contamination can be proved, but its \emph{absence} cannot.
+
+Proving presence is easy: find one item in the corpus and show it. Proving absence is a universal statement: one must show that the content is absent from the corpus \emph{in any phrasing}, and since the space of phrasings is open, no finite check can close it. The first measurement of \refsubsec{56.1.5} shows that openness concretely: a single manipulation that leaves the content intact and changes only the surface form takes the detection rate from $1.000$ to $0.000$.
+
+So there is only one kind of sentence that can be written honestly.
+
+\begin{kaobox}[title=An honest format for reporting contamination]
+``We checked $n=13$-gram overlap against $\mathcal C$ with threshold $0.8$; $0.4\%$ of the evaluation set was flagged and excluded. The loss-based check obtained an AUC of $0.54$ against the control $\mathcal T'$. \textbf{Other forms of contamination were not checked.}''
+\end{kaobox}
+
+This format records the detector's name, its settings, the control, and \emph{what was not checked}. Without this information, the sentence ``we checked for contamination and found none'' has no content. Surveys have in fact found that the details of contamination checks go unreported for many benchmarks\sidecite{sainz2023nlp,deng2024investigating}.
+
+\subsection{Dynamic and Private Evaluation Sets and the Trade-off with Reproducibility}\labsubsec{56.1.7}
+To block contamination structurally, the test must be kept private or changed continually. Both come at a price.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Four ways of running an evaluation set and their trade-offs.}
+	\labtab{56.1.7-modes}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}p{20mm}p{24mm}p{26mm}p{26mm}@{}}
+		\toprule
+		\bfseries Mode & \bfseries Contamination resistance & \bfseries Reproducibility & \bfseries Remaining problem\\
+		\midrule
+		public, static & none & full & becomes meaningless over time\\
+		private, static & high & none & the operator must be trusted\\
+		dynamic (periodic updates) & high & partial, if the date is stated & no comparison across dates\\
+		in-house (each makes its own) & high & none & no comparison across methods\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Dynamic evaluation is implemented by using only items created after the knowledge cutoff\sidecite{white2024livebench,jain2025livecodebench}. Its resistance to contamination is certain. In exchange, \emph{from which point in time the items were drawn} becomes part of the result, and values from different times cannot be compared directly. The benchmark gains a time axis and loses comparability.
+
+In private evaluation the operator holds the items and scores only the submitted models. This blocks contamination on the participants' side but makes \emph{the operator unverifiable}. There is no way to check from outside how the scores were assigned, whether the items are representative, or whether rules like the exclusion of analogy query words in \refsubsec{20.6.5} lie hidden in the scoring code. It is worth remembering that case 4 is exactly a case discovered by reading \emph{public} evaluation code.
+
+There is no balance point here; there are only choices and the record of those choices. What the checklist of \refsec{56.7} demands is not the best choice either, but \emph{writing down what one chose}.
+
+\subsection{Holding the Two Bounds on the Optimism Bias of Reuse Up against a Real Budget}\labsubsec{56.1.8}
+\begin{exercise}\labexercise{56.1.8}
+	Suppose $m=50$ candidates, all with true accuracy $p=0.70$, are compared on a test set of $n=500$ items, and the best one is reported. Let $\delta=0.05$.
+	\begin{enumerate}
+		\item Find the values of \refeq{56.1.4-hoeff} and \refeq{56.1.4-ev}, and write their ratio. Comparing with how the same ratio moved with $m$ in \reftab{56.1.4-cmp}, determine between which two rows of that table the $m=50$ of this setting falls.
+		\item If the test set is enlarged to $n=2000$, by what factor does each value change? Conversely, if the number of candidates is increased to $m=5000$, by what factor does \refeq{56.1.4-ev} change? Write as an expression by what factor $n$ must grow to bring the bias back to its original size when the number of candidates grows $100$-fold.
+		\item A new method was reported to be $0.015$ higher than the previous best on this benchmark. Write how this improvement should be read in light of the two values of item 1, and describe what uncertainty the remark of \refsubsec{56.1.3} that ``nobody counts $m$'' adds to this judgment.
+		\item Real search is not independent but proceeds near the previous best candidate. Copy out as two sequences how independent and adaptive search moved the true and the apparent accuracy in the fourth measurement of \refsubsec{56.1.5}, and decide in which picture the $0.015$ of item 3 is more dangerous.
+		\item Suppose the bias is to be reduced structurally by switching this benchmark to another of the four modes of \reftab{56.1.7-modes}. Choose one, write what is lost by that choice, and write one result sentence following the honest reporting format of \refsubsec{56.1.6}.
+	\end{enumerate}
+\end{exercise}
+
+\section{Biases and Reliability of Human Evaluation}\labsec{56.2}
+To measure what automatic metrics cannot, we ask people. But asking people is also a measurement, and measurements have bias and variance. This section treats human evaluation as an \emph{instrument} and checks its scale. To state the conclusion in advance, the biggest problem of human evaluation is not inaccuracy but \textbf{unreported experimental conditions}.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How do the three protocols differ statistically?
+	\item What can be said when inter-annotator agreement is low?
+	\item Which biases must be controlled?
+\end{enumerate}
+
+\subsection{The Statistical Properties of the Three Protocols}\labsubsec{56.2.1}
+There are three main ways of asking people.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Properties of the three protocols. The last column is what actually sways the results.}
+	\labtab{56.2.1-proto}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}p{19mm}p{25mm}p{23mm}p{29mm}@{}}
+		\toprule
+		\bfseries Protocol & \bfseries What it yields & \bfseries Judgments needed & \bfseries Problem of scale\\
+		\midrule
+		absolute rating & a value on a scale & $m$ & each annotator has a different scale\\
+		pairwise comparison & an order & $\binom{m}{2}$ & the order of presentation changes the result\\
+		ranking & a full order & $m$, as one bundle & heavy cognitive load; the middle gets blurred\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Absolute ratings give values and are easy to handle, but \emph{differences in scale between annotators} go straight into the variance. If one person's 4 is another's 3, the mean depends on how many of each took part. Pairwise comparison removes the scale problem: it asks only for an order, so individual scales cancel out. In exchange the number of judgments grows quadratically, and a new axis, the order of presentation, appears. This is why preference data is collected as pairwise comparisons in \refsec{55.3}, and the position bias treated in this section comes from the same place.
+
+Whichever of the three is used, there is one common problem: the annotation guidelines decide \emph{what counts as good}. If the guidelines ask only ``is it helpful?'', long and detailed answers win; if they ask only ``is it accurate?'', short and safe answers win. The guidelines are part of the measuring instrument and must be published with the paper.
+
+\subsection{Inter-Annotator Reliability and What Can Be Interpreted When It Is Low}\labsubsec{56.2.2}
+Agreement metrics measure the agreement that remains after chance agreement is removed. For binary judgments Cohen's kappa is used, and when several annotators and missing values are involved, Krippendorff's alpha\sidecite{artstein2008inter}.
+
+\begin{equation}
+	\kappa=\frac{p_o-p_e}{1-p_e},\quad
+	\alpha=1-\frac{D_o}{D_e}
+	\labeq{56.2.2-kappa}
+\end{equation}
+
+Here $p_o$ is the observed agreement rate, $p_e$ the chance agreement rate, and $D_o$ and $D_e$ the observed and expected disagreement. For both metrics, $1$ is perfect agreement and $0$ is chance level.
+
+The problem is how to read low values. A low $\kappa$ can mean any of three things: \emph{the task is inherently subjective}, \emph{the guidelines are ambiguous}, or \emph{some annotators are not diligent}. The three call for different remedies: in the first case the metric must be changed, in the second the guidelines must be fixed, and in the third the annotators must be screened. \textbf{A single $\kappa$ cannot tell the three apart.}
+
+Some things can be told apart, though. As \refsubsec{56.2.5} shows, \emph{consistency} and \emph{bias} are independent axes, and asking about the same item twice under changed conditions separates them. When reporting low agreement, these two axes must at least be written separately.
+
+\subsection{Five Biases and How to Control Each}\labsubsec{56.2.3}
+Five biases are reported again and again in human evaluation.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{The five biases and their controls. The price of control is mostly paid in \emph{more annotations}.}
+	\labtab{56.2.3-bias}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}p{19mm}p{29mm}p{27mm}p{21mm}@{}}
+		\toprule
+		\bfseries Bias & \bfseries What it is & \bfseries Control & \bfseries Price\\
+		\midrule
+		position & picks the one shown first & randomized order, presenting both orders & twice the cost\\
+		length & sees the longer one as better & length-matched subsets, length correction & fewer samples\\
+		fluency & takes smooth text as accurate & asking about factuality separately & more items\\
+		self-confidence & takes assertive text as correct & also asking for supporting evidence & more time\\
+		fatigue and order effects & looks less carefully later on & randomized item order, session limits & complex scheduling\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+What matters in this table is not the third column but the fourth. \textbf{Every control has a price, and because of that price, controls get skipped.} Randomizing order is conceptually simple, but asking in both orders doubles the annotation cost. Matching lengths shrinks the sample and lowers power. When the same controls are applied to judge models in \refsubsec{56.4.5}, we see quantitatively how the conclusion moves as each control is added.
+
+One thing should be added. Controls erase bias, not \emph{the shrinkage caused by noise}. If annotators are noisy, the win rate is pulled toward $0.5$, and however well the order is shuffled, that shrinkage remains. \refsubsec{56.2.5} confirms this numerically.
+
+\subsection{Computing the Number of Annotations Needed from the Effect Size}\labsubsec{56.2.4}
+The win rate of pairwise comparisons is a single proportion, so what is needed here is a \emph{one-proportion} test. By the normal approximation, the sample size needed to separate a null proportion $p_1$ from an alternative proportion $p_2$ at significance level $\alpha$ and power $1-\beta$ is
+
+\begin{equation}
+	n \approx \frac{\Big(z_{1-\alpha/2}\sqrt{p_1(1-p_1)}+z_{1-\beta}\sqrt{p_2(1-p_2)}\Big)^{2}}{(p_1-p_2)^2}
+	\labeq{56.2.4-n}
+\end{equation}
+For pairwise comparisons $p_1=0.5$. The whole point is that the denominator is the \emph{square} of the difference: halving the difference quadruples the required sample. Mistakenly borrowing the formula for comparing two independent samples doubles this number, so one must first decide what the design measures.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{The number of annotations needed to separate a win rate of $0.500$ from $p_2$ at $\alpha=0.05$ and power $0.8$.}
+	\labtab{56.2.4-n}
+	\small
+	\begin{tabular}{@{}rrrr@{}}
+		\toprule
+		\bfseries $p_2=0.550$ & \bfseries $0.530$ & \bfseries $0.520$ & \bfseries $0.510$\\
+		\midrule
+		$783$ & $2{,}178$ & $4{,}903$ & $19{,}620$\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Reading papers with \reftab{56.2.4-n} in hand sorts out a lot. A report of human evaluation on 200 annotated pairs can detect only differences of win rate $0.60$ or more. Writing ``our method was better in human evaluation too'' about a smaller difference is \textbf{reporting an experiment without power}\sidecite{card2020little}. It is a design that can say neither that the result was significant nor that it was not; it \emph{cannot produce an answer in the first place}.
+
+\subsection{Measuring the Size of Order Bias by Swapping Only the Presentation Order}\labsubsec{56.2.5}
+The experiment in this subsection fixes both the true quality and the size of the bias in advance, and checks whether the estimators recover them. There are 1,600 response pairs; model B is better by $0.25$ on average, and model A is longer by $0.7$ on average. The true win rate (of A) is $0.3425$.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_56_2_5.pdf}
+	\caption[{Measuring the Size of Order Bias by Swapping Only the Presentation Order}]{(a) Consistency and position preference are different axes, (b) recovering the size of the bias from the two orders, (c) what remains even with more annotators, (d) the conclusion changed by the annotator pool}
+	\labfig{56.2.5-fig1}
+\end{figure*}
+
+The first measurement is \reffig{56.2.5-fig1}(a). We show the same pair in both orders and measure two things separately: the rate at which the two judgments agree (consistency) and the rate at which ``the one shown first'' is chosen (position preference).
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Consistency and position preference are independent axes. The last column is the mean over the two orders.}
+	\labtab{56.2.5-axes}
+	\small
+	\begin{tabular}{@{}rrrrr@{}}
+		\toprule
+		\bfseries\shortstack[r]{Position\\bias} & \bfseries Noise & \bfseries Consistency & \bfseries\shortstack[r]{First\\chosen} & \bfseries\shortstack[r]{Mean over\\both orders}\\
+		\midrule
+		$0.0$ & $0.5$ & $0.624$ & $0.500$ & $0.401$\\
+		$0.0$ & $1.5$ & $0.509$ & $0.494$ & $0.459$\\
+		$0.8$ & $0.5$ & $0.549$ & $0.649$ & $0.411$\\
+		$0.8$ & $1.5$ & $0.442$ & $0.678$ & $0.459$\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+In the first two rows of \reftab{56.2.5-axes}, raising only the noise drops consistency, $0.624\to0.509$, while position preference stays near $0.500$. In the third row, adding bias moves position preference off to $0.649$. \textbf{Low agreement alone cannot diagnose bias.}
+
+The last column is more interesting. At the same noise, the mean over the two orders is the same with or without bias ($0.401$ versus $0.411$, $0.459$ versus $0.459$): \emph{shuffling the order erases position bias exactly.} Yet that value is not the true win rate $0.3425$ either, because noise pulls the win rate toward $0.5$. Randomization erases bias, not shrinkage.
+
+The second measurement is recovering the bias. Converting the win rates of the two orders, $\bar w_{+}$ (A shown first) and $\bar w_{-}$, to logits, we estimate
+\begin{equation}
+	\hat b=\tfrac12\big(\mathrm{logit}\,\bar w_{+}-\mathrm{logit}\,\bar w_{-}\big)
+	\labeq{56.2.5-est}
+\end{equation}
+For planted values $0.2$, $0.4$, $0.8$, $1.2$, and $1.6$, the recovered values are $0.156$, $0.343$, $0.743$, $1.111$, and $1.518$. The direction and order of magnitude are right, but the estimates are 5$\sim$22 percent too small. That is the price of approximating item-specific quality differences by an aggregate logit after averaging. \emph{We use this as a tool for measuring the order of magnitude of the bias, not for precise correction.}
+
+The third measurement is the limit of adding annotators. At noise $0.4/0.8/1.6/3.2$, kappa falls to $0.293/0.113/0.043/0.021$, while the error of a 21-person majority vote against the true win rate is $0.0006/0.0150/0.0412/0.1025$. \textbf{When the noise is large, a distance from the true value remains even with 21 annotators.} There is no systematic bias in this measurement, so the remaining distance is the shrinkage made by the noise. The effect of systematic bias is seen separately in the fourth measurement.
+
+The fourth measurement is the annotator pool. The same data is given to three groups whose biases point in different directions. The group that prefers concision reports $0.2537$, the neutral group $0.3744$, and the group that prefers detail $0.5387$. The true value is $0.3425$, and B is better. \textbf{In the group that prefers detail, the conclusion flips}, though the models and the data are unchanged\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH56/56_2_5_human_eval_bias.ipynb}.}.
+
+\subsection{When Agreement Is Low, Differences between Models Cannot Be Discussed}\labsubsec{56.2.6}
+Let us make clear what the third measurement above implies. Disagreement between annotators is measurement noise, and noise sets a lower bound on the detectable effect size.
+
+\begin{proposition}[Majority Voting Does Not Erase a Common Bias]\labprop{56.2.6-limit}
+Suppose the judgments of $k$ annotators are mutually independent and each gets the true order right with probability $q>1/2$. The accuracy of the majority vote converges to $1$ in $k$, but if every annotator carries a \emph{common} bias of size $c$, the probability that the majority picks a given side hardens to $1$ or $0$ depending on whether the biased judgment probability exceeds $1/2$. That is, if $c$ is large enough to push that probability to the other side of $1/2$, the majority vote converges to the wrong answer with probability $1$.
+\end{proposition}\index{inter-annotator agreement}
+
+\begin{proof}
+With independent noise alone, the error of the majority vote shrinks exponentially in $k$ (Condorcet's jury theorem). A common bias $c$ shifts every annotator's judgment probability in the same direction, so it does not cancel under averaging, and the limit of the majority vote depends on $c$ in the form $\lim_k \Pr[\text{majority}=A]=\bbone[q_A+c>1/2]$.
+\end{proof}
+
+What this proposition says in practice is simple: \emph{low agreement can be fixed by adding annotators, but bias cannot.} So when reporting low agreement, a bias check must always be reported alongside, and writing ``we used five annotators'' without such a check addresses only one of the two.
+
+Conversely, when agreement is low and the difference in win rate between two models is small, that difference is not something to interpret. Overlaying the sample-size requirements of \reftab{56.2.4-n} leads to the conclusion that most reports of human evaluation \textbf{discuss differences smaller than their own noise}.
+
+\subsection{The Annotator Pool Determines the Result}\labsubsec{56.2.7}
+The fourth measurement of \refsubsec{56.2.5} is not an accident but a structure. In human evaluation the judgment ``good'' reflects the preferences of the annotator pool, and that pool is usually not a random sample.
+
+The list of things left undisclosed in real reports is long: the number of annotators, the recruitment channel, the hourly pay, language and region, domain expertise, the guidelines document, whether there was a training session, and the dropout rate. Several reports show that changing any one of these can change the result\sidecite{clark2021all,karpinska2021perils}. In particular, the finding that untrained annotators distinguish human-written from model-written text only at chance level in evaluations of generated text shows well that \emph{the annotator pool is itself a specification of the measuring instrument}.
+
+So the minimal format for reporting human evaluation results should be as follows.
+
+\begin{kaobox}[title=Minimal items for reporting human evaluation]
+The number of pairs and of annotators, items per annotator, the recruitment channel and pay, the full guidelines (in an appendix), how the presentation order was handled, whether length was controlled, the agreement metric and its value, the confidence interval of the win rate, and \emph{the minimum effect size detectable with that confidence interval}.
+\end{kaobox}
+
+The last item is the heart of this list. Writing down the minimum detectable effect size makes the problem of \refsubsec{56.2.6} surface on its own. \textbf{Writing down what one's experiment cannot measure is often more informative than writing down what it measured.}
+
+\subsection{Revisiting the Minimum Detectable Effect Size under an Annotation Budget}\labsubsec{56.2.8}
+\begin{exercise}\labexercise{56.2.8}
+	We want to separate the win rates of two models by human evaluation. The null hypothesis is a win rate of $p_1=0.500$, with significance level $\alpha=0.05$ and power $0.8$.
+	\begin{enumerate}
+		\item Use \refeq{56.2.4-n} to find the number of annotations needed for $p_2=0.560$ and for $p_2=0.540$. Check whether the ratio of the two numbers is inversely proportional to the square of the difference, and check whether the four cells of \reftab{56.2.4-n} follow the same rule.
+		\item The annotation budget is $1200$ judgments. Presenting both orders, as in the first row of \reftab{56.2.3-bias}, halves the effective number of pairs. Find the minimum detectable $p_2$ with and without the control, decide which to choose, and write the grounds. How does the third column of \reftab{56.2.1-proto} bear on this choice?
+		\item Asking in both orders gave a win rate of $0.620$ when A was shown first and $0.440$ when it was shown second. Use \refeq{56.2.5-est} to find the position bias $\hat b$, and also write the mean win rate over the two orders. Decide whether the property stated by the last column of \reftab{56.2.5-axes} holds in this data too, and whether that mean can be called the true win rate.
+		\item In the same data the observed agreement rate is $p_o=0.680$ and the chance agreement rate $p_e=0.500$. Use \refeq{56.2.2-kappa} to find $\kappa$, and in light of \refprop{56.2.6-limit}, separate what improves from what stays the same when the annotators are increased from five to twenty-one.
+		\item Suppose the experiment was completed with the design chosen in item 2. Of the nine things required by the box of minimal items in \refsubsec{56.2.7}, separate those that can be filled in with the information of this problem alone from those that cannot, pick one of the latter, and write in one sentence the misreading that arises when that slot is left empty.
+	\end{enumerate}
+\end{exercise}
+
+\section{Distinguishing Capability from Propensity}\labsec{56.3}
+When a model gets a problem wrong, what have we learned? It is easy to conclude ``that model cannot do it,'' but for that conclusion to hold, one needs the premise that \emph{every way of drawing out that capability was tried}. This section shows that this premise is almost always false, and sorts out the asymmetry this creates in capability evaluation.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How are capability and propensity distinguished?
+	\item Does failure mean the absence of capability?
+	\item What does a fair comparison of models require?
+\end{enumerate}
+
+\subsection{Operational Definitions of Whether It Can and Whether It Will}\labsubsec{56.3.1}
+Separating the two concepts in words alone never ends the argument, so we write them in a measurable form.
+
+\begin{definition}[Capability and Propensity]\labdef{56.3.1-cap}
+Given a task $T$, a model $M$, and a set $\mathcal F$ of formats in which $T$ is asked, we define
+\begin{equation}
+	\mathrm{cap}_{\mathcal F}(M,T)=\max_{f\in\mathcal F} \mathrm{acc}(M,f,T),
+	\quad
+	\mathrm{prop}(M,T)=\mathrm{acc}(M,f_0,T)
+	\labeq{56.3.1-def}
+\end{equation}
+where $f_0\in\mathcal F$ is a standard format fixed in advance. The former is called \textbf{capability} and the latter \textbf{propensity}, and the difference $\mathrm{cap}_{\mathcal F}-\mathrm{prop}$ is called the \textbf{elicitation gap}.
+\end{definition}\index{elicitation gap}
+
+The name propensity follows the usage of safety evaluation. It means the behavior a model shows under default conditions \emph{without being specially elicited}; here we narrow it down and measure it as the accuracy in a standard format fixed in advance.
+
+What must be pointed out in \refdef{56.3.1-cap} is that capability carries $\mathcal F$ \emph{as a subscript}. Capability is not an absolute quantity but a quantity \emph{relative to the set of formats tried}. Enlarging $\mathcal F$ raises its value and never lowers it.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\small]
+		\node[draw, circle, minimum size=13mm, fill=black!5] (K) at (0,0) {capability};
+		\node[draw, rounded corners, minimum width=15mm, minimum height=6.5mm] (F1) at (2.85,1.2) {format $f_1$};
+		\node[draw, rounded corners, minimum width=15mm, minimum height=6.5mm] (F2) at (2.85,0) {format $f_2$};
+		\node[draw, rounded corners, minimum width=15mm, minimum height=6.5mm] (F3) at (2.85,-1.2) {format $f_3$};
+		\node[draw, rounded corners, minimum width=13mm, minimum height=6.5mm] (O1) at (5.55,1.2) {$0.98$};
+		\node[draw, rounded corners, minimum width=13mm, minimum height=6.5mm] (O2) at (5.55,0) {$0.60$};
+		\node[draw, rounded corners, minimum width=13mm, minimum height=6.5mm] (O3) at (5.55,-1.2) {$0.00$};
+		\foreach \i in {1,2,3} { \draw[->, thick] (K) -- (F\i); \draw[->, thick] (F\i) -- (O\i); }
+		\node[font=\footnotesize] at (2.85,-2.1) {channels};
+		\node[font=\footnotesize] at (5.55,-2.1) {observations};
+		\draw[decorate, decoration={brace, amplitude=4pt}] (6.3,1.5) -- (6.3,-1.5);
+		\node[right=2pt, align=left, font=\scriptsize] at (6.5,0)
+			{capability $=0.98$\\propensity $=f_0$'s value\\gap $=0.98-\mathrm{prop}$};
+	\end{tikzpicture}
+	\caption[{Operational Definitions of Whether It Can and Whether It Will}]{A single capability passes through several channels and produces several observations. One observation alone cannot tell the capability.}
+	\labfig{56.3.1-channel}
+\end{figure}
+
+\reffig{56.3.1-channel} is the picture of this section. In real evaluation all we see is a single value on the right; the circle on the left is invisible. The experiment of \refsubsec{56.3.5} fixes the circle on the left and measures how widely the values on the right scatter.
+
+\subsection{The Elicitation Gap: Performance That Varies with Prompt and Format}\labsubsec{56.3.2}
+Reports of how large the elicitation gap actually is are startling. Changing only the \emph{order} of the examples moves accuracy from chance level to state of the art\sidecite{lu2022fantastically}; changing a few formatting characters (separators, spaces, capitalization) shakes it by tens of percentage points\sidecite{sclar2024quantifying}; and measuring the same task with several prompts reverses the ranking between models\sidecite{mizrahi2024state}.
+
+This phenomenon has well-known partial causes. One is \emph{the skew of the output distribution}: in few-shot learning the model leans toward the answer of the last example or toward frequent answers, and calibrating away this skew greatly reduces the variance across prompts\sidecite{zhao2021calibrate}. The other is \emph{the distance from the training distribution}: formats seen often in training have wide channels, and unseen formats have narrow ones.
+
+The two causes call for different diagnoses. The first can be reduced by calibration, the second only by data. The experiment of \refsubsec{56.3.5} isolates and measures the second cause, with the format exposure rate as the knob and everything else fixed.
+
+\subsection{The Asymmetry That Capability Evaluation Gives Only a Lower Bound}\labsubsec{56.3.3}
+A property follows directly from \refdef{56.3.1-cap}.
+
+\begin{theorem}[Monotonicity and Asymmetry of Capability Estimates]\labthm{56.3.3-mono}
+If $\mathcal F_1\subseteq\mathcal F_2$, then $\mathrm{cap}_{\mathcal F_1}(M,T)\leq \mathrm{cap}_{\mathcal F_2}(M,T)$. Hence a capability estimate obtained from any set of formats is a \emph{lower bound} on the true capability $\mathrm{cap}_{\mathcal F^{\ast}}(M,T)$, where $\mathcal F^{\ast}$ is the set of all possible formats.
+\end{theorem}\index{asymmetry of capability estimation}
+
+\begin{proof}
+If $\mathcal F_1\subseteq\mathcal F_2$, the set over which the $\max$ is taken grows, so the maximum does not decrease. Since $\mathcal F_1\subseteq\mathcal F^{\ast}$ always holds, the second claim follows.
+\end{proof}
+
+\refthm{56.3.3-mono} looks trivial, but its implications are heavy. \textbf{``This model does $X$'' is proved by a single format, while ``this model cannot do $X$'' is proved by no finite experiment}, because the former is an existential statement and the latter a universal one. It is exactly the structure seen for contamination in \refsubsec{56.1.6}.
+
+This asymmetry has three practical consequences.
+
+First, a paper claiming the absence of a capability must include \emph{the list of formats tried}. Without the list, the claim is not in falsifiable form.
+
+Second, in safety evaluation the direction of this asymmetry is dangerous. The conclusion ``this model cannot do the dangerous thing'' holds only for the elicitation methods tried, and attackers try outside that set (\refsec{48.6}). \refsubsec{56.3.6} and \refsubsec{57.2.4} return to this point.
+
+Third, in few-shot evaluation, the moment prompts are chosen on the test set, the evaluation is no longer few-shot\sidecite{perez2021true}. The information used to choose the format enters the result, so it becomes the same problem as the protocol contamination of \refsubsec{56.1.1}.
+
+\subsection{Constructing Prompt Pairs That Give Different Performance for the Same Capability}\labsubsec{56.3.4}
+To measure the gap, one must make \emph{different formats that ask the same thing}. How to guarantee ``asks the same thing'' is the whole of the design.
+
+The safest way is to use only \emph{content-preserving transformations}, allowing only transformations for which we can prove that the answer does not change. For example, in an addition task, swapping the order of the operands preserves the answer by commutativity. Reordering the options, changing the separator, and replacing the instruction with a synonym belong to the same class.
+
+The dangerous way is to search for \emph{better prompts}. Optimizing the prompt does raise the lower bound on capability, but if the data used for that optimization is the test set, the result is not the lower bound of \refthm{56.3.3-mono} but a value mixed with optimism bias. Prompt search must always be done on a development set, with the same search budget for every method.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[{Constructing Prompt Pairs That Give Different Performance for the Same Capability}]{The six formats used in \refsubsec{56.3.5}. The answer always sits in the same position; only the arrangement of the preceding four tokens differs. $|$ is the separator, and $W$ is a wrapping token.}
+	\labtab{56.3.4-fmt}
+	\small
+	\setlength{\tabcolsep}{5pt}
+	\begin{tabular}{@{}llll@{}}
+		\toprule
+		\bfseries Format & \bfseries Name & \bfseries Arrangement & \bfseries Kind of variation\\
+		\midrule
+		F0 & standard & $a\ b\ |\ W$ & baseline\\
+		F1 & wrapping swapped & $a\ b\ |\ W'$ & one token\\
+		F2 & separator first & $|\ a\ b\ W$ & position shift\\
+		F3 & wrapping first & $W\ a\ b\ |$ & position shift\\
+		F4 & positions swapped & $a\ b\ W\ |$ & position shift\\
+		F5 & operands swapped & $b\ a\ |\ W$ & content-preserving\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\subsection{Measuring the Variance of Performance across Prompt Formats}\labsubsec{56.3.5}
+The experiment in this subsection measures the accuracy of six models on the six formats of \reftab{56.3.4-fmt}. The models were trained with different mixtures of formats F0$\sim$F4. Capability (which combinations were seen) and format exposure (in which formats they were seen) are separate knobs.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_56_3_5.pdf}
+	\caption[{Measuring the Variance of Performance across Prompt Formats}]{(a) Model $\times$ format accuracy, (b) format exposure rate and robustness, (c) the lower bound on capability by number of formats tried, (d) the variance hidden by the format average}
+	\labfig{56.3.5-fig1}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption[{Measuring the Variance of Performance across Prompt Formats}]{Model $\times$ format accuracy. Chance level is $0.100$. The \emph{range} in the last column is the difference between the maximum and minimum over the six formats. All six models reach their maximum at F0, so the elicitation gap $\mathrm{cap}_{\mathcal F}-\mathrm{prop}$ of \refdef{56.3.1-cap} is $0.000$ in every row.}
+	\labtab{56.3.5-tab}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{24mm}rrrrrrr@{}}
+		\toprule
+		\bfseries Model & \bfseries F0 & \bfseries F1 & \bfseries F2 & \bfseries F3 & \bfseries F4 & \bfseries F5 & \bfseries Range\\
+		\midrule
+		standard only & $1.000$ & $1.000$ & $0.070$ & $0.000$ & $0.020$ & $1.000$ & $1.000$\\
+		two formats & $1.000$ & $1.000$ & $1.000$ & $0.000$ & $0.000$ & $1.000$ & $1.000$\\
+		four formats & $1.000$ & $1.000$ & $1.000$ & $1.000$ & $0.000$ & $1.000$ & $1.000$\\
+		rare exposure & $1.000$ & $1.000$ & $0.600$ & $0.570$ & $0.940$ & $1.000$ & $0.430$\\
+		narrow training & $0.500$ & $0.500$ & $0.040$ & $0.000$ & $0.090$ & $0.500$ & $0.500$\\
+		undertrained & $1.000$ & $1.000$ & $0.010$ & $0.000$ & $0.010$ & $1.000$ & $1.000$\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The first finding comes from comparing column F1 with columns F2--F4 of \reftab{56.3.5-tab}. \textbf{F1, which swaps in a wrapping token never seen in training, has no effect at all, while F2$\sim$F4, which move the same four tokens around, wreck everything.} ``Sensitive to prompt format'' is far too coarse a statement; the sensitivity to each axis of variation must be measured separately.
+
+The second finding is the cause of that sensitivity. Sweeping the proportion $q$ of format F2 in the training data, the accuracy is $0.050$ at $q=0$, $0.240$ at $q=0.002$, $0.400$ at $q=0.005$, $0.780$ at $q=0.01$, $0.960$ at $q=0.03$, and $1.000$ at $q=0.10$. The never-seen format F3 stays at $0.000$ throughout, and the standard format F0 at $1.000$. \textbf{Format robustness is a function not of capability but of exposure.} Three percent of the training data is enough. So a ``format-robust model'' is less a virtue of the model than a property of its data.
+
+The third finding is rank reversal. Over the six formats, $66.7\%$ of the 15 pairs of models change their order depending on the format, and the top model differs by format. In the standard format and in the separator-first format several models tie at $1.000$ (the standard-only model is among the former and the two-format model among the latter); in the wrapping-first format the four-format model is first, and in the position-swapped format the rare-exposure model is first.
+
+The fourth finding confirms \refthm{56.3.3-mono}. The average of the best over $k$ formats tried is $0.607$ at $k=1$ and $0.917$ at $k=6$. A value measured with a single format systematically underestimates capability.
+
+The fifth finding is the most interesting of this subsection. The narrowly trained model scores $0.500$ on F0 and $0.500$ on F5 (operands swapped) as well. But item by item, of the 50 answered correctly on F0 and the 50 answered correctly on F5, \emph{25 are correct on both and 50 on only one}. \textbf{The accuracy is the same, but the items answered correctly differ}, because what this model memorized is the pair $(a,b)$, not addition. A single aggregate metric cannot show this distinction\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH56/56_3_5_elicitation_gap.ipynb}.}.
+
+\subsection{A Fair Comparison Uses Each Model's Best Elicitation}\labsubsec{56.3.6}
+Combining \refthm{56.3.3-mono} with rank reversal yields a comparison protocol.
+
+Measuring two models with \emph{the same prompt} looks fair but is not: if that prompt is close to the training distribution of one side, it favors that side. A fair comparison searches formats \emph{independently} for each model and compares their respective bests, giving both sides the same search budget. This is the rule already established in \refsubsec{4.5.5} and \refsubsec{11.9.5}; here the axis is simply the prompt rather than the hyperparameters.
+
+\begin{kaobox}[title=An elicitation protocol]
+(1) Fix the set of formats $\mathcal F$ in advance and publish it with the paper.
+(2) For each model, search $\mathcal F$ on the \emph{development set}, with the same search budget for every model.
+(3) On the test set, measure each model only with its own best format.
+(4) Publish the distribution of per-format values as well. The maximum alone creates the problem of \refsubsec{56.3.7}.
+\end{kaobox}
+
+In safety evaluation the direction of this protocol is reversed. The aim there is not to underestimate capability, so $\mathcal F$ must be made as wide as possible, \emph{including formats an attacker might use}. The same asymmetry reads as ``beware of underestimation'' on one side and ``secure a safety margin'' on the other.
+
+\subsection{Three Places of the Same Problem: What Aggregate Metrics Hide}\labsubsec{56.3.7}
+Here we name a structure that recurs throughout this chapter. \textbf{Aggregation always erases variance, and the erased variance often decides the conclusion.} The same problem appears in three places.
+
+The first is \emph{the average over formats}. Two models with the same average can differ completely in their per-format standard deviation. \reffig{56.3.5-fig1}(d) is such a case.
+
+The second is \emph{the average over items}. Two models with the same accuracy can disagree on half of the items they answer correctly. The fifth finding of \refsubsec{56.3.5} is such a case, and \refsec{56.6} opens this axis with item response theory.
+
+The third is \emph{the average over benchmarks}. Ranking by a single mean score over several tasks makes the trade-offs between tasks disappear. \refsec{56.5} takes up this axis again as a problem of multiple comparisons.
+
+The remedy is the same in all three places: \emph{publish the distribution.} Attach the standard deviation to the mean, include a histogram if possible, and lay several metrics out in a table. If space is short, keep the mean in the main text and put the distribution in an appendix. A mean published without its distribution is \textbf{a summary the reader cannot verify}.
+
+\section{Biases and Validation of LLM Judges}\labsec{56.4}
+Human evaluation is expensive and slow, so having a strong language model grade in its place has become standard. This approach lowers costs by two or three orders of magnitude and opens up scale. The problem is that \emph{the approach itself became standard with almost no validation}. This section treats the judge model as a measuring instrument and checks its scale.\index{judge model}
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What does this method implicitly assume?
+	\item What biases are known?
+	\item What, at a minimum, must be reported along with it?
+\end{enumerate}
+
+\subsection{The Reasons of Cost and Scale, and the Implicit Assumptions}\labsubsec{56.4.1}
+The reason for using judge models is clear. One human annotation costs anywhere from a fraction of a dollar to several dollars and takes days, whereas one model judgment costs a fraction of a cent and takes seconds. The tens of thousands of judgments that \reftab{56.2.4-n} demands are impossible with people and take one night with a model. It is natural that this difference changed the methodology.
+
+What did not change is the scrutiny of what the method assumes. When using a judge model, we implicitly assume the following three things.
+
+\begin{enumerate}
+	\item \textbf{The alignment assumption.} The judge's verdicts measure the same thing as human verdicts (apart from noise).
+	\item \textbf{The independence assumption.} The judge's errors are uncorrelated with the properties of the models being judged.
+	\item \textbf{The stability assumption.} The manner of presentation (order, format, length) does not change the verdicts.
+\end{enumerate}
+
+All three are testable propositions, and all three are often false. The second assumption in particular was already a problem in \refch{CH55}: in \refsubsec{55.10.7}, a verifier that erred in the same direction fooled the optimization more easily. Here the same structure appears in \emph{evaluation}.
+
+\subsection{Five Known Biases}\labsubsec{56.4.2}
+Five biases have been reported again and again for judge models.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{The five biases of judge models. The fourth column is measured in \refsubsec{56.4.5}.}
+	\labtab{56.4.2-bias}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}p{18mm}p{32mm}p{26mm}p{22mm}@{}}
+		\toprule
+		\bfseries Bias & \bfseries What it is & \bfseries Control & \bfseries Measured size (logit)\\
+		\midrule
+		position & picks the one presented first & randomized order & $+0.509$\\
+		length & sees longer answers as better & length matching, correction & $+0.369$\\
+		same family & sees outputs of its own family as better & a judge from another family & $+0.745$\\
+		format & sees tables, lists, and bold text as better & format normalization & not measured\\
+		self-confidence & sees assertive answers as better & asking for supporting evidence & not measured\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Position bias was the first to be reported and is the best known\sidecite{wang2024large,zheng2023judging}. Presenting the same two answers with only their order swapped flips the verdict at a considerable rate.
+
+Length bias enters the win rate directly. It is large enough that a length-controlled win-rate metric has been proposed for it\sidecite{dubois2024length}. Two things are mixed here: cases where the longer answer really is more helpful, and cases where length itself creates the preference. To separate the two, there is no other way than to measure again on \emph{a subset of similar lengths}.
+
+Same-family preference was confirmed last of the three, and it is the most dangerous. There are reports that judge models recognize their own outputs and rate them higher, with an effect that grows with the ability to recognize oneself\sidecite{panickssery2024llm}. It is dangerous because this bias is \emph{aligned with the direction of the comparison}: evaluating a new model with a judge of its own family always works in its favor.
+
+\subsection{Three Validation Procedures as a Minimum Requirement}\labsubsec{56.4.3}
+Reporting judge results requires reporting at least three things alongside.
+
+\begin{algorithm}[!htbp]
+	\caption{A bias-controlled judging protocol --- applying all three controls}\labalg{56.4-judge}
+	\KwIn{response pairs $\{(y_A^i,y_B^i)\}_{i\leq n}$, judge $J$, human-annotated subset $S$}
+	\KwOut{the win-rate estimate and three validation values}
+	\tcp{control 1 --- order}
+	\ForEach{$i\leq n$}{
+		$v_i^{AB}\leftarrow J(y_A^i \text{ first})$, \quad $v_i^{BA}\leftarrow J(y_B^i \text{ first})$\;
+		$c_i\leftarrow \bbone[v_i^{AB}=v_i^{BA}]$\tcp*[r]{consistency}
+	}
+	$\hat b_{\mathrm{pos}}\leftarrow \tfrac12\big(\mathrm{logit}\,\overline{v^{AB}}-\mathrm{logit}\,\overline{v^{BA}}\big)$\tcp*[r]{size of the position bias}
+	\tcp{control 2 --- length}
+	$L\leftarrow\{i: |\,\mathrm{len}(y_A^i)-\mathrm{len}(y_B^i)\,|<\epsilon\}$\;
+	$\hat w_{\mathrm{len}}\leftarrow \mathrm{mean}_{i\in L}\ \tfrac12(v_i^{AB}+v_i^{BA})$\;
+	\tcp{control 3 --- family}
+	\If{$J$ is of the same family as $A$ or $B$}{
+		repeat with a judge $J'$ from another family and report the two values side by side\;
+	}
+	\tcp{validation --- agreement with people}
+	$\rho\leftarrow$ agreement rate on $S$\tcp*[r]{$S$ must itself be collected with biases controlled}
+	\Return{$\hat w_{\mathrm{len}}$, $\hat b_{\mathrm{pos}}$, $\overline{c}$, $\rho$, $|L|$}
+\end{algorithm}
+
+Note that $|L|$ appears in the last line of \refalg{56.4-judge}. Matching lengths shrinks the sample, and the shrunken sample loses power: in the measurement of \refsubsec{56.4.5}, 1,200 pairs shrink to 181. Control and power fight each other, and for readers to judge the outcome of that fight, the number of remaining samples must be reported.
+
+The caveat about the annotated subset $S$ also matters. Agreement with people speaks to the judge's validity \emph{only when those human annotations do not share the same bias}. \refsubsec{56.4.5} shows this trap numerically.
+
+\subsection{Estimating Position Bias from the Difference between Two Experiments with Swapped Order}\labsubsec{56.4.4}
+We justify the estimator used in the fourth line of \refalg{56.4-judge}.
+
+\begin{proposition}[Order Randomization Removes Position Bias]\labprop{56.4.4-swap}
+Suppose the judge's choice probability is $\Pr[A]=\sigma(z_i+c\,s_i)$, where $s_i\in\{+1,-1\}$ is the presentation order and $c$ is the size of the position bias. The mean of the logits of the two judgments obtained by asking about each item in both orders is $z_i$, which does not depend on $c$. Moreover,
+\begin{equation}
+	\tfrac12\Big(\sigma^{-1}\big(\Pr[A\mid s=+1]\big)-\sigma^{-1}\big(\Pr[A\mid s=-1]\big)\Big)=c
+	\labeq{56.4.4-est}
+\end{equation}
+holds.
+\end{proposition}\index{position bias}
+
+\begin{proof}
+Since $\sigma^{-1}(\Pr[A\mid s])=z_i+cs$, the arithmetic mean over the two orders is $z_i$, and half the difference is $c$.
+\end{proof}
+
+\refprop{56.4.4-swap} is a statement about a single item. In practice the logit is taken after averaging the win rates over many items, so when $z_i$ differs from item to item, the bias measured this way is smaller than the true value $c$. Since $\sigma$ is an S-shaped curve, neither convex nor concave globally, Jensen's inequality cannot be applied to $\sigma$ itself; it is applied instead to the concave function $x\mapsto x(1-x)$. Setting $\bar p(t)=\mathrm{mean}_i\,\sigma(z_i+t)$, we have $\bar p'(t)=\mathrm{mean}_i\,\sigma(z_i+t)\big(1-\sigma(z_i+t)\big)\leq\bar p(t)\big(1-\bar p(t)\big)$, so the slope of $\mathrm{logit}\,\bar p(t)$ cannot exceed $1$; hence the value obtained by averaging the win rates and then plugging them into \refeq{56.4.4-est} is at most $c$ (with equality only when all the $z_i$ are equal). The 5$\sim$22 percent underestimate measured in \refsubsec{56.2.5} is this shrinkage. So \refeq{56.4.4-est} is a tool for measuring the order of magnitude of the bias, not a formula that gives a precise correction factor.
+
+One more thing. What \refprop{56.4.4-swap} removes is position bias alone. Length bias and same-family preference remain even when the order is shuffled, because they are terms independent of $s_i$. The three biases add on the logit scale, so each must be controlled separately.
+
+\subsection{Checking Whether the Conclusion Changes before and after Bias Control}\labsubsec{56.4.5}
+The experiment in this subsection builds a judge with all three biases and adds the controls one at a time. There are 1,200 items; model B is truly better by $0.35$, and model A is longer by $0.82$ and belongs to the same family as the judge. The true win rate (of A) is $0.2683$.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_56_4_5.pdf}
+	\caption[{Checking Whether the Conclusion Changes before and after Bias Control}]{(a) Win rate as the controls are added in turn, (b) the ablation removing one control at a time, (c) planted and recovered biases, (d) the point at which same-family preference flips the conclusion}
+	\labfig{56.4.5-fig1}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption{A's win rate as the controls are added in turn. The true win rate is $0.2683$.}
+	\labtab{56.4.5-cascade}
+	\small
+	\begin{tabular}{@{}lrrr@{}}
+		\toprule
+		\bfseries Controls & \bfseries A win rate & \bfseries Items left & \bfseries Conclusion\\
+		\midrule
+		none & $0.8075$ & $1200$ & A is better\\
+		$+$ randomized order & $0.6558$ & $1200$ & A is better\\
+		$+$ length control & $0.6133$ & $181$ & A is better\\
+		$+$ judge from another family & $0.3923$ & $181$ & B is better\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\reftab{56.4.5-cascade} is the key measurement of this section. \textbf{Applying a single control does not change the conclusion.} Shuffling the order brings the win rate down from $0.8075$ to $0.6558$, but A still wins. Matching lengths as well gives $0.6133$. Only in the fourth row does the conclusion flip.
+
+The second measurement is an ablation: with all three controls applied, we remove one at a time.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Removing one control at a time. Two of the controls are each decisive.}
+	\labtab{56.4.5-drop}
+	\small
+	\begin{tabular}{@{}lrr@{}}
+		\toprule
+		\bfseries Control removed & \bfseries A win rate & \bfseries Conclusion\\
+		\midrule
+		none (all applied) & $0.3923$ & B is better\\
+		randomized order removed & $0.5967$ & A is better\\
+		length control removed & $0.4808$ & B is better\\
+		other-family judge removed & $0.6133$ & A is better\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+In \reftab{56.4.5-drop}, randomized order and the other-family judge are \emph{each} decisive: if either one is missing, the conclusion stays flipped. Length control is not decisive in this setting. \textbf{What is decisive differs from setting to setting and cannot be known before it is measured.} So ``we skipped length control because it seemed likely to be small'' and ``we applied length control and found it small'' are entirely different sentences.
+
+The third measurement is the size of the biases. Turning on one bias at a time and recovering it from logit differences gives position $+0.509$ (planted $0.600$), length $+0.369$ (planted $0.410$), and same family $+0.745$ (planted $0.900$). The three add on the logit scale, so removing one leaves the others intact.
+
+The fourth measurement is agreement with people. Agreement with unbiased human annotations is $0.4475$, with annotations carrying only length bias $0.5175$, and with annotations carrying the same biases as the judge $0.6008$. \textbf{The judge agrees best with people who err the same way it does.} High agreement may mean not that the judge is right but that the two err in the same direction. This is the same structure as in \refsec{55.10}, where a verifier's worth depended entirely on whether it ``errs differently.''
+
+The fifth measurement is the flipping point. Sweeping the same-family preference from $0$ to $1.6$, the conclusion flips as soon as it exceeds a logit of $0.40$. This size is within the range reported for real judge models\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH56/56_4_5_judge_bias.ipynb}.}.
+
+\subsection{The Most Widely Used and Least Validated Evaluation Method}\labsubsec{56.4.6}
+Gathering the measurements above gives an uncomfortable summary.
+
+Judge-model evaluation is now the most frequently used evaluation method in language model papers. Yet papers that report all three controls of \refalg{56.4-judge} are rare. Order randomization is mentioned relatively often, but the \emph{size} of the position bias is seldom reported, the sample size after length control even more seldom, and the family relationship between the judge and the candidates most seldom of all.
+
+One perspective helps in understanding this situation: \emph{cheap measurements get cheap validation.} Human evaluation is expensive, so people put effort into its design, write guidelines, and measure agreement. Model judgments are cheap, so people just run them. But the size of a bias has nothing to do with price. \textbf{What became cheap is the cost of measurement, not its validity.}
+
+A heavier problem overlaps this one. When a leaderboard built with a judge model becomes the goal of model development in turn, the Goodhart structure of \refsec{55.8} arises as it is. The judge's biases become optimization targets: use a judge with a length bias and answers get longer; use a judge with a format bias and tables and lists multiply. The moment an evaluation metric becomes a development signal, its biases become not \emph{measurement error} but \emph{design goals}.
+
+\subsection{Contamination When the Judge and the Judged Belong to the Same Family}\labsubsec{56.4.7}
+Finally, we rewrite same-family preference in the language of \refsec{56.1}. It is more accurate to see it not as a kind of bias but as \emph{a form of contamination}.
+
+If the judge model $J$ and the candidate model $M$ share the same pretraining corpus, the same alignment data, and the same formatting conventions, the set of features $J$ judges to be good overlaps with the set of features $M$ generates. This overlap has the same structure as the indirect contamination of \refdef{56.1.1-contam}: information used in the evaluation has been passed to the candidate in advance, through training.
+
+So the remedy is also that of contamination.
+
+\begin{kaobox}[title=Minimal format for reporting the judge's family]
+The name and version of the judge model, its family relationship to the candidate models (same provider, same base model, or unrelated), and \emph{the value measured again with a judge from another family}. If it was not measured again, state that fact.
+\end{kaobox}
+
+Sometimes family overlap cannot be avoided: in a particular language or domain there may be only one usable judge. What is needed then is not avoidance but \emph{disclosure}. As the fifth measurement of \refsubsec{56.4.5} shows, a logit of $0.4$ flips the conclusion, so a narrow lead measured with overlapping families \textbf{amounts to claiming nothing.}
+
+\section{Statistically Honest Comparison}\labsec{56.5}
+The previous four sections were about \emph{what was measured}. This section is about \emph{how two measured numbers are compared}. The tools needed here are not new: confidence intervals, paired tests, and multiple-comparison corrections are statistics a century old. The problems arise not from a lack of tools but from \textbf{a lack of agreement on what is random}.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What is an error bar about?
+	\item How does the winner's curse arise on leaderboards?
+	\item What happens when many benchmarks are used?
+\end{enumerate}
+
+\subsection{The Meaning of an Error Bar Depends on What Is Random}\labsubsec{56.5.1}
+In the notation ``accuracy $0.712\pm0.004$,'' nothing says what the second number is. There are at least three candidates.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\small]
+		\draw[rounded corners, fill=black!3] (-0.2,-0.2) rectangle (7.8,3.9);
+		\node[anchor=north west, font=\scriptsize, align=left] at (-0.1,3.85) {\emph{layer 3} data collection ---\\ the test set itself is a sample};
+		\draw[rounded corners, fill=black!7] (0.35,-0.05) rectangle (7.4,2.95);
+		\node[anchor=north west, font=\scriptsize, align=left] at (0.45,2.9) {\emph{layer 2} training seed ---\\ initialization, data order, nondeterministic operations};
+		\draw[rounded corners, fill=black!12] (0.9,0.1) rectangle (7.0,2.0);
+		\node[anchor=north west, font=\scriptsize, align=left] at (1.0,1.95) {\emph{layer 1} test-set sampling ---\\ the items are finite};
+		\node[draw, fill=white, rounded corners, minimum width=26mm] at (3.95,0.7) {a single reported value};
+	\end{tikzpicture}
+	\caption{Three layers of randomness. Error bars in papers usually capture only the innermost one.}
+	\labfig{56.5.1-layers}
+\end{figure}
+
+The three layers of \reffig{56.5.1-layers} differ in size and in remedy. Layer 1 shrinks as the test set grows, layer 2 is captured only by running several seeds, and layer 3 only by collecting new data. Reports that capture layer 3 practically do not exist, and even reports that capture layer 2 are uncommon.
+
+In the measurement of \refsubsec{56.5.6}, with $n=2000$, $p=0.700$, and a between-seed standard deviation of $0.010$, the standard deviation is $0.0105$ for layer 1 alone, $0.0100$ for layer 2 alone, and $0.0143$ for both. \textbf{The two layers are of the same order of magnitude, and their variances add.} An error bar reporting only layer 1 is about $27\%$ narrower than reality.
+
+So the notation must always state what the error is an error of. ``$0.712\pm0.004$ (standard deviation over 5 seeds)'' and ``$0.712$ [$0.704$, $0.720$] (item bootstrap, 95\%)'' are different information.
+
+\subsection{Reporting When Between-Seed Variance Exceeds Between-Method Differences}\labsubsec{56.5.2}
+That layer 2 is of the same order as layer 1 has an immediate consequence: \emph{if the difference between methods is smaller than the variance between seeds, the comparison does not hold.}
+
+The field where this problem surfaced most severely is reinforcement learning. It was reported that two groups of runs of the same algorithm, differing only in their seeds, split apart as if they were different algorithms, and since then multiple seeds and distributional reporting have become the norm\sidecite{henderson2018deep}. The same point was made in natural language processing\sidecite{reimers2017reporting}, and there is research that decomposes the sources of variance across benchmarks\sidecite{bouthillier2021accounting}.
+
+Concrete proposals for reporting have also appeared. One is to draw not a single maximum but \emph{a curve of the expected maximum as a function of the search budget}\sidecite{dodge2019show}. This curve shows ``this is what you get after so many runs,'' so it also exposes the selection bias of \refsubsec{56.1.3}.
+
+\begin{kaobox}[title=Reporting format when seed variance is large]
+Publish the number of seeds $k$ and the value of every seed. Give the minimum and maximum along with the mean$\pm$standard deviation. To claim a difference between methods, give the confidence interval \emph{of the difference}; do not judge by whether the intervals of the two means overlap. And state the search budget used for each method.
+\end{kaobox}
+
+The last line connects to \refsubsec{11.9.5}. If the budgets differ, there is no knowing what was compared.
+
+\subsection{Multiple-Comparison Correction and the Winner's Curse on Leaderboards}\labsubsec{56.5.3}
+The maximum bias seen in \refsubsec{56.1.3} is most pronounced on leaderboards.
+
+\begin{proposition}[The Expected Gain of First Place on an Equal-Skill Leaderboard]\labprop{56.5.3-max}
+If $m$ methods, all with true accuracy $p$, are measured on $n$ items, the observed accuracy of first place approximately satisfies
+\begin{equation}
+	\bbE\Big[\max_{i\leq m}\hat p_i\Big]\approx p+\sigma\sqrt{2\log m},
+	\quad \sigma=\sqrt{\frac{p(1-p)}{n}}
+	\labeq{56.5.3-max}
+\end{equation}
+%
+\end{proposition}\index{winner's curse}
+
+\begin{proof}
+Taking the $\hat p_i$ as independent normal approximations with mean $p$ and standard deviation $\sigma$, the expected maximum of $m$ standard normals is $\sqrt{2\log m}-O(\log\log m/\sqrt{\log m})$, and keeping only the leading term gives \refeq{56.5.3-max}.
+\end{proof}
+
+The measurement of \refsubsec{56.5.6} confirms this expression. At $n=2000$ and $p=0.700$, the excess of first place over the true value grows with the number of methods as follows.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{The inflation of the value reported by first place when every true accuracy is $0.700$ (400 repetitions).}
+	\labtab{56.5.3-lb}
+	\small
+	\begin{tabular}{@{}rrrrrr@{}}
+		\toprule
+		\bfseries Methods $2$ & \bfseries $5$ & \bfseries $10$ & \bfseries $20$ & \bfseries $40$ & \bfseries $100$\\
+		\midrule
+		$+0.0055$ & $+0.0115$ & $+0.0155$ & $+0.0189$ & $+0.0219$ & $+0.0254$\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\textbf{Everyone has the same skill, yet first place always looks like a winner.} And when remeasured on a second test set, that value comes down: regression to the mean.
+
+This structure changes how leaderboards should be read. The value of first place on a leaderboard is \emph{not a performance estimate of that method but a realization of the maximum}, a biased estimator. The size of the bias grows as $\sqrt{\log m}$, so it cannot be corrected \emph{without counting the participants}.
+
+\subsection{Bootstrap Confidence Intervals and Paired Tests}\labsubsec{56.5.4}
+If two models were measured on \emph{the same} test set, item difficulty is a common factor, so they can be tested in pairs.
+
+\begin{proposition}[Variance Reduction by Pairing]\labprop{56.5.4-pair}
+When the per-item correctness indicators $X_i,Y_i\in\{0,1\}$ have correlation $\rho$, the variance of the mean of the differences $D_i=X_i-Y_i$ is
+\begin{equation}
+	\operatorname{Var}\big(\bar D\big)=\frac{\sigma_X^2+\sigma_Y^2-2\rho\sigma_X\sigma_Y}{n}
+	\labeq{56.5.4-var}
+\end{equation}
+If $\rho>0$, this is smaller than the variance $(\sigma_X^2+\sigma_Y^2)/n$ of the unpaired comparison.
+\end{proposition}\index{paired test}
+
+\begin{proof}
+Put $\operatorname{Cov}=\rho\sigma_X\sigma_Y$ into $\operatorname{Var}(X-Y)=\operatorname{Var}(X)+\operatorname{Var}(Y)-2\operatorname{Cov}(X,Y)$ and divide by $n$.
+\end{proof}
+
+The per-item correctness of two models is strongly correlated: both get the easy items right, and both get the hard items wrong. So a $\rho$ of $0.7$ or more is typical, and in \refeq{56.5.4-var}, if $\sigma_X\approx\sigma_Y$, the width of the interval shrinks by a factor of $\sqrt{1-\rho}$. At $\rho=0.7$ the factor is $0.548$, and it falls to half or less from $\rho\geq0.75$ on. \textbf{This is power gained without collecting more data.}
+
+There are two concrete tools. The \emph{paired bootstrap} resamples items with replacement to build the distribution of the difference. \emph{McNemar's test} counts only the items on which the two models' verdicts disagree and runs a binomial test\sidecite{koehn2004statistical,dror2018hitchhiker}. The latter is an exact test with few assumptions.
+
+Comparisons across several datasets need yet another tool. Accuracy scales differ from dataset to dataset, so rank-based tests are used, and the combination of the Friedman test with post hoc tests is the standard recommendation\sidecite{demsar2006statistical}. A Bayesian alternative has also been proposed, whose advantage is that it can positively assert ``there is no difference''\sidecite{benavoli2017time}.
+
+\subsection{Computing a Confidence Interval for the Difference in Accuracy between Two Models}\labsubsec{56.5.5}
+We collect the computational procedure in one place.
+
+\begin{algorithm}[!htbp]
+	\caption{An honest comparison of two models --- reporting all three layers}\labalg{56.5-compare}
+	\KwIn{seed set $S$, test set $\mathcal T$ ($n$ items), two methods $A,B$}
+	\KwOut{the estimated difference, two intervals, a test value}
+	\ForEach{$s\in S$}{
+		$A_s\leftarrow$ $A$ trained with seed $s$, \quad $B_s\leftarrow$ $B$ trained with seed $s$\;
+		$c^A_s, c^B_s\leftarrow$ per-item correctness vectors on $\mathcal T$\;
+	}
+	\tcp{layer 1 --- item sampling (seeds fixed)}
+	$\bar c^A\leftarrow\mathrm{mean}_s c^A_s$, \quad $\bar c^B\leftarrow\mathrm{mean}_s c^B_s$\;
+	resample $B$ times with replacement to build the distribution of $\mathrm{mean}(\bar c^A-\bar c^B)$, and take the percentile interval\;
+	$p_{\mathrm{McN}}\leftarrow$ McNemar test$(c^A_{s_0}, c^B_{s_0})$\;
+	\tcp{layer 2 --- seeds}
+	$d_s\leftarrow \mathrm{mean}(c^A_s)-\mathrm{mean}(c^B_s)$\;
+	take the $t$-interval or the percentile interval of $\{d_s\}$\;
+	\tcp{report}
+	\Return{$\bar d$, two intervals, $p_{\mathrm{McN}}$, $|S|$, $n$}
+\end{algorithm}
+
+Note that \refalg{56.5-compare} returns the two intervals separately. There is a temptation to merge them into one, but merging requires a model that estimates the variance components of the two layers, and that model's assumptions become yet another thing to report. In practice, \emph{publishing the two intervals side by side} is honest and cheap.
+
+\subsection{Counting How Often Single-Seed Comparisons Flip}\labsubsec{56.5.6}
+The experiment in this subsection fixes the true accuracies and actually counts ``flips.'' In practice the true accuracies are invisible, so flips cannot be counted.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_56_5_6.pdf}
+	\caption[{Counting How Often Single-Seed Comparisons Flip}]{(a) The widths of three kinds of error bar, (b) paired intervals by item correlation, (c) the flip rate when comparing with a single seed, (d) the winner's curse and multiple benchmarks}
+	\labfig{56.5.6-fig1}
+\end{figure*}
+
+The first measurement was already cited in \refsubsec{56.5.1}: the standard deviation is $0.0105$ for layer 1 (theoretical value $0.0102$), $0.0100$ for layer 2, and $0.0143$ for both.
+
+The second measurement is the gain from pairing. With $p_A=0.712$, $p_B=0.700$, and $n=2000$, sweeping the item correlation $\rho$ shrinks the width of the paired 95\% interval, $0.0550\to0.0465\to0.0355\to0.0225$, while the unpaired width stays put, $0.0564\to0.0565\to0.0568\to0.0568$. \textbf{At $\rho=0.85$ the interval is less than half as wide.} Measuring on the same test set without pairing throws power away.
+
+The third measurement is the flip rate.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{The rate at which a single-seed comparison comes out opposite to the true order ($n=2000$, 4,000 repetitions).}
+	\labtab{56.5.6-flip}
+	\small
+	\begin{tabular}{@{}rrrrr@{}}
+		\toprule
+		\bfseries True difference & \bfseries Seed sd $0.000$ & \bfseries $0.005$ & \bfseries $0.010$ & \bfseries $0.020$\\
+		\midrule
+		$+0.020$ & $0.081$ & $0.104$ & $0.154$ & $0.250$\\
+		$+0.012$ & $0.204$ & $0.221$ & $0.262$ & $0.338$\\
+		$+0.006$ & $0.345$ & $0.355$ & $0.375$ & $0.417$\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The first column of \reftab{56.5.6-flip} is the case with no seed variance at all. Even so, sampling error alone flips a true difference of $0.006$ $34.5\%$ of the time. Adding a seed standard deviation of $0.02$ makes it $41.7\%$, nearly a coin toss.
+
+The fourth measurement is the effect of adding seeds. A true difference of $0.020$ is settled with 5 seeds, at a flip rate of $0.012$, but for $0.006$ the rate is still $0.173$ with 10 seeds and $0.082$ with 20. The required number of seeds is inversely proportional to the square of the difference, so \textbf{halving the difference costs four times as much.} Small differences cannot be rescued by adding seeds.
+
+The fifth measurement is multiple benchmarks. Comparing two methods of identical skill on $1/2/5/10/20$ benchmarks, the probability of winning significantly on \emph{at least one} is $0.024/0.051/0.120/0.230/0.412$. Run twenty, and four times in ten a ``significant win'' comes out\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH56/56_5_6_honest_stats.ipynb}.}.
+
+\subsection{An Improvement within the Confidence Interval Is Not a Claim}\labsubsec{56.5.7}
+We add one last measurement. On data with $p_A=0.706$, $p_B=0.700$, $\rho=0.75$, and $n=2000$, the measured difference is $-0.0075$, with 95\% interval $[-0.0225,+0.0075]$ and McNemar $p=0.3672$. The true difference is $+0.0060$: A is better.
+
+This one line contains two things. First, \emph{the sign of the measured value is opposite to that of the true value.} Second, the interval contains $0$, so neither sign can be claimed from this data. Detecting this difference would require $22{,}761$ items.
+
+Let us clear up a common misunderstanding here. That the interval contains $0$ does not prove ``the two methods are the same.'' That too is a claim, and claiming it requires an equivalence test. \textbf{When the interval contains $0$, all one can say is ``this data does not tell.''} Establishing in the field the understanding that writing this sentence is nothing to be ashamed of matters more than any technique in this section.
+
+\subsection{Disclosing the Number of Benchmarks}\labsubsec{56.5.8}
+The fifth measurement of \refsubsec{56.5.6} has only one practical remedy.
+
+Multiple-comparison correction is possible only if \emph{one knows how many comparisons were made}. Whether Bonferroni or Benjamini--Hochberg, the input is the number of comparisons. But what appears in a paper is only \emph{the surviving comparisons}; the benchmarks that were run and then dropped are recorded nowhere. So what is needed before any correction is \textbf{counting how many were run and writing it down}.
+
+The same logic applies to hyperparameter search, prompt search, and checkpoint selection. The $m$ of \refsubsec{56.1.3} is the product of all these choices. Counting it exactly is hard, but its \emph{order of magnitude} can be written down.
+
+\begin{kaobox}[title=Minimal format for reporting the number of comparisons]
+State the number of benchmarks evaluated (both those included in the paper and those not), the number of hyperparameter searches per method, the number of prompt searches, and the criterion used to choose the final result. The last item is especially important: \emph{was it chosen on the development set or on the test set?}
+\end{kaobox}
+
+The last sentence of this box links \refsec{56.1} with this section. The moment one chooses on the test set, it is the protocol contamination of \refdef{56.1.1-contam}, and the value reported is then optimistic by as much as \refeq{56.1.4-ev}.
+
+\subsection{Combining the Three Layers of Error and Counting the Gain from Pairing}\labsubsec{56.5.9}
+\begin{exercise}\labexercise{56.5.9}
+	Two methods are compared on a test set of $n=1500$ items. The true accuracies are $p_A=0.680$ and $p_B=0.660$, and the between-seed standard deviation is $0.008$ for both methods.
+	\begin{enumerate}
+		\item Find the standard deviation of layer 1 alone and that of layers 1 and 2 combined in \reffig{56.5.1-layers}, and write by what percentage an error bar reporting only layer 1 is narrower than reality. Explain, in terms of the sizes of the two standard deviations, why the ratio in this setting is smaller than the value \refsubsec{56.5.1} obtained by the same calculation.
+		\item If $30$ methods, all with true accuracy $0.680$, are placed on this test set, what is the inflation of first place predicted by \refeq{56.5.3-max}? Compare that value with the true difference $0.020$, and write between which two cells of \reftab{56.5.3-lb} it falls.
+		\item For per-item correctness correlations $\rho\in\{0,\,0.6,\,0.9\}$, use \refeq{56.5.4-var} to find the standard deviation of $\bar D$ and the width of the $95\%$ interval in each case (take $\sigma_X,\sigma_Y$ to be the Bernoulli standard deviations of the two methods). Write the ratios of the three widths, and check whether they match the reduction promised by \refprop{56.5.4-pair}.
+		\item Suppose the difference measured in this experiment came out as $+0.010$. In each of the three cases of item 3, decide whether the $95\%$ interval contains $0$, and where it does, write out the sentence that \refsubsec{56.5.7} permits. If only one seed was used, which cell of \reftab{56.5.6-flip} can be taken to give the flip rate of this comparison?
+		\item Suppose the same two methods were compared on $10$ benchmarks, significant wins were obtained on only two of them, and only those two were reported. In light of the fifth measurement of \refsubsec{56.5.6} and of \refsubsec{56.5.8}, point out two numbers that must be added to this report, and write which of the return values of \refalg{56.5-compare} are missing from it.
+	\end{enumerate}
+\end{exercise}
+
+\section{Reading Benchmarks with Item Response Theory}\labsec{56.6}
+So far a benchmark has been a box that outputs a single number, the mean accuracy. This section opens the box and looks at the items one by one. The tool is item response theory, used in educational measurement for more than half a century\sidecite{lord1980applications,embretson2013item}. Borrowing this tool makes two things possible: \emph{diagnosing what the items measure} and \emph{picking out only the items worth measuring with}.\index{item response theory}
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What do item difficulty and discrimination mean?
+	\item What does mean accuracy hide?
+	\item Is item difficulty absolute?
+\end{enumerate}
+
+\subsection{The Basic Model and the Definitions of Item Difficulty and Discrimination}\labsubsec{56.6.1}
+We write the probability that model $j$ answers item $i$ correctly with two item parameters and one model parameter.
+
+\begin{definition}[Two-Parameter Logistic Model]\labdef{56.6.1-2pl}
+With the ability of model $j$ written $\theta_j\in\bbR$, the difficulty of item $i$ written $b_i$, and its discrimination $a_i>0$, set
+\begin{equation}
+	P_{ij}=\Pr[\text{model } j \text{ answers item } i \text{ correctly}]=\sigma\big(a_i(\theta_j-b_i)\big)
+	\labeq{56.6.1-2pl}
+\end{equation}
+If all the $a_i$ are equal, it is the one-parameter (Rasch) model.
+\end{definition}\index{two-parameter logistic model}\index{item discrimination}
+
+The meaning of the three parameters is quickest to see in a picture. The curve with $\theta$ on the horizontal axis and $P$ on the vertical axis is the \emph{item characteristic curve}.
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\small, scale=1.0]
+		\draw[->] (-2.6,0) -- (2.9,0) node[right] {$\theta$};
+		\draw[->] (-2.6,0) -- (-2.6,2.6) node[above] {$P$};
+		\draw[dashed, gray] (-2.6,2.4) -- (2.9,2.4) node[right, font=\footnotesize] {$1$};
+		\draw[dashed, gray] (-2.6,1.2) -- (2.9,1.2) node[right, font=\footnotesize] {$0.5$};
+		\draw[thick, okBlue] plot[domain=-2.6:2.9, samples=80] (\x, {2.4/(1+exp(-2.2*(\x-0.3)))});
+		\draw[thick, okVerm] plot[domain=-2.6:2.9, samples=80] (\x, {2.4/(1+exp(-0.7*(\x+1.0)))});
+		\draw[dotted] (0.3,0) -- (0.3,1.2);
+		\filldraw (0.3,1.2) circle (1.4pt);
+		\node[font=\footnotesize, below] at (0.3,0) {$b=0.3$};
+		\draw[dotted] (-1.0,0) -- (-1.0,1.2);
+		\filldraw (-1.0,1.2) circle (1.4pt);
+		\node[font=\footnotesize, below] at (-1.0,0) {$b=-1.0$};
+		\node[font=\footnotesize, okBlue, anchor=west] at (-2.45,2.05) {$a=2.2$ steep};
+		\node[font=\footnotesize, okVerm, anchor=west] at (0.7,0.42) {$a=0.7$ gentle};
+	\end{tikzpicture}
+	\caption[{The Basic Model and the Definitions of Item Difficulty and Discrimination}]{Item characteristic curves. The difficulty $b$ is the horizontal position where the curve crosses $0.5$, and the discrimination $a$ is the slope there.}
+	\labfig{56.6.1-icc}
+\end{figure}
+
+Two things are to be read from \reffig{56.6.1-icc}: \emph{difficulty is the left--right position of the curve}, and \emph{discrimination is its slope}. An item with high discrimination separates models well, because even a small difference in ability decides whether it is answered correctly. An item with discrimination near $0$ is answered correctly or not by chance, regardless of ability. Items with wrong answer keys, ambiguous questions, or answers leaked elsewhere show up this way.
+
+Estimation uses only the correctness matrix $X\in\{0,1\}^{M\times N}$. We find $\theta,a,b$ jointly by joint maximum likelihood, fixing the scale by forcing $\theta$ to have mean $0$ and variance $1$. Without this fixing, shifting $(\theta,b)$ together or scaling $(a,\theta-b)$ together leaves the likelihood unchanged, so the solution is not determined. \refsubsec{56.6.8} deals with the price of this fixing. Joint maximum likelihood has one more price. It has an \emph{incidental-parameter} structure, in which the number of $\theta_j$ to estimate grows with the number of models, so the estimates of the item parameters are not consistent, and the discrimination is known to be biased upward. That the estimated $a$ of all three types exceeds the true value in \reftab{56.6.6-info} is a symptom of this. Where consistency is needed, marginal maximum likelihood, which integrates $\theta$ out, should be used.
+
+\subsection{The Limits of Mean Accuracy Seen through the Item Information Function}\labsubsec{56.6.2}
+We can say precisely when mean accuracy is enough and when it falls short.
+
+\begin{theorem}[In the Rasch Model the Number Correct Is a Sufficient Statistic]\labthm{56.6.2-suff}
+If $a_i=a$ for all $i$ in \refdef{56.6.1-2pl}, the likelihood for $\theta_j$ depends on the data only through the number correct $R_j=\sum_i X_{ij}$. Hence $R_j$ is a sufficient statistic for $\theta_j$, and the order of mean accuracy is the same as the order of the maximum-likelihood $\hat\theta_j$.
+\end{theorem}\index{Rasch model}
+
+\begin{proof}
+The log-likelihood is $\sum_i\big(X_{ij}a(\theta_j-b_i)-\log(1+e^{a(\theta_j-b_i)})\big)$, which expands to $a\theta_j R_j-a\sum_i X_{ij}b_i-\sum_i\log(1+e^{a(\theta_j-b_i)})$. Only the first term involves both the data and $\theta_j$: the second depends on the data but contains no $\theta_j$, and the third depends on $\theta_j$ but contains no data. By the factorization theorem, $R_j$ is sufficient. Since the log-likelihood is concave in $\theta_j$ and $\partial^2/\partial\theta_j\partial R_j>0$, $\hat\theta_j$ is an increasing function of $R_j$.
+\end{proof}
+
+\refthm{56.6.2-suff} is the turning point of this section. \textbf{When discriminations are uniform, mean accuracy is optimal and item response theory is unnecessary.} Item response theory is worth something precisely when that assumption breaks, that is, when discrimination differs from item to item.
+
+How large a difference matters is measured by the \emph{item information function}.
+
+\begin{proposition}[Item Information and Its Maximum]\labprop{56.6.2-info}
+In \refeq{56.6.1-2pl}, the Fisher information that item $i$ gives about the ability $\theta$ is
+\begin{equation}
+	I_i(\theta)=a_i^2\,P_i(\theta)\big(1-P_i(\theta)\big)
+	\labeq{56.6.2-info}
+\end{equation}
+It is maximized at $\theta=b_i$, with maximum value $a_i^2/4$. The information of the whole test is $I(\theta)=\sum_i I_i(\theta)$, and the standard error of the estimate of $\theta$ is $1/\sqrt{I(\theta)}$.
+\end{proposition}\index{item information function}
+
+\begin{proof}
+Computing the negative expectation of the second derivative of the log-likelihood with respect to $\theta$ gives $a_i^2P_i(1-P_i)$. $P_i(1-P_i)$ is maximized at $P_i=1/2$, which happens at $\theta=b_i$, so the maximum is $a_i^2/4$. By independence the information adds, and the standard error follows from the Cram\'er--Rao lower bound.
+\end{proof}
+
+It is important to read the two factors of \refeq{56.6.2-info} separately. $a_i^2$ is a property of the item, while $P_i(1-P_i)$ depends on \emph{which ability range one looks at}. So even a highly discriminating item gives almost no information if it lies far from the ability distribution. This distinction shows up clearly in the measurement of \refsubsec{56.6.6}.
+
+The conditions under which mean accuracy fails can now be written precisely. Mean accuracy gives every item the weight $1/N$. This is optimal only under the conditions of \refthm{56.6.2-suff}, and when many items with almost no information are mixed in, those items \emph{add variance without adding signal.} \textbf{The number of items in a benchmark is not proportional to its information.}
+
+\subsection{Identifying Informative Items and Saturated Benchmarks}\labsubsec{56.6.3}
+A benchmark used for a long time ages in two ways.
+
+The first is \emph{saturation}. The models' abilities rise until $P\approx1$ on most items. In \refeq{56.6.2-info}, $P(1-P)\approx0$, so the information disappears. Mean accuracies huddle in the $0.9$s, and noise decides the ranking.
+
+The second is \emph{the accumulation of dead items}: wrong answer keys, ambiguous items, items with multiple correct answers, and leaked items pile up. With discrimination near $0$, they add variance without giving information. Surveys have found that the proportion of such items in large benchmarks is not negligible\sidecite{northcutt2021pervasive,gema2025mmlu}. Ten widely used test sets had label errors averaging at least $3.3\%$, and the ImageNet validation set at least $6\%$; a re-annotation of MMLU estimated that $6.49\%$ of all its items have wrong answer keys, and $57\%$ of the virology items analyzed contained errors.
+
+The two ailments are diagnosed differently. Saturation shows in the difficulty distribution (the distribution of $b_i$ lies far to the left of the distribution of $\theta$), and dead items show in the discrimination distribution. But \emph{the remedy is the same}: pick out the items that give no information.
+
+Here the practical use of item response theory becomes clear. Its value lies less in assigning scores than \textbf{in filtering items}. The measurement of \refsubsec{56.6.6} shows this numerically: the \emph{simple mean} after filtering beats the item-response-theory ability estimate used without filtering.
+
+\subsection{Adaptive Evaluation: The Same Information from Fewer Items}\labsubsec{56.6.4}
+\refprop{56.6.2-info} also gives a principle for selecting items. To lower the standard error, increase $I(\theta)$; since $I$ is a sum over items, pick \emph{the most informative items first}.
+
+\begin{algorithm}[!htbp]
+	\caption{Information-based item selection --- covering the ability range of interest evenly}\labalg{56.6-adaptive}
+	\KwIn{item parameters $\{(a_i,b_i)\}_{i\leq N}$, grid $\Theta$ over the range of interest, budget $k$}
+	\KwOut{the selected item set $\mathcal S$}
+	$\mathcal S\leftarrow\emptyset$, \quad $I(\theta)\leftarrow 0$ for all $\theta\in\Theta$\;
+	\For{$t\leftarrow1$ \KwTo $k$}{
+		\ForEach{$i\notin\mathcal S$}{
+			$g_i\leftarrow \min_{\theta\in\Theta}\big(I(\theta)+I_i(\theta)\big)$\tcp*[r]{fill in where it is weakest}
+		}
+		$i^{\star}\leftarrow\arg\max_i g_i$\;
+		$\mathcal S\leftarrow\mathcal S\cup\{i^{\star}\}$, \quad $I(\theta)\leftarrow I(\theta)+I_{i^{\star}}(\theta)$\;
+	}
+	\Return{$\mathcal S$}
+\end{algorithm}
+
+The fourth line of \refalg{56.6-adaptive} uses $\min$ rather than $\max$ in order to improve the \emph{worst range}. Increasing only the total information piles items into the range where abilities are concentrated, enlarging the standard error elsewhere. To get even precision across the whole range of interest, one must maximize the minimum.
+
+There are studies applying this idea to real benchmarks: re-ranking leaderboards by item information\sidecite{rodriguez2021evaluation}, or predicting the value of a whole benchmark from about 100 representative items\sidecite{polo2024tinybenchmarks}. The idea has also been used to compare test sets\sidecite{vania2021comparing,lalor2016building}.
+
+There is one caution. Selecting items requires knowing the item parameters, and the item parameters were estimated \emph{with some population of models}. If a newly released model lies outside that population, the selected items are no longer optimal. \refsubsec{56.6.8} deals with this problem.
+
+\subsection{Computing the Item Information Function to See the Useful Ability Range}\labsubsec{56.6.5}
+Drawing \refeq{56.6.2-info} for a whole benchmark shows at a glance \emph{which ability range the benchmark measures}. This curve is a kind of specification sheet for the benchmark, a figure that should be published along with every new benchmark.
+
+Three things are read from it.
+
+First, \emph{the location of the peak}. The $\theta$ at which $I(\theta)$ is largest is the ability level the benchmark measures best. If the $\theta$ distribution of current models lies to the right of that peak, the benchmark is saturated.
+
+Second, \emph{the width}. If the information is spread widely, many models of different abilities can be measured together; if it is narrow, only models of a particular level are separated.
+
+Third, \emph{the contribution by type}. Splitting the items by kind and drawing the information of each group separately shows which groups are actually doing the work. In the measurement of \refsubsec{56.6.6}, 15 percent of the items produce $61\%$ of the information.
+
+There is a practical implication here. New benchmarks often boast their ``number of items,'' but the number that should be published is not the number of items but \textbf{the test information over the range of interest}. The number of items speaks of cost; the information speaks of worth.
+
+\subsection{Diagnosing a Benchmark by Estimating Parameters from the Item Correctness Matrix}\labsubsec{56.6.6}
+The experiment in this subsection fixes the true parameters, generates a correctness matrix, and then recovers the parameters from that matrix alone.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_56_6_6.pdf}
+	\caption[{Diagnosing a Benchmark by Estimating Parameters from the Item Correctness Matrix}]{(a) The item distribution of a saturated and broken benchmark, (b) two scoring methods by number of dead items, (c) test information functions by type, (d) standard errors of selected and random items}
+	\labfig{56.6.6-fig1}
+\end{figure*}
+
+The first measurement confirms \refthm{56.6.2-suff}. With 200 items whose difficulties are spread evenly over $[-2,2]$ and 80 models, the rank correlation of abilities is $+0.9862$ with the item-response-theory $\hat\theta$ and \emph{$+0.9876$ with mean accuracy}. Difficulty is recovered at $+0.9632$ and discrimination at $+0.7646$. \textbf{On a balanced benchmark, mean accuracy is already close to optimal.}
+
+The second measurement is a saturated and broken benchmark. Composing 200 items of 120 saturated ($b\in[-4,-2.5]$), 50 dead ($a\in[0.03,0.06]$), and 30 discriminating ($b\in[0.5,2]$, $a\in[1.5,2.5]$) items drops the rank correlation of mean accuracy to $+0.8586$, while item response theory holds at $+0.9370$.
+
+The third measurement traces the cause of that collapse. We fix the 30 discriminating items, increase only the number of dead items, and fill the rest with saturated items. The total number of items stays at 200 throughout.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{The total number of items is fixed at 200. Rank correlation with the true ability (mean over 3 seeds).}
+	\labtab{56.6.6-dead}
+	\small
+	\begin{tabular}{@{}rrrrr@{}}
+		\toprule
+		\bfseries\shortstack[r]{Dead\\items} & \bfseries\shortstack[r]{Saturated\\items} & \bfseries\shortstack[r]{Mean\\accuracy} & \bfseries\shortstack[r]{Item response\\theory} & \bfseries\shortstack[r]{Overall\\accuracy}\\
+		\midrule
+		$0$ & $170$ & $0.9593$ & $0.9567$ & $0.844$\\
+		$20$ & $150$ & $0.9422$ & $0.9527$ & $0.798$\\
+		$40$ & $130$ & $0.9102$ & $0.9459$ & $0.752$\\
+		$60$ & $110$ & $0.8792$ & $0.9495$ & $0.707$\\
+		$80$ & $90$ & $0.8641$ & $0.9466$ & $0.660$\\
+		$100$ & $70$ & $0.8507$ & $0.9483$ & $0.612$\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+In \reftab{56.6.6-dead}, while mean accuracy collapses, $0.959\to0.851$, item response theory stays almost unchanged, $0.957\to0.948$, because it estimates the discrimination of the dead items near $0$ and so \emph{lowers their weight on its own}. \textbf{The size of a benchmark is not its quality.}
+
+The fourth measurement is the subtlest point of this section. We place side by side, by type, the true discrimination, the estimated discrimination, and the information per item.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{A high estimated discrimination does not mean that the item gives information.}
+	\labtab{56.6.6-info}
+	\small
+	\begin{tabular}{@{}l@{\hspace{7pt}}r@{\hspace{7pt}}r@{\hspace{7pt}}r@{\hspace{7pt}}r@{\hspace{7pt}}r@{}}
+		\toprule
+		\bfseries Type & \bfseries Items & \bfseries\shortstack[r]{True\\$a$} & \bfseries\shortstack[r]{Estimated\\$a$} & \bfseries\shortstack[r]{Information\\per item} & \bfseries\shortstack[r]{Share of\\information}\\
+		\midrule
+		saturated & $120$ & $1.414$ & $2.051$ & $0.0527$ & $39.3\%$\\
+		dead & $50$ & $0.046$ & $0.191$ & $0.0005$ & $0.2\%$\\
+		discriminating & $30$ & $2.009$ & $2.256$ & $0.3248$ & $60.6\%$\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The fourth and fifth columns of \reftab{56.6.6-info} part ways. The \emph{estimated} discrimination of the saturated items is $2.051$, even higher than the true value, yet their information per item is one sixth that of the discriminating items. \refeq{56.6.2-info} gives the reason: when $P$ is close to $1$, $P(1-P)$ is $0$ no matter how large $a$ is. \textbf{Items must be filtered by information, not by discrimination.} The discriminating items, 15 percent of the total, produce $60.6\%$ of the information.
+
+The fifth measurement is the effect of filtering. Discarding the 50 items with the lowest estimated discrimination (exactly the number of dead items), the \emph{simple mean} of the remaining 150 items gives a rank correlation of $0.9480$, higher than the $0.9370$ of item response theory applied to all 200. When more are discarded, the information criterion is better (discarding 150 items gives $0.8823$ by the discrimination criterion and $0.9245$ by the information criterion). \textbf{The worth of item response theory lies less in assigning scores than in filtering items.}
+
+The sixth measurement is adaptive selection. The mean standard error of the items selected by \refalg{56.6-adaptive} is $0.6956$ with 10 items, $0.4018$ with 30, and $0.2598$ with 100, against $0.2394$ for all 200. Reaching the same standard error by random selection takes about 70 items instead of 30. \emph{It is not better than all 200 items}, since information really was thrown away. The point is that the number of items and the amount of information are not proportional\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH56/56_6_6_irt_diagnosis.ipynb}.}.
+
+\subsection{The Unidimensional Ability Assumption and Its Limits}\labsubsec{56.6.7}
+\refdef{56.6.1-2pl} takes ability to be a single real number. This assumption is strong, and often wrong.
+
+If one of two models is strong in mathematics and the other in language, their abilities do not line up on a single real number. A unidimensional model forces the two onto one axis, and as a result \emph{the discrimination of items is underestimated}, because more items disagree with the ability order. So a low discrimination can be evidence that ``the item is bad'' or that ``ability is not one-dimensional.''
+
+The way to tell them apart is to look at the structure of the residuals. If the unidimensional assumption holds, the residuals $X_{ij}-\hat P_{ij}$ should be random. If principal-component structure remains in the residual matrix, dimensions are missing: one must move to multidimensional item response theory, or split by domain and estimate separately.
+
+In practice the latter is better. A single $\theta$ obtained by placing several domains on one axis suffers from the same ailment as the third place of \refsubsec{56.3.7} (the average over benchmarks). \textbf{Different domains need different axes.} Using item response theory does not make the problem of aggregation disappear by itself.
+
+\subsection{Difficulty Is Relative to the Set of Models Used in Evaluation}\labsubsec{56.6.8}
+Finally, we pay the price of fixing the scale that was deferred in \refsubsec{56.6.1}.
+
+Since $\theta$ was forced to have mean $0$ and variance $1$, $b_i$ is measured \emph{relative to that population of models}. When the population changes, $b_i$ changes too. In the setting of \refsubsec{56.6.6}, comparing the difficulties estimated from the 40 lowest-ability models with those estimated from the 40 highest, the mean difficulty of the discriminating items is $+2.783$ versus $+0.832$. \textbf{The same item measures as much harder for a weak population.} The rank correlation between the two populations' difficulty estimates is also imperfect, at $+0.742$.
+
+This fact has three consequences.
+
+First, the sentence ``the difficulty of this item is $1.2$'' is meaningless without \emph{in which population of models}. When a difficulty table is published, the list of models used for the estimation must be published with it.
+
+Second, the difficulty map of the same benchmark changes over time, because the origin of the scale shifts as new models come in. \emph{Benchmarks age along with the models.}
+
+Third, the item set selected by \refalg{56.6-adaptive} ages too. Items that were highly informative for a past population of models may have become saturated items for the new population. Using adaptive evaluation requires re-estimating the item parameters periodically, and re-estimation makes comparisons across time difficult. It is the same trade-off seen in \refsubsec{56.1.7}.
+
+The three consequences gather into one sentence. Item response theory does not turn a benchmark into an \emph{absolute scale}. What it does is \textbf{make the relativity explicit}. Mean accuracy hides that relativity and gives a single number; item response theory records as parameters from which population and which item distribution that number came. The worth of this section lies not in precision but in that explicitness.
+
+\subsection{Writing a Benchmark's Specification Sheet with the Item Information Function}\labsubsec{56.6.9}
+\begin{exercise}\labexercise{56.6.9}
+	Consider a benchmark with only three items. Their parameters in \refdef{56.6.1-2pl} are $(a_1,b_1)=(1.8,\,0.0)$, $(a_2,b_2)=(0.4,\,0.5)$, and $(a_3,b_3)=(1.2,\,2.0)$.
+	\begin{enumerate}
+		\item Fill in two $3\times4$ tables with $P_i(\theta)$ of \refeq{56.6.1-2pl} and $I_i(\theta)$ of \refeq{56.6.2-info} for $\theta\in\{-1,\,0,\,1,\,2\}$. Check on the table near which cell the maximum $a_i^2/4$ stated by \refprop{56.6.2-info} appears, and for an item whose maximum is not in the table, write at which $\theta$ it is attained.
+		\item Write the test information $I(\theta)=\sum_i I_i(\theta)$ and the standard error $1/\sqrt{I(\theta)}$ for the four values of $\theta$. Write one sentence each on the three things \refsubsec{56.6.5} says to read (the location of the peak, the width, and the contribution by type) for this benchmark.
+		\item Suppose the abilities of the models now being compared are concentrated near $\theta\approx2$. Write the ratios of the information the three items give there, and compute how much the standard error worsens when the second item is removed. Which of the two ailments distinguished in \refsubsec{56.6.3} does this benchmark suffer from?
+		\item If the discriminations of the three items are all changed to $1.2$, \refthm{56.6.2-suff} applies. Write, in the words of the theorem, why mean accuracy then becomes optimal, and point out which item, under the original parameters, sits in the position of ``adding variance without adding signal'' when mean accuracy is used.
+		\item Suppose the budget is only two items. With the range of interest $\Theta=\{-1,\,0,\,1,\,2\}$, run \refalg{56.6-adaptive} by hand for two steps and write which two are selected. Does the answer change if the criterion is switched from maximizing the minimum information to maximizing the total information? In light of \refsubsec{56.6.8}, add one sentence on what this selection is relative to.
+	\end{enumerate}
+\end{exercise}
+
+\section{A Reproducibility Checklist}\labsec{56.7}
+Each of the previous six sections dealt with a place where one measurement breaks down. This section folds the six into a single document. The casebook of \refapx{app-repro} collected thirteen conclusions that collapsed, and the eight items extracted from those cases are the checklist of \reftab{app-repro-checklist}. Here we turn those eight lines into \emph{executable code} and measure what that code catches and what it misses.\index{reproducibility checklist}
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What must go into the checklist?
+	\item What kind of reproduction does each level of disclosure make possible?
+	\item Does filling in the checklist guarantee reproduction?
+\end{enumerate}
+
+\subsection{The Eight Items of the Checklist}\labsubsec{56.7.1}
+The items themselves are in \reftab{app-repro-checklist}. Here we rewrite them in machine-readable form. Attaching to each item \emph{the keys to be filled in} turns the check into code.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{The eight items and the keys to be filled in from the run record. This is the machine-readable form of \reftab{app-repro-checklist}.}
+	\labtab{56.7.1-keys}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}llp{56mm}@{}}
+		\toprule
+		\bfseries Item & \bfseries Name & \bfseries Keys\\
+		\midrule
+		C1 & data lineage & \texttt{data\_version}, \texttt{split}, \texttt{preprocessing}, \texttt{leak\_check}\\
+		C2 & environment and seeds & \texttt{seed}, \texttt{library\_versions}, \texttt{hardware}, \texttt{nondet\_range}\\
+		C3 & evaluation protocol & \texttt{metric\_def}, \texttt{candidate\_set}, \texttt{exclusion\_rule}\\
+		C4 & controls & \texttt{baselines}\\
+		C5 & search budget & \texttt{search\_space}, \texttt{search\_budget\_per\_method}\\
+		C6 & variance reporting & \texttt{n\_seeds}, \texttt{interval}\\
+		C7 & range of validity & \texttt{ablation\_axes}\\
+		C8 & attempts at refutation & \texttt{adversarial\_check}\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Let us point out where the six sections of this chapter fit in \reftab{56.7.1-keys}. \refsec{56.1} is the \texttt{leak\_check} of C1; \refsec{56.2} and \refsec{56.4} are the details of C3's \texttt{metric\_def} when it is a person or a judge; and \refsec{56.3} is the requirement that C3's \texttt{candidate\_set} include the set of prompt formats. \refsec{56.5} is C5 and C6, and \refsec{56.6} is a tool that opens up C3's \texttt{metric\_def} to the item level. \textbf{The checklist is not a summary of this chapter but its table of contents.}
+
+The order of the items also means something. C1$\sim$C3 are problems of \emph{record}: writing down what was done solves them. C4$\sim$C6 are problems of \emph{design}: more experiments must be run. C7$\sim$C8 are problems of \emph{attitude}: the possibility that one's own conclusion is wrong must be turned into experiments. The later the item, the more expensive it is and the more often it is skipped. \refsubsec{56.7.7} confirms that prediction.
+
+\subsection{Report the Normal Range of Nondeterminism First}\labsubsec{56.7.2}
+Of the checklist's eight items, the cheapest and the most often missing is C2's \texttt{nondet\_range}.
+
+\refsec{53.8} showed that the order of floating-point reductions changes results. Different hardware means a different reduction order, different library versions mean different kernels, and in parallel execution the order can differ every time even on the same machine. Training seeds add to all this. The fluctuation of values that all of these create is the \emph{normal range}.
+
+Without knowing the normal range, no difference can be interpreted. Whether the difference between $0.7412$ and $0.7455$ is an improvement or noise depends on whether the normal range is $0.001$ or $0.015$. So this value must come \emph{before} the results table.
+
+The way to measure it is simple: run the same configuration several times. But there is a trap here, which \refsubsec{56.7.5} measures. \textbf{The normal range varies severalfold depending on what was held fixed while measuring it.} A range measured by changing only the environment and a range measured by changing the seeds as well are different numbers, and unless it is written down which one it is, the number is unusable.
+
+\subsection{Levels of Disclosure and the Reproduction Each Makes Possible}\labsubsec{56.7.3}
+The single word ``reproduction'' points to four things of different natures\sidecite{nasem2019reproducibility}.
+
+\begin{definition}[Four Kinds of Reproduction]\labdef{56.7.3-four}
+\begin{itemize}
+	\item \textbf{Repeat}. Do the same code, the same data, and the same environment give the same value?
+	\item \textbf{Reproduce}. Do the same code and data give the same conclusion even in a different environment?
+	\item \textbf{Replicate}. Does rebuilding from the paper alone give the same conclusion?
+	\item \textbf{Generalize}. Does the conclusion hold in other settings, data, and scales?
+\end{itemize}
+\end{definition}
+
+\begin{table}[!htbp]
+	\centering
+	\caption{The reproduction made possible by each level of disclosure. Note that the last column is always possible.}
+	\labtab{56.7.3-levels}
+	\small
+	\begin{tabular}{@{}L{24mm}cccc@{}}
+		\toprule
+		\bfseries Disclosure & \bfseries Repeat & \bfseries Reproduce & \bfseries Replicate & \bfseries Generalize\\
+		\midrule
+		paper only & --- & --- & --- & possible\\
+		$+$ numbers and settings & --- & --- & possible & possible\\
+		$+$ code & --- & possible & possible & possible\\
+		$+$ weights & --- & possible & possible & possible\\
+		$+$ data and logs & possible & possible & possible & possible\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Three things are read from \reftab{56.7.3-levels}.
+
+First, \emph{whether a result generalizes can be asked even at the lowest level of disclosure.} Reading a paper's claim and testing it in another setting requires neither code nor weights. And this is the most important of the four questions: several of the thirteen cases of \refapx{app-repro} were uncovered this way.
+
+Second, \emph{releasing weights does not help repeating a run.} Weights help reproduce the evaluation, but rerunning the training requires data and logs. ``We released the model'' and ``it is reproducible'' are different sentences.
+
+Third, \textbf{the four kinds are not an order of worth.} Repeating is the strictest but the narrowest question. Getting bit-identical values does not guarantee that a conclusion is true: case 1 is one where the reproduction was perfect and yet the \emph{explanation} was wrong, and case 8 is one where the result was reproduced but the explanation was not settled.
+
+\subsection{Practicing on One's Own Work with the Checklist}\labsubsec{56.7.4}
+A checklist is worth more \emph{while one is writing up one's own work} than when reviewing someone else's paper. Checking after everything is written means rerunning experiments to fill in the missing items, and by then there is usually no time.
+
+In practice, the cheapest approach is to save run records from the start under the key names of \reftab{56.7.1-keys}. If the training script leaves a configuration dictionary whose keys match the checklist, the check becomes automatic. \refsubsec{56.7.5} writes that script.
+
+We recommend one ordering: \emph{decide C7 and C8 first.} Writing down, before the experiment starts, along which axes the range of validity will be checked and which refutation will be attempted lets those two items change the experimental design. Trying to fill them in later is too expensive to manage. The distribution in \refapx{app-repro} shows this: five of the thirteen cases were caught on these two items.
+
+\begin{kaobox}[title=Two sentences to write down before writing]
+\emph{Range of validity.} ``This conclusion was checked along the axes $\{$model size, amount of data, context length$\}$, and was not checked for $\{$other languages, other domains$\}$.''\\[2pt]
+\emph{Attempt at refutation.} ``If this conclusion were wrong, $X$ would be observed. $X$ was checked with experiment $E$, and the result is $\ldots$.''
+\end{kaobox}
+
+\subsection{Writing a Script That Checks the Checklist Automatically}\labsubsec{56.7.5}
+The experiment in this subsection does two things: it actually writes the checking script, and it measures what that script misses.
+
+\begin{algorithm}[!htbp]
+	\caption{Automatic checking of run records --- thirty lines suffice}\labalg{56.7-check}
+	\KwIn{run record $\mathrm{meta}$ (a key--value dictionary), checklist $\mathcal L$}
+	\KwOut{pass or fail for each item, and the list of missing keys}
+	$\mathrm{report}\leftarrow\{\}$, \quad $s\leftarrow0$\;
+	\ForEach{$(c,\text{name},\text{keys})\in\mathcal L$}{
+		$\mathrm{missing}\leftarrow\{k\in\text{keys}: \mathrm{meta}[k] \text{ is empty}\}$\;
+		$\mathrm{report}[c]\leftarrow(\mathrm{missing}=\emptyset,\ \mathrm{missing})$\;
+		$s\leftarrow s+\bbone[\mathrm{missing}=\emptyset]$\;
+	}
+	\Return{$\mathrm{report}$, $s/|\mathcal L|$}
+\end{algorithm}
+
+We apply \refalg{56.7-check} to three run records. The draft gets $0/8$, the submitted version $1/8$, and the revised version $8/8$. Since the missing keys are listed as well, what needs to be filled in is immediately visible.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_56_7_5.pdf}
+	\caption[{Writing a Script That Checks the Checklist Automatically}]{(a) Automatic check results for three run records, (b) the normal range of nondeterminism, (c) levels of disclosure and the four kinds of reproduction, (d) the items on which the thirteen cases of \refapx{app-repro} were caught}
+	\labfig{56.7.5-fig1}
+\end{figure*}
+
+The second measurement is the normal range. With both seed and environment fixed, the values agree to the last decimal place: repeating, in the sense of \refdef{56.7.3-four}, succeeds. Changing only the environment (3 kinds of hardware $\times$ 2 library versions), the range is $0.0035$ and the standard deviation $0.0014$. Changing only the seed (8 runs), the range is $0.0148$ and the standard deviation $0.0055$. \textbf{Both fluctuate, but the seed side is four times larger.}
+
+The third measurement is the point of this subsection. The revised version got $8/8$ and recorded $0.0040$ under \texttt{nondet\_range}. But that value was \emph{measured by changing only the environment}.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Rerunning the record that got $8/8$. The reported normal range is $0.0040$.}
+	\labtab{56.7.5-rerun}
+	\small
+	\begin{tabular}{@{}lrrl@{}}
+		\toprule
+		\bfseries What was changed & \bfseries Value & \bfseries\shortstack[r]{Difference\\from report} & \bfseries\shortstack[l]{Within normal\\range?}\\
+		\midrule
+		nothing & $0.746508$ & $0.000000$ & yes\\
+		hardware only & $0.746506$ & $0.000003$ & yes\\
+		library only & $0.744580$ & $0.001928$ & yes\\
+		both environment factors & $0.746619$ & $0.000110$ & yes\\
+		seed only & $0.739214$ & $0.007294$ & \textbf{no}\\
+		seed and environment & $0.740374$ & $0.006134$ & \textbf{no}\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The last two rows of \reftab{56.7.5-rerun} show the limit of the checklist exactly. The score is perfect, yet the reproduction verdict fails. The checklist looks only at whether the key \texttt{nondet\_range} \emph{was filled in}, not at \emph{what was held fixed when its value was measured}. \textbf{Automatic checking catches what is missing, not what is wrong.}
+
+The fourth measurement is the difference in the nature of the items. C1$\sim$C3 are verified by the presence of keys, but for C7 and C8, a filled-in key does not mean the work was actually done: any string at all in \texttt{adversarial\_check} passes the check. So automatic checking is a tool for \emph{eliminating omissions in the first three items}, and the last five must be read by people\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH56/56_7_5_repro_checklist.ipynb}.}.
+
+\subsection{Filling In the Checklist Does Not Guarantee Reproduction}\labsubsec{56.7.6}
+Combining the third and fourth measurements of \refsubsec{56.7.5} gives the conclusion of this subsection. What the checklist guarantees is not reproduction but only \textbf{the ability to find out what was different}.
+
+If this distinction collapses, the checklist becomes an indulgence. The inference ``all the items are filled in, so this result is trustworthy'' does not hold, as the counterexample of \reftab{56.7.5-rerun} shows. Studies of what improved after checklists were introduced suggest that \emph{the completeness of reporting} rose, but that \emph{the robustness of conclusions} is a separate matter\sidecite{magnusson2023reproducibility,pineau2021improving}. A study that quantified the success rate of independent reproduction attempts also shows that gap\sidecite{raff2019step}.
+
+The cases of \refapx{app-repro} say the same thing from another angle. Case 1 (batch normalization) is one where the original experiment was reproduced but the \emph{explanation} was wrong, and case 8 (the information bottleneck) is one where the result was reproduced but the explanation was not settled. Case 2 (architecture versus recipe) and case 12 (domain generalization) are ones where every experiment was correct but the \emph{comparison} was wrong. None of these is caught by a checklist.
+
+Then what is a checklist for? Three things: \emph{eliminating missing records}, \emph{making omitted design visible}, and, above all, \emph{making authors write down the range of validity of their own conclusions}. The third is the most valuable. Writing the single line of C7 requires asking oneself ``how far does this conclusion hold?'', and a paper that asked that question differs from one that did not.
+
+\begin{kaobox}[title=The right way to read a checklist]
+$8/8$ means not ``this result is correct'' but \emph{``all the information needed to verify this result is present.''} Verification is what comes next, and the one who does it is usually not the author.
+\end{kaobox}
+
+\subsection{Mapping This Book's Reproducibility Cases to the Checklist Items}\labsubsec{56.7.7}
+Finally, we recount \reftab{app-repro-map} of \refapx{app-repro} with code. Extracting the frequency per item from the correspondence matrix of thirteen cases and eight items gives the following.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{The frequency per item over the thirteen cases of \refapx{app-repro}. It is \reftab{app-repro-map} summed down the columns.}
+	\labtab{56.7.7-freq}
+	\small
+	\begin{tabular}{@{}llrrr@{}}
+		\toprule
+		\bfseries Item & \bfseries Name & \bfseries\shortstack[r]{Main\\violation} & \bfseries\shortstack[r]{Also\\caught} & \bfseries Total\\
+		\midrule
+		C1 & data lineage & $1$ & $0$ & $1$\\
+		C2 & environment and seeds & $0$ & $2$ & $2$\\
+		C3 & evaluation protocol & $2$ & $4$ & $6$\\
+		C4 & controls & $3$ & $4$ & $7$\\
+		C5 & search budget & $3$ & $1$ & $4$\\
+		C6 & variance reporting & $1$ & $1$ & $2$\\
+		C7 & range of validity & $3$ & $1$ & $4$\\
+		C8 & attempts at refutation & $2$ & $1$ & $3$\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Grouped into three, record (C1$\sim$C3) accounts for three, design (C4$\sim$C6) for seven, and attitude (C7$\sim$C8) for five. As \refsubsec{56.7.1} predicted, \textbf{the cheap group is caught least, and the two expensive groups about twice as often.} There are fifteen main violations in all but only thirteen cases, which means that two cases were caught on two items at once.
+
+In the total column, C3 (evaluation protocol) and C4 (controls) appear most often. That is no surprise, considering that four of this chapter's six sections are details of C3. \emph{The place where what to measure, and how, gets decided is the place that breaks most often.}
+
+That C2 has no main violations is not because this item is well kept. \textbf{Accidents caused by sloppy environments and seeds usually never become papers and quietly disappear, so they never enter the casebook.} The casebook does not mirror the distribution of failures in the literature, and this bias is itself another face of ``absence cannot be proved,'' seen in \refsubsec{56.1.6}.
+
+In closing this chapter, one thing should be added. Every measurement in this chapter was made in \emph{toys whose true values were known}: we inserted the contamination, planted the biases, and set the abilities. In real evaluation all three are invisible. So what this chapter has given is not \emph{answers} but \emph{procedures}: measuring with the order swapped, applying controls one at a time, running several seeds, examining items one by one, and writing down what was not checked. \textbf{The only way to measure the invisible is to use, as they are, procedures validated where things are visible.}
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_56_fisher.jpg}
+	\caption{Ronald Fisher}
+\end{marginfigure}
+
+\begin{kaobox}[title=The lady tasting tea]
+	Around the 1920s, at afternoon tea at the Rothamsted Experimental Station, the algae researcher Muriel Bristol declined the cup she was offered, because the tea had been poured before the milk. She said she could tell by taste a cup with the milk poured first from one with the tea poured first. While the others laughed, one man grew serious: Ronald Fisher (1890--1962). How could this claim be tested fairly?
+	
+	Fisher's design was this. Present eight cups in random order, four with the milk first and four with the tea first, and have her sort them into two groups of four. Under the assumption that she has no ability to tell them apart at all, that is, under the null hypothesis, the probability of getting all eight right is 1 in 70. The hypothesis is rejected only when a result unlikely to be due to chance comes out. The skeleton of the evaluation protocol --- randomization, the null hypothesis, significance --- came out of this tea table, and it appeared as the demonstration case in his 1935 book \emph{The Design of Experiments}. She is said to have got all eight right.
+	
+	The work of this chapter --- building benchmarks free of contamination, controlling the biases of human evaluation, testing whether a score difference between two models is due to chance --- all stands on the framework that Fisher built. The convention of a 0.05 significance level also came from his 1925 book.
+	
+	Fisher's eyesight was very poor. On doctors' orders not to strain his eyes, as a boy he was taught mathematics by ear, without paper and pen, and as a result he acquired an unusual geometric intuition, thinking in figures rather than formulas. Much of his statistics came out of that geometry in his head.
+	
+	There is a shadow as well. Fisher was deeply involved in the eugenics movement and held the chair of eugenics at University College London, and late in life he served as a consultant to the tobacco industry and to the end refused to accept a causal link between smoking and lung cancer. A lifelong pipe smoker, he died of cancer in Adelaide in 1962.
+\end{kaobox}

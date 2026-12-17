@@ -146,6 +146,13 @@ def page_size(pdf):
     return (float(m.group(1)), float(m.group(2))) if m else None
 
 
+# English figures that are not a plain run of their notebook: fig_54_7_5 and fig_54_8_5 are the
+# Korean figures with English text (tools/pdftr.py), fig_53_3_5 has its point labels moved
+# (tools/pdfmove.py). All three are wall-clock measurements that the text quotes; a new run would
+# replace the numbers, so they are skipped unless named in --only.
+KEEP = {'fig_53_3_5', 'fig_54_7_5', 'fig_54_8_5'}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('chapter', help='e.g. CH06')
@@ -173,6 +180,9 @@ def main():
         for nb in nbs:
             name = figure_name(nb)
             if not name or (a.only and name not in a.only) or name in a.skip:
+                continue
+            if name in KEEP and name not in a.only:
+                print(f'{name}: kept (not a plain run of the notebook; name it in --only to remake it)')
                 continue
             r = subprocess.run([sys.executable, str(runner), str(nb), tmp, a.figsize, font,
                                 'scale' if a.scale_other else ''],

@@ -1,0 +1,1352 @@
+% translated-from: d44eeea chapters/CH53.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{The Engineering of Large-Scale Training}\labch{CH53}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}M}{ost} of this book has dealt with \emph{what to compute}. Defining the loss, choosing the architecture, applying regularization, and measuring representations all lie along that axis. This chapter changes the axis. What we deal with here is \emph{how to actually finish that computation on real hardware}, and the answer to that question is not mathematics but accounting.
+
+The accounting has four items: \textbf{bits} (at what precision we store and compute), \textbf{bytes} (what we move, and how much), \textbf{time} (how computation and communication overlap), and \textbf{risk} (what we lose when something fails). The nine sections of this chapter take these four in turn and close with failure and recovery.
+
+In the Part~2 closing we did the exercise of counting activation memory by hand. That was the warm-up for this chapter; here we check that calculation against the behavior of real frameworks. The principle repeated four times in Part~3, ``theoretical complexity is only a proxy for speed,'' also gets its grounds here. The roofline model of \refsec{53.3} is the explanation of that principle, and why asymptotic notation cannot predict wall-clock time is summed up in a single figure.
+
+One thing should be said in advance. Every experiment in this chapter ran on \emph{a single CPU}. Items that need multiple devices were replaced by discrete-event simulation and accounting calculators, and each time we marked what is measurement and what is model. Absolute values change with the hardware, but \emph{the ratios between configurations} and \emph{the points where the bottleneck moves} do not. Those two are what this chapter teaches.
+
+\section{Floating Point and Numerical Stability}\labsec{53.1}
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What do the exponent bits and the mantissa bits each determine?
+	\item Why is bf16 better suited to training than fp16?
+	\item Does the order of addition change the result?
+\end{enumerate}
+
+\subsection{The Principle That Exponent Bits Set the Range and Mantissa Bits Set the Precision}\labsubsec{53.1.1}
+An IEEE 754 binary floating-point number has three pieces\sidecite{goldberg1991what}. With a 1-bit sign, an $e$-bit exponent, and an $m$-bit mantissa, it writes a value in the form $(-1)^{s}\cdot 1.f\cdot 2^{E}$. One principle that follows from this governs this entire section.
+
+\begin{quote}
+	\textbf{The exponent bits determine the \emph{range} of representable values, and the mantissa bits determine the \emph{spacing} between two neighboring values.}
+\end{quote}
+
+Placing the four formats side by side shows this principle as a design choice.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[{The Principle That Exponent Bits Set the Range and Mantissa Bits Set the Precision}]{The bit allocation of the four formats and its consequences. bf16 and fp16 divide the same 16 bits in opposite ways.}
+	\labtab{53.1.1-fmt}
+	\small\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{lrrrrr}
+		\toprule
+		\bfseries Format & \bfseries Mantissa & \bfseries Exponent & \bfseries $\varepsilon$ & \bfseries\shortstack[r]{Smallest\\normal} & \bfseries Maximum\\
+		\midrule
+		fp64 & 52 & 11 & $2.2\times10^{-16}$ & $2.2\times10^{-308}$ & $1.8\times10^{308}$\\
+		fp32 & 23 & 8 & $1.2\times10^{-7}$ & $1.2\times10^{-38}$ & $3.4\times10^{38}$\\
+		bf16 & 7 & 8 & $7.8\times10^{-3}$ & $1.2\times10^{-38}$ & $3.4\times10^{38}$\\
+		fp16 & 10 & 5 & $9.8\times10^{-4}$ & $6.1\times10^{-5}$ & $6.6\times10^{4}$\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Comparing the third and fourth rows of \reftab{53.1.1-fmt} is the purpose of this table. With the same 16 bits, bf16 takes 8 exponent bits, exactly as fp32 does, and cuts the mantissa to 7 bits; fp16 does the opposite. As a result, \textbf{bf16 has the same representable range as fp32 and only lower precision, while fp16 has slightly better precision and a range narrowed to 12 orders of magnitude.} This one line fully explains why the loss scaling of \refsec{53.2} is needed only for fp16.
+
+Counting the dynamic range in orders of magnitude gives a feel for it. fp16 spans about 12 orders of magnitude, from the smallest subnormal $6.0\times10^{-8}$ to the maximum $6.6\times10^{4}$, and bf16 spans about 79, from the smallest subnormal $9.2\times10^{-41}$ to the maximum $3.4\times10^{38}$. Counting only the normal numbers and leaving out the subnormals gives about 9 and 76 orders respectively, so the basis must match when the two formats are compared.
+
+\subsection{Machine Epsilon, Accumulated Error, and the Principle of Compensated Summation}\labsubsec{53.1.2}
+The machine epsilon $\varepsilon$ is the smallest $\delta$ for which $1+\delta>1$, that is, the spacing near 1. The relative error of a single addition is at most $\varepsilon$, and the question of this section is what happens when it accumulates $N$ times.
+
+Error bounds for three summation strategies are known\sidecite{higham2002accuracy}. Sequential summation is $O(N\varepsilon)$, pairwise summation is $O(\log N\cdot\varepsilon)$, and Kahan's compensated summation is $O(\varepsilon)$, independent of $N$. Precisely, the bound is $[2\varepsilon+O(N\varepsilon^2)]\sum_i|x_i|$, so only the \emph{first-order term} is independent of $N$, and in the regime where $N\varepsilon$ approaches 1 the second term comes back to life.
+
+The principle of Kahan summation fits in one line. At each addition, keep the \emph{low-order bits that were lost} in a compensation term $c$, and give them back with the next term.
+
+\begin{lstlisting}[caption={Compensated summation. The lost low-order bits are kept in c and given back with the next term.}, language=Python, style=kaolstplain, captionpos=t]
+def kahan_sum(xs):
+    s = c = 0.0
+    for x in xs:
+        y = x - c            # carry the bits lost last round
+        t = s + y            # this add is where bits get dropped
+        c = (t - s) - y      # exactly the part that got dropped
+        s = t
+    return s
+\end{lstlisting}
+
+The third line is the trick. \texttt{(t - s)} is the amount actually added and \texttt{y} is the amount we meant to add, so their difference is exactly the part that was dropped. In the measurement of \refsubsec{53.1.5}, with fp32 and $N=10^6$, the relative errors were $1.2\times10^{-4}$ for sequential, $1.6\times10^{-8}$ for pairwise, and $1.6\times10^{-8}$ for Kahan summation. The theory's prediction that sequential summation is four orders of magnitude worse than the other two comes out exactly (pairwise and Kahan show no difference at this size).
+
+\subsection{Why bf16 Is Better Suited to Training}\labsubsec{53.1.3}
+In \reftab{53.1.1-fmt}, the $\varepsilon$ of bf16 is 8 times larger than that of fp16. In precision alone it is inferior. Yet bf16 has become the standard for training\sidecite{kalamkar2019bfloat16}. There are three reasons.
+
+First, \textbf{what training demands is not precision but range.} Gradient magnitudes are spread across orders of magnitude, and in deep networks the whole distribution shifts as it passes through the layers (the variance recursion of \refsec{7.1} gives the rate of that shift). The 12-order window of fp16 is too narrow to hold that distribution.
+
+Second, \textbf{its exponent field is the same as fp32's, so conversion is truncation.} A bf16 value is the upper 16 bits of an fp32 value, so format conversion needs no special handling, and an entire mechanism, loss scaling, disappears.
+
+Third, \textbf{stochastic gradient descent is robust to noise.} The rounding error of a 7-bit mantissa is usually smaller than the noise the minibatch gradient already carries. This argument has an exception, though. In operations that \emph{repeatedly add small values to large ones}, such as the accumulation of optimizer state, precision matters directly, which is why the master weights and moments are kept in fp32 (\refsubsec{53.2.1}).
+
+\subsection{Hand Calculation of the Information Lost When a Small Number Is Added to a Large One}\labsubsec{53.1.4}
+\begin{example}
+	If 1 is added repeatedly in fp16, at what value does the running sum stop? Answer using only the number of mantissa bits.
+\end{example}
+
+The mantissa of fp16 has 10 bits, so the spacing on the interval $[2^{k},2^{k+1})$ is $2^{k-10}$. When the running sum reaches $2^{11}=2048$, the spacing becomes $2^{1}=2$, and adding 1 lands exactly on the \emph{midpoint} of two representable values. The default rounding of IEEE 754 goes to the nearest even value, so the sum falls back to 2048. \textbf{Hence the running sum stops at 2048.}
+
+The measurement of \refsubsec{53.1.5} is exactly that. Adding 1 to itself 20,000 times gave a final value of 2048, and 17,952 of the 20,000 additions were thrown away entirely. The same experiment in fp32 gives 20,000 exactly.
+
+One practical rule follows from this. \textbf{Keep the accumulator at a higher precision than the terms.} Loss accumulation, gradient accumulation, and statistics accumulation all fall under this rule, and it is the ground for the principle ``reductions in fp32'' of \refsubsec{53.2.1}.
+
+\subsection{Error Accumulation by Precision and a Comparison of Stable and Unstable Implementations}\labsubsec{53.1.5}
+The experiment in this subsection checks the four preceding subsections in turn. The results are shown in \reffig{53.1.5-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_53_1_5.pdf}
+	\caption[{Error Accumulation by Precision and a Comparison of Stable and Unstable Implementations}]{(a) How the errors of three summation strategies grow with $N$, (b) the bit allocation of four formats, (c) where the running sum stops in fp16, (d) stable and unstable implementations of log-sum-exp}
+	\labfig{53.1.5-fig1}
+\end{figure*}
+
+In (a) the true sum was fixed at 1000 for every $N$, so as to \emph{rule out the range problem and look only at accumulation}. In fp32 only sequential summation grows in proportion to $N$ (up to $10^{-4}$), while pairwise and Kahan summation stay at $10^{-8}$. The fact that numpy's \texttt{sum} is already pairwise summation also shows up here. In fp16 the error of sequential summation is $0.996$; it loses practically everything.
+
+One thing catches the eye. In fp16, \emph{Kahan is worse than pairwise} ($4.0\times10^{-4}$ versus $1.0\times10^{-4}$). The reason is that the compensation term $c$ is itself rounded to fp16. \textbf{Compensated summation works only when there is precision to hold the compensation term.}
+
+(c) shows the hand calculation of \refsubsec{53.1.4} as it is: the fp16 curve goes flat at 2048. (d) compares two implementations of $\log\sum e^{x_i}$ against the shift $x$. The naive implementation breaks down from a shift of 10 in fp16 and from 100 in fp32, while the stable implementation, which subtracts the maximum, is exact regardless of the shift\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH53/53_1_5_precision_accumulation.ipynb}.}.
+
+\subsection{Addition Is Not Associative}\labsubsec{53.1.6}
+Floating-point addition is commutative but \textbf{not associative.} In fp32, take $a=1$, $b=-1$, $c=10^{-8}$, and we get
+\begin{equation*}
+	(a+b)+c=10^{-8},
+	\qquad
+	a+(b+c)=0
+\end{equation*}
+for the two groupings. In the second, $c$ is absorbed and vanishes the moment $b+c$ is computed first.
+
+The consequences of this property run through to the last section of this chapter. \emph{Parallel reductions set their order according to the circumstances of the hardware.} The number of threads, the block size, the arrival order of atomicAdd, and the arrival order of distributed communication all change the order, and when the order changes, the result changes. In the measurement of \refsubsec{53.8.5}, adding the same $10^5$ numbers 200 times with only the order changed gave 10 distinct values, with a relative spread of $8.3\times10^{-7}$.
+
+\textbf{The root of nondeterminism lies here, not in random numbers}; that is the point of this section, and \refsec{53.8} takes up its consequences.
+
+\subsection{Where Attention Logits Exceed the Representable Range}\labsubsec{53.1.7}
+Since the maximum of fp16 is 65,504, $e^{x}$ overflows at $x=\ln 65504=11.09$. The attention score is $q^\top k/\sqrt{d_h}$, and it is not rare for this value to reach two digits as training proceeds. A naive softmax implementation produces infinity there.
+
+There are two remedies. One is the subtraction of the maximum seen in \refsubsec{53.1.5}, which is a mathematical identity and therefore always correct. The other is to raise the reduction to fp32.
+
+Masking is the second trap. There is a practice of putting a value such as $-10^{9}$ in the forbidden positions of a causal mask, but $-10^{9}$ is not representable in fp16 and becomes $-\infty$. If a form like $-\infty-(-\infty)$ then appears, the result is NaN. The safe idiom is to use the smallest finite value of the format or to handle the masking \emph{inside} the softmax.
+
+\begin{lstlisting}[caption={A safe idiom for masking. The constant is taken from the format rather than written by hand.}, language=Python, style=kaolstplain, captionpos=t]
+import torch
+
+def masked_softmax(scores, mask):
+    # scores: (..., n_ctx, n_ctx) in fp16/bf16, mask: True = allowed
+    neg = torch.finfo(scores.dtype).min      # not -1e9, not -inf
+    s = scores.masked_fill(~mask, neg)
+    s = s - s.amax(dim=-1, keepdim=True)     # exact identity, no overflow
+    return torch.softmax(s.float(), dim=-1).to(scores.dtype)
+
+# Two traps this avoids:
+#   -1e9 is not representable in fp16 -> becomes -inf -> inf-inf = NaN
+#   a fully masked row would give 0/0; guard it upstream instead
+\end{lstlisting}
+
+\subsection{Hand Calculation of Where the Running Sum Stops in bf16 and of the Overflow Threshold}\labsubsec{53.1.8}
+\begin{exercise}\labexercise{53.1.8}
+	We retrace the hand calculation of \refsubsec{53.1.4} in bf16. Use only the values in \reftab{53.1.1-fmt}, and run nothing.
+	\begin{enumerate}
+		\item From the number of mantissa bits of bf16, write the spacing on the interval $[2^{k},2^{k+1})$ as an expression in $k$. Find the value at which the running sum stops when $1$ is added repeatedly, state by what factor it differs from fp16's $2048$, and state how that factor matches the difference in mantissa bits.
+		\item In the setting of item 1, compute how many additions are thrown away entirely when $1$ is added $N=20000$ times. Explain, using the spacing on each interval, why every addition before the stop is exact.
+		\item In terms of $\varepsilon$ alone, bf16 is eight times worse than fp16. Take from \refsubsec{53.1.3} the three reasons it has nonetheless become the standard for training, and use the results of items 1 and 2 to point out one operation for which that argument does not hold. Give the remedy for that operation as well.
+		\item Carry the calculation of \refsubsec{53.1.7} over to bf16. Find the $x$ at which $e^{x}$ overflows at the maximum of bf16 and compare it with fp16's $11.09$, and identify the column of \reftab{53.1.1-fmt} that holds the reason the practice of using $-10^{9}$ as a masking constant gives a different result in bf16 than in fp16.
+		\item Compare the three summation strategies of \refsubsec{53.1.2} at $N=10^{6}$. Estimate the error bounds of sequential and pairwise summation with the $\varepsilon$ of fp32, and explain through the precision of the compensation term $c$ why Kahan summation can become worse than pairwise summation in bf16. State in one sentence what role the non-associativity of \refsubsec{53.1.6} plays in this comparison.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Mixed Precision, Loss Scaling, and bf16}\labsec{53.2}
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What is loss scaling trying to do?
+	\item Which operations should be kept at high precision?
+	\item With which metrics are precision problems caught early?
+\end{enumerate}
+
+\subsection{Which Operations at Which Precision, and the Master-Weight Principle}\labsubsec{53.2.1}
+Mixed precision\sidecite{micikevicius2018mixed} does not mean doing everything at low precision. It divides operations into three groups and treats each differently.\index{mixed precision}
+
+\emph{What may be done at low precision.} Matrix multiplication and convolution. Even when the inputs are at low precision, the hardware accumulates internally in fp32, so the loss of accuracy is small while the throughput grows several times.
+
+\emph{What needs high precision.} Reductions. Softmax, normalization statistics, loss computation, and gradient accumulation belong here. The rule of \refsubsec{53.1.4} (keep the accumulator at a higher precision than the terms) applies as it is.
+
+\emph{What must stay in fp32.} The \textbf{master weights}. The update $\eta g$ is usually at most $10^{-3}$ of the weight $w$, so if the weights are kept at low precision, small updates are absorbed entirely. Since the $\varepsilon$ of fp16 is $9.8\times10^{-4}$, nothing happens when the relative update is smaller than that.
+
+\begin{algorithm}[!htbp]
+	\caption{One step of mixed precision --- master weights and loss scaling}\labalg{53.2-amp}
+	\KwIn{fp32 master $\theta$, scale $S$, format $\mathrm{lo}\in\{\text{fp16},\text{bf16}\}$}
+	\KwOut{updated $\theta$}
+	$\theta_{\mathrm{lo}}\leftarrow\mathrm{cast}(\theta,\mathrm{lo})$ \tcp*[r]{working copy for computation}
+	$\ell\leftarrow L(\theta_{\mathrm{lo}})$ \tcp*[r]{loss and reductions in fp32}
+	backpropagate $(S\ell)$ \tcp*[r]{every gradient is exactly $S$ times larger}
+	\uIf{any gradient is not finite}{
+		$S\leftarrow S/2$; \quad discard this step \tcp*[r]{overflow detected}
+	}
+	\Else{
+		$g\leftarrow\mathrm{cast}(\nabla,\text{fp32})/S$ \tcp*[r]{undo the scale}
+		$\theta\leftarrow\mathrm{Opt}(\theta,g)$ \tcp*[r]{the update is in fp32}
+		if $N_{\mathrm{grow}}$ consecutive steps succeed, $S\leftarrow2S$\;
+	}
+	\Return $\theta$\;
+\end{algorithm}
+
+What to note in \refalg{53.2-amp} is \emph{where the scale is attached and removed}. $S$ is multiplied in just before backpropagation and divided out just before the update. It exists only in between, so the optimizer knows nothing of $S$. With bf16, this algorithm fixes $S=1$ and the overflow branch disappears.
+
+\subsection{Deriving Loss Scaling and the Structure of Dynamic Scaling}\labsubsec{53.2.2}
+The derivation is one line. By the chain rule,
+\begin{equation}
+	\frac{\partial (S\cdot L)}{\partial \theta}=S\cdot\frac{\partial L}{\partial\theta}
+	\labeq{53.2.2-scale}
+\end{equation}
+holds (\refeq{53.2.2-scale}), so multiplying the loss by $S$ makes \emph{every intermediate gradient along the backpropagation path} exactly $S$ times larger. Multiplying by $1/S$ just before the update gives, mathematically, the original algorithm. \textbf{All that changes is the exponent range in which the intermediate values sit.}
+
+\begin{proposition}[The Difference between Loss Scaling and Adjusting the Learning Rate]\labprop{53.2.2-lr}
+	In gradient descent without momentum, loss scaling $S$ and a learning rate $\eta S$ give different updates. The former is $w\leftarrow w-\eta\cdot\mathrm{fl}(S g)/S$ and the latter is $w\leftarrow w-\eta S\cdot\mathrm{fl}(g)$, where $\mathrm{fl}(\cdot)$ is low-precision rounding. If $g$ is below the representable range, $\mathrm{fl}(g)=0$, but $\mathrm{fl}(Sg)\neq0$ is possible.
+\end{proposition}\index{loss scaling}
+
+\begin{proof}
+	Rounding is not a linear map, so in general $\mathrm{fl}(Sg)\neq S\,\mathrm{fl}(g)$. In particular, if $|g|$ is smaller than the smallest subnormal, then $\mathrm{fl}(g)=0$, and hence the latter update is 0 regardless of $S$. On the other hand, if $S|g|$ falls within the representable range, the former gives a nonzero update.
+\end{proof}
+
+\refprop{53.2.2-lr} holds the core of this section. \textbf{Loss scaling does not change the learning rate; it changes where the rounding happens.} Multiplying the learning rate by $S$ multiplies a value that has already become 0 by a large number, so it has no effect.
+
+The structure of dynamic scaling lies in the two branches of \refalg{53.2-amp}. On overflow, halve the scale and discard the step; if no overflow occurs for a set number of steps, double it. Because this approach \emph{detects overflow and backs out of it rather than avoiding it}, an occasional overflow is normal.
+
+\subsection{fp8 Training and Managing Per-Tensor Scale Factors}\labsubsec{53.2.3}
+Two variants of fp8 are in use. E4M3 (4 exponent bits, 3 mantissa bits) is used for the activations and weights of the forward pass, and E5M2 (5 exponent bits, 2 mantissa bits) for the gradients of the backward pass. The reason the gradient side gets one more exponent bit is exactly the principle of \refsec{53.1}: \emph{gradients have a wider range.}
+
+Here the concept of loss scaling is extended. A single global scalar $S$ is not enough, so \textbf{each tensor has its own scale factor}, because the distribution of values differs from layer to layer and from tensor to tensor. There are two ways to manage them. \emph{Delayed scaling} sets the next step's scale from the history of maxima over the last few steps, and \emph{current scaling} measures the maximum of the current tensor each time and uses it. The former is cheap; the latter is accurate.
+
+One difference between fp8 and fp16 is worth noting. In fp16 it was enough to detect overflow, but in fp8 the window is so narrow that \emph{underflow and overflow are problems at the same time}. So scale management becomes part of the algorithm, and its cost eats part of the gain.
+
+\subsection{Estimating the Required Scale Factor from the Distribution of Gradient Magnitudes}\labsubsec{53.2.4}
+\begin{example}
+	The magnitudes of the gradient elements are spread roughly over $[10^{-9},10^{-2}]$ on a log scale. Find the range of $S$ that is safe for training in fp16.
+\end{example}
+
+Two conditions must hold at once. The lower one is $S\cdot10^{-9}>6.0\times10^{-8}$, which gives $S>60$, and the upper one is $S\cdot10^{-2}<6.55\times10^{4}$, which gives $S<6.55\times10^{6}$. The safe window is therefore roughly
+\begin{equation*}
+	60<S<6.6\times10^{6},
+\end{equation*}
+a wide window of about five orders of magnitude. This slack is why simply using a value such as $S=2^{15}=32768$ works in practice.
+
+What sets the width of the window is \textbf{the dynamic range of the gradient distribution}. In the example above the distribution spans 7 orders of magnitude and the window of fp16 spans 12, so the slack is 5 orders. As the distribution widens, the window narrows, and beyond 12 orders no $S$ can satisfy both sides. That is the time to move to bf16.
+
+\subsection{Reproducing Training That Stalls without Scaling}\labsubsec{53.2.5}
+The experiment in this subsection creates underflow in a controlled way. Instead of touching the initialization gain, it divides the loss by $K=2^{16}$ and multiplies the learning rate by $K$. This imitates microbatch accumulation, and since \textbf{in fp32 it is exactly the same algorithm regardless of $K$}, the effect of precision alone is isolated. The results are shown in \reffig{53.2.5-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_53_2_5.pdf}
+	\caption[{Reproducing Training That Stalls without Scaling}]{(a) How the accumulation division pushes the gradient distribution below the floor of fp16, (b) underflow and overflow as functions of the scale factor, (c) training curves of four settings, (d) the trajectory of dynamic scaling}
+	\labfig{53.2.5-fig1}
+\end{figure*}
+
+In (a), the median gradient is $2.0\times10^{-3}$ before the division and $3.1\times10^{-8}$ after it. Since the smallest subnormal of fp16 is $6.0\times10^{-8}$, $64.5\%$ of the elements fall below the floor. The floor of bf16 lies off the left edge of the figure and plays no role.
+
+(b) shows the window of \refsubsec{53.2.4} as a figure. Raising $S$ cuts the underflow from $64.5\%$ to $0.02\%$ ($S=2^{16}$), and in this snapshot there is no overflow even up to $2^{32}$. The overflow boundary lies near $2^{36}$, where the dynamic search of (d) runs into it (it is higher than the window's upper limit $6.6\times10^6\approx2^{23}$ in \refsubsec{53.2.4} because this experiment divides the loss by $2^{16}$, which moves the window up). The safe window runs from where the underflow dies down to that boundary.
+
+(c) is the conclusion. Averaged over three seeds, fp32 reaches $0.976$, bf16 $0.973$, and fp16 with scaling $0.970$, but \textbf{fp16 without scaling reaches $0.092$}, the level of random guessing. The statement of \refsubsec{53.1.3} that the problem is range, not precision, is confirmed by the training curves.
+
+In (d), $S$ starts at $2^{30}$, moves in a sawtooth, and settles at the overflow boundary near $2^{36}$. The vertical lines are steps discarded because of overflow\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH53/53_2_5_loss_scaling.ipynb}.}.
+
+\subsection{Precision Problems That Show Up Late in the Loss Curve, and Diagnostic Metrics}\labsubsec{53.2.6}
+\reffig{53.2.5-fig1}(c) is an extreme case, so the loss curve alone gives it away. Precision problems in practice are usually not so kind. With about $1\%$ underflow, training only slows down a little, and that slowdown cannot be told apart from a learning-rate or data problem.
+
+So \textbf{one has to look at something other than the loss curve.} We list four metrics to log at all times.
+
+\emph{One: the fraction of gradient elements that are exactly 0.} Because of ReLU a large share is 0 to begin with, so look not at the absolute value but at the \emph{increase} over the fp32 baseline.
+
+\emph{Two: the overflow counter.} The number of steps discarded by dynamic scaling, and the trajectory of $S$. If $S$ only keeps going down, it is a signal that the overflow is a structural problem, not noise.
+
+\emph{Three: the inf/NaN count.} It is useful only if it records the tensor in which they first appeared.
+
+\emph{Four: the gradient norm.} If it suddenly sticks to 0, that is underflow; if it jumps, that is the spike of \refsec{53.9}.
+
+\begin{lstlisting}[caption={Four precision-diagnostic metrics. They move before the loss curve does.}, language=Python, style=kaolstplain, captionpos=t]
+import torch
+
+@torch.no_grad()
+def precision_probe(model, ref_zero_frac=None):
+    gs = [p.grad for p in model.parameters() if p.grad is not None]
+    flat = torch.cat([g.flatten() for g in gs])
+    n = flat.numel()
+    stats = {
+        'zero_frac': float((flat == 0).sum()) / n,
+        'nonfinite': int((~torch.isfinite(flat)).sum()),
+        'grad_norm': float(flat.norm()),
+        'max_abs': float(flat.abs().max()),
+    }
+    if ref_zero_frac is not None:              # excess over the fp32 baseline
+        stats['zero_excess'] = stats['zero_frac'] - ref_zero_frac
+    return stats
+
+# Log these every step, not every epoch. A precision fault shows up here
+# hundreds of steps before the loss curve bends.
+\end{lstlisting}
+
+\subsection{Small Updates Lost in Low-Precision Optimizer State}\labsubsec{53.2.7}
+When memory runs short, one is tempted to keep the optimizer state at low precision. The temptation is strong because the two moments of Adam take up twice as much memory as the parameters (\refsubsec{53.5.1}). But here the absorption problem of \refsubsec{53.1.4} hits head-on.
+
+In $m\leftarrow\beta_1 m+(1-\beta_1)g$ with $\beta_1=0.9$, the new term contributes $0.1g$. If $m$ is already in a steady state and $|0.1g|/|m|<\varepsilon$, that contribution is absorbed entirely. Since the $\varepsilon$ of bf16 is $7.8\times10^{-3}$, a relative contribution below $1\%$ disappears, and late in training this is a common situation.
+
+Three remedies are known. \emph{Stochastic rounding} chooses the rounding direction at random so as to preserve the expected value. \emph{Compensated summation} applies the Kahan summation of \refsubsec{53.1.2} to the state update. \emph{Blockwise quantization} raises the effective precision by giving each small block its own scale. Whichever is used, \textbf{it must be reported against an fp32-state baseline.} Overlapping loss curves do not mean the two are the same, and the metrics of \refsubsec{53.2.6} must be checked as well.
+
+\clearpage
+\section{Arithmetic Intensity and the Roofline Model}\labsec{53.3}
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What does arithmetic intensity measure?
+	\item Why is kernel fusion effective?
+	\item Why do theoretical complexity and actual speed diverge?
+\end{enumerate}
+
+\subsection{The Definition of Arithmetic Intensity and the Boundary between the Two Bottlenecks}\labsubsec{53.3.1}
+\textbf{Arithmetic intensity}\index{arithmetic intensity} is the number of floating-point operations an operation performs per byte it moves.
+\begin{equation}
+	I=\frac{\text{FLOPs}}{\text{bytes moved to and from memory}}.
+	\labeq{53.3.1-ai}
+\end{equation}
+Hardware has two ceilings: the peak compute performance $\pi$ (FLOP/s) and the peak memory bandwidth $\beta$ (B/s). The performance an operation can achieve is bounded by
+\begin{equation}
+	P(I)=\min(\pi,\ \beta I)
+	\labeq{53.3.1-roof}
+\end{equation}
+from above. This is called the \textbf{roofline model}\index{roofline model}\sidecite{williams2009roofline}. The point $I^{*}=\pi/\beta$ where the two lines meet is the \emph{critical intensity}.
+
+\begin{marginfigure}
+	\begin{tikzpicture}[scale=0.8]
+		\draw[axis] ({0},{0}) -- ({4.0},{0}) node[right, slab] {\scriptsize $I$};
+		\draw[axis] ({0},{0}) -- ({0},{2.7});
+		\draw[okBlue, line width=1.3pt] ({0},{0}) -- ({1.7},{2.1});
+		\draw[okBlue, line width=1.3pt] ({1.7},{2.1}) -- ({3.9},{2.1});
+		\node[slab, okBlue] at ({3.1},{2.35}) {\scriptsize $\pi$};
+		\node[slab, okBlue, rotate=51] at ({0.75},{1.25}) {\scriptsize $\beta I$};
+		\draw[faint, densely dotted] ({1.7},{0}) -- ({1.7},{2.1});
+		\node[slab] at ({1.7},{-0.32}) {\scriptsize $I^{*}$};
+		\node[pt, okVerm, scale=0.8] at ({0.35},{0.35}) {};
+		\node[slab, okVerm, anchor=west, fill=white, inner sep=1pt] at ({0.5},{0.35}) {\scriptsize normalization};
+		\node[pt, okGreen, scale=0.8] at ({3.0},{1.9}) {};
+		\node[slab, okGreen, anchor=north] at ({3.0},{1.75}) {\scriptsize matmul};
+		\node[slab, okVerm, align=center] at ({0.75},{-0.95}) {\scriptsize bandwidth-\\ \scriptsize bound};
+		\node[slab, okGreen, align=center] at ({2.95},{-0.95}) {\scriptsize compute-\\ \scriptsize bound};
+		\draw[faint, <->, black!45] ({0.05},{-0.42}) -- ({1.6},{-0.42});
+		\draw[faint, <->, black!45] ({1.8},{-0.42}) -- ({3.85},{-0.42});
+	\end{tikzpicture}
+	\caption[{Roofline}]{The roofline. Left of the critical intensity, the speed of moving data sets the ceiling; to the right, the speed of computing does. How far a point lies below the roof is the room for optimization.}
+	\labfig{53.3.1-roof}
+\end{marginfigure}
+
+\reffig{53.3.1-roof} shows how to read it. Plot the $(I,P)$ of an operation as a point and see which roof it lies under. If it is on the left, \textbf{no amount of reduced computation helps}, because the time to move the data is the ceiling. If it is on the right and far below the roof, there is room for kernel optimization.
+
+What this model gives is a \emph{diagnosis}, not a prediction. Its caveats are spelled out in \refsubsec{53.3.7}.
+
+\subsection{Computing the Arithmetic Intensity of the Main Operations}\labsubsec{53.3.2}
+Let us count by hand the intensities of the operations that appear in deep learning. Bytes are counted as the minimum needed to read the inputs and write the outputs, at 4 bytes per element for fp32.
+
+\emph{Matrix multiplication} $C=AB$ ($n\times n$): FLOPs $2n^3$ and bytes $3n^2\cdot4$, so $I=n/6$. \textbf{It grows in proportion to $n$.} This is what makes matrix multiplication special.
+
+\emph{Elementwise addition} $c=a+b$: FLOPs $N$ and bytes $3N\cdot4$, so $I=1/12\approx0.083$, a constant independent of size.
+
+\emph{Normalization}: computing the mean and variance and standardizing takes roughly 8 FLOPs per element, and the bytes read and written are $2N\cdot4$, so $I=1$.
+
+\emph{Attention} (materializing the scores): let the context length be $n_{\mathrm{ctx}}$ and the head dimension $d_h$. Since this chapter uses $T$ for time, we write $n_{\mathrm{ctx}}$ in place of the $T$ used for the sequence length in Part~3. The FLOPs are $4n_{\mathrm{ctx}}^2d_h$, and the bytes are the $4n_{\mathrm{ctx}}\,d_h$ of $Q,K,V,O$ plus $2n_{\mathrm{ctx}}^2$ for the round trip of the score matrix, $(4n_{\mathrm{ctx}}\,d_h+2n_{\mathrm{ctx}}^2)\cdot4$ in all, so
+\begin{equation*}
+	I=\frac{4n_{\mathrm{ctx}}^2d_h}{4(4n_{\mathrm{ctx}}\,d_h+2n_{\mathrm{ctx}}^2)}
+	\xrightarrow{\ n_{\mathrm{ctx}}\gg d_h\ }\frac{d_h}{2}.
+\end{equation*}
+\textbf{As $n_{\mathrm{ctx}}$ grows, it converges to a constant.} On the other hand, if tiling avoids materializing the scores, the bytes stay at $4n_{\mathrm{ctx}}\,d_h\cdot4$, and $I=n_{\mathrm{ctx}}/4$ \emph{grows in proportion to $n_{\mathrm{ctx}}$}.
+
+\reftab{53.3.2-ai} collects these calculations and places the measurements beside them.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Intensity and measured performance by operation. The critical intensity on this CPU was 5.4 FLOP/B.}
+	\labtab{53.3.2-ai}
+	\small
+	\begin{tabular}{lrrr}
+		\toprule
+		\bfseries Operation & \bfseries\shortstack[r]{Intensity\\(FLOP/B)} & \bfseries\shortstack[r]{Measured\\(GFLOP/s)} & \bfseries\shortstack[r]{Fraction\\of roof}\\
+		\midrule
+		matrix multiply, $n=512$ & 85.3 & 270.6 & 95.5\%\\
+		matrix multiply, $n=128$ & 21.3 & 177.4 & 62.6\%\\
+		GELU & 1.00 & 19.0 & 36.5\%\\
+		layer normalization & 1.00 & 24.6 & 47.3\%\\
+		softmax & 0.62 & 9.1 & 27.8\%\\
+		elementwise addition & 0.083 & 2.0 & 45.6\%\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+What to read from \reftab{53.3.2-ai} is not the absolute values but the \emph{grouping}. Only matrix multiplication lies far to the right of the critical intensity; all the rest lie to the left. The practical observation that ``normalization eats more time than one would think'' is explained by this one table.
+
+\subsection{Why Kernel Fusion Is Effective, and Its Representative Case Completed}\labsubsec{53.3.3}
+Suppose four elementwise operations are chained. If each is a separate kernel, the intermediate result is written to memory and read back every time. The FLOPs are the same, but the bytes are several times larger.
+
+\begin{proposition}[What Fusion Raises Is the Intensity]\labprop{53.3.3-fuse}
+	When $k$ elementwise operations are applied in sequence, the intensity is $I_{\mathrm{un}}=\frac{kN}{(2k)N b}$ without fusion and $I_{\mathrm{fu}}=\frac{kN}{2Nb}$ with fusion ($b$ is the number of bytes per element). Hence fusion raises the intensity by exactly a factor of $k$.
+\end{proposition}\index{kernel fusion}
+
+\begin{proof}
+	The FLOPs are $kN$ in both cases. Without fusion, each operation reads $N$ inputs and writes $N$ outputs, for a total of $2kNb$ bytes. With fusion, the data is read once at the start and written once at the end, for $2Nb$ bytes. Taking the ratio gives $k$.
+\end{proof}
+
+The measurement of \refsubsec{53.3.5} confirms this. Four elementwise operations took $23.7$ms unfused and $3.4$ms when fused with in-place operations, \textbf{$7.0$ times} faster. It came out larger than the factor of 4 the proposition predicts because the cost of allocating temporary tensors disappeared as well.
+
+This viewpoint completes the account of \textbf{FlashAttention}\sidecite{dao2022flashattention}. Part~3 (\refsubsec{13.7.3}) covered that algorithm and called it ``not an approximation but a rearrangement.'' The answer to why the rearrangement is faster is \refeq{53.3.1-ai}. An implementation that materializes the score matrix writes $n_{\mathrm{ctx}}^2$ values to memory and reads them back, so its intensity converges to $d_h/2$, while tiling removes that round trip and makes the intensity $n_{\mathrm{ctx}}/4$. \emph{Not a single FLOP is saved, yet the intensity rises by orders of magnitude.}
+
+\subsection{Determining the Bottleneck by Computing Arithmetic Intensity}\labsubsec{53.3.4}
+\begin{example}
+	An accelerator has $\pi=300$ TFLOP/s and $\beta=2$ TB/s. For a layer normalization of width $d=4096$ and a $4096\times4096$ matrix multiplication, which one is the bottleneck, and what percentage of the theoretical peak can each achieve?
+\end{example}
+
+The critical intensity is $I^{*}=300/2=150$ FLOP/B.
+
+\emph{Layer normalization}: $I=1$, so $I\ll I^{*}$; it is bandwidth-bound. The highest performance it can achieve is $\beta I=2$ TFLOP/s, which is $0.67\%$ of $\pi$. \textbf{$99\%$ of the compute resources sit idle.}
+
+\emph{Matrix multiplication}: $I=n/6=683$ FLOP/B, so $I>I^{*}$; it is compute-bound. In theory it can use all of $\pi$.
+
+A practical judgment follows. Halving the FLOPs of layer normalization leaves its time unchanged. What reduces the time instead is \emph{fusing it with the operations before and after it to remove the round trips}. Much of the reason RMSNorm is actually faster than layer normalization also lies along this axis rather than in FLOPs (\refsubsec{8.4.1}).
+
+\subsection{Placing Measured Throughput on the Roofline to Determine the Bottleneck}\labsubsec{53.3.5}
+The experiment in this subsection measures the roof directly and places the operations on it. The results are shown in \reffig{53.3.5-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_53_3_5.pdf}
+	\caption[{Placing Measured Throughput on the Roofline to Determine the Bottleneck}]{(a) The operations placed on the roofline, (b) the gain from kernel fusion, (c) the intensity of two attention implementations, (d) the point where the order of intensity and the order of measured speed flip}
+	\labfig{53.3.5-fig1}
+\end{figure*}
+
+In (a), the roof of this container was $283$ GFLOP/s for compute and $52$ GB/s for bandwidth, with a critical intensity of $5.4$ FLOP/B. Only matrix multiplication rises close to the flat roof; the elementwise and reduction operations stick to the sloped roof. (b) is the confirmation of \refprop{53.3.3-fuse}.
+
+(d) is the figure in this section with the most to teach. The tiled implementation, with far higher intensity, is \emph{actually slower} for $n_{\mathrm{ctx}}\leq1024$ (simple implementation $110$ versus tiled $53$ GFLOP/s), becomes nearly equal at $n_{\mathrm{ctx}}=2048$, and overtakes at $n_{\mathrm{ctx}}=4096$ (simple $31.8$ versus tiled $43.0$). In the run plotted in \reffig{53.3.5-fig1}, the simple implementation slows down at 4096 but stays ahead (83 versus 51 GFLOP/s); where the order flips depends on the cache of the machine. The dotted line tells why. When the score matrix is $4.19$MB, it fits in the cache, so the bytes of ``materialization'' never reach DRAM; when it becomes $67.1$MB, they really make the round trip\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH53/53_3_5_roofline.ipynb}.}.
+
+\subsection{The Grounds for Calling Theoretical Complexity Only a Proxy for Speed}\labsubsec{53.3.6}
+We wrote this sentence four times in Part~3: for the FFT of convolution (\refsubsec{11.5.5}), for the subquadratic alternatives to attention (\refsubsec{13.7.8}), for the $O(\log n_{\mathrm{ctx}})$ depth of scans (\refsubsec{14.5.7}), and for the sparse computation of MoE (\refsubsec{17.6.7}). All four times the conclusion was the same, and at the time we recorded it only as an observation. This section is the \emph{grounds} for that observation.
+
+Stated precisely, the reason is this. Asymptotic complexity counts FLOPs. But by \refeq{53.3.1-roof}, the execution time is
+\begin{equation*}
+	T=\max\Bigl(\frac{\text{FLOPs}}{\pi},\ \frac{\text{bytes}}{\beta}\Bigr)
+\end{equation*}
+and when the intensity is smaller than $I^{*}$, \textbf{the second term dominates, so the FLOPs do not enter the answer.} If an algorithm change reduces the FLOPs but increases the bytes, things get slower. This is exactly where subquadratic attention methods often fail. In exchange for not building the score matrix, many small reductions and rearrangements appear, and all of them have low intensity.
+
+Hence the discipline of this book.
+
+\begin{quote}
+	\textbf{Write complexity claims and speed claims separately.} Complexity is proved on paper; speed is measured on one's own hardware. When a paper writes ``$O(n_{\mathrm{ctx}}\log n_{\mathrm{ctx}})$,'' one follow-up question is needed: \emph{what is the arithmetic intensity of that algorithm?}
+\end{quote}
+
+\subsection{A Simple Model That Ignores the Cache Hierarchy and Kernel Overhead}\labsubsec{53.3.7}
+We list honestly what the roofline erases.
+
+\emph{The cache hierarchy.} The model assumes that memory has a single level. In reality there are registers, L1, L2, and HBM, whose bandwidths differ by orders of magnitude. The flip in \reffig{53.3.5-fig1}(d) is this item in the flesh: bytes counted as ``materialized'' use no DRAM bandwidth if they only move within the cache.
+
+\emph{Kernel launch overhead.} When many small kernels are launched, the cost of launching itself dominates. That is why a small matrix multiplication sits far below the roof (the $n=128$ row of \reftab{53.3.2-ai}).
+
+\emph{Occupancy and parallelism.} If an operation cannot fill the hardware, it cannot reach the roof regardless of its intensity.
+
+\emph{The actual pattern of data reuse.} Counting the ``minimum necessary bytes'' is an optimistic estimate that assumes perfect reuse. Real kernels move more than that.
+
+The conclusion is this. \textbf{The roofline is not a prediction tool but a diagnostic tool.} It is excellent for answering ``why is this operation slow?'' and useless for answering ``how fast will this algorithm be?'' Lose that distinction, and one repeats with the roofline the very error warned against in \refsubsec{53.3.6}.
+
+\subsection{Determining Bottlenecks by Counting Arithmetic Intensity under a Given Roof}\labsubsec{53.3.8}
+\begin{exercise}\labexercise{53.3.8}
+	We compute in bf16 ($2$ bytes) on an accelerator with $\pi=400$ TFLOP/s and $\beta=1.6$ TB/s. Note that the counts in \refsubsec{53.3.2} were for fp32.
+	\begin{enumerate}
+		\item Find the critical intensity $I^{\ast}$ from \refeq{53.3.1-roof}. Recount the intensity of an $n\times n$ matrix multiplication in bf16 with \refeq{53.3.1-ai}, find the smallest $n$ at which it becomes compute-bound, and determine which roof $n=256$ and $n=4096$ each lie under.
+		\item The intensity of layer normalization is $1$. Write the highest performance this operation can achieve in TFLOP/s and compute what percentage of $\pi$ it is. Answer how the time changes if the FLOPs of this operation are halved, and check that this agrees with the conclusion of \refsubsec{53.3.4}.
+		\item Derive the intensities of attention that materializes the score matrix and of attention that tiles it, in bf16, each as an expression in $n_{\mathrm{ctx}}$ and $d_h$. Compute at $d_h=128$ the value to which the former converges in the limit $n_{\mathrm{ctx}}\gg d_h$, and find the $n_{\mathrm{ctx}}$ at which the latter exceeds $I^{\ast}$. Write how \refprop{53.3.3-fuse} explains this contrast.
+		\item For a chain of five elementwise operations, compute the two intensities of \refprop{53.3.3-fuse} and check their ratio. Take from \refsubsec{53.3.3} one reason measurement shows a larger gain than the proposition predicts, and from \refsubsec{53.3.7} one factor that conversely makes it fall short of the prediction, and write each.
+		\item Write what must change in order to place the measured column of \reftab{53.3.2-ai} on the roof of this accelerator. Then refute the claim ``this algorithm has half the FLOPs, so it is twice as fast'' with two points on \reffig{53.3.1-roof}, and attach to that refutation the statement of \refsubsec{53.3.7} that the roofline is a diagnostic tool, not a prediction tool.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Data, Tensor, and Pipeline Parallelism}\labsec{53.4}
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What communication does each of the three kinds of parallelism require?
+	\item How is the pipeline bubble reduced?
+	\item When the parallel configuration changes, what must be adjusted along with it?
+\end{enumerate}
+
+\subsection{The Definitions of the Three Kinds of Parallelism and Their Communication Patterns}\labsubsec{53.4.1}
+Ways of dividing the same computation across many devices are classified by \emph{what they cut}.
+
+\emph{Data parallelism} cuts the batch. Each device holds a full copy of the model and processes different examples, and the gradients are then averaged with an all-reduce. The communication volume is proportional to the number of parameters and \textbf{independent of the batch and the context}.
+
+\emph{Tensor parallelism}\sidecite{shoeybi2019megatron} cuts the matrices within a layer. For example, if the first matrix of the FFN is split by columns and the second by rows, the pair needs two all-reduces (one in the forward pass, one in the backward pass). The accounting in this section simplifies a layer to this single pair and counts two per layer. A real transformer layer has the same pair in the attention block as well, making four per layer, in which case the tensor rows of the calculations below should be read as doubled. That the communication volume is proportional to the \textbf{activations}, and so grows with the batch and the context, holds under either accounting.
+
+\emph{Pipeline parallelism}\sidecite{huang2019gpipe} cuts across the layers. Since activations and their gradients are exchanged point-to-point only at stage boundaries, its communication volume is the smallest. In exchange, a loss peculiar to it appears: the \emph{bubble}.
+
+\begin{marginfigure}[-14.7cm]
+	\begin{tikzpicture}[scale=0.74]
+		\node[tag] at ({1.6},{3.75}) {\scriptsize what is cut};
+		\node[box, fill=okSky!14, minimum width=1.5cm] at ({0.0},{2.85}) {\scriptsize batch};
+		\node[box, fill=okGreen!16, minimum width=1.5cm] at ({0.0},{1.7}) {\scriptsize matrices};
+		\node[box, fill=okOrange!18, minimum width=1.5cm] at ({0.0},{0.55}) {\scriptsize layers};
+		\node[slab, align=left, anchor=west] at ({1.85},{2.85}) {\scriptsize data parallel\\ \scriptsize $\propto$ parameters};
+		\node[slab, align=left, anchor=west] at ({1.85},{1.7}) {\scriptsize tensor parallel\\ \scriptsize $\propto$ activations};
+		\node[slab, align=left, anchor=west] at ({1.85},{0.55}) {\scriptsize pipeline\\ \scriptsize $\propto$ boundaries};
+		\draw[flow, okSky] ({0.8},{2.85}) -- ({1.75},{2.85});
+		\draw[flow, okGreen] ({0.8},{1.7}) -- ({1.75},{1.7});
+		\draw[flow, okOrange] ({0.8},{0.55}) -- ({1.75},{0.55});
+		\node[slab, align=left] at ({1.6},{-0.45}) {\scriptsize what the traffic is proportional to\\ \scriptsize tells the three apart};
+	\end{tikzpicture}
+	\caption[{What separates the three kinds of parallelism is \emph{what they cut}, and that decides what the communication volume is proportional to}]{What separates the three kinds of parallelism is \emph{what they cut}, and that decides what the communication volume is proportional to. This one line settles most of the choice of configuration.}
+	\labfig{53.4.1-three}
+\end{marginfigure}
+
+The right column of \reffig{53.4.1-three} is the most important information in practice. Since the three communication volumes are proportional to \emph{different quantities}, the three bars move by different factors when the batch, the context, and the model size change.
+
+\subsection{3D Parallel Combinations and Computing the Total Communication Volume of Each Configuration}\labsubsec{53.4.2}
+Split $N$ devices as $(d,t,P)$ ($dtP=N$). Counting the communication bytes per step gives the following, where $\Psi$ is the number of parameters, $n_l$ the number of layers, $B$ the microbatch, $n_{\mathrm{ctx}}$ the context length, and $b$ the number of bytes per element.
+\begin{equation}
+	\begin{split}
+		\text{data}&:\ 2\frac{\Psi}{tP}\cdot\frac{d-1}{d}\cdot b,\\
+		\text{tensor}&:\ 4\frac{n_l}{P}B\,n_{\mathrm{ctx}}\,d_{\mathrm{model}}\cdot\frac{t-1}{t}\cdot b,\\
+		\text{pipeline}&:\ 2(P-1)B\,n_{\mathrm{ctx}}\,d_{\mathrm{model}}\cdot b.
+	\end{split}
+	\labeq{53.4.2-comm}
+\end{equation}
+The factor 2 in the first line arises because ring all-reduce moves each value twice, and the 4 in the second line is the two all-reduces per layer (the simplified accounting of \refsubsec{53.4.1}) multiplied by 2 again.
+
+What to read in \refeq{53.4.2-comm} is that the three lines depend on different variables. \textbf{Raising $t$ reduces the data-parallel communication and increases the tensor-parallel communication.} Hence an optimal combination exists, and its location moves with the model, the batch, and the hardware.
+
+\subsection{Quantifying the Pipeline Bubble and Comparing Schedules}\labsubsec{53.4.3}
+When $M$ microbatches flow through $P$ stages, some stages sit idle at the beginning and at the end. Let us count that fraction.
+
+\begin{proposition}[Pipeline Bubble Fraction]\labprop{53.4.3-bubble}
+	Suppose that the forward time $t_f$ and the backward time $t_b$ are the same at every stage. The total time of a pipeline with $P$ stages and $M$ microbatches is $(M+P-1)(t_f+t_b)$ and the ideal time is $M(t_f+t_b)$, so the bubble fraction is
+	\begin{equation}
+		\frac{P-1}{M+P-1}
+		\labeq{53.4.3-bub}
+	\end{equation}
+	This value is the same under the GPipe schedule and the 1F1B schedule.
+\end{proposition}\index{pipeline bubble}
+
+\begin{proof}
+	The last stage finishes the forward pass of the first microbatch at time $Pt_f$, and after that no stage rests as it runs $M-1$ forward passes and $M$ backward passes. Putting this together, the total time is $(M+P-1)(t_f+t_b)$. The two schedules differ only in the \emph{order} of the operations, and the \emph{set} of operations each stage performs is the same, so the property that no stage rests in the steady state holds for both. Hence the total times are equal.
+\end{proof}
+
+What \refprop{53.4.3-bubble} says is clear. \textbf{To shrink the bubble, $M$ must grow.} At $P=8$ the bubble is $46.7\%$ with $M=8$ and $9.9\%$ with $M=64$.
+
+But there is a tension here. Growing $M$ makes each microbatch smaller, and small matrix multiplications sit far below the roof, as seen in \reftab{53.3.2-ai}. \textbf{The bubble and the arithmetic intensity pull in opposite directions}; this is the central tension of pipeline design.
+
+Then what does 1F1B\sidecite{narayanan2021efficient} buy? If the bubble is the same, what is different? The answer is \emph{activation memory}.
+
+\begin{algorithm}[!htbp]
+	\caption{GPipe and 1F1B --- the same bubble, different memory}\labalg{53.4-sched}
+	\KwIn{number of stages $P$, number of microbatches $M$, index $p$ of this stage}
+	\KwOut{the order of the operations stage $p$ performs}
+	\uIf{schedule $=$ \textup{GPipe}}{
+		\Return $[F_0,\dots,F_{M-1}]$ followed by $[B_0,\dots,B_{M-1}]$ \tcp*[r]{holds $M$ activations}
+	}
+	\Else{
+		$w\leftarrow\min(P-1-p,\,M)$ \tcp*[r]{length of the warm-up phase}
+		$\mathrm{seq}\leftarrow[F_0,\dots,F_{w-1}]$\;
+		\For{$i\leftarrow0$ \KwTo $M-w-1$}{
+			$\mathrm{seq}\leftarrow\mathrm{seq}+[F_{w+i},\,B_i]$ \tcp*[r]{put one in, take one out}
+		}
+		$\mathrm{seq}\leftarrow\mathrm{seq}+[B_{M-w},\dots,B_{M-1}]$\;
+		\Return $\mathrm{seq}$ \tcp*[r]{holds only $\min(P,M)$ activations}
+	}
+\end{algorithm}
+
+Look at the steady phase of 1F1B in \refalg{53.4-sched}. \emph{Each time one forward pass is put in, one backward pass is taken out.} The number of live activations is then bounded by $P$. In the simulation of \refsubsec{53.4.6} with $M=16$, GPipe held 16 per stage, while 1F1B held 4 at $P=4$ and 8 at $P=8$. \textbf{In practical settings with $M\gg P$, this difference becomes the difference in feasible model size.}
+
+\subsection{Axes for Partitioning Activation Memory in Long Contexts}\labsubsec{53.4.4}
+The three axes of \refeq{53.4.2-comm} do not fully partition activation memory. Data parallelism splits the batch and so splits the activations too, but with a batch of 1 it can split no further; tensor parallelism splits the hidden dimension, so the \emph{replicated} parts, such as normalization and dropout, remain.
+
+So a fourth axis is needed. \textbf{Sequence parallelism} splits along the token axis the regions that tensor parallelism replicated\sidecite{korthikanti2023reducing}. It is paired with tensor parallelism and implemented by replacing one all-reduce with a pair of a reduce-scatter and an all-gather. The total communication volume is the same, but the activations in the region between the two shrink by a factor of $t$.
+
+Context parallelism goes one step further. It splits attention itself into token blocks, so that different devices take different query blocks, and it combines the partial results while circulating the keys and values. The grounds for the combination being exact is that the online softmax is associative; it is the same mathematics as the tiling seen in \refsubsec{13.7.3}.
+
+\subsection{Finding the Optimal Combination by Computing the Communication Volume of a Given Configuration}\labsubsec{53.4.5}
+\begin{example}
+	A model with 48 layers, width 4096, context 4096, and microbatch 8 in bf16 is placed on 64 devices. Find the $(d,t,P)$ combination with the smallest communication \emph{time} per step. Take the intra-node bandwidth to be 300 GB/s and the inter-node bandwidth 25 GB/s, and assume that only tensor parallelism stays within a node.
+\end{example}
+
+It suffices to put the values into \refeq{53.4.2-comm}. The number of parameters is $\Psi=48\times12\times4096^2\approx9.7\times10^9$. Let us compute a few combinations.
+
+$(d,t,P)=(8,1,8)$: data $4.23$ GB (inter-node), tensor 0, pipeline $3.76$ GB (inter-node). Time $=(4.23+3.76)/25=0.319$ s.
+
+$(d,t,P)=(2,8,4)$: data $0.60$ GB (inter-node), tensor $11.27$ GB (\emph{intra}-node), pipeline $1.61$ GB (inter-node). Time $=(0.60+1.61)/25+11.27/300=0.126$ s.
+
+$(d,t,P)=(8,8,1)$: data $4.23$ GB, tensor $45.10$ GB, pipeline 0. Time $=4.23/25+45.10/300=0.319$ s.
+
+Computing the remaining combinations as well gives $0.169$ s for each of $(1,8,8)$, $(4,8,2)$, and $(4,4,4)$, and $0.19$ s for $(2,4,8)$. The minimum is $126$ ms, for $(2,8,4)$. What to read is that \emph{the winner is the configuration that uses tensor parallelism to the maximum but confines it within the node}. Tensor parallelism has the most bytes, yet because they ride the fast link, it is the cheapest in time. \textbf{What must be minimized is time, not bytes, and for that one must know which link each volume rides.}
+
+\subsection{Comparing Measured Throughput across Parallel Configurations}\labsubsec{53.4.6}
+Since multiple devices are not available, the experiment in this subsection uses \emph{discrete-event simulation}. It models the computation and communication times with hardware constants and runs the schedules of \refalg{53.4-sched} as they are. It is a tool for reading the ratios between configurations, not absolute values. The results are shown in \reffig{53.4.6-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_53_4_6.pdf}
+	\caption[{Comparing Measured Throughput across Parallel Configurations}]{(a) The bubble fraction as a function of the number of microbatches, (b) the activations held by the two schedules, (c) the communication volume of each 64-device combination, (d) what happens when tensor parallelism is taken outside the node}
+	\labfig{53.4.6-fig1}
+\end{figure*}
+
+In (a) the simulation agrees with \refeq{53.4.3-bub} to the decimal point. At $P=16$, $M=16$ it is $0.484$, throwing away nearly half.
+
+(b) confirms the point of \refalg{53.4-sched}. At $M=16$ the bubble is exactly the same for the two schedules ($0.158/0.304/0.484$), but the activations held are $[16,16,16]$ for GPipe and $[4,8,16]$ for 1F1B. The property of \textbf{being bounded by $P$} comes out as it is.
+
+In (c), for the same 64 devices, the communication volume differs severalfold depending on the combination. Note that the tensor-parallel bar overwhelms the other two. (d) is the grounds for \refsubsec{53.4.7}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH53/53_4_6_parallel_bubbles.ipynb}.}.
+
+\subsection{Hardware Topology Determines Software Design}\labsubsec{53.4.7}
+We write down the numbers of \reffig{53.4.6-fig1}(d) as they are. At the same tensor-parallel degree $t$, keeping the communication within a node rather than sending it across nodes changed the per-step communication time by a factor of $1.9$ at $t=2$, $3.1$ at $t=4$, and $4.3$ at $t=8$.
+
+So one practical rule has settled. \textbf{The tensor-parallel degree does not exceed the number of devices in a node.} If a node holds 8 devices, $t\leq8$, and parallelism beyond that is taken by the pipeline or by data parallelism.
+
+This rule is interesting because \emph{the hardware cuts away the software's degrees of freedom}. All combinations of $(d,t,P)$ are mathematically equivalent, but the hierarchy of links makes only some of them practical. We said the same thing in Part~3 in a different language: choosing an architecture is choosing what to give up, and here the topology decides for us what to give up.
+
+\subsection{Changing the Parallel Configuration Changes the Effective Batch Size}\labsubsec{53.4.8}
+Finally, a quiet trap. The effective batch size is
+\begin{equation*}
+	B_{\mathrm{eff}}=B_{\mathrm{micro}}\times M\times d
+\end{equation*}
+the product of the microbatch, the number of accumulation steps, and the data-parallel degree. Changing $(d,t,P)$ changes this value with it, and the accident of forgetting this and leaving the learning rate as it was is common.
+
+As seen in \refch{CH03}, the optimal learning rate depends on the batch size, and there are regimes where that dependence is linear and regimes where it is not (\refsec{3.7}). Experiments that change the parallel configuration must therefore be compared \emph{after the learning rate has been retuned}; a comparison that skips this compares learning rates, not parallel configurations. Principle 3 of the Part~2 closing (what is fixed and what is measured changes the conclusion) holds here just the same.
+
+\clearpage
+\section{ZeRO and Partitioning the Optimizer State}\labsec{53.5}
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Into which components is memory divided?
+	\item What increases as the stage goes up?
+	\item When does partitioning do more harm than good?
+\end{enumerate}
+
+\subsection{Accounting for the Four Memory Components}\labsubsec{53.5.1}
+In the standard configuration with mixed precision and Adam, the persistent memory for each of the $\Psi$ parameters is as follows.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Bytes per parameter. The optimizer-related part takes up three quarters.}
+	\labtab{53.5.1-mem}
+	\small
+	\begin{tabular}{llr}
+		\toprule
+		\bfseries Component & \bfseries Precision & \bfseries Bytes/parameter\\
+		\midrule
+		weights & bf16 & 2\\
+		gradients & bf16 & 2\\
+		master weights & fp32 & 4\\
+		Adam first moment & fp32 & 4\\
+		Adam second moment & fp32 & 4\\
+		\midrule
+		total & & 16\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+In \reftab{53.5.1-mem}, \textbf{the optimizer-related part is $12\Psi$, three quarters of the total}; this is the starting point of ZeRO\sidecite{rajbhandari2020zero}. And one must not miss that \emph{activations are absent} from this table. Activations are a separate term proportional to the batch and the context (\refsec{53.7}), and ZeRO does not touch them.
+
+The full accounting is therefore
+\begin{equation}
+	M_{\mathrm{device}}=\underbrace{16\Psi}_{\text{parameters}}+\underbrace{c\,n_l B n_{\mathrm{ctx}} d_{\mathrm{model}} b}_{\text{activations}}+\underbrace{(\text{fragmentation}\cdot\text{buffers})}_{\text{headroom}}
+	\labeq{53.5.1-total}
+\end{equation}
+and the three terms are controlled by different knobs.
+
+\subsection{What Each Stage Partitions and How Much the Communication Grows}\labsubsec{53.5.2}
+ZeRO partitions the items of \reftab{53.5.1-mem} across $N$ devices one at a time, from the bottom up.\index{ZeRO}
+
+\emph{Stage 1} partitions the optimizer state ($12\Psi$). Per device this is $4\Psi+12\Psi/N$. The communication does not grow. Each device updates only its own share of the parameters and gathers the results with an all-gather, and that cost is the same as splitting the original all-reduce into a reduce-scatter and an all-gather.
+
+\emph{Stage 2} partitions the gradients ($2\Psi$) as well. Per device this is $2\Psi+2\Psi/N+12\Psi/N$. The communication is still unchanged.
+
+\emph{Stage 3} partitions even the parameters ($2\Psi$). Per device this is $16\Psi/N$. Here, for the first time, the communication grows. In both the forward and backward passes the parameters each layer needs must be gathered with an all-gather, used, and discarded, so the total communication volume becomes $1.5$ times the baseline.
+
+\begin{algorithm}[!htbp]
+	\caption{One step of ZeRO-3 --- gather, use, discard}\labalg{53.5-zero3}
+	\KwIn{layers $1..n_l$, the parameter shard $\theta^{(r)}$ held by each device}
+	\KwOut{updated shard $\theta^{(r)}$}
+	\For{$\ell\leftarrow1$ \KwTo $n_l$}{
+		$\theta_\ell\leftarrow\textbf{all-gather}(\theta_\ell^{(r)})$ \tcp*[r]{prefetch the next layer to overlap}
+		$x\leftarrow f_\ell(x;\theta_\ell)$;\quad discard $\theta_\ell$\;
+	}
+	\For{$\ell\leftarrow n_l$ \KwTo $1$}{
+		$\theta_\ell\leftarrow\textbf{all-gather}(\theta_\ell^{(r)})$ \tcp*[r]{once more in the backward pass}
+		compute the gradient $g_\ell$;\quad discard $\theta_\ell$\;
+		$g_\ell^{(r)}\leftarrow\textbf{reduce-scatter}(g_\ell)$ \tcp*[r]{keep only one's own share}
+	}
+	$\theta^{(r)}\leftarrow\mathrm{Opt}(\theta^{(r)},g^{(r)})$ \tcp*[r]{update only one's own share too}
+	\Return $\theta^{(r)}$\;
+\end{algorithm}
+
+The two appearances of all-gather in \refalg{53.5-zero3} are the source of the factor $1.5$. And the comment on its first line is all there is to practice: \textbf{if the next layer's parameters are not gathered in advance, the communication does not overlap with computation and becomes a pure loss} (\refsec{53.6}).
+
+\subsection{Offloading and Its Bandwidth Limit}\labsubsec{53.5.3}
+When device memory runs short, the state can be sent out to CPU memory or NVMe\sidecite{ren2021zero}. The optimizer state is needed only at the update, which makes it a suitable candidate.
+
+The problem is bandwidth. PCIe runs at roughly $16$--$64$ GB/s and NVMe at $2$--$7$ GB/s, orders of magnitude below the device's internal memory. With $\Psi=10^{10}$, the fp32 state $12\Psi=120$ GB must make a round trip every step, and at PCIe $32$ GB/s one way alone takes $3.75$ seconds.
+
+Offloading is therefore \emph{always} used together with one of three measures: performing the update on the CPU to cut the round trip to one way, moving the state once every few steps instead of every step, or using a large batch to lengthen the computation time and hide the transfer. \textbf{The success of offloading is decided by a single ratio, computation time to transfer time.}
+
+\subsection{Computing the Memory Savings of Each Stage}\labsubsec{53.5.4}
+\begin{example}
+	With $\Psi=7.5\times10^9$, activations of $12$ GiB, and device memory of $80$ GiB, compute the per-device memory of each stage at $N=8,64,512$, and find the largest model that fits at each stage.
+\end{example}
+
+Writing the coefficients of \reftab{53.5.1-mem} stage by stage gives $16$, $4+12/N$, $2+14/N$, and $16/N$. Putting in $\Psi=7.5\times10^9$ gives
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Memory per device (GiB). The 12GiB of activations remains at every stage.}
+	\labtab{53.5.4-stage}
+	\small
+	\begin{tabular}{lrrrr}
+		\toprule
+		\bfseries $N$ & \bfseries ZeRO-0 & \bfseries ZeRO-1 & \bfseries ZeRO-2 & \bfseries ZeRO-3\\
+		\midrule
+		8 & 123.8 & 50.4 & 38.2 & 26.0\\
+		64 & 123.8 & 41.2 & 27.5 & 13.7\\
+		512 & 123.8 & 40.1 & 26.2 & 12.2\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Three things can be read from \reftab{53.5.4-stage}. First, \textbf{stage 1 alone cuts the memory from $123.8$ to $50.4$, to less than half.} The cheapest gain is here. Second, increasing $N$ from 8 to 512 hardly improves stages 1 and 2, because the constant 4 in the coefficient $4+12/N$ remains. Third, \textbf{no stage goes below $12$ GiB.} That is the activations, and ZeRO does not partition activations.
+
+The largest model size follows by working backward. Dividing $80-12=68$ GiB by the coefficient gives $4.56$B for ZeRO-0, independent of $N$, and for ZeRO-3 gives $292$B at $N=64$ and $2336$B at $N=512$.
+
+\subsection{Measuring the Largest Model Size and the Throughput of Each Stage}\labsubsec{53.5.5}
+The experiment in this subsection sweeps the calculator above and adds communication time on top. The results are shown in \reffig{53.5.5-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_53_5_5.pdf}
+	\caption[{Measuring the Largest Model Size and the Throughput of Each Stage}]{(a) Per-device memory of each stage and the activation floor, (b) the largest model size of each stage, (c) the growth in communication time, (d) compute efficiency as a function of the number of tokens per step}
+	\labfig{53.5.5-fig1}
+\end{figure*}
+
+(a) and (b) turn the table of \refsubsec{53.5.4} into figures. In (b) one sees at a glance that \textbf{only ZeRO-3 grows in proportion to $N$}, while the rest stop at a constant multiple.
+
+(d) is the practical conclusion of this section. As the number of tokens per step is swept, the compute efficiency of ZeRO-3 collapses at small batches and exceeds $90\%$ near $1.5\times10^6$ tokens. What this curve means is that the criterion is not the model size but \emph{the ratio of computation time to communication time}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH53/53_5_5_zero_stages.ipynb}.}.
+
+\subsection{Where the Growth in Communication Cancels the Memory Savings}\labsubsec{53.5.6}
+The communication of ZeRO-3 is $1.5$ times the baseline, and this extra can be hidden by overlapping. The condition for hiding it is spelled out in \refsubsec{53.6.1}, but in one line here: \emph{the extra communication time must be shorter than the computation time}.
+
+Since the computation time is proportional to $6\Psi n_{\mathrm{tok}}/N$ and the communication time to $3\Psi b/\beta$, the ratio is
+\begin{equation*}
+	\frac{\text{communication}}{\text{computation}}
+	\propto
+	\frac{N}{n_{\mathrm{tok}}}\cdot\frac{b}{\beta}
+\end{equation*}
+so \textbf{$\Psi$ cancels out.} The model size does not enter this judgment; what decides it is the number of devices, the number of tokens per step, and the bandwidth. Since this ratio gets worse as devices are added, ZeRO-3 is not a technique that \emph{improves by itself when more devices are added}.
+
+\subsection{When Sensitivity to Latency Makes It Counterproductive for Small Models}\labsubsec{53.5.7}
+There is one thing the formula of the previous section does not say: \emph{latency}. \refalg{53.5-zero3} calls an all-gather for every layer, so there are $3n_l$ collective calls per step. With 100 layers that is 300 calls, and if each call has a fixed latency of $15\,\mu$s, that alone comes to $4.5$ ms.
+
+When the model is small, the computation time per layer is also short, so this latency is fully exposed. Hence a practical rule: \textbf{use ZeRO-1 or 2 for small models, and use 3 only when those are not enough.} And when using 3, bundling the parameters of several layers to gather them at once is practically a must. It is exactly the same logic as the bucketing of \refsec{53.6}, and the U-shaped curve we will see there appears here as well.
+
+\subsection{Refilling the Memory and Communication Ledger of the ZeRO Stages}\labsubsec{53.5.8}
+\begin{exercise}\labexercise{53.5.8}
+	Let $\Psi=1.3\times10^{10}$, the activations be $20$ GiB, and the device memory be $80$ GiB. Both the model and the activations are larger than in the example of \refsubsec{53.5.4}.
+	\begin{enumerate}
+		\item Rewrite the coefficients of each stage from \reftab{53.5.1-mem}, compute the per-device parameter-related memory in GiB at $N=16,\,128,\,1024$, and make a table in the form of \reftab{53.5.4-stage}. Add the activations as in \refeq{53.5.1-total}, and decide whether each cell fits within $80$ GiB.
+		\item Explain through the constant terms of the coefficients why stages 1 and 2 hardly improve even when $N$ is raised from $16$ to $1024$, and write the limit of each of the three stages' coefficients as $N\to\infty$.
+		\item Work backward to the largest $\Psi$ that fits in what remains after the $20$ GiB of activations, for each stage and each $N$. Write in one sentence each why ZeRO-0 is independent of $N$ and why only ZeRO-3 is proportional to $N$.
+		\item Write the number of collective calls per step in \refalg{53.5-zero3} as an expression in $n_l$, and compute the time consumed by latency alone when $n_l=80$ and each call has a fixed latency of $15\,\mu$s. Write how the practical rule of \refsubsec{53.5.7} follows from this number.
+		\item Retrace how $\Psi$ cancels in the ratio of \refsubsec{53.5.6}, and write how the result runs against the common belief that ``the larger the model, the more ZeRO-3 pays off.'' For the offloading of \refsubsec{53.5.3}, compute at this $\Psi$ the one-way time to move $12\Psi$ over PCIe at $32$ GB/s, and write the three conditions under which that time can be hidden.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Overlapping Communication and Computation}\labsec{53.6}
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What is the condition for hiding communication completely?
+	\item What can overlapping not hide?
+	\item What does communication compression change?
+\end{enumerate}
+
+\subsection{The Principle of Overlapping and the Condition for Complete Hiding}\labsubsec{53.6.1}
+The gradient all-reduce of data parallelism need not wait until backpropagation has \emph{entirely} finished. The gradient of the last layer comes out right after backpropagation starts, so sending can begin from that moment and overlap with the rest of backpropagation.
+
+The condition for complete hiding is one line:
+\begin{equation}
+	T_{\mathrm{comm}}\leq T_{\mathrm{bwd}}
+	\quad\Longleftrightarrow\quad
+	\frac{2\Psi b}{\beta}\leq T_{\mathrm{bwd}}
+	\quad\Longleftrightarrow\quad
+	\beta\geq\frac{2\Psi b}{T_{\mathrm{bwd}}}.
+	\labeq{53.6.1-hide}
+\end{equation}
+With $\Psi=1.2\times10^9$, bf16, and $T_{\mathrm{bwd}}=0.42$ seconds, the required bandwidth is $11.4$ GB/s. Below this threshold, \textbf{the communication is exposed no matter how well the schedule is made.}
+
+What \refeq{53.6.1-hide} gives is a necessary condition, not a sufficient one. Even with enough bandwidth, \emph{when} the communication can start remains open, and that is the problem of bucketing.
+
+\subsection{Gradient Bucketing and Asynchronous Reduction during Backpropagation}\labsubsec{53.6.2}
+The communication time of one bucket is the sum of a fixed latency and the transfer time.
+\begin{equation}
+	t_{\mathrm{bucket}}=\alpha+\frac{S_{\mathrm{bucket}}}{\beta}.
+	\labeq{53.6.2-bucket}
+\end{equation}
+In \refeq{53.6.2-bucket}, splitting into $K$ buckets shrinks $S_{\mathrm{bucket}}$ to $1/K$ of its size, but $\alpha$ is repeated $K$ times. Conversely, with $K=1$ the communication starts only after the last gradient comes out, so the whole communication is exposed as a tail.
+
+\begin{algorithm}[!htbp]
+	\caption{Gradient bucketing --- send as soon as ready}\labalg{53.6-bucket}
+	\KwIn{parameters listed in backward order, bucket capacity $C$}
+	\KwOut{averaged gradients}
+	bucket $\mathcal{B}\leftarrow\emptyset$;\quad wait list $\mathcal{W}\leftarrow\emptyset$\;
+	\For{each time backpropagation produces the gradient of a parameter $\theta$}{
+		$\mathcal{B}\leftarrow\mathcal{B}\cup\{\theta\}$\;
+		\If{$\mathrm{size}(\mathcal{B})\geq C$}{
+			$h\leftarrow\textbf{asynchronous all-reduce}(\mathcal{B})$ \tcp*[r]{do not wait}
+			$\mathcal{W}\leftarrow\mathcal{W}\cup\{h\}$;\quad $\mathcal{B}\leftarrow\emptyset$\;
+		}
+	}
+	asynchronous all-reduce on the remaining $\mathcal{B}$, then add it to $\mathcal{W}$\;
+	wait for every handle in $\mathcal{W}$ \tcp*[r]{this is the exposed tail}
+	\Return the averaged gradients\;
+\end{algorithm}
+
+The key in \refalg{53.6-bucket} is listing the parameters \emph{in backward order}. Backpropagation produces gradients from the last layer first, so the buckets must be filled in that order for each one to be sent as soon as it is ready. If the order is off, gradients that are ready sit and wait.
+
+\subsection{Three Branches of Communication Compression and Their Effect on Convergence}\labsubsec{53.6.3}
+If the bandwidth is below the threshold of \refeq{53.6.1-hide}, overlapping has no answer. The remaining option is to \emph{reduce the amount sent}.
+
+\emph{Quantization.} Send the gradients in fewer bits. The extreme is 1-bit SGD\sidecite{seide2014onebit}, which sends only the signs and approximates the magnitudes with a per-layer scalar.
+
+\emph{Sparsification.} Send only the top $k$ by magnitude\sidecite{lin2018deep}. Compression rates down to the level of $10^{-2}$ are used.
+
+\emph{Low-rank approximation.} Factor the gradient matrix into low-rank factors and send those.
+
+All three are biased operators, and all three are fixed by the same remedy. \textbf{Error feedback}\sidecite{karimireddy2019error} keeps the discarded components in a local accumulator and adds them to the next step's gradient.
+\begin{equation}
+	\tilde g_t=\mathcal{C}(g_t+e_{t-1}),
+	\qquad
+	e_t=(g_t+e_{t-1})-\tilde g_t.
+	\labeq{53.6.3-ef}
+\end{equation}
+$\mathcal{C}$ is the compression operator. All the two lines of \refeq{53.6.3-ef} say is \emph{do not forget what was discarded}, yet that alone cancels the bias over time.
+
+\begin{lstlisting}[caption={Top-k sparsification with error feedback. The discarded components go to the accumulator.}, language=Python, style=kaolstplain, captionpos=t]
+import torch
+
+@torch.no_grad()
+def compress_with_feedback(grads, residuals, ratio):
+    sent = []
+    for g, e in zip(grads, residuals):
+        h = g + e                          # add back what we dropped before
+        k = max(1, int(h.numel() * ratio))
+        thr = h.abs().flatten().kthvalue(h.numel() - k + 1).values
+        s = h * (h.abs() >= thr)           # keep the top-k by magnitude
+        e.copy_(h - s)                     # remember the rest, locally
+        sent.append(s)
+    return sent
+
+# Without the residual buffer this is a biased estimator and the bias
+# does not average out: the same coordinates keep losing.
+\end{lstlisting}
+
+\subsection{Computing the Upper Limit of the Communication That Overlapping Can Hide}\labsubsec{53.6.4}
+\begin{example}
+	Let $\Psi=1.2\times10^9$, bf16, a backward pass of $0.42$ seconds, a bandwidth of $25$ GB/s, and a collective latency of $15\,\mu$s. Find the optimal number of buckets and the total time at that point.
+\end{example}
+
+Counting the all-reduce twice, the total bytes are $2\times1.2\times10^9\times2=4.8$ GB. The transfer alone takes $4.8/25=192$ ms and backpropagation takes $420$ ms, so the condition of \refeq{53.6.1-hide} is satisfied.
+
+Splitting into $K$ buckets accumulates $15K\,\mu$s of latency. For the total communication time not to exceed backpropagation, we need
+\begin{equation*}
+	192\ \text{ms}+0.015K\ \text{ms}\leq420\ \text{ms}
+	\ \Longrightarrow\ K\leq15200
+\end{equation*}
+and at the same time $K$ must be large to shorten the tail. In the sweep of \refsubsec{53.6.5} the optimum was $K=8192$, where the total time, $420.0$ ms, exactly touched the backpropagation time. Since $K=1$ gave $612$ ms, the gain is \textbf{a factor of $1.46$}.
+
+\subsection{Measuring Overlap Efficiency as a Function of Bucket Size}\labsubsec{53.6.5}
+The experiment in this subsection confirms the two preceding subsections by simulation and measures the price of compression with \emph{actual training}. The results are shown in \reffig{53.6.5-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_53_6_5.pdf}
+	\caption[{Measuring Overlap Efficiency as a Function of Bucket Size}]{(a) Total time as a function of the number of buckets, (b) overlap efficiency as a function of bandwidth, (c) efficiency as a function of latency, (d) training curves for compression rates and error feedback}
+	\labfig{53.6.5-fig1}
+\end{figure*}
+
+(a) is a U. It is $612$ ms at $K=1$, $420.0$ ms at the optimum $K=8192$, and $4124$ ms at $K=2.6\times10^5$. The point of this figure is that the losses at the two ends have different causes (the tail on the left, latency on the right).
+
+The contrast between (b) and (c) is the grounds for \refsubsec{53.6.6}. When the bandwidth is below the threshold the curve collapses outright, while growing latency can be met gently by reducing the number of buckets.
+
+(d) is the measurement of compression. Averaged over three seeds, no compression gives $0.978$, top-$0.1$ gives $0.973$, and top-$0.01$ drops to $0.943$ ($\pm0.016$). Turning on error feedback brings top-$0.01$ to $0.973$ ($\pm0.004$), \textbf{practically the same as no compression.} What matters is that even the spread is recovered\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH53/53_6_5_overlap_compression.ipynb}.}.
+
+\subsection{Latency Can Be Hidden, but a Lack of Bandwidth Cannot}\labsubsec{53.6.6}
+Placing (b) and (c) of \reffig{53.6.5-fig1} side by side splits the diagnosis in two.
+
+\emph{When latency is the problem}: collective calls are too frequent. The remedy is to enlarge the buckets or to bundle layers, and rescheduling the overlap solves it.
+
+\emph{When bandwidth is the problem}: the bytes to be moved do not fit within the computation time. The remedy is compression, a faster link, or a longer computation time (a larger batch, introducing recomputation). \textbf{Overlapping does nothing for you here.}
+
+The experiment that separates the two bottlenecks is simple. Double the bucket size; if the time moves, it is latency, and if it does not, it is bandwidth.
+
+\subsection{Reporting against an Uncompressed Baseline}\labsubsec{53.6.7}
+Compression changes the convergence dynamics. Even if \refeq{53.6.3-ef} removes the bias, that is an \emph{asymptotic} statement, and what happens in finite training is known only by measuring. In \reffig{53.6.5-fig1}(d), top-$0.1$ nearly held up even without feedback, and top-$0.01$ collapsed. Where that boundary lies depends on the model and the data.
+
+Hence a reporting rule settles. \textbf{Compression experiments are always compared with an uncompressed baseline at the same budget.} And not only the final metric but the whole curve and the seed spread must be reported. It is common for compression to keep the mean while widening the spread, and that is especially dangerous in large-scale training, because a large spread in a training run done only once means \emph{leaving it to luck}.
+
+There is one more thing. Error feedback interacts with momentum. Since the accumulator already carries a kind of inertia, leaving the momentum coefficient as it is increases the effective inertia. When the two mechanisms are used together, the coefficient must be retuned, and Principle 3 of the Part~2 closing applies here too.
+
+\clearpage
+\section{Activation Recomputation and Designing the Memory Budget}\labsec{53.7}
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Into which components is the memory budget accounted?
+	\item How is the trade-off among the three axes visualized?
+	\item Why do theoretical values and measurements diverge?
+\end{enumerate}
+
+\subsection{The Full Accounting of the Memory Budget and How Each Component Scales}\labsubsec{53.7.1}
+We now write the second term of \refeq{53.5.1-total} precisely. Counting what one Pre-LN transformer layer must store for backpropagation, the number of elements per token is
+\begin{equation}
+	\underbrace{16d_{\mathrm{model}}}_{\text{linear and elementwise}}+\underbrace{h\,n_{\mathrm{ctx}}}_{\text{score matrix}}
+	\labeq{53.7.1-act}
+\end{equation}
+The first term is the sum of the normalization input $d$, $QKV$ $3d$, the weighted sum $d$, the post-projection output $d$, the second normalization input $d$, the first FFN output $4d$, the activation output $4d$, and the second output $d$; the second term is the softmax output. The second term is a minimal count. A materializing implementation also holds on to buffers of size $h\,n_{\mathrm{ctx}}$, such as the softmax input and the dropout mask, so \refeq{53.7.1-act} underestimates the score-matrix side. The part of the discrepancy in \reffig{53.7.5-fig1}(b) that does not shrink as $n_{\mathrm{ctx}}$ grows comes from here.
+
+In \refeq{53.7.1-act} the two terms differ in nature. The first is independent of $n_{\mathrm{ctx}}$ and the second is proportional to $n_{\mathrm{ctx}}$, so over the whole sequence the first is linear in $n_{\mathrm{ctx}}$ and the second is $n_{\mathrm{ctx}}^2$. The two terms are equal at
+\begin{equation*}
+	n_{\mathrm{ctx}}^{*}=\frac{16d_{\mathrm{model}}}{h}
+\end{equation*}
+and with $d=1024$, $h=16$, we get $n_{\mathrm{ctx}}^{*}=1024$. \textbf{For contexts longer than that, the score matrix dominates memory.} This one line is why tiling (\refsubsec{13.7.3}) became a precondition for the race in context length.
+
+Summarizing how each component scales: the parameter-related part is proportional to $\Psi$ alone, the activations to $B\,n_{\mathrm{ctx}}\,n_l d$, and the score term once more to $n_{\mathrm{ctx}}$ on top of that. \textbf{What we can choose is $B$, $n_{\mathrm{ctx}}$, and whether to recompute, and those three make up the three-way trade-off of \refsubsec{53.7.3}.}
+
+\subsection{The Cost--Savings Curve of Selective Recomputation}\labsubsec{53.7.2}
+In \refch{CH05} we built the cost model of gradient checkpointing (\refsubsec{5.6.1}), and in the Part~2 closing we applied it to the transformer and saw the $\sqrt{n}$ rule overturned. Here we confirm that conclusion by measurement and add an intermediate point.
+
+There are three options. \emph{No recomputation} stores all of \refeq{53.7.1-act}. \emph{Full recomputation} stores only the layer input $d$ and recomputes the entire layer. \emph{Selective recomputation}\sidecite{korthikanti2023reducing} picks out and recomputes only the parts that have low intensity and consume a lot of memory. The score matrix of attention is the representative candidate: the $h\,n_{\mathrm{ctx}}$ term disappears from storage entirely, and the recomputation costs only one attention.
+
+\begin{algorithm}[!htbp]
+	\caption{Selective recomputation --- choosing what to recompute}\labalg{53.7-recomp}
+	\KwIn{blocks $f_\ell=g_\ell\circ a_\ell$ (attention $a_\ell$, FFN $g_\ell$), policy}
+	\KwOut{output $x_{n_l}$}
+	\For{$\ell\leftarrow1$ \KwTo $n_l$}{
+		\uIf{policy $=$ full}{
+			$x_\ell\leftarrow\mathrm{ckpt}(f_\ell,\,x_{\ell-1})$ \tcp*[r]{store only $d$, recompute everything}
+		}
+		\uElseIf{policy $=$ attention only}{
+			$u\leftarrow x_{\ell-1}+\mathrm{ckpt}(a_\ell,\,x_{\ell-1})$ \tcp*[r]{the $h\,n_{\mathrm{ctx}}$ term disappears}
+			$x_\ell\leftarrow u+g_\ell(u)$ \tcp*[r]{the FFN is stored as is}
+		}
+		\Else{
+			$x_\ell\leftarrow f_\ell(x_{\ell-1})$ \tcp*[r]{store all of $16d+h\,n_{\mathrm{ctx}}$}
+		}
+	}
+	\Return $x_{n_l}$\;
+\end{algorithm}
+
+What curve results when the three options of \refalg{53.7-recomp} are actually measured? In the measurement of \refsubsec{53.7.5}, the (storage, time) of the three policies relative to the baseline were $(1.00,1.00)$ for no recomputation, $(0.40,1.42)$ for attention only, and $(0.03,1.76)$ for full recomputation. \textbf{The curve is convex.} That is, the intermediate point of recomputing attention only lies below the straight line joining the two extremes, which is why it has become the default in practice.
+
+\subsection{The Three-Way Trade-off among Batch Size, Sequence Length, and Model Size}\labsubsec{53.7.3}
+Drawing the accounting of \refsubsec{53.7.1} together with the budget line reveals the design space. For a fixed device memory $C$,
+\begin{equation}
+	16\Psi+c\cdot\kappa(B,n_{\mathrm{ctx}})\,n_l B n_{\mathrm{ctx}} d\,b\ \leq\ C
+	\labeq{53.7.3-budget}
+\end{equation}
+is the feasibility condition, where $\kappa$ is a coefficient that depends on the recomputation policy. Solving the left side of \refeq{53.7.3-budget} for $B$ gives the largest batch of \refsubsec{53.7.4}.
+
+Here the three axes buy and sell one another. To double $n_{\mathrm{ctx}}$, one must halve $B$ (exactly half with tiling), turn on recomputation, or shrink the model. \textbf{And reducing $B$ enlarges the bubble of \refsubsec{53.4.3} and shrinks the overlap slack of \refsubsec{53.6.1}.} That a memory decision spreads into a communication decision is the most important connection in this section.
+
+\subsection{Computing the Largest Feasible Configuration for a Given Memory}\labsubsec{53.7.4}
+\begin{example}
+	A model with 24 layers, width 1024, 16 heads, bf16, and tiled attention runs on a device with $80$ GiB of memory. At a context of $n_{\mathrm{ctx}}=8192$, find the largest feasible batch without recomputation and with recomputation turned on.
+\end{example}
+
+The parameter-related part is $16\Psi=16\times24\times12\times1024^2\approx4.8\times10^9$ bytes, or $4.5$ GiB. The remaining $75.5$ GiB is the activation budget.
+
+Without recomputation and with tiling, each token holds $16d=16384$ elements per layer, $32$ KiB at 2 bytes for bf16. For one sequence with 24 layers that is $8192\times24\times32$ KiB $=6.0$ GiB, and multiplying by the measured correction factor $1.59$ (\refsubsec{53.7.5}) gives $9.5$ GiB. The largest batch is therefore $75.5/9.5\approx7$.
+
+With layer-level recomputation only the layer input $d$ is stored, so it is $2$ KiB per token per layer, plus one layer's worth being revived. That is about $0.66$ GiB per sequence, so the largest batch is about $114$. Sweeping with the measured calculator gave $64$ (a value that includes headroom and work buffers).
+
+\textbf{On the same hardware, the batch grew from $7$ to $64$, ninefold.} The price is $1.76$ times the computation per step. A larger batch alone does not raise throughput. Since the FLOPs per token are $1.76$ times higher, throughput rises only if the device utilization gained from the larger batch exceeds a factor of $1.76$. If utilization was already saturated at batch $7$, recomputation is a net loss, and \textbf{which case holds is known only by measuring.}
+
+\subsection{Checking the Memory-Budget Calculator against Measurement}\labsubsec{53.7.5}
+The experiment in this subsection is the center of this section. We build a calculator and check it against \emph{a count of the bytes actually stored}. Hooking PyTorch's saved-tensor hooks lets us count exactly the tensors that backpropagation holds on to. The results are shown in \reffig{53.7.5-fig1}.
+
+\begin{lstlisting}[caption={How to count exactly the bytes that backpropagation holds on to.}, language=Python, style=kaolstplain, captionpos=t]
+import torch
+
+class SavedCounter:
+    """Count bytes the autograd graph keeps alive for backward."""
+    def __init__(self):
+        self.seen, self.total = set(), 0
+
+    def __enter__(self):
+        self.ctx = torch.autograd.graph.saved_tensors_hooks(
+            self._pack, lambda x: x)
+        self.ctx.__enter__()
+        return self
+
+    def _pack(self, t):
+        key = (t.data_ptr(), t.shape, t.dtype)   # dedupe aliases and views
+        if key not in self.seen and t.data_ptr() != 0:
+            self.seen.add(key)
+            self.total += t.numel() * t.element_size()
+        return t
+
+    def __exit__(self, *a):
+        self.ctx.__exit__(*a)
+
+# Measure memory and time in separate passes: the hook itself costs time.
+\end{lstlisting}
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_53_7_5.pdf}
+	\caption[{Checking the Memory-Budget Calculator against Measurement}]{(a) The hand formula and the measured stored bytes, (b) the ratio of the two, (c) the cost--savings curve of recomputation, (d) the budget lines of batch and context}
+	\labfig{53.7.5-fig1}
+\end{figure*}
+
+In (a), the hand formula and the measurement follow \textbf{the same slope}. As $n_{\mathrm{ctx}}$ grows, the materializing implementation grows quadratically and the tiled one linearly, and they part ways at $n_{\mathrm{ctx}}^{*}=16d/h=512$ ($d=256$, $h=8$). This confirms that what we counted without a calculator in the Part~2 closing matches the behavior of a real framework.
+
+(b) is the honest part. The ratio is not exactly 1. It rises to $3.8$ at small $n_{\mathrm{ctx}}$ and converges to near $1.7$ as $n_{\mathrm{ctx}}$ grows. This shape tells the cause. \textbf{The formula left out two things.} What raises the ratio on the small-$n_{\mathrm{ctx}}$ side is the $O(d)$ terms that are independent of $n_{\mathrm{ctx}}$ (the mean and variance stored by normalization, the input stored by GELU, and the separate storage created by views and transposes), and what keeps the ratio from coming down to $1$ even as $n_{\mathrm{ctx}}$ grows is the buffers of size $h\,n_{\mathrm{ctx}}$ noted in \refsubsec{53.7.1}.
+
+(c) is the curve of \refsubsec{53.7.2}, and (d) is the budget line of \refsubsec{53.7.4}. At $n_{\mathrm{ctx}}=8192$ the gap between the solid line (no recomputation) and the dashed line (recomputation) is largest\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH53/53_7_5_memory_calculator.ipynb}.}.
+
+\subsection{The Gap between Theory and Measurement Created by Fragmentation and Allocator Overhead}\labsubsec{53.7.6}
+On top of the discrepancy in \reffig{53.7.5-fig1}(b), actual device memory takes more than the calculator says. There are three reasons.
+
+\emph{Omitted tensors.} This is what (b) measured; measured once in one's own implementation, it can be corrected with a constant.
+
+\emph{Fragmentation.} A caching allocator reuses blocks by size, but when sizes change often, allocation fails because no block fits even though memory is available. It is especially severe in training with variable sequence lengths.
+
+\emph{Work buffers.} Kernels request temporary space, communication libraries reserve their own buffers, and fused kernels keep intermediate values. None of these appear in the calculator.
+
+So the practical rule is this. \textbf{Leave $10$--$20\%$ headroom on top of the calculator's value, and measure that headroom once and record it.} And avoid configurations that use $95\%$ of the budget. Dying midway through training on a single slightly longer batch is the most common accident.
+
+\subsection{The Requirement That Recomputation Be Deterministic}\labsubsec{53.7.7}
+Recomputation has a quiet premise: \emph{the recomputed value must be the same as the value computed the first time.} Otherwise the activations used by backpropagation differ from those used by the forward pass, and the gradient is wrong.
+
+What breaks this premise is randomness. Dropout masks, the Bernoulli draws of stochastic depth, and random augmentation are all candidates. The remedy is the one already seen in \refsubsec{5.6.4}: \textbf{save the random-number state on entering a checkpoint segment, and restore it just before recomputing.}
+
+One more item specific to this chapter attaches here. Because of the non-associativity of \refsubsec{53.1.6}, \emph{calling the same kernel twice with the same input} can give different results if the reduction order differs. The difference is at the level of the last bit and usually harmless, but where reproducibility is strictly required, recomputation becomes a new source of nondeterminism. \refsec{53.8} deals with that problem.
+
+\subsection{Working Back from the Activation Accounting to the Largest Batch and Context}\labsubsec{53.7.8}
+\begin{exercise}\labexercise{53.7.8}
+	Let there be $32$ layers, width $d_{\mathrm{model}}=2048$, $16$ heads, bf16, and $80$ GiB of device memory. Compared with the example of \refsubsec{53.7.4}, there are more layers and the width is doubled.
+	\begin{enumerate}
+		\item Count the parameters as $\Psi=n_l\cdot12d^2$ and convert $16\Psi$ to GiB. Find the remaining activation budget, compute the $n_{\mathrm{ctx}}^{\ast}=16d/h$ of \refeq{53.7.1-act}, and write the context length at which the score matrix begins to dominate in this model.
+		\item With tiling on and recomputation off, compute the activations one sequence with $n_{\mathrm{ctx}}=4096$ holds, starting from bytes per token per layer and working up to GiB, and find the largest batch. Redo the same calculation at $n_{\mathrm{ctx}}=8192$ and write how the batch changes.
+		\item Switching to the layer-level full recomputation of \refalg{53.7-recomp}, write how far the storage per token per layer shrinks, and find the largest batch again. Write by what factor the batch grew and by what factor the computation per step, its price, grew in the measurement of \refsubsec{53.7.2}, and decide whether throughput rises or falls.
+		\item Turning tiling off revives the $h\,n_{\mathrm{ctx}}$ term of \refeq{53.7.1-act}. At $n_{\mathrm{ctx}}=4096$ and $n_{\mathrm{ctx}}=8192$, compute in GiB the memory one sequence uses for that term alone, compare it with the activation budget of item 1, and decide at which of the two contexts even a batch of $1$ becomes impossible without tiling.
+		\item Solve \refeq{53.7.3-budget} for $B$ and write $B_{\max}$ as an expression in $C$, $\Psi$, $n_{\mathrm{ctx}}$, and $\kappa$. Write the condition under which the exchange of doubling $n_{\mathrm{ctx}}$ while halving $B$ preserves the budget exactly, and describe the bill that exchange leaves on the bubble of \refsubsec{53.4.3} and on the headroom of \refsubsec{53.7.6}.
+	\end{enumerate}
+\end{exercise}
+
+\clearpage
+\section{Reproducibility and Nondeterministic Kernels}\labsec{53.8}
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Where does nondeterminism come from?
+	\item What must be reproduced?
+	\item What is needed first in order to judge a failure to reproduce?
+\end{enumerate}
+
+\subsection{Four Sources of Nondeterminism}\labsubsec{53.8.1}
+We divide into four the causes of results that differ even with fixed seeds. All four have a single root, the non-associativity of \refsubsec{53.1.6}.
+
+\emph{One: parallel reduction order.} When several threads compute parts of a sum and then combine them, the order changes depending on which partial sum arrives first.
+
+\emph{Two: atomic accumulation.} When several threads add to the same address with atomicAdd, the order depends on the hardware scheduler. Scatter operations (the backward passes of embeddings, indexing, and pooling) are the typical places.
+
+\emph{Three: the library's automatic algorithm selection.} A convolution library picks one of several algorithms according to size and shape, that choice can differ from run to run, and each algorithm has a different reduction order.
+
+\emph{Four: the arrival order of distributed communication.} When the gradients of several devices are combined, the arrival order differs every time.
+
+\begin{marginfigure}
+	\begin{tikzpicture}[scale=0.76]
+		\node[box, fill=okVerm!16, minimum width=3.2cm] (root) at ({1.6},{3.25})
+			{\scriptsize non-associativity of addition};
+		\node[box, fill=okSky!14, minimum width=1.35cm] (a) at ({-0.35},{2.05}) {\scriptsize reduction\\ \scriptsize order};
+		\node[box, fill=okSky!14, minimum width=1.35cm] (b) at ({3.45},{2.05}) {\scriptsize atomicAdd};
+		\node[box, fill=okSky!14, minimum width=1.35cm] (c) at ({0.4},{0.75}) {\scriptsize algorithm\\ \scriptsize selection};
+		\node[box, fill=okSky!14, minimum width=1.35cm] (d) at ({2.6},{0.75}) {\scriptsize arrival\\ \scriptsize order};
+		\draw[flow] (root) -- (a); \draw[flow] (root) -- (b);
+		\draw[flow] (root) -- (c); \draw[flow] (root) -- (d);
+		\node[box, fill=okGreen!16, minimum width=3.2cm] (out) at ({1.6},{-0.4})
+			{\scriptsize last-bit differences};
+		\draw[flow, okGreen] (c) -- (out); \draw[flow, okGreen] (d) -- (out);
+		\node[slab, okVerm, align=center] at ({1.6},{-1.35})
+			{\scriptsize training dynamics amplify\\ \scriptsize this exponentially};
+	\end{tikzpicture}
+	\caption[{The four sources come from a single root}]{The four sources come from a single root. And the result is always the same: the last bit splits, and the split grows through the steps.}
+	\labfig{53.8.1-src}
+\end{marginfigure}
+
+\reffig{53.8.1-src} summarizes this structure. What to note is that all four are \emph{unrelated to random numbers}. However firmly the seed is fixed, these four remain.
+
+\subsection{The Cost of Deterministic Mode and the Scope of What It Guarantees}\labsubsec{53.8.2}
+Frameworks provide a switch that forbids nondeterministic kernels. When it is on, deterministic replacement kernels are used, and operations that have no replacement raise an error.
+
+The cost depends on the operation. Scatter operations end up using sorting or split reductions and can become several times slower, and for convolution the algorithm selection is pinned, so a non-optimal algorithm ends up being used.
+
+More important is \textbf{the scope of the guarantee}. What deterministic mode promises is reproduction when all four of the following are the same.
+\begin{equation*}
+	\begin{gathered}
+		\text{same hardware}\ \wedge\ \text{same library version}\\
+		\wedge\ \text{same thread$\cdot$block settings}\ \wedge\ \text{same parallel settings}.
+	\end{gathered}
+\end{equation*}
+If even one differs, bitwise reproduction is not guaranteed. So \emph{the sentence ``we turned on deterministic mode'' alone does not make a reproducibility claim}; these four must be written down with it.
+
+\subsection{Distinguishing Bitwise Reproduction from Statistical Reproduction}\labsubsec{53.8.3}
+The word reproduction refers to two things.
+
+\emph{Bitwise reproduction} means that every intermediate value is exactly the same. It is essential for debugging, useful for regression testing, and sometimes required in regulated environments. It is expensive.
+
+\emph{Statistical reproduction} means that the conclusion is the same: the final performance agrees within the run-to-run spread, and the ranking of comparative experiments is preserved. For scientific claims this is enough.
+
+Mixing the two produces errors in both directions. Demanding bitwise reproduction where statistical reproduction suffices only incurs cost, and settling for statistical reproduction where bitwise reproduction is needed misses bugs.
+
+The measurement of \refsubsec{53.8.5} shows the two concepts actually parting ways. Perturbing only the reduction order made the bitwise agreement rate of the parameters collapse from $100\%$ to $41.5\%$ (maximum deviation $2.7\times10^{-7}$), yet \textbf{the spread of test accuracy was $0.0000$.} Bitwise reproduction is broken while statistical reproduction is intact.
+
+\subsection{Confirming the Non-associativity of Floating-Point Addition with a Counterexample}\labsubsec{53.8.4}
+\begin{example}
+	Construct three numbers in fp32 with $(a+b)+c\neq a+(b+c)$, and explain where the difference comes from.
+\end{example}
+
+Take $a=1$, $b=-1$, $c=10^{-8}$. The left side is $(1-1)+10^{-8}=10^{-8}$. The right side computes $-1+10^{-8}$ first, and since the spacing of fp32 near 1 is $1.19\times10^{-7}$, $10^{-8}$ is absorbed and the result is exactly $-1$. Hence $1+(-1)=0$.
+
+\textbf{The two results, $10^{-8}$ and $0$, are completely different.} As a relative error that is $100\%$. The practical rule that follows is that a small term added first to a large term is lost, while small terms added to each other first survive, and this is also why pairwise summation is more accurate than sequential summation (\refsubsec{53.1.2}).
+
+\subsection{Measuring the Size of Normal Nondeterminism First}\labsubsec{53.8.5}
+The experiment in this subsection \emph{injects a source in a controlled way}. It fixes the data order and the initialization completely, splits each minibatch into eight pieces to make partial gradients, and changes \textbf{only the order in which they are added} from run to run. This imitates exactly what atomicAdd does. The results are shown in \reffig{53.8.5-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_53_8_5.pdf}
+	\caption[{Measuring the Size of Normal Nondeterminism First}]{(a) 200 sums with only the order changed, (b) the spreads created by the reduction order and by the seed, (c) the growth of the parameter deviation, (d) the cost of deterministic mode}
+	\labfig{53.8.5-fig1}
+\end{figure*}
+
+In (a), adding the same $10^5$ numbers 200 times with only the order changed gave 10 distinct values, with a relative spread of $8.3\times10^{-7}$.
+
+(b) is the core of this section. The test accuracies of the six runs with the reduction order perturbed \emph{overlap} (spread $0.0000$). Only the six runs with different seeds scatter (spread $0.0227$). Yet the bitwise agreement rate of the parameters fell to $41.5\%$. That \textbf{the same experiment says ``reproduced'' and ``not reproduced'' at the same time} is why the distinction of \refsubsec{53.8.3} is needed.
+
+(c) shows how that $41.5\%$ came about. The initial deviation is a single last bit, but it grows to the order of $10^{-7}$ through the steps. This is because training dynamics behaves as a system that amplifies small deviations (\refsubsec{7.6.2}), so the deviation does not vanish but grows. In the 400 steps of this experiment, though, it had not yet grown enough to flip a prediction.
+
+(d) is the part that must be written honestly. \textbf{On the CPU of this container, runs reproduce bitwise even when the number of threads is increased.} So what was measured here is only the \emph{cost} of deterministic mode, not its effect. That a source must exist for there to be an effect is itself the point of \refsubsec{53.8.2}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH53/53_8_5_nondeterminism.ipynb}.}.
+
+\subsection{The False Reassurance That a Fixed Seed Means Reproducibility}\labsubsec{53.8.6}
+The experiment of \reffig{53.8.5-fig1}(b) was done with the seed completely fixed. The data order, the initialization, and the dropout masks were all the same. Yet the parameters diverged.
+
+The following sentence is therefore wrong.
+
+\begin{quote}
+	\emph{``We fixed the seed, so this experiment is reproducible.''}
+\end{quote}
+
+The correct sentence is this.
+
+\begin{quote}
+	\textbf{``We fixed the seed, so the variation that comes from random numbers is removed. The size of the remaining variation is measured separately and reported.''}
+\end{quote}
+
+We list the items a reproducibility report must include: the seed, the hardware model, the library version, the thread/block configuration, the parallel configuration, whether deterministic mode is on, the composition of the batch used for initialization if any layer uses data-dependent initialization (ActNorm of \refsubsec{27.2.7} is such a case; changing only the first batch moved the test log-density by $0.37$ nats), and \emph{the spread when the same setting is run several times}. The last item is the one most often missing and the most important. This list appears again in the checklist of \refch{CH56}.
+
+\subsection{An Order of Steps That Keeps a Failure to Reproduce from Being Misdiagnosed as a Bug}\labsubsec{53.8.7}
+When someone else's result does not reproduce, or when one's own result differs from yesterday's, there is an order of steps to follow.
+
+\emph{First, measure the baseline.} Run the same code with the same setting $n$ times and find the spread. Without this one cannot go on to the next step.
+
+\emph{Second, compare the observed difference with that spread.} If it is within the spread, it is not a failure to reproduce. In practice about half the cases end here.
+
+\emph{Third, if it is outside the spread, list what is different.} Check in turn the four conditions of \refsubsec{53.8.2}, the data version, the preprocessing, and the hyperparameters.
+
+\emph{Fourth, revert them one at a time.} If several are changed at once, the cause cannot be pinned down.
+
+This order matters because \textbf{skipping the first step is the most common mistake}. Saying ``the results differ'' without a baseline gives no information and sends one hunting for days after a bug that does not exist. The two spreads of \reffig{53.8.5-fig1}(b) are that baseline in the flesh.
+
+\clearpage
+\section{Training Failure and Recovery}\labsec{53.9}
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item In what ways does large-scale training fail?
+	\item How are the causes of a loss spike told apart?
+	\item What determines the optimal checkpoint interval?
+\end{enumerate}
+
+\subsection{Four Typical Failure Modes of Large-Scale Training}\labsubsec{53.9.1}
+Training that runs for weeks on thousands of devices fails differently from a small experiment. We classify the failures into four.
+
+\emph{Loss spike}\index{loss spike}. The loss suddenly jumps and either comes back or does not. Public records of large language model training have repeatedly reported this phenomenon\sidecite{chowdhery2022palm, zhang2022opt}.
+
+\emph{Divergence}. The loss does not come back and reaches NaN. It is the extreme of a spike, but its list of causes is a little different.
+
+\emph{Hardware failure}. A node dies or a link breaks. The more devices there are, the higher the probability, and this is what makes the calculation of \refsubsec{53.9.4} necessary.
+
+\emph{Data pipeline stall}. Training is alive, but the data does not arrive and the devices sit idle. Nothing looks wrong on the loss curve, so it is discovered late.
+
+Of the four, the first two are problems \emph{of training} and the last two are problems \emph{of the system}. Their diagnostic metrics differ, so it is good to separate them from the start.
+
+\subsection{Hypotheses for the Causes of Loss Spikes and the Diagnostic Signal of Each}\labsubsec{53.9.2}
+We pair the candidate causes of a spike with the signals that point to them.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[{Hypotheses for the Causes of Loss Spikes and the Diagnostic Signal of Each}]{Hypotheses for the cause of a spike and their diagnostic signals. Unless the signals are recorded in advance, they cannot be known after the fact.}
+	\labtab{53.9.2-diag}
+	\small
+	\begin{tabular}{@{}L{20mm}L{34mm}L{44mm}@{}}
+		\toprule
+		\bfseries Hypothesis & \bfseries Diagnostic signal & \bfseries How to check\\
+		\midrule
+		outlier batch & only that step's loss jumps & save the batch and run it through again\\
+		logit blow-up & $\max|z|$ grows first & track the per-layer activation maxima\\
+		precision & the overflow counter rises & check whether it reproduces after switching to bf16\\
+		state corruption & abnormal update-to-weight ratio & track the norm of the optimizer state\\
+		learning rate & reproduces near the boundary & reproduce with only the learning rate lowered\\
+		\bottomrule
+		\end{tabular}
+\end{table}
+
+In \reftab{53.9.2-diag}, the most important column in practice is the third. \textbf{To find out the cause after a spike, one must have been recording before it.} The minimal set to log every step is the loss, the gradient norm, the logit maximum, the ratio of the update norm to the weight norm, and the overflow counter.
+
+The reproduction in \refsubsec{53.9.6} turns up one interesting fact. A batch whose inputs were merely scaled up 40 times did not produce a spike. The network only became very confident, and the loss went down toward 0 instead. \textbf{What produces a spike is not ``something large'' but ``something large and wrong,''} which is why a batch with mismatched labels is the most dangerous.
+
+\subsection{A List of Mitigations}\labsubsec{53.9.3}
+We list four, and for each we write what it buys and what it sells.
+
+\emph{Gradient clipping} (\refsec{12.5}) operates at all times and bounds the size of the update. It is cheap and reliable but intervenes in normal steps too.
+
+\emph{Batch skipping} discards a step when the gradient norm exceeds some multiple of the recent median. The threshold is a hyperparameter, and setting it low discards normal batches.
+
+\emph{z-loss} (\refsubsec{17.2.3}) puts a small penalty on the square of $\log\sum e^{z}$ to keep the logits from growing. It comes at the price of changing the objective.
+
+\emph{Rollback} returns to a checkpoint. It is reliable, but it pays the checkpoint cost at all times, and \textbf{the data order must be rolled back too} (\refsubsec{53.9.8}).
+
+\begin{algorithm}[!htbp]
+	\caption{Spike monitoring and recovery --- judging with relative thresholds}\labalg{53.9-guard}
+	\KwIn{patience window $W$, multiplier $\kappa$, checkpoint interval $T$}
+	\KwOut{trained parameters}
+	\For{$t\leftarrow1,2,\dots$}{
+		\If{$t\bmod T=0$}{
+			save $(\theta,\text{optimizer state},\text{data iterator state})$ \tcp*[r]{all three together}
+		}
+		$g\leftarrow\nabla L(\theta)$;\quad $\nu\leftarrow\|g\|$\;
+		\uIf{$\nu>\kappa\cdot\mathrm{median}(\nu_{t-W..t-1})$}{
+			discard this step \tcp*[r]{a relative threshold, not an absolute one}
+		}
+		\Else{
+			$\theta\leftarrow\mathrm{Opt}(\theta,\mathrm{clip}(g))$\;
+		}
+		\If{$L_{\mathrm{val}}>\kappa'\cdot\mathrm{median}(\text{recent } L_{\mathrm{val}})$}{
+			roll back to the last checkpoint \tcp*[r]{including the data order}
+		}
+	}
+\end{algorithm}
+
+What matters in \refalg{53.9-guard} is that both thresholds are \emph{relative}. The absolute size of the gradient norm changes by orders of magnitude as training proceeds, so a fixed threshold is too loose early on and too tight later.
+
+\subsection{Deriving the Optimal Checkpoint Interval for a Given Failure Rate}\labsubsec{53.9.4}
+With many devices, failure is not a probability but a schedule. How often to save then becomes an optimization problem.
+
+\begin{proposition}[Optimal Checkpoint Interval]\labprop{53.9.4-ckpt}
+	Suppose failures occur as a Poisson process with rate $\lambda$, one checkpoint costs $C$ seconds, and the interval is $T$ seconds. If $\lambda T\ll1$, the fraction of time wasted is
+	\begin{equation}
+		W(T)\approx\frac{C}{T}+\frac{\lambda T}{2}
+		\labeq{53.9.4-waste}
+	\end{equation}
+	and the interval that minimizes it,
+	\begin{equation}
+		T^{*}=\sqrt{\frac{2C}{\lambda}}
+		\labeq{53.9.4-opt}
+	\end{equation}
+	follows\sidecite{young1974first}.
+\end{proposition}
+
+\begin{proof}
+	One period $T$ incurs the checkpoint cost $C$, so its share is $C/T$. When a failure occurs, the computation since the last checkpoint is lost, and since for a Poisson process the failure time is uniformly distributed within the period, the expected lost time is $T/2$. The number of failures per unit time is $\lambda$, so that share is $\lambda T/2$. Adding the two gives \refeq{53.9.4-waste}, and differentiating with respect to $T$ and solving $-C/T^2+\lambda/2=0$ gives \refeq{53.9.4-opt}. The second derivative is $2C/T^3>0$, so it is a minimum.
+\end{proof}
+
+Two things can be read from \refeq{53.9.4-opt}. First, \textbf{being a square root, it is insensitive.} If the failure rate rises tenfold, the interval need only shrink by a factor of $\sqrt{10}\approx3.2$. Second, $W(T)$ is flat near its minimum, so getting \emph{the order of magnitude} right matters more than hitting it exactly.
+
+\subsection{Computing the Optimal Interval from the Failure Rate and the Cost}\labsubsec{53.9.5}
+\begin{example}
+	When the checkpoint cost is $30$ seconds and the mean time between failures (MTBF) is $3600$ seconds, find the optimal interval and the fraction wasted at that interval. How does this change if the cost grows to $600$ seconds?
+\end{example}
+
+Since $\lambda=1/3600$, \refeq{53.9.4-opt} gives $T^{*}=\sqrt{2\times30\times3600}=465$ seconds. The waste is $W=30/465+465/7200=0.0645+0.0646=12.9\%$. Note that the two terms are exactly equal at the minimum; differentiating \refeq{53.9.4-waste} always makes it so.
+
+With $C=600$ seconds, $T^{*}=\sqrt{2\times600\times3600}=2078$ seconds, and the waste jumps to $57.7\%$. This means that \textbf{when the checkpoint cost grows 20 times, the waste grows 4.5 times}, and the remedy follows: before adjusting the interval, \emph{reduce $C$ itself}. Asynchronous saving, distributed saving, and state partitioning all serve that purpose.
+
+If the MTBF shortens ($300$ seconds), then with $C=600$ seconds $T^{*}=600$ seconds, and by the formula the waste reaches $200\%$. In this regime the approximation of \refeq{53.9.4-waste} itself breaks down (even the preceding MTBF of $3600$ seconds gives $\lambda T=0.58$, outside the premise $\lambda T\ll1$), and in practical terms it means \emph{a configuration in which training is impossible}.
+
+\subsection{Reproducing a Spike with an Artificial Outlier Batch and Comparing Mitigations}\labsubsec{53.9.6}
+The experiment in this subsection creates a reproducible spike and compares the four mitigations on the same event. The results are shown in \reffig{53.9.6-fig1}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_53_9_6.pdf}
+	\caption[{Reproducing a Spike with an Artificial Outlier Batch and Comparing Mitigations}]{(a) The spike made by a single outlier batch, (b) diagnostic signals around the spike, (c) training curves of the four mitigations, (d) the optimal checkpoint interval}
+	\labfig{53.9.6-fig1}
+\end{figure*}
+
+In (a), at the step where a single outlier batch (one whose inputs are inflated 40 times and whose labels are mismatched) enters, the training loss jumps from $0.011$ to $611.8$, and the gradient norm goes from $0.1606$ to $298.2$, \textbf{a factor of 1857}. That is 143 times the 99th percentile in normal times.
+
+(b) is the observation that matters in practice. The signals rise \emph{at the same step as} the spike, and in the six steps before the spike there is no warning. So the practical response is not prediction but \textbf{detection followed by undoing}, and skipping and rollback are its forms.
+
+(c) compares the four mitigations. The point is that each was run on both the spiked run and the clean run.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Four mitigations for the same event. The price paid when there is no spike must be looked at as well.}
+	\labtab{53.9.6-mit}
+	\small
+	\begin{tabular}{@{}lrrrL{32mm}@{}}
+		\toprule
+		\bfseries Mitigation & \bfseries\shortstack[r]{Spiked\\run} & \bfseries\shortstack[r]{Clean\\run} & \bfseries\shortstack[r]{Max\\loss} & \bfseries Price\\
+		\midrule
+		none & 0.975 & 0.980 & 2.743 & ---\\
+		clipping & 0.977 & 0.977 & 0.181 & intervenes in normal steps too\\
+		skipping & 0.977 & 0.972 & 0.196 & 66 normal batches discarded\\
+		z-loss & 0.970 & 0.982 & 3.395 & powerless against this spike\\
+		rollback & 0.980 & 0.980 & 2.314 & checkpoint cost\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Three things can be read from \reftab{53.9.6-mit}. The differences in final performance ($0.003$--$0.008$), however, lie within the seed spread ($0.0227$) measured in \refsubsec{53.8.5}, so this table, which does not repeat seeds, cannot rank the mitigations by final performance. The three below are readings with that caveat. First, \textbf{only rollback gives the same final performance as the clean run ($0.980$),} because it intervenes only when an event occurs. Second, skipping held off the spike well in the spiked run but lost on the clean run, $0.980\to0.972$, the price of discarding 66 normal batches. Third, \textbf{z-loss did not stop this spike.} It works on spikes of the logit blow-up type but not on those of the label corruption type. Here it is confirmed that the remedy differs with the hypotheses of \reftab{53.9.2-diag}.
+
+(d) is the confirmation of \refprop{53.9.4-ckpt}. The curve is flat near its minimum\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH53/53_9_6_loss_spikes.ipynb}.}.
+
+\subsection{The Peculiar Difficulty That Recovery Is Known Only Days Later}\labsubsec{53.9.7}
+The experiment of \reffig{53.9.6-fig1} was 900 steps long, so the result was known within seconds. Real large-scale training is not like that.
+
+When a spike occurs, three outcomes are possible: the training recovers fully within a few hundred steps, it recovers but the loss stays permanently at a slightly higher level, or it fails to recover and diverges. \textbf{Which one it is becomes clear only after running for days more.} Meanwhile thousands of devices are running, and a wrong judgment throws that whole time away.
+
+Hence early indicators are needed. We list the candidates used in practice: the number of steps the loss took to return to its pre-spike value, whether the gradient norm has returned to its normal-time distribution, whether the logit maximum keeps growing, and whether the ratio of the update norm to the weight norm is in the normal range. All four look at \emph{the trajectory after the spike, not the spike itself}.
+
+There is no clean answer to this problem. This is where large-scale training differs from small experiments, and it is why the practice of a \emph{training logbook} arose in this field: people record what happened when and what they did, and the few logbooks that have been made public are valuable data for the field\sidecite{zhang2022opt}.
+
+\subsection{Rollback Must Roll Back the Data Order Too}\labsubsec{53.9.8}
+Finally, one item that is quiet but fatal. A rollback must restore three things.
+
+\emph{The parameters.} Obviously.
+
+\emph{The optimizer state.} If the momentum and the second moment are not restored, the inertia of the previous trajectory remains and contaminates the fresh start.
+
+\emph{The state of the data iterator.} This is the one often missed. If it is not restored, some examples are seen twice and others are skipped, and then \textbf{the training is no longer reproducible.} Moreover, since the outlier batch that caused the problem is never met again, one can no longer tell whether the rollback succeeded or merely dodged the event by chance.
+
+This is why the save line of \refalg{53.9-guard} lists all three together. And this requirement meets \refsec{53.8}. For the data iterator to be restorable, it must be \emph{deterministic}, and in a distributed setting the iterator states of all devices must be managed together. Reproducibility is not just good practice; it is \textbf{a precondition for recovery}.
+
+With this we close the chapter. What this chapter dealt with was not how to make training smarter but how to make training \emph{finish}: counting bits, counting bytes, overlapping time, and preparing for failure. If this accounting does not add up, none of the ideas proposed in the preceding fifty-two chapters can be validated at scale. So although this chapter sits at the back of the book, in order it lies beneath every other chapter.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_53_cray.jpg}
+	\caption{Seymour Cray}
+\end{marginfigure}
+
+\begin{kaobox}[title=Not fast parts but a fast system]
+	In 1976 a computer bearing serial number 001 was delivered to the Los Alamos laboratory. It was the Cray-1, then the fastest computer in the world. Its designer, Seymour Cray (1925--1996), had bent the entire machine into a cylinder. It was not for looks. The time a signal took to travel along a wire limited performance, so he wrapped the whole circuitry into a C shape so that no wire was longer than four feet. The heat thrown off by the densely packed circuits was carried away by Freon flowing through stainless steel tubes set between the modules.
+	
+	Cray knew that gathering the fastest components does not make the fastest computer. The whole system, from the arithmetic units and memory to the wiring, cooling, and power, had to be designed together. The problems this chapter dealt with are exactly today's edition of that list. As the roofline model shows, the bottleneck is usually not computation but the movement of data; computation divided in parallel is held back by communication; the memory budget sets the size of the model; and one of tens of thousands of devices is bound to fail. The engineering of large-scale training is the work of building not a fast processor but a fast \emph{system}.
+	
+	Cray was born in Chippewa Falls, a small town in Wisconsin, and kept his laboratory there all his life. A story goes that when management asked for a one-year plan and a five-year plan, he wrote only ``Five-year goal: build the biggest computer in the world. One-year goal: one-fifth of the above.'' When a design got stuck, he went down to dig a tunnel under his house, and he is said to have joked that while he dug, elves came and solved his problems for him.
+	
+	Cray died in a car accident in 1996, at seventy-one. Even then he had founded a new company and was designing his next computer.
+\end{kaobox}

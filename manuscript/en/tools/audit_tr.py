@@ -158,6 +158,9 @@ def norm_math(m):
     # f\text{ is differentiable at }x_k), so the groups are dropped, not just their contents
     m = remove_groups(m, TEXT_IN_MATH, keep='')
     m = remove_groups(m, KOREAN_CMD, keep='T')
+    # a bare Korean word in math ($\mathrm{card}[칸]$) is translated as an upright word
+    # ($\mathrm{card}[\mathrm{cell}]$), so both become the same placeholder
+    m = re.sub(r'[\uac00-\ud7a3\u3131-\u318e]+', r'\\mathrm{W}', m)
     m = re.sub(r'\\(refeq|Refeq|refsec|refsubsec|refch|refthm|refdef|refprop|reflemma|refapx)\{[^{}]*\}', 'R', m)
     return re.sub(r'\s+', '', m)
 

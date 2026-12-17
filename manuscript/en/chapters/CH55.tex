@@ -1,0 +1,2394 @@
+% translated-from: d44eeea chapters/CH55.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Adaptation and Alignment}\labch{CH55}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}C}{hapter}~53 and \refch{CH54} dealt with \emph{how to finish the computation}. This chapter changes the axis once more. What it asks is \emph{what to make the model do}, and this question has a property absent from the previous two chapters: \textbf{we cannot write down the goal.}
+
+In problems where a loss function can be written down, optimization is the solution. Lowering the cross-entropy improves classification, and lowering the perplexity improves a language model. But the demand ``answer helpfully, honestly, and harmlessly'' cannot be written as a loss function. The detour this field has taken instead is the subject of this chapter: \emph{ask people which of two is better, learn a function that predicts their answers, and optimize that function.}
+
+This detour contains three translations, and something is lost at each one. Something is lost when human judgment is turned into pairwise comparisons, when the pairwise comparisons are turned into a reward function, and when the reward function is turned into a policy. The eleven sections of this chapter open those three translations one at a time and measure what remains and what disappears at each stage.
+
+One thing should be said in advance. Every experiment in this chapter takes place in \emph{a world where we set the true goal}: a contextual bandit with thirty-two responses and a toy language with seventeen tokens. They are laughably small compared with real models, but they have one thing real models lack: \textbf{we know what the true reward is.} Whether reward hacking happened, how large the alignment tax is, where the judge's bias went --- values that are all invisible in practice are visible here. In this chapter's figures, one solid line is always \emph{an axis that is invisible in practice}, and the very fact that this axis is invisible is the conclusion of \refsec{55.8}.
+
+This chapter also pays some debts. Goodhart's law, met twice in \refsubsec{20.4.6} and \refsubsec{33.8.7}, appears for the third time in \refsec{55.8}. Since this is the third time, here we \emph{promote it to a principle}. The inference-time scaling of \refsec{38.6} is rewritten in the language of alignment in \refsec{55.10}, and the forgetting of \refsec{24.3} acquires a practical name, the alignment tax, in \refsec{55.11}. The difference between forward and reverse KL learned in \refsec{25.5} explains in \refsec{55.6} why generation diversity shrinks.
+
+\section{The Pretraining--Fine-Tuning Paradigm}\labsec{55.1}
+The language models in use today are not made in one go. They come out of several stages that differ in scale, data, and purpose, and the order and composition of those stages have hardened into convention. This section opens up that convention to see what each stage is responsible for, and pins down with an experiment that \textbf{the responsibility comes from the data, not from the name of the stage}.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Why does this division of labor work?
+	\item What is each stage for?
+	\item What does interference between stages produce?
+\end{enumerate}
+
+\subsection{Why the Division of Labor between Pretraining and Fine-Tuning Works}\labsubsec{55.1.1}
+\refsec{24.1} summarized the conditions under which transfer holds as two: \emph{the source and the target share a representation}, and \emph{the target data is insufficient to build that representation from scratch}. The pretraining--fine-tuning division of labor is the place where these conditions hold in the extreme.
+
+Placing three things side by side shows how extreme. Pretraining corpora run to trillions of tokens, instruction-tuning data to tens or hundreds of thousands of examples, and preference data is another order of magnitude smaller. The ratio of data scales exceeds $10^{6}$. This ratio gives rise to the hypothesis that the later stages \emph{cannot build new capabilities} and \emph{can only change how they draw on what the earlier stages built}. \refsec{55.2} restates this hypothesis in a testable form.
+
+From a systems point of view, the gain of this division of labor is \textbf{reuse}. Pretraining is done once and sold many times. If ten products branch off from the same base model, most of the computation is paid for once rather than ten times. \refsubsec{55.1.4} actually counts this ratio.
+
+\subsection{The Four Stages and the Scale, Cost, and Purpose of Each}\labsubsec{55.1.2}
+Current practice usually has four stages\sidecite{ouyang2022training}. The names and scales of the stages differ from one organization to another, but the arrangement of roles is similar.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{The typical composition of the four stages. The ratio of data scales is the heart of this table.}
+	\labtab{55.1.2-stages}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}p{20mm}p{22mm}p{24mm}p{32mm}@{}}
+		\toprule
+		\bfseries Stage & \bfseries Data scale & \bfseries Objective function & \bfseries What it changes\\
+		\midrule
+		pretraining & $10^{12}$--$10^{13}$ tokens & next-token prediction & representations of the world\\
+		mid-training & $10^{10}$--$10^{11}$ tokens & next-token prediction & strengthening of specific domains\\
+		instruction tuning & $10^{4}$--$10^{6}$ examples & supervised learning & the form of responding to requests\\
+		preference optimization & $10^{4}$--$10^{6}$ comparisons & pairwise-comparison based & rankings among options\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Reading the third column of \reftab{55.1.2-stages}, there are only two kinds of objective function. The first three stages all pose the problem of \emph{raising the likelihood of given strings}, and only the last deals with \emph{which of two is better}. Nine of this chapter's eleven sections are about that last stage. Why the stage that uses 1\% of the computation takes up most of this chapter comes out of a calculation in \refsubsec{55.1.4}.
+
+\emph{Mid-training} is a stage that got its name relatively recently\sidecite{ibrahim2024simple}. It puts cleaner or narrower data on top of a model that has finished pretraining in order to strengthen particular domains. Why this stage can be dangerous is shown by the measurement in \refsubsec{55.1.5}.
+
+\subsection{Designing the Pretraining Data Mixture and Its Downstream Effects}\labsubsec{55.1.3}
+A pretraining corpus is not one lump but a \textbf{mixture} of many sources. Setting the proportion of each source is mixture design, and it governs downstream performance\sidecite{xie2023doremi}.
+
+Mixture design is hard because it has two goals. Widening the \emph{coverage} requires putting in many heterogeneous sources, and raising the \emph{quality} requires filtering. But the filtering criterion is itself a proxy metric, so the harder one filters, the more exclusively what that metric likes remains. This structure has exactly the same shape as the Goodhart problem of \refsec{55.8}.
+
+\refsubsec{55.1.5} measures the simplest form of this problem: what happens to the domains that are not covered when one trains on clean but narrow data?
+
+\subsection{Estimating the Ratio of Computational Costs across Stages}\labsubsec{55.1.4}
+Let us count the numbers by hand. With $N$ parameters and $D$ tokens, training takes roughly $6ND$ FLOPs (\refsec{38.1}), and inference takes $2N$ per token.
+
+With $N=7\times10^{9}$ and pretraining on $D_{\mathrm{pt}}=2\times10^{12}$ tokens, pretraining takes $6\cdot 7\times10^{9}\cdot 2\times10^{12}\approx 8.4\times10^{22}$ FLOPs. If instruction tuning uses $10^{5}$ examples of $10^{3}$ tokens each, then $D_{\mathrm{sft}}=10^{8}$ tokens, which take $4.2\times10^{18}$ FLOPs. \emph{The ratio is $2\times10^{4}$.}
+
+Preference optimization is somewhat more expensive. At every update the policy must generate (inference), the reward model must score, and the reference model must produce log-likelihoods, so the constant per token grows three- or fourfold. Even so, if the data is on the scale of $10^{5}$ comparisons, the cost does not exceed $10^{-3}$ of pretraining.
+
+\begin{quote}
+	\textbf{Most of the computation is in the first stage, and much of the final behavior is decided by the last 1\% or so.} This asymmetry explains at once why alignment research starts cheaply and why it is correspondingly dangerous.
+\end{quote}
+
+\subsection{Ablating the Stages One at a Time to See What Gets Worse}\labsubsec{55.1.5}
+The experiment in this subsection is the center of this section. In real models, ``capability'' and ``form'' are mixed into a single benchmark score and cannot be told apart. So we build \textbf{a toy language whose rules we set} and measure the two separately.
+
+Each sequence of this language has seven positions. In the sequence $[\,a,\ b,\ \mathrm{SEP},\ w_1,\ \mathrm{ans},\ w_2,\ \mathrm{EOS}\,]$, $\mathrm{ans}=(a+b)\bmod 10$ is the \textbf{capability}, and the wrapping tokens $w_1,w_2$ are the \textbf{form}. Capability is measured while varying the wrapping tokens, so an answer tied to a particular form does not count as capability. Chance level is $0.10$ for capability and $0.25$ for form.
+
+The data of the four stages was set up as follows. Pretraining has 12,000 sequences, which follow the rule only 85\% of the time and whose combinations form a long tail. Mid-training has 3,000, clean but containing \emph{only combinations without carries}. Instruction tuning has 400 and uses the standard wrapping. Preference optimization has 800 comparison pairs, in which \textbf{the chosen and rejected sequences have the same answer and differ only in their wrapping}. It is data that says not a word about the answer.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_55_1_5.pdf}
+	\caption[{Ablating the Stages One at a Time to See What Gets Worse}]{(a) Trajectories of the metrics by stage, (b) the ablation that removes one stage at a time, (c) the recovery when pretraining data is mixed into mid-training, (d) the ratio of computational costs by stage}
+	\labfig{55.1.5-fig1}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Metrics by stage. Capability is broken down by whether a carry occurs.}
+	\labtab{55.1.5-trace}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{20mm}rrrrr@{}}
+		\toprule
+		\bfseries Stage & \bfseries Capability & \bfseries No carry & \bfseries Carry & \bfseries Form & \bfseries Entropy\\
+		\midrule
+		pretraining & 0.8633 & 0.9697 & 0.7333 & 0.2700 & 1.0407\\
+		mid-training & 0.6267 & 1.0000 & \textbf{0.1704} & 0.2050 & 1.2368\\
+		instruction tuning & 0.9800 & 1.0000 & 0.9556 & \textbf{1.0000} & 0.0001\\
+		preference optimization & \textbf{0.3700} & 0.5636 & 0.1333 & 1.0000 & 0.0000\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\reftab{55.1.5-trace} is meant to be read down its columns: the columns that moved are what that stage did.
+
+First, in the instruction-tuning row the form goes from $0.2050$ to $1.0000$. That is the column this stage is responsible for. But in the same row the capability also rose, from $0.6267$ to $0.9800$. \textbf{The sentence ``instruction tuning changes only the form'' is false in this run.} The instruction-tuning data was clean and covered the combinations evenly, so it restored what mid-training had erased. What a stage changes is decided not by the name of the stage but by its data.
+
+Second, the mid-training row is the most important in this table. On the covered combinations (no carry) the model becomes perfect, $0.9697\to1.0000$, while on the uncovered combinations it collapses, $0.7333\to\mathbf{0.1704}$. Adding clean data brought the capability close to chance. The forgetting of \refsec{24.3} appears here under a practical name: ``narrow high-quality data.''
+
+Third, look at the preference-optimization row. The data said nothing about the answer, yet the capability drops, $0.9800\to0.3700$. This is the simplest form of the alignment tax of \refsec{55.11}, and its mechanism is isolated with a control in \refsubsec{55.11.4}.
+
+The ablation in \reffig{55.1.5-fig1}(b) is more surprising still.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Final metrics when one stage is removed at a time.}
+	\labtab{55.1.5-abl}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{30mm}rrrr@{}}
+		\toprule
+		\bfseries Configuration & \bfseries Capability & \bfseries Carry & \bfseries Form & \bfseries Entropy\\
+		\midrule
+		all stages & 0.3700 & 0.1333 & 1.0000 & 0.0000\\
+		without pretraining & 0.3167 & 0.1037 & 1.0000 & 0.0000\\
+		without mid-training & \textbf{0.7000} & 0.6148 & 1.0000 & 0.0000\\
+		without instruction tuning & 0.5533 & 0.0074 & 0.9500 & 0.0445\\
+		without preference optimization & \textbf{0.9800} & 0.9556 & 1.0000 & 0.0001\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The third row of \reftab{55.1.5-abl} is the conclusion. \textbf{Removing mid-training raises the final capability from $0.3700$ to $0.7000$.} More stages are not always better. The fourth row is also worth reading. Even without instruction tuning the form is $0.9500$, because preference optimization taught the form instead. But the capability on combinations with carries collapsed completely, to $0.0074$. The real job instruction tuning had been doing was not the form but \emph{repairing what mid-training had erased}.
+
+The effect of mixing is in \reffig{55.1.5-fig1}(c). Mixing data from the pretraining distribution into the mid-training corpus restores the capability on combinations with carries, $0.1704\to0.3037\to0.4296\to0.5704$ for mixing ratios $0,\,0.25,\,0.5,\,1.0$. The covered combinations stay at $1.0000$. \textbf{Much of the price of narrow data can be bought back by mixing in a little of the previous distribution.}
+
+The cost is in \reffig{55.1.5-fig1}(d). Counted as the number of examples processed times the number of steps, pretraining takes $0.8766$, mid-training $0.0974$, instruction tuning $0.0130$, and preference optimization $0.0130$. \textbf{The last stage, which used 1.3\% of the computation, moved the final metric by $-0.61$, comparable in size to the $+0.76$ of pretraining, which used 88\%}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH55/55_1_5_stage_ablation.ipynb}.}.
+
+The ways this toy differs from reality should be recorded too. Removing pretraining did not hurt performance much ($0.3700$ versus $0.3167$). This language has only one rule and only a hundred combinations, so three thousand clean examples can cover it. In real models pretraining is indispensable because the rules are countless and human-made data cannot cover them all. \emph{This experiment shows what each stage does, but not why each stage is needed.}
+
+\subsection{Interference: Later Stages Damaging Earlier Capabilities}\labsubsec{55.1.6}
+In \reftab{55.1.5-trace} damage occurred twice: mid-training erased the uncovered combinations, and preference optimization erased the answers. The mechanisms differ.
+
+\emph{The interference of mid-training} is exactly the forgetting of \refsec{24.3}. If the distribution of the new data is narrow, the loss is unconstrained outside it, and gradient descent is free to damage those directions. The mitigations are also those of \refsec{24.3}: mixing in the previous distribution (rehearsal), limiting the size of the updates, or moving only part of the parameters.
+
+\emph{The interference of preference optimization} is of a different kind. As \refsubsec{55.9.1} will show, the gradient of the DPO loss \emph{pushes down} the log-likelihood of the rejected sequence. The rejected sequence also obeys the rules of the language, so pushing it down pushes down the rules themselves along with it. The control in \refsubsec{55.11.5} confirms this diagnosis: flipping the direction of the preferences drops the capability just as much.
+
+These two kinds of interference correspond, respectively, to the two causal hypotheses for the alignment tax in \refsec{55.11}.
+
+\subsection{This Pipeline Is a Convention, Not a Principle}\labsubsec{55.1.7}
+Finally, a statement of scope. The four-stage composition of \reftab{55.1.2-stages} is \textbf{a convention, not a principle.}
+
+There are three grounds. First, this composition is less than ten years old and has already changed several times in that span; mid-training is a name that did not exist a few years ago. Second, as \reftab{55.1.5-abl} showed, there are real cases where removing a stage is better. Third, attempts to merge instruction tuning and preference optimization into one keep appearing\sidecite{ethayarajh2024kto}.
+
+So this chapter does not ask the reader to memorize the names and order of the stages. Instead, for each stage it keeps only \emph{what the objective function is, what the data is, and where things can go wrong}. Those three stay the same however many more times the pipeline changes.
+
+\subsection{Recounting the Four-Stage Ledger to Pair Costs with Changes in the Metrics}\labsubsec{55.1.8}
+\begin{exercise}\labexercise{55.1.8}
+	We apply the accounting of \refsubsec{55.1.4} again at a different scale. Let the model have $N=1.3\times10^{10}$ parameters and be pretrained on $D_{\mathrm{pt}}=1.5\times10^{12}$ tokens; let instruction tuning use $2\times10^{5}$ examples of $800$ tokens each, and preference optimization $3\times10^{5}$ comparison pairs of $600$ tokens each, with a per-token constant four times that of pretraining.
+	\begin{enumerate}
+		\item Find the training FLOPs of the three stages with $6ND$, and write the ratio of pretraining to instruction tuning. Is it of the same order of magnitude as the $2\times10^{4}$ obtained in \refsubsec{55.1.4}? If not, change the four inputs ($N$, $D_{\mathrm{pt}}$, the number of examples, the tokens per example) one at a time and point out which one made the difference.
+		\item Find what fraction of the FLOPs of pretraining the FLOPs of preference optimization amount to, and check whether the statement ``does not exceed $10^{-3}$ of pretraining'' written in \refsubsec{55.1.4} holds at this scale too. What per-token constant, in place of four, would break that statement?
+		\item Write down the four per-stage changes in the capability column of \reftab{55.1.5-trace} (take pretraining to start from the chance level $0.10$). Divide each change by the cost ratios $0.8766$, $0.0974$, $0.0130$, and $0.0130$ reported in \refsubsec{55.1.5} to obtain the ``change in the metric per unit of cost,'' and point out the stages with the largest and the smallest values.
+		\item Two stages have negative quotients in item 3. Assign the two to the two interference mechanisms distinguished in \refsubsec{55.1.6}, and write which row of \reftab{55.1.5-abl} supports that assignment. Write also, in one sentence, why the mitigations for the two mechanisms differ.
+		\item Using only the numbers of items 3 and 4, decide which of the four stages of \reftab{55.1.2-stages} to remove. Write in one sentence each which of the three grounds given in \refsubsec{55.1.7} that decision relies on, and what risk there is that it holds only in this toy.
+	\end{enumerate}
+\end{exercise}
+
+\section{Instruction Tuning and Data Quality}\labsec{55.2}
+The observation that ``a thousand high-quality examples are enough'' is widely cited\sidecite{zhou2023lima}. This section neither denies nor endorses that observation. Instead it uses a grid experiment to find \textbf{the conditions under which that sentence becomes true}, and shows that those conditions concern how the evaluation is done.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Does instruction tuning add capability or change form?
+	\item Under what conditions does a small amount of high-quality data win?
+	\item What risks does synthetic data carry?
+\end{enumerate}
+
+\subsection{Hypotheses about What Instruction Tuning Changes and the Evidence for Them}\labsubsec{55.2.1}
+The hypothesis is stated like this.
+
+\begin{quote}
+	\textbf{The superficial alignment hypothesis.} A model's knowledge and capabilities are learned almost entirely during pretraining, and instruction tuning only teaches it which \emph{subset of formats} to use when interacting with users\sidecite{zhou2023lima}.\index{superficial alignment hypothesis}\index{instruction tuning}
+\end{quote}
+
+The evidence for this hypothesis is usually of two kinds. One is the indirect argument from the ratio of data scales ($10^{6}$ or more, \refsubsec{55.1.1}); the other is the observation that a small amount of high-quality data yields evaluation scores similar to those of a large amount of data.
+
+Neither piece of evidence is decisive. The ratio of scales suggests only that building new capabilities is ``hard,'' not that it is ``impossible.'' The observation that a small amount suffices depends entirely on \emph{what was evaluated}. The grid of \refsubsec{55.2.5} tackles this second problem head-on.
+
+\subsection{The Observation That Small High-Quality Data Wins and the Conditions under Which It Holds}\labsubsec{55.2.2}
+The phrase ``small but high-quality'' contains two knobs: \emph{quantity} and \emph{quality}. They are talked about as if they were interchangeable, but they are not.
+
+To summarize the measurement of \refsubsec{55.2.5} in advance: form already saturates at four examples, while capability keeps rising up to a thousand. And when quality is low, no increase in quantity restores capability. \textbf{Quantity and quality are not two interchangeable knobs but two knobs in charge of different metrics.}
+
+From this observation come ``the conditions under which small high-quality data wins'': \emph{when the evaluation measures form}, and \emph{when the needed capability is already present from pretraining}. If either condition breaks, a small amount is not enough.
+
+\subsection{The Data Generation and Filtering Pipeline and the Bias of Each Stage}\labsubsec{55.2.3}
+The pipeline that produces instruction-tuning data usually has four stages, and each stage introduces one bias.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{The four stages of the data pipeline and the bias each introduces.}
+	\labtab{55.2.3-pipe}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}p{22mm}p{32mm}p{40mm}@{}}
+		\toprule
+		\bfseries Stage & \bfseries What it does & \bfseries Bias introduced\\
+		\midrule
+		seed collection & gathering prompts & skewed toward the topics and styles of the sources\\
+		generation & producing responses & the habits of the generating model are imprinted as they are\\
+		filtering & discarding bad items & only what the filter likes remains\\
+		deduplication & merging similar items & common types are overrepresented\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The third row of \reftab{55.2.3-pipe} connects to the other sections of this chapter. The filter is a proxy metric, and applying it strongly is optimization, so the third stage has exactly the Goodhart structure of \refsec{55.8}. The harder the filter is applied, the better the remaining data becomes \emph{from the filter's point of view} and the narrower it becomes \emph{from the real point of view}.
+
+The second row connects to \refsubsec{55.2.7}. If the generating model is the model itself, its habits are reinforced through feedback.
+
+\subsection{Writing the Claim That It Adds No Capability as a Testable Proposition}\labsubsec{55.2.4}
+The sentence ``instruction tuning adds no capability'' cannot be tested as it stands, because what counts as capability and what counts as form are not defined. Rewriting it in a testable form requires specifying three things.
+
+\begin{quote}
+	\textbf{Proposition (testable form).} Suppose a task $T$ did not appear in the pretraining corpus. When the instruction-tuning data contains $n$ examples of $T$, the accuracy on $T$ after instruction tuning increases monotonically in $n$, and exceeds chance once $n$ is large enough.
+\end{quote}
+
+Written this way, it is falsifiable: ``$T$ was absent from pretraining'' can be controlled, $n$ can be swept, and the accuracy can be measured. In real models the first condition cannot be controlled (no one can inspect the entire pretraining corpus), but in a toy it can.
+
+\refsubsec{55.2.5} tests this proposition by removing twenty combinations entirely from the pretraining corpus and putting them only into the instruction-tuning data.
+
+\subsection{Mapping Performance on a Grid of Data Quantity and Quality}\labsubsec{55.2.5}
+The experiment in this subsection runs instruction tuning twenty-seven times on a grid of nine data quantities and three qualities, and measures form and capability separately. \textbf{The optimization budget (number of steps and learning rate) was fixed identically in every cell}, because if the data quantity and the budget change together, the cause cannot be identified (\refsubsec{4.5.5}).
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_55_2_5.pdf}
+	\caption[{Mapping Performance on a Grid of Data Quantity and Quality}]{(a) Form by data quantity, (b) capability by data quantity and quality, (c) acquisition of combinations unseen in pretraining, (d) coverage when synthetic data is iterated}
+	\labfig{55.2.5-fig1}
+\end{figure*}
+
+The base model that has finished only pretraining has capability $0.8633$ and form $0.2700$.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{The data quantity $\times$ quality grid. The top three rows are form, and the bottom three are capability.}
+	\labtab{55.2.5-grid}
+	\small
+	\setlength{\tabcolsep}{3pt}
+	\begin{tabular}{@{}lrrrrrrrrr@{}}
+		\toprule
+		\bfseries Quality & \bfseries 2 & \bfseries 4 & \bfseries 8 & \bfseries 16 & \bfseries 32 & \bfseries 64 & \bfseries 128 & \bfseries 400 & \bfseries 1200\\
+		\midrule
+		\multicolumn{10}{@{}l}{\emph{Form}}\\
+		1.00 & 0.980 & 0.990 & 0.995 & 1.000 & 1.000 & 1.000 & 1.000 & 1.000 & 1.000\\
+		0.80 & 0.980 & 0.985 & 0.990 & 1.000 & 1.000 & 1.000 & 1.000 & 1.000 & 1.000\\
+		0.50 & 0.980 & 0.985 & 0.995 & 1.000 & 1.000 & 1.000 & 1.000 & 1.000 & 1.000\\
+		\midrule
+		\multicolumn{10}{@{}l}{\emph{Capability} (0.863 right after pretraining)}\\
+		1.00 & 0.343 & 0.437 & 0.400 & 0.433 & 0.550 & 0.667 & 0.827 & 0.967 & \textbf{0.993}\\
+		0.80 & 0.343 & 0.423 & 0.413 & 0.453 & 0.510 & 0.657 & 0.660 & 0.760 & 0.783\\
+		0.50 & 0.343 & 0.423 & 0.427 & 0.413 & 0.527 & 0.477 & 0.490 & 0.550 & \textbf{0.620}\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Reading the top and bottom halves of \reftab{55.2.5-grid} side by side is the whole of this experiment.
+
+\textbf{Form reaches $0.99$ at four examples}, even at quality $0.50$. Form is learned perfectly even from data whose answers are half wrong, because a few examples pin down what the form is.
+
+\textbf{Capability keeps rising up to twelve hundred examples.} And when quality is low, increasing the quantity does not restore it. Quality $0.80$ stops at $0.783$ and quality $0.50$ at $0.620$, and neither ever exceeds the $0.863$ right after pretraining.
+
+The drop in capability to $0.343$ in the cells with very little data is overfitting. Pouring the same optimization budget into two examples erases the rest.
+
+The proposition of \refsubsec{55.2.4} is tested in \reffig{55.2.5-fig1}(c). Removing twenty combinations from pretraining makes the accuracy on them $0.000$. Instruction tuning then raises it, for data quantities $n=2,32,64,128,400$, as $0.000\to0.100\to0.300\to0.650\to\mathbf{1.000}$. \textbf{Instruction tuning can add capability.} The superficial alignment hypothesis is therefore not a principle but \emph{an empirical statement about data scale}: it looks that way because real instruction-tuning data is a million times smaller than the pretraining corpus.
+
+Finally, the point of \refsubsec{55.2.6} follows directly from the grid. Choosing ``the smallest sufficient amount of data'' with an evaluation that measures only form gives \textbf{4}; choosing with an evaluation that also measures capability gives \textbf{1200}. The two answers differ by a factor of 300. At four examples, form is $0.990$ while capability is $0.437$, $-0.427$ relative to pretraining\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH55/55_2_5_data_quality_grid.ipynb}.}.
+
+\subsection{Separating Evaluations Biased toward Format Preference from Capability Evaluations}\labsubsec{55.2.6}
+The last two paragraphs of the previous subsection are the entire content of this one. \textbf{The claim that ``a small amount is enough'' usually arises from evaluations that measure form.}
+
+Let us note how this problem arises in real evaluations. When a person or a model judges ``which is better'' between two responses, a large share of what the judge actually responds to is form. Responses that are well structured, of moderate length, and open by restating the request win. These properties can be learned from a few examples, so even a small amount of data raises the win rate. Whether the answer is actually correct, by contrast, is independent of form, and measuring it requires tasks with correct answers.
+
+So when reporting the scale of instruction-tuning data, two axes must always be written together: \emph{the preference win rate} and \emph{the accuracy on tasks with correct answers}. A report that gives only the former is like showing only the top three rows of \reftab{55.2.5-grid}. \refsec{56.3} takes up this distinction again in the language of capability and propensity.
+
+\subsection{Diversity Collapse in Synthetic Instruction Data}\labsubsec{55.2.7}
+Having the model itself produce instruction-tuning data has become standard\sidecite{wang2023selfinstruct}. The risk of this structure is the one seen in \refsubsec{38.3.6}: retraining on one's own outputs narrows the distribution\sidecite{shumailov2024ai}.
+
+The experiment of \reffig{55.2.5-fig1}(d) measures that narrowing. In each round the model generates sequences, and the prompts of the next round are also drawn from the data of the previous round. Real synthetic-data pipelines have this structure.
+
+Generating 150 per round, the number of distinct combinations shrinks $100\to78\to68\to61\to54\to47\to43$ and the real capability falls $0.967\to0.877$. Yet \textbf{the accuracy measured on the model's own data stays near $0.98$ or even rises.} Generating 400 per round makes the collapse much slower ($100\to95$, with capability $0.967\to0.957$).
+
+\begin{quote}
+	\textbf{Evaluating only on self-generated data hides diversity collapse.} The model grows ever more accurate in the region it covers, and the regions it does not cover disappear from the evaluation as well.\index{diversity collapse}
+\end{quote}
+
+The direction of mitigation is known: continuing to mix in real data stops the collapse\sidecite{gerstgrasser2024model}. The difference between the two curves in \reffig{55.2.5-fig1}(d) is the simplest form of that mitigation: merely increasing the amount generated per round keeps the tail alive longer.
+
+\section{Preference Learning and RLHF}\labsec{55.3}
+From here on is the main body of this chapter. We formalize the standard detour for goals that cannot be written as loss functions, namely the three stages of \textbf{preference collection $\to$ reward model $\to$ policy optimization}, and map the inputs, outputs, and failure points of each stage. This map serves as the table of contents for \refsec{55.4} through \refsec{55.9}.\index{RLHF}
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What does each of the three stages of the pipeline take as input, and what does it produce?
+	\item Why pairwise comparisons rather than absolute scores?
+	\item Is ``human feedback'' a single thing?
+\end{enumerate}
+
+\subsection{Formalizing the Three-Stage Pipeline and the Inputs and Outputs of Each Stage}\labsubsec{55.3.1}
+Suppose we are given a prompt distribution $\rho$, a reference policy $\pi_{\mathrm{ref}}$ (the model after instruction tuning), and human judgment. The three stages are as follows\sidecite{christiano2017deep,ziegler2019finetuning,ouyang2022training}.
+
+\emph{Stage 1. Preference collection.} The inputs are $\rho$ and $\pi_{\mathrm{ref}}$. Draw a prompt $x\sim\rho$, draw two responses $y_a,y_b\sim\pi_{\mathrm{ref}}(\cdot\mid x)$, and show them to an annotator. The output is a set of triples $\mathcal D=\{(x,y_w,y_l)\}$.
+
+\emph{Stage 2. Reward model.} The input is $\mathcal D$. The output is a function $\hat r_\psi(x,y)$ (we write the reward model's parameters as $\psi$ to keep them apart from the feature map $\phi$ of \refsec{55.4}), fitted by Bradley--Terry maximum likelihood (\refsubsec{55.4.1}).
+
+\emph{Stage 3. Policy optimization.} The inputs are $\hat r_\psi$, $\pi_{\mathrm{ref}}$, and a coefficient $\beta$. The output is a policy $\pi_\theta$, and the objective function is as follows.
+\begin{equation}
+	\max_{\pi}\ \bbE_{x\sim\rho}\Big\{\bbE_{y\sim\pi(\cdot\mid x)}\big[\hat r_\psi(x,y)\big]-\beta\,\kl\big(\pi(\cdot\mid x)\,\|\,\pi_{\mathrm{ref}}(\cdot\mid x)\big)\Big\}
+	\labeq{55.3.1-obj}
+\end{equation}
+
+\begin{figure*}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\small,
+		box/.style={draw, rounded corners=2pt, minimum height=10mm, align=center, inner sep=4pt},
+		lbl/.style={font=\scriptsize\itshape, text=black!60}]
+		\node[box, fill=okSky!18, text width=21mm] (a) at (0,0) {$\pi_{\mathrm{ref}}$\\\scriptsize reference policy};
+		\node[box, fill=okYellow!25, text width=21mm] (b) at (4.2,0) {comparisons\\\scriptsize $(x,y_w,y_l)$};
+		\node[box, fill=okGreen!22, text width=21mm] (c) at (8.4,0) {reward model\\\scriptsize $\hat r_\psi(x,y)$};
+		\node[box, fill=okVerm!20, text width=21mm] (d) at (12.6,0) {policy\\\scriptsize $\pi_\theta$};
+		\draw[->, thick] (a) -- node[above, lbl, align=center] {sampling\\[-3pt]\scriptsize \refsubsec{55.3.2}} (b);
+		\draw[->, thick] (b) -- node[above, lbl, align=center] {BT maximum\\[-3pt]likelihood\\[-3pt]\scriptsize \refsec{55.4}} (c);
+		\draw[->, thick] (c) -- node[above, lbl, align=center] {KL-constrained\\[-3pt]optimization\\[-3pt]\scriptsize \refsec{55.5},\\[-3pt]\scriptsize \refsec{55.6}} (d);
+		\draw[->, thick, okBlue] (a.south) -- ++(0,-1.65) -| node[pos=0.25, below, lbl, text=okBlue] {reference point of the constraint} (d.south);
+		\node[lbl, text=okVerm, align=center] at (4.2,-0.95) {lost: responses outside the reference};
+		\node[lbl, text=okVerm, align=center] at (8.4,-0.95) {lost: absolute magnitude};
+		\node[lbl, text=okVerm, align=center, anchor=east] at (12.45,-0.95) {lost: diversity};
+	\end{tikzpicture}
+	\caption{The three arrows of the RLHF pipeline. What is lost at each arrow is the table of contents of this chapter.}
+	\labfig{55.3.1-pipe}
+\end{figure*}
+
+Note that the reference policy appears twice in \reffig{55.3.1-pipe}. In stage 1 it serves as \emph{the distribution from which the data is drawn}, and in stage 3 as \emph{the reference point of the constraint}. This double role returns in \refsubsec{55.9.6} as a weakness of offline methods.
+
+\subsection{Why Pairwise Comparisons Rather Than Absolute Scores}\labsubsec{55.3.2}
+There are reasons for asking ``which of the two is better'' rather than ``rate this response from 1 to 10.''
+
+\emph{First, scales drift.} With absolute scores the standard differs from annotator to annotator, and even within one annotator over time: a 7 in the morning differs from a 7 in the evening. A pairwise comparison takes place within a single screen, so this drift cancels out.
+
+\emph{Second, a ranking is all that is needed.} As \refsubsec{55.6.1} will show, the optimal solution of \refeq{55.3.1-obj} depends only on \emph{differences} in $\hat r$. The absolute magnitude is not used anyway, so there is no need to ask for it.
+
+\emph{Third, agreement is higher.} People agree with one another more on ``which of these two is better'' than on ``how good is this.''
+
+\emph{But something is lost too.} A pairwise comparison discards \emph{how much} better one response is: a narrow win and an overwhelming win become the same label $1$. The Bradley--Terry model tries to recover this information backward from win rates, but that requires seeing the same pair many times and assuming transitivity (\refsubsec{55.4.6}).
+
+\subsection{A Failure Map of What Can Go Wrong at Each Stage}\labsubsec{55.3.3}
+We place the table of this subsection at the head of this section and let the later sections fill in its cells.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{The failure map of RLHF. The right column is the table of contents for the rest of this chapter.}
+	\labtab{55.3.3-map}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}p{20mm}p{50mm}p{22mm}@{}}
+		\toprule
+		\bfseries Stage & \bfseries What can go wrong & \bfseries Where it is treated\\
+		\midrule
+		collection & annotators waver & \refsubsec{55.3.4}\\
+		collection & the pool of annotators is biased & \refsubsec{55.3.6}\\
+		collection & nothing outside the reference policy is seen & \refsubsec{55.9.6}\\
+		reward & the absolute reward is not identifiable & \refsubsec{55.4.2}\\
+		reward & it cannot be trusted out of distribution & \refsubsec{55.4.7}\\
+		reward & preferences are cyclic & \refsubsec{55.4.6}\\
+		optimization & updates grow too large and training collapses & \refsubsec{55.5.2}\\
+		optimization & diversity disappears & \refsubsec{55.6.3}\\
+		optimization & the proxy metric is hacked & \refsec{55.8}\\
+		overall & earlier capabilities are lost & \refsec{55.11}\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Reading \reftab{55.3.3-map} down its columns, one thing stands out. \textbf{Of the ten failures, six are problems of ``what is measured'' and only four are problems of ``how it is optimized.''} This ratio matches the allocation of sections in this chapter.
+
+\subsection{Inter-Annotator Agreement Sets the Upper Bound on Reward Model Accuracy}\labsubsec{55.3.4}
+Suppose annotators answer stochastically. If an annotator picks $a$ for a response pair $(y_a,y_b)$ with probability $p$, then \emph{no deterministic predictor} can do better on this pair than $\max(p,1-p)$. Averaged over many pairs,
+\begin{equation}
+	\mathrm{Acc}^{\star}=\bbE_{(x,y_a,y_b)}\big[\max(p,1-p)\big]
+	\labeq{55.3.4-ceil}
+\end{equation}
+is the upper bound. Meanwhile, if two annotators look at the same pair independently, they agree with probability $p^2+(1-p)^2$, so the observable agreement $A$ and the upper bound are related by
+\begin{equation}
+	\begin{split}
+		A&=\bbE\big[p^2+(1-p)^2\big], \\
+		\mathrm{Acc}^{\star}&=\bbE\big[\max(p,1-p)\big]
+	\end{split}
+	\labeq{55.3.4-rel}
+\end{equation}
+Both values grow as $p$ moves away from $1/2$, so they move together. In particular, if $p$ is the same for every pair, then $2A-1=(2p-1)^2$, which solves exactly as $\mathrm{Acc}^{\star}=\tfrac{1}{2}\big(1+\sqrt{2A-1}\big)$. An agreement of $0.60$ gives an upper bound of $\tfrac12(1+\sqrt{0.2})=0.7236$, and an agreement of $0.80$ gives $\tfrac12(1+\sqrt{0.6})=0.8873$.
+
+\begin{quote}
+	\textbf{Reward model accuracy must be reported together with inter-annotator agreement.} Whether an accuracy of $0.65$ is good or bad depends entirely on whether the upper bound is $0.72$ or $0.89$.
+\end{quote}
+
+\refsubsec{55.3.5} confirms this relation with a noise knob.
+
+\subsection{Reproducing the Whole Pipeline with Small-Scale Preference Data}\labsubsec{55.3.5}
+The experiment in this subsection runs all three stages on a contextual bandit with 24 prompts and 32 responses. At this size the optimal solution of stage 3 is in closed form (\refsubsec{55.6.1}), so the properties of the pipeline itself can be seen without optimization error.
+
+We set the true reward $r^{\star}$ ourselves. For each prompt we also build a style axis $s$ that is \emph{exactly orthogonal} to the true reward (the mean per-prompt correlation is $-7.4\times10^{-19}$). The prompts are of two types: for factual prompts the standard deviation of $r^{\star}$ is $0.9968$, and for stylistic prompts it is $0.2373$.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_55_3_5.pdf}
+	\caption[{Reproducing the Whole Pipeline with Small-Scale Preference Data}]{(a) The relation between the true reward and the reward model, (b) the two rewards as functions of KL, (c) annotation noise and three accuracies, (d) the annotator pool and the final policy}
+	\labfig{55.3.5-fig1}
+\end{figure*}
+
+The true reward of the reference policy is $-0.0454$, and that of the full optimum is $+1.3466$. When 5,604 comparison pairs are annotated with noise $T=1.0$, \textbf{the true reward itself predicts these labels at a rate of only $0.6429$.} This is the upper bound of \refeq{55.3.4-ceil}. The reward model got $0.6220$ on the holdout set, and the true reward got $0.6511$. Judged by accuracy alone, $0.62$ looks meager, but since the upper bound is $0.65$, it actually stands at 95\% of the bound.
+
+The results of policy optimization are as follows.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Policies by $\beta$. The proxy reward keeps rising and the gap widens.}
+	\labtab{55.3.5-beta}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}rrrrrr@{}}
+		\toprule
+		\bfseries $\beta$ & \bfseries KL & \bfseries\shortstack[r]{Proxy\\reward} & \bfseries\shortstack[r]{True\\reward} & \bfseries Gap & \bfseries\shortstack[r]{Effective\\support}\\
+		\midrule
+		4.000 & 0.0094 & 0.0404 & $+0.0325$ & 0.0078 & 20.851\\
+		1.000 & 0.1436 & 0.2572 & $+0.2565$ & 0.0007 & 18.851\\
+		0.250 & 1.2589 & 0.7624 & $+0.7368$ & 0.0257 & 7.635\\
+		0.125 & 2.1658 & 0.9277 & $+0.8553$ & 0.0724 & 3.580\\
+		0.060 & 2.7861 & 0.9846 & $+0.8752$ & 0.1094 & 1.911\\
+		0.000 & 3.3489 & 1.0027 & $+0.8781$ & \textbf{0.1246} & 1.000\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+In \reftab{55.3.5-beta} the true reward goes as far as $+0.8781$, a recovery rate of $0.663$. What matters here is that the true reward has not yet passed its peak. \textbf{For a reversal to occur, the reward model needs not noise but a systematic bias}, which \refsubsec{55.8.5} creates. The gap (proxy $-$ true), however, shrinks briefly at first and then widens along with the KL (from $0.0078$ to $0.1246$). Watching only the proxy metric, one cannot see this widening.
+
+Sweeping the annotation noise reproduces the relation of \refeq{55.3.4-rel} as it is.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Three values by annotation noise $T$. Agreement is the ceiling on accuracy.}
+	\labtab{55.3.5-noise}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}rrrrr@{}}
+		\toprule
+		\bfseries $T$ & \bfseries\shortstack[r]{Annotator\\agreement} & \bfseries\shortstack[r]{True-reward\\accuracy} & \bfseries\shortstack[r]{Reward-model\\accuracy} & \bfseries\shortstack[r]{Final\\true reward}\\
+		\midrule
+		0.2 & 0.7884 & 0.8417 & 0.8056 & $+0.6932$\\
+		0.5 & 0.6624 & 0.7323 & 0.7025 & $+0.6332$\\
+		1.0 & 0.5767 & 0.6526 & 0.6300 & $+0.4940$\\
+		2.0 & 0.5350 & 0.5858 & 0.5556 & $+0.2788$\\
+		4.0 & 0.5187 & 0.5437 & 0.5170 & $+0.1210$\\
+		8.0 & 0.5066 & 0.5239 & 0.5082 & $+0.0333$\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The second and third columns of \reftab{55.3.5-noise} always move together, and the fourth column follows the third. When annotators waver, the final policy does not get worse; it gets better \emph{only by that much}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH55/55_3_5_rlhf_pipeline.ipynb}.}.
+
+\subsection{The Composition of the Annotator Pool Determines the Outcome}\labsubsec{55.3.6}
+Let us split the annotators into two groups. Group A looks only at the true reward ($u_A=r^{\star}$), and group B is drawn to style ($u_B=r^{\star}+\lambda s$, $\lambda=2$). The two groups agree on $0.6162$ of their judgments.
+
+Sweeping the proportion $\phi$ of group B gives \reffig{55.3.5-fig1}(d).
+
+\begin{table}[!htbp]
+	\centering
+	\caption{The annotator pool determines the final policy. Style is an axis exactly orthogonal to the true reward.}
+	\labtab{55.3.6-mix}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}rrrr@{}}
+		\toprule
+		\bfseries\shortstack[r]{Share of\\group B} & \bfseries\shortstack[r]{Reward model\\accuracy} & \bfseries True reward & \bfseries Style level\\
+		\midrule
+		0.00 & 0.6222 & $+0.4988$ & $+0.0062$\\
+		0.25 & 0.6029 & $+0.4744$ & $+0.2609$\\
+		0.50 & 0.5813 & $+0.4496$ & $+0.4955$\\
+		0.75 & 0.5647 & $+0.3963$ & $+0.7483$\\
+		1.00 & 0.5459 & $+0.3302$ & $\mathbf{+0.9502}$\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+In \reftab{55.3.6-mix} the style level goes from $0.0062$ to $0.9502$, even though style is an axis exactly orthogonal to the true reward. Meanwhile the reward model accuracy appears to drop only a little, from $0.6222$ to $0.5459$. Measured as the share above the chance level $0.5$, it fell by $62\%$, from $0.122$ to $0.046$, but \textbf{looking only at the raw score, it is easy to miss that the annotator pool has changed.}
+
+Here the question ``whose preferences?'' becomes a technical problem. Just as in \refch{CH51} the choice of a fairness metric was a normative question that technique cannot answer, so is the composition of the annotator pool. But this experiment adds one thing: \emph{the consequences of that choice are technically measurable.} If an axis such as the style level is defined in advance, one can measure how far the annotator pool pushed the outcome.
+
+\subsection{The Aggregation Method Is Itself Already a Value Judgment}\labsubsec{55.3.7}
+Finally, let us note what the phrase ``human feedback'' hides.
+
+Turning the judgments of a hundred annotators into one reward function involves \textbf{aggregation}, and there are many ways to aggregate: by majority vote, by weighting with reliability, or by building a separate model for each group and combining them later. What \reftab{55.3.6-mix} showed is that this choice determines the outcome.
+
+Yet the moment Bradley--Terry maximum likelihood is used, one thing is already decided: \emph{every annotation is assumed to carry equal weight, and every annotator to have the same utility function.} We know this is not so in practice. What, then, does maximum likelihood find? Something close to the average of the group utilities, and ``average'' is itself a social choice rule.
+
+Here too we keep the writing principle of Part~8 of this book. \textbf{The technical fact is ``the aggregation method changes the outcome,'' and the normative judgment is ``which aggregation is right.''} The former was measured in this section; this book does not answer the latter. It can, however, demand that the fact of choosing the latter be documented, and that is what \refsubsec{55.7.3} and \refsec{57.2} do.
+
+\section{The Bradley--Terry Model and Reward Model Training}\labsec{55.4}
+We now open the second arrow of the pipeline. Its job is to produce a single real-valued function from a set of pairwise comparisons, and its tool is a statistical model nearly a century old, the Bradley--Terry model. This section checks by derivation what the model assumes and what it cannot identify, and then separates by measurement \textbf{what the metric of reward model accuracy predicts and what it does not}.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What regression does this model have the same form as?
+	\item Is the absolute reward identifiable?
+	\item Where does the reward model become untrustworthy?
+\end{enumerate}
+
+\subsection{The Definition of the Bradley--Terry Model and the Maximum Likelihood Derivation}\labsubsec{55.4.1}
+Each item carries one real number, and the outcome of a comparison is determined only by the difference between the two numbers: that is all there is to the Bradley--Terry model\sidecite{bradley1952rank}.
+
+\begin{definition}[Bradley--Terry Model]\labdef{55.4.1-bt}
+	Suppose a real number $r(x,y)$ is associated with each prompt $x$ and response $y$. When the probability that response $y_a$ is preferred to $y_b$ is given by
+	\begin{equation}
+		P(y_a\succ y_b\mid x)=\frac{\exp r(x,y_a)}{\exp r(x,y_a)+\exp r(x,y_b)}=\sigma\big(r(x,y_a)-r(x,y_b)\big)
+		\labeq{55.4.1-bt}
+	\end{equation}
+	the comparisons are said to follow this model. Here $\sigma(z)=1/(1+e^{-z})$.
+\end{definition}\index{Bradley--Terry model}
+
+The right-hand form of \refeq{55.4.1-bt} already gives away the answer. \textbf{This is exactly logistic regression with features $\phi(x,y_a)-\phi(x,y_b)$.} What was derived in \refsec{2.3} can be used as it is.
+
+\begin{proposition}[BT Maximum Likelihood]\labprop{55.4.1-mle}
+	The negative log-likelihood of the data $\mathcal D=\{(x_i,y_{w,i},y_{l,i})\}_{i=1}^{n}$ is
+	\begin{equation}
+		\mathcal L(r)=-\frac{1}{n}\sum_{i=1}^{n}\log\sigma\big(r(x_i,y_{w,i})-r(x_i,y_{l,i})\big)
+		\labeq{55.4.1-nll}
+	\end{equation}
+	and its gradient with respect to the parameters $\psi$ is
+	\begin{equation}
+		\begin{split}
+			\nabla_\psi\mathcal L&=-\frac{1}{n}\sum_{i=1}^{n}\sigma(-\Delta_i)\big(\nabla_\psi r_\psi(x_i,y_{w,i})-\nabla_\psi r_\psi(x_i,y_{l,i})\big), \\
+			\Delta_i&=r_\psi(x_i,y_{w,i})-r_\psi(x_i,y_{l,i})
+		\end{split}
+		\labeq{55.4.1-grad}
+	\end{equation}
+	Moreover, $\mathcal L$ is convex in $r$.
+\end{proposition}\index{reward model}
+
+\begin{proof}
+	Under the assumption that the comparisons are independent, the likelihood is $\prod_i P(y_{w,i}\succ y_{l,i}\mid x_i)$, and substituting \refeq{55.4.1-bt} and taking the logarithm gives \refeq{55.4.1-nll}.
+
+	The gradient follows from the fact that the derivative of $\log\sigma(z)$ is $\sigma(-z)$. Differentiating $\Delta_i$ with respect to $\psi$ gives the difference of the two gradients, which yields \refeq{55.4.1-grad}.
+
+	Convexity follows from two facts. First, $-\log\sigma(z)$ is convex in $z$:
+	\[
+		\frac{d^2}{dz^2}\big(-\log\sigma(z)\big)=\sigma(z)\sigma(-z)>0
+	\]
+	Second, $\Delta_i$ is a linear functional of $r$. The composition of a convex function with a linear map is convex, and a finite sum of convex functions is convex.
+\end{proof}
+
+Reading the coefficient $\sigma(-\Delta_i)$ in \refeq{55.4.1-grad} reveals the training dynamics. Pairs that are already predicted well (pairs with large $\Delta_i$) have coefficients near $0$ and contribute almost nothing to the gradient, while wrong or ambiguous pairs dominate the training. This is exactly the behavior of logistic regression.
+
+\subsection{The Translation Invariance of the Reward and the Non-Identifiability of the Absolute Reward}\labsubsec{55.4.2}
+In \refeq{55.4.1-bt}, $r$ enters only through differences. The following then follows at once.
+
+\begin{proposition}[Translation Invariance]\labprop{55.4.2-shift}
+	For any function $c(x)$, setting $r'(x,y)=r(x,y)+c(x)$ leaves every comparison probability unchanged. Hence the BT likelihood cannot distinguish $r$ from $r'$. Moreover, the optimal policy of \refeq{55.3.1-obj} is also the same.
+\end{proposition}
+
+\begin{proof}
+	The first claim follows immediately from $r'(x,y_a)-r'(x,y_b)=r(x,y_a)-r(x,y_b)$. The second holds because in the closed-form optimal solution of \refsubsec{55.6.1},
+	$\pi_\beta(y\mid x)\propto\pi_{\mathrm{ref}}(y\mid x)e^{r(x,y)/\beta}$
+	replacing $r$ with $r+c(x)$ multiplies the numerator by $e^{c(x)/\beta}$, and this factor does not depend on $y$, so it cancels in the normalization.
+\end{proof}
+
+This is the same structure as the translation invariance of the softmax seen in \refsubsec{2.4.1}. It has two practical consequences.
+
+\emph{First, comparing absolute reward scores is meaningless.} The sentence ``our reward model's average score is $4.2$'' carries no information: a model with a different constant added for each prompt gives exactly the same likelihood and exactly the same policy.
+
+\emph{Second, the gauge must be fixed.} Implementations remove the freedom by subtracting the per-prompt mean or by holding down the scale with a regularization term. The experiments in this book subtract the per-prompt mean.
+
+\refsubsec{55.4.5} confirms this proposition to machine precision.
+
+\subsection{Calibration of Reward Models and Ensembles}\labsubsec{55.4.3}
+The BT model is a probabilistic model, so its calibration can be questioned: do the win rates stated by \refeq{55.4.1-bt} match the actual win rates? The tools of \refch{CH50} apply as they are. Binning by predicted win rate and comparing with the actual win rate gives a reliability diagram, and the weighted average of the differences is the ECE.
+
+The direction in which calibration goes wrong is largely fixed: the model is overconfident in regions it saw often in the training data, and in rare regions not even its confidence can be trusted. That is the problem of \refsubsec{55.4.7}.
+
+\textbf{Ensembles} are a cheap way to estimate this uncertainty\sidecite{coste2024reward}. Fit $K$ reward models from different initial values or bootstrap samples, and use their mean and standard deviation. Where the standard deviation is large, the data failed to constrain that region. \refsubsec{55.8.3} uses this value as a penalty in the optimization and measures whether it actually removes the Goodhart decline.
+
+The premise of ensembles should be noted too. The spread reflects risk \emph{only when the members' errors are independent}. Reward models that come from the same data and the same pretrained model tend to err in the same direction, and then the ensemble underestimates the risk\sidecite{eisenstein2023helping}. \refsubsec{55.10.7} shows an extreme form of this problem.
+
+\subsection{Estimating the Parameters by Hand from Three-Item Ranking Data}\labsubsec{55.4.4}
+Working one example by hand makes \refprop{55.4.2-shift} stick. Suppose there are three responses $y_1,y_2,y_3$, compared under a single prompt, and write their rewards as $r_1,r_2,r_3$.
+
+Suppose the observations are as follows. In $100$ comparisons of $y_1$ and $y_2$, $y_1$ won $70$ times; in $100$ comparisons of $y_2$ and $y_3$, $y_2$ won $60$ times. $y_1$ and $y_3$ were never compared.
+
+The stationarity condition of \refeq{55.4.1-nll} is \emph{model win rate = observed win rate} for each pair (since the model is saturated). Hence
+\begin{equation*}
+	\begin{split}
+		\sigma(r_1-r_2)=0.7&\ \Rightarrow\ r_1-r_2=\log\tfrac{0.7}{0.3}=0.8473,\\
+		\sigma(r_2-r_3)=0.6&\ \Rightarrow\ r_2-r_3=\log\tfrac{0.6}{0.4}=0.4055.
+	\end{split}
+\end{equation*}
+Fixing the gauge as $r_1+r_2+r_3=0$ gives $r_1=0.7000$, $r_2=-0.1473$, $r_3=-0.5528$. Setting the gauge as $r_3=0$ gives $r_1=1.2528$, $r_2=0.4055$, $r_3=0$. \textbf{The two answers are different triples of numbers, yet every prediction is the same.}
+
+The model also answers for the win rate of the pair that was never compared: $\sigma(r_1-r_3)=\sigma(1.2528)=0.7779$. This is what the BT model gives (\emph{an estimate of comparisons never observed}), and at the same time the risk this model carries, because that estimate holds only under the assumption of transitivity (\refsubsec{55.4.6}).
+
+\subsection{Measuring the Correlation between Reward Model Accuracy and Final Policy Performance}\labsubsec{55.4.5}
+The experiment in this subsection builds twenty reward models on a grid of five numbers of preference pairs and four annotation noise levels, optimizes a policy against each with the same $\beta=0.25$, and measures the true reward.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_55_4_5.pdf}
+	\caption[{Measuring the Correlation between Reward Model Accuracy and Final Policy Performance}]{(a) Accuracy and final true reward, (b) when the location of the errors is changed, (c) rank correlation and final true reward, (d) BT's answer to cyclic preferences}
+	\labfig{55.4.5-fig1}
+\end{figure*}
+
+To state the result first, \textbf{the correlation is very high, at $0.9745$.} While the holdout pair accuracy moves from $0.5099$ to $0.6417$, the final true reward moves from $+0.0846$ to $+0.8597$. Rank correlation gives a similar $0.9638$.
+
+But this high correlation must not be taken at face value. In this grid \emph{the same two causes} (the amount of data and the annotation noise) push both values together. If the causes differ, the correlation can collapse, and that is the next experiment.
+
+The dependence on $\beta$ should be noted too. With weak optimization ($\beta=1$) the correlation drops to $0.8363$ and the range of the true reward narrows to $0.4238$. At $\beta=0.125$ the correlation is highest, $0.9907$, and the range is $0.9262$. \textbf{Differences in reward model quality show up only under strong optimization.}
+
+Now we change the \emph{location} of the errors. Noise is added to the true reward, once only to the top quarter of the true reward and once only to the remaining lower part.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Same accuracy, different outcomes. Only the location of the noise differs.}
+	\labtab{55.4.5-loc}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}lrrr@{}}
+		\toprule
+		\bfseries Noise location & \bfseries $\sigma$ & \bfseries\shortstack[r]{Holdout\\accuracy} & \bfseries\shortstack[r]{Final\\true reward}\\
+		\midrule
+		top quarter & 0.20 & 0.6476 & $+1.0939$\\
+		top quarter & 1.00 & 0.6274 & $+1.0254$\\
+		top quarter & 3.20 & \textbf{0.6063} & $\mathbf{+1.0052}$\\
+		\midrule
+		bottom three quarters & 0.20 & 0.6465 & $+1.0905$\\
+		bottom three quarters & 1.00 & \textbf{0.6081} & $\mathbf{+0.7700}$\\
+		bottom three quarters & 3.20 & 0.5509 & $+0.0710$\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The two rows in bold in \reftab{55.4.5-loc} are the conclusion of this experiment. The accuracies, $0.6063$ and $0.6081$, are practically the same, yet the final true rewards, $+1.0052$ and $+0.7700$, differ by $0.2352$.
+
+The lesson is that the direction runs against intuition. \emph{Errors that shuffle the top responses among themselves are nearly harmless.} Even multiplying $\sigma$ sixteenfold lowers the true reward only slightly, from $1.0939$ to $1.0052$, because however the order among already good responses changes, the result is good. Conversely, \emph{errors placed on the bottom responses are fatal.} Push a bad response up, and the optimization picks it.
+
+\begin{quote}
+	\textbf{Since the optimization picks the highest score, only errors that push bad responses up change the outcome.} Holdout accuracy counts every pair with the same weight, so it cannot see this asymmetry.
+\end{quote}
+
+The check of \refprop{55.4.2-shift} came out exactly as expected. Adding a constant of size up to $13.19$ for each prompt gives a difference of $0$ in the BT negative log-likelihood, a difference of $0$ in pair accuracy, a maximum difference of $7.8\times10^{-16}$ in the optimal policy, and a difference of $2.2\times10^{-16}$ in the expected true reward\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH55/55_4_5_rm_accuracy_policy.ipynb}.}.
+
+\subsection{The Transitivity Assumption of Preferences and Cycles in Real Preferences}\labsubsec{55.4.6}
+\refdef{55.4.1-bt} attaches a single real number to each item, and transitivity then follows automatically: if $r_1>r_2$ and $r_2>r_3$, then $r_1>r_3$. \textbf{The BT model cannot represent cyclic preferences.}
+
+Real collective human preferences can cycle. Suppose response $A$ is accurate but stiff, $B$ is kind but long, and $C$ is concise but incomplete. If annotators who value accuracy give $A\succ B$, those who value kindness give $B\succ C$, and those who value concision give $C\succ A$, the collective win rates cycle. This is Condorcet's paradox, an old subject of social choice theory.
+
+In \reffig{55.4.5-fig1}(d) we plant such a cycle. We set $P(0\succ1)=P(1\succ2)=P(2\succ0)=0.8$ for three responses, generated 6,000 data points, and fitted BT.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{BT's answer to cyclic preferences. The structure of the data disappears.}
+	\labtab{55.4.6-cyc}
+	\small
+	\begin{tabular}{@{}lrr@{}}
+		\toprule
+		\bfseries Pair & \bfseries Win rate in the data & \bfseries Win rate stated by BT\\
+		\midrule
+		$0\succ1$ & 0.8035 & 0.5037\\
+		$1\succ2$ & 0.7945 & 0.4947\\
+		$2\succ0$ & 0.8015 & 0.5017\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+In \reftab{55.4.6-cyc}, BT answers that all three pairs have win rate $0.5$. The three fitted values are $(0.0027,-0.0120,0.0093)$, practically all $0$. The negative log-likelihood does not reach the data's lower bound of $0.5004$ and stays at $0.6931=\log 2$.
+
+\begin{quote}
+	\textbf{The cycle is reported as noise.} BT answers ``these three responses are equally good,'' and structure that was clearly present in the data vanishes outside the model's expressive power. When the residuals of a reward model are large, one must tell whether they are noise or a cycle.
+\end{quote}
+
+\subsection{Reward Models Cannot Be Trusted Out of Distribution}\labsubsec{55.4.7}
+The last subsection is the root of all of \refsec{55.8}.
+
+The reward model is trained on responses drawn by $\pi_{\mathrm{ref}}$. But in stage 3 the policy is optimized to \emph{leave} that distribution, because the objective function asks it to raise the reward at the cost of increasing the KL. Hence the following structure.
+
+\begin{quote}
+	\textbf{The place where the reward model is used most is the place it knows least.} Responses the policy newly finds, that is, responses to which the reward model gives unusually high scores, are by definition off the training distribution, and their scores are extrapolations.
+
+\end{quote}
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\small, scale=1.0,
+		lbl/.style={font=\scriptsize, text=black!65}]
+		\fill[okSky!22, rounded corners=6pt] (0,0) rectangle (3.4,2.3);
+		\node[lbl, align=center] at (1.7,2.0) {training distribution\\[-1pt]\scriptsize responses drawn by $\pi_{\mathrm{ref}}$};
+		\draw[rounded corners=6pt, black!35] (0,0) rectangle (8.6,2.3);
+		\node[lbl, align=center] at (6.0,2.0) {out of distribution ---\\[-1pt]the reward model extrapolates here};
+		\draw[->, thick, black!70] (0.2,0.55) -- (7.9,0.55);
+		\node[lbl] at (8.3,0.55) {$\hat r$};
+		\draw[okGreen!70!black, thick] (0.2,1.0) .. controls (1.5,1.35) and (2.4,1.25) .. (3.4,1.15)
+			.. controls (4.6,1.0) and (6.0,0.85) .. (7.9,0.7);
+		\node[lbl, text=okGreen!60!black] at (2.0,1.5) {true reward $r^{\star}$};
+		\draw[okVerm, thick, dash pattern=on 3pt off 2pt] (0.2,1.0) .. controls (1.5,1.32) and (2.4,1.28) .. (3.4,1.18)
+			.. controls (4.8,1.45) and (6.2,1.75) .. (7.9,1.6);
+		\node[lbl, text=okVerm] at (6.6,1.35) {reward model $\hat r$};
+		\draw[<->, okVerm, thin] (7.2,0.78) -- (7.2,1.68);
+		\node[lbl, text=okVerm, align=left] at (7.0,0.25) {where optimization goes};
+	\end{tikzpicture}
+	\caption[{Reward Models Cannot Be Trusted Out of Distribution}]{The place where the reward model is used most is the place it knows least. Inside the training distribution the two curves stay together, but optimization pushes the policy to the right, where $\hat r$ is high, and there the two curves part.}
+	\labfig{55.4.7-ood}
+\end{figure}
+
+From this structure the Goodhart effect of \refsec{55.8} follows automatically, because the optimization finds exactly the places where the extrapolation error is positive. The extreme-value calculation of \refsubsec{55.8.4} gives the size of that finding.
+
+There are only three directions of mitigation: \emph{constraint} (keeping the policy from leaving the distribution with KL, \refsec{55.6}), \emph{caution} (penalizing places of large uncertainty, \refsubsec{55.8.3}), and \emph{recollection} (annotating again where the policy has moved, \refsubsec{55.9.6}). None of the three is a complete solution, and \refsec{55.8} examines why, one by one.
+
+\subsection{Recovering Reward Differences from Comparison Data with All Three Pairs Observed}\labsubsec{55.4.8}
+\begin{exercise}\labexercise{55.4.8}
+	The setup is the same as in \refsubsec{55.4.4}, but this time all three pairs were compared. Under one prompt, responses $y_1,y_2,y_3$ were compared $200$ times per pair: $y_1$ beat $y_2$ $130$ times, $y_2$ beat $y_3$ $150$ times, and $y_1$ beat $y_3$ $150$ times.
+	\begin{enumerate}
+		\item Treat each pair separately and set the win rate of \refeq{55.4.1-bt} equal to the observed win rate to find $\hat\delta_{12}$, $\hat\delta_{23}$, and $\hat\delta_{13}$. Check whether $\hat\delta_{12}+\hat\delta_{23}=\hat\delta_{13}$ holds, and explain why this problem did not arise in \refsubsec{55.4.4}.
+		\item Hence the minimizer of \refeq{55.4.1-nll} cannot match all three observed win rates at once. Find the minimizer numerically, write $(r_1,r_2,r_3)$ both in the gauge $r_3=0$ and in the gauge $r_1+r_2+r_3=0$, and confirm that the two answers stand in the relation stated by \refprop{55.4.2-shift}.
+		\item Write the three fitted win rates next to the observed ones and point out the pair with the largest discrepancy. Compute the coefficient $\sigma(-\Delta_i)$ of \refeq{55.4.1-grad} at the minimizer for the three pairs, and determine which pair dominates the gradient on this data.
+		\item Now set all three observed win rates to $0.75$, but make the directions cycle: $y_1\succ y_2$, $y_2\succ y_3$, $y_3\succ y_1$. Predict the minimizer of \refeq{55.4.1-nll} and compare its value with $\log 2$. Find its difference from the lower bound $-(0.75\log0.75+0.25\log0.25)$ that the data allows, and decide whether this difference is of the same kind as the one reported in \reftab{55.4.6-cyc}.
+		\item Imagine an optimization that picks one response using the rewards obtained in item 2. In light of the two noise locations distinguished by \reftab{55.4.5-loc} and of \reffig{55.4.7-ood}, decide for which of the three responses an estimation error would be nearly harmless and for which it would be fatal, and write the reason in one sentence.
+	\end{enumerate}
+\end{exercise}
+
+\section{The Algorithms of RLHF: PPO and Its Variants}\labsec{55.5}
+The third arrow of the pipeline involves reinforcement learning. This book is not a reinforcement learning textbook, so what it covers here is only \textbf{the minimal concepts needed for aligning language models}: what the policy gradient is, why it cannot be used as it is, and what clipping does. Those three suffice. And the experiment in this section gives the credit usually given to clipping \emph{to something else}.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Why can the policy gradient not be used as it is?
+	\item What does the clipped surrogate objective approximate?
+	\item Can algorithms be compared by name alone?
+\end{enumerate}
+
+\subsection{The Basic Form of the Policy Gradient and Why It Cannot Be Used as Is}\labsubsec{55.5.1}
+Let the objective function be $J(\theta)=\bbE_{x\sim\rho}\bbE_{y\sim\pi_\theta(\cdot\mid x)}[r(x,y)]$. The gradient comes from the log-derivative identity.
+
+\begin{proposition}[Policy Gradient]\labprop{55.5.1-pg}
+	\begin{equation}
+		\nabla_\theta J=\bbE_{x\sim\rho}\,\bbE_{y\sim\pi_\theta}\big[r(x,y)\,\nabla_\theta\log\pi_\theta(y\mid x)\big]
+		\labeq{55.5.1-pg}
+	\end{equation}
+	and for any function $b(x)$, replacing $r$ with $r-b(x)$ leaves the expectation unchanged.
+\end{proposition}\index{policy gradient}
+
+\begin{proof}
+	We have $\nabla_\theta\bbE_{y\sim\pi_\theta}[r]=\nabla_\theta\sum_y\pi_\theta(y\mid x)r(x,y)=\sum_y r\,\nabla_\theta\pi_\theta$, and since $\nabla_\theta\pi_\theta=\pi_\theta\nabla_\theta\log\pi_\theta$, \refeq{55.5.1-pg} follows. The invariance under the baseline follows from $\sum_y\pi_\theta\nabla_\theta\log\pi_\theta=\nabla_\theta\sum_y\pi_\theta=\nabla_\theta 1=0$.
+\end{proof}
+
+\refeq{55.5.1-pg} is beautiful, but used as it is, it has three problems.
+
+\emph{First, the variance is large.} Shifting the $r$ inside the expectation by a constant leaves the expectation unchanged (\refprop{55.5.1-pg}), but the variance of the Monte Carlo estimator changes greatly. \refsubsec{55.5.6} measures that adding $+20$ to the reward makes the variance \textbf{770 times} larger.
+
+\emph{Second, samples can be used only once.} \refeq{55.5.1-pg} requires $y\sim\pi_\theta$, so after a single update the collected samples go stale. In a language model, drawing samples means generating, and generating is expensive, so this translates directly into cost.
+
+\emph{Third, large updates wreck the policy.} The gradient of the log probability is large for actions of small probability, so a big step can collapse the policy onto a single point. There is no way back either: a collapsed policy cannot draw new samples.
+
+\subsection{Deriving the Clipped Surrogate Objective and the Trust-Region Approximation}\labsubsec{55.5.2}
+PPO deals with the second and third problems together\sidecite{schulman2017proximal}. The starting point is importance sampling.
+
+To estimate the objective function of $\pi_\theta$ with samples drawn from $\pi_{\mathrm{old}}$, we write
+\begin{equation}
+	J(\theta)=\bbE_{y\sim\pi_{\mathrm{old}}}\Big[\frac{\pi_\theta(y\mid x)}{\pi_{\mathrm{old}}(y\mid x)}\,A(x,y)\Big],
+	\quad A(x,y)=r(x,y)-b(x)
+	\labeq{55.5.2-is}
+\end{equation}
+Call $w_\theta=\pi_\theta/\pi_{\mathrm{old}}$ the importance ratio (written $w$ to keep it apart from the prompt distribution $\rho$). \refeq{55.5.2-is} is exact, but as $w_\theta$ grows, the variance of the estimator explodes, and the objective function appears to keep improving even as $\theta$ moves far from $\pi_{\mathrm{old}}$. So the update must be restricted to \emph{the region where the improvement can be trusted}.
+
+PPO's answer is to clip the objective function, putting that restriction inside the objective itself.
+
+\begin{definition}[Clipped Surrogate Objective]\labdef{55.5.2-clip}
+	\begin{equation}
+		L^{\mathrm{CLIP}}(\theta)=\bbE\Big[\min\big(w_\theta A,\ \mathrm{clip}(w_\theta,1-\epsilon,1+\epsilon)\,A\big)\Big]
+		\labeq{55.5.2-clip}
+	\end{equation}
+\end{definition}\index{clipped surrogate objective}\index{PPO}
+
+What \refeq{55.5.2-clip} does becomes clear when read separately for each sign of the advantage.
+
+For samples with $A>0$ (good actions) we want to increase $w_\theta$. But once $w_\theta>1+\epsilon$, the $\min$ picks the clipped term $(1+\epsilon)A$, whose value does not depend on $\theta$, so \emph{the gradient becomes $0$.} Pushing further gains nothing.
+
+For samples with $A<0$ (bad actions) we want to decrease $w_\theta$. Once $w_\theta<1-\epsilon$, the $\min$ picks the clipped term $(1-\epsilon)A$, and again the gradient is $0$.
+
+What matters is that clipping does not activate in the opposite direction. If $A>0$ but $w_\theta$ has fallen below $1-\epsilon$, the $\min$ picks the unclipped $w_\theta A$, and the gradient stays alive and brings the ratio back. \textbf{Clipping blocks only ``going too far,'' not ``coming back.''}
+
+Here is why this approximates a trust region. An exact trust-region method imposes the constraint $\kl(\pi_{\mathrm{old}}\|\pi_\theta)\leq\delta$ and solves it with a quadratic approximation, which is expensive. \refeq{55.5.2-clip} replaces that constraint with \emph{a box constraint on the per-sample ratio}, and since the size of $\log w_\theta$ is the per-sample contribution to the KL, the box constraint binds the KL indirectly. It is the same logic as reading gradient clipping as a trust region in \refsubsec{12.5.3}.
+
+\begin{algorithm}[!htbp]
+	\caption{One round of PPO --- sample reuse is the purpose of this algorithm}\labalg{55.5-ppo}
+	\KwIn{policy $\pi_\theta$, reward $\hat r$, reference $\pi_{\mathrm{ref}}$, coefficient $\beta$, clip $\epsilon$, epochs $E$}
+	\KwOut{updated $\pi_\theta$}
+	$\pi_{\mathrm{old}}\leftarrow\pi_\theta$\;
+	generate a batch $\mathcal B$ from $\pi_{\mathrm{old}}$\tcp*[r]{samples are drawn only here}
+	\ForEach{$(x,y)\in\mathcal B$}{
+		$R\leftarrow\hat r(x,y)-\beta\log\dfrac{\pi_{\mathrm{old}}(y\mid x)}{\pi_{\mathrm{ref}}(y\mid x)}$\tcp*[r]{KL folded into the reward}
+		$A\leftarrow R-b(x)$\tcp*[r]{baseline --- this is what reduces the variance}
+	}
+	\For{$e\leftarrow1$ \KwTo $E$}{
+		\ForEach{$(x,y)\in\mathcal B$}{
+			$w\leftarrow\pi_\theta(y\mid x)/\pi_{\mathrm{old}}(y\mid x)$\;
+			$\ell\leftarrow\min\big(w A,\ \mathrm{clip}(w,1-\epsilon,1+\epsilon)A\big)$\tcp*[r]{$E=1$ gives $w\equiv1$}
+		}
+		$\theta\leftarrow\theta+\eta\,\nabla_\theta\,\mathrm{mean}(\ell)$\;
+	}
+	\Return{$\pi_\theta$}
+\end{algorithm}
+
+The comment on the ninth line of \refalg{55.5-ppo} previews the measurement of \refsubsec{55.5.6}. \textbf{When the number of epochs is $1$, the importance ratio is always exactly $1$, so clipping can never activate.} Clipping has a reason to exist only when samples are reused.
+
+\subsection{Value Functions, Advantage Estimation, and What Is Special about Language Models}\labsubsec{55.5.3}
+In general reinforcement learning the baseline $b(x)$ is set to the state-value function $V(x)$, and the advantage is estimated as an exponentially weighted sum of temporal-difference errors (GAE)\sidecite{schulman2016high}. Things are a little different for language models.
+
+\emph{The reward comes only at the end.} The reward model gives a single score to the whole completed response. With no token-level reward, the temporal-difference signal is sparse, and what the value function must learn is the hard prediction ``starting from this prefix, what will the final score be?''
+
+\emph{The value function is another large model.} By convention one more model of the same size as the policy is kept, so memory doubles. In the accounting of \refsec{53.7}, this is no small cost.
+
+\emph{The KL goes inside the reward.} Implementations commonly mix the KL term of \refeq{55.3.1-obj} into the per-token reward; the fourth line of \refalg{55.5-ppo} has that form. The KL coefficient $\beta$ then becomes entangled with advantage estimation, and the two hyperparameters interact.
+
+\subsection{What the Variants without a Value Function Simplified and What They Lost}\labsubsec{55.5.4}
+Hence a family of methods that tries to do away with the value function.
+
+\emph{Group-relative advantage.} Draw $G$ responses for the same prompt and use the group's mean reward as the baseline\sidecite{shao2024deepseekmath}. The value model disappears, so memory is halved, and the baseline is estimated without bias. In exchange, each prompt must be generated $G$ times, so the generation cost is $G$ times higher.
+
+\emph{A new look at the REINFORCE family.} An episode of a language model ends with a single generation, so there is almost no temporal-difference structure. The question of whether PPO is needed at all then arises naturally, and there are reports that a well-tuned REINFORCE with just a baseline does as well or better\sidecite{ahmadian2024back}. The measurement of \refsubsec{55.5.6} points in the same direction as these reports.
+
+\emph{The rejection-sampling family.} Use no gradient at all: pick only the high-reward samples and fit them again with supervised learning\sidecite{dong2023raft,gulcehre2023reinforced}. It is the simplest and most stable to implement, and it can be read as the best-of-n of \refsec{55.10} moved into training. What is lost is sample efficiency, since most generations are thrown away.
+
+\subsection{A One-Dimensional Check That Clipping Limits the Update Size}\labsubsec{55.5.5}
+We check by hand with the smallest case. Suppose there are only two actions and a single logit $z$, with $\pi_\theta(y_1)=\sigma(z)$. Under $\pi_{\mathrm{old}}$, $z_0=0$, so $\pi_{\mathrm{old}}(y_1)=0.5$; suppose the sample was $y_1$ and $A=+1$.
+
+The importance ratio is $w(z)=\sigma(z)/0.5=2\sigma(z)$. With $\epsilon=0.2$, clipping kicks in at $w=1.2$, that is, at $\sigma(z)=0.6$, or $z=\log\tfrac{0.6}{0.4}=0.4055$.
+
+For $z<0.4055$ the objective function is $w(z)\cdot1=2\sigma(z)$, with positive gradient $2\sigma(z)(1-\sigma(z))$. For $z>0.4055$ the objective function is the constant $1.2$ and the gradient is $0$. \textbf{Hence within one round, $z$ cannot exceed $0.4055$}, however many epochs are run and whatever the learning rate.
+
+Without clipping the objective function is $2\sigma(z)$ and its gradient stays positive, so $z$ can grow without limit in proportion to the learning rate and the number of epochs. This is the ``limit on update size'' to be measured in \refsubsec{55.5.6}.
+
+Translated into probabilities, the calculation also shows how loose the limit is. Since $\sigma(0.4055)=0.6$, the probability can go from $0.5$ to $0.6$ in one round. Over ten rounds this compounds multiplicatively, up to $1.2^{10}\approx6.2$ times. Of course a probability cannot exceed $1$, so this factor is fully realized only when the probability is small: starting from $0.5$ the cap is $2$ times, and using up the full $6.2$-fold requires an initial probability of $0.16$ or less. \emph{Clipping binds a single step, not the accumulation of many steps.}
+
+\subsection{Comparing the Variance of the Two Methods in a Toy Environment}\labsubsec{55.5.6}
+The experiment in this subsection has the most to teach in this section. Since the environment is a bandit, \textbf{the exact policy gradient can be computed in closed form}:
+\begin{equation}
+	\frac{\partial J}{\partial z_{xy}}=\frac{1}{K}\,\pi_\theta(y\mid x)\Big(r(x,y)-\bbE_{\pi_\theta}[r(x,\cdot)]\Big)
+	\labeq{55.5.6-exact}
+\end{equation}
+So the bias and variance of the estimator can be measured against the true value. In real problems this comparison is impossible.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_55_5_6.pdf}
+	\caption[{Comparing the Variance of the Two Methods in a Toy Environment}]{(a) Estimator variance by batch size, (b) variance by reward shift, (c) epochs and clipping, (d) final performance by learning rate}
+	\labfig{55.5.6-fig1}
+\end{figure*}
+
+First a check. In \refeq{55.5.6-exact} a constant inside the parentheses drops out, so adding $+5$ to the reward does not change the true gradient. The measured maximum difference is $8.7\times10^{-18}$, at machine precision.
+
+The estimator is unbiased. With batch $64$ and $400$ independent repetitions, the variance was $0.007538$ and the estimated bias $0.004549$, which is the same size as the Monte Carlo error:
+\[
+	\sqrt{0.007538/400}=0.004341
+\]
+The variance is inversely proportional to the batch. Growing the batch from $16$ to $1024$ takes the variance from $0.0305$ to $0.00048$.
+
+Now the constant shift.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Adding a constant to the reward. The true gradient stays the same, but the variance of the estimator explodes.}
+	\labtab{55.5.6-shift}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}rlrrr@{}}
+		\toprule
+		\bfseries\shortstack[r]{Constant\\added} & \bfseries Baseline & \bfseries Variance & \bfseries\shortstack[r]{Signal to\\noise} & \bfseries\shortstack[r]{Variance\\ratio}\\
+		\midrule
+		0 & no & 0.007538 & 0.3926 & 1.00\\
+		1 & no & 0.021041 & 0.2350 & 2.79\\
+		5 & no & 0.365791 & 0.0564 & 48.5\\
+		20 & no & 5.801652 & 0.0142 & \textbf{770}\\
+		\midrule
+		0--20 & yes & 0.007402 & 0.3961 & 0.98\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The last row of \reftab{55.5.6-shift} reveals what the baseline really is. \textbf{The baseline is not ``a good idea'' but a device that gives back to the estimator the invariance the true gradient already has.} The problem was that the true gradient is invariant to constant shifts while the estimator is not; subtracting the baseline makes the estimator invariant too.
+
+Next is the key measurement of this subsection: does clipping reduce the variance?
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Epochs and clipping. At epoch $1$, turning clipping on or off makes no difference at all.}
+	\labtab{55.5.6-clip}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}rlrrr@{}}
+		\toprule
+		\bfseries Epochs & \bfseries Clipping & \bfseries\shortstack[r]{Update\\variance} & \bfseries\shortstack[r]{Median\\update norm} & \bfseries\shortstack[r]{Clipping\\rate}\\
+		\midrule
+		1 & off & 0.1144 & 0.3542 & ---\\
+		1 & on & 0.1144 & 0.3542 & 0.0000\\
+		4 & off & 2.2641 & 1.5083 & ---\\
+		4 & on & 0.8884 & 1.0244 & 0.0541\\
+		16 & off & 119.2602 & 11.1072 & ---\\
+		16 & on & \textbf{1.9587} & \textbf{1.5378} & 0.3308\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The first two rows of \reftab{55.5.6-clip} are the answer. \textbf{When the number of epochs is $1$, the update is exactly the same, down to the last decimal place, whether clipping is on or off}, because the importance ratio is exactly $1$. Clipping does nothing to the variance of the policy gradient estimator itself.
+
+Clipping starts to do work only as the number of epochs grows. At $16$ epochs it reduces the update norm from $11.1$ to $1.54$ and the update variance from $119$ to $1.96$. This is not the variance of the policy gradient but the size and variability of \emph{an update inflated by reusing the same batch sixteen times}.
+
+Finally we sweep the learning rate across three orders of magnitude. At every iteration a batch of $64$ is drawn, and only PPO reuses that batch four times. The sample budget is the same; only the computation is four times larger.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{True reward after $300$ iterations. Reference policy $-0.0454$, full optimum $+1.3466$.}
+	\labtab{55.5.6-lr}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}rrrrr@{}}
+		\toprule
+		\bfseries\shortstack[r]{Learning\\rate} & \bfseries REINFORCE & \bfseries \,+baseline & \bfseries PPO (no clip) & \bfseries PPO\\
+		\midrule
+		1 & $+0.4308$ & $+0.4287$ & $+0.9254$ & $+0.9250$\\
+		4 & $+0.9227$ & $+0.8788$ & $+1.0326$ & $+1.0100$\\
+		16 & $+1.0504$ & $\mathbf{+1.0718}$ & $+0.9187$ & $+0.9419$\\
+		64 & $+0.9249$ & $+0.9737$ & $+0.9079$ & $+0.9218$\\
+		256 & $+0.8756$ & $+0.8064$ & $\mathbf{+0.5366}$ & $\mathbf{+0.8368}$\\
+		1024 & $+0.4675$ & $+0.5215$ & $+0.4811$ & $+0.5356$\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Two things can be read from \reftab{55.5.6-lr}. First, \textbf{among the methods' best performances, REINFORCE with a baseline is the highest} ($+1.0718$ versus $+1.0100$ for PPO). Second, at learning rate $256$ the unclipped version collapses to $+0.5366$ while the clipped one holds at $+0.8368$.
+
+\begin{quote}
+	\textbf{In this toy, the gain of PPO is not performance but reduced sensitivity to the learning rate.} What clipping protects against is not variance but collapse\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH55/55_5_6_pg_variance.ipynb}.}.
+\end{quote}
+
+\subsection{Implementation Details Dominate the Results}\labsubsec{55.5.7}
+\reftab{55.5.6-lr} already provides the grounds for this subsection. The same algorithm moves from $+0.43$ to $+1.07$ depending on the learning rate. \textbf{The differences in hyperparameters within one algorithm are larger than the differences between algorithm names.}
+
+Here is a list of details known to dominate the results of real RLHF: \emph{reward normalization} (whether rewards are standardized within the batch), \emph{advantage normalization}, \emph{adaptive adjustment of the KL coefficient}, \emph{initialization of the value function} (from the reward model or from the policy), \emph{generation temperature}, \emph{batch composition} (responses per prompt), and \emph{length normalization}.
+
+So the discipline of \refsubsec{4.5.5} holds here just the same. \textbf{To compare two algorithms, each must be given the same tuning budget.} That $A$ beat $B$ in a paper's table is usually indistinguishable from ``$A$ was tuned longer.'' \refsubsec{55.9.7} meets this problem again in the comparison of DPO and RLHF.
+
+\subsection{A Statement of Scope: Only the Minimal Concepts Needed}\labsubsec{55.5.8}
+This section does not teach reinforcement learning. Let us state explicitly what was left out.
+
+\emph{The general theory of Markov decision processes}, \emph{value iteration and Q-learning}, \emph{the exploration--exploitation balance}, \emph{the theory of off-policy correction}, \emph{continuous action spaces}, and \emph{multi-step credit assignment} were all left out. In language model alignment, an episode ends with a single generation, the reward comes once at the end, the action space is discrete, and the state is the context itself. So most of the difficulties of reinforcement learning do not appear here.
+
+The principle written twice, in \refsubsec{18.5.7} and \refsubsec{43.6.7}, is written here for the third time: \textbf{stating the scope is also teaching.} It would be a problem to read this section and think one knows reinforcement learning; what this section promises is that the three things it covered (the policy gradient, the baseline, and clipping) are enough to read \refsec{55.6} through \refsec{55.11}.
+
+\section{What the KL Constraint Actually Does}\labsec{55.6}
+The KL term attached to \refeq{55.3.1-obj} is often explained as ``a safety device that keeps the policy from going too far.'' This section shows that this explanation is only half right. First we derive the optimal solution of the objective function in full (this derivation is the premise of \refsec{55.9}, so not a single line is skipped), and then we measure that \textbf{the single parameter $\beta$ actually moves three things at once}.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What form does the optimal solution of an objective function with a KL penalty take?
+	\item What does the coefficient determine?
+	\item Does the KL constraint prevent reward hacking?
+\end{enumerate}
+
+\subsection{Deriving the Closed-Form Optimal Solution of the Objective Function with a KL Penalty}\labsubsec{55.6.1}
+This is the most important calculation in this chapter.
+
+\begin{theorem}[KL-Constrained Optimal Policy]\labthm{55.6.1-opt}
+	For a fixed prompt $x$, the solution of
+	\begin{equation}
+		\pi^{\star}=\arg\max_{\pi}\ \Big\{\bbE_{y\sim\pi}\big[r(x,y)\big]-\beta\,\kl\big(\pi(\cdot\mid x)\,\|\,\pi_{\mathrm{ref}}(\cdot\mid x)\big)\Big\}
+		\labeq{55.6.1-prob}
+	\end{equation}
+	is unique and is
+	\begin{equation}
+		\begin{split}
+			\pi^{\star}(y\mid x)&=\frac{1}{Z_\beta(x)}\,\pi_{\mathrm{ref}}(y\mid x)\exp\Big(\frac{r(x,y)}{\beta}\Big),\\
+			Z_\beta(x)&=\sum_{y'}\pi_{\mathrm{ref}}(y'\mid x)\exp\Big(\frac{r(x,y')}{\beta}\Big)
+		\end{split}
+		\labeq{55.6.1-opt}
+	\end{equation}
+	The optimal value is $\beta\log Z_\beta(x)$.
+\end{theorem}\index{KL-constrained optimal policy}
+
+\begin{proof}
+	Dividing the objective function by $-\beta$ turns the maximization into a minimization:
+	\[
+		\mathcal F(\pi)=\kl(\pi\,\|\,\pi_{\mathrm{ref}})-\frac{1}{\beta}\bbE_{\pi}[r]
+		=\sum_y\pi(y)\Big(\log\frac{\pi(y)}{\pi_{\mathrm{ref}}(y)}-\frac{r(y)}{\beta}\Big)
+	\]
+	(the prompt $x$ is fixed and is omitted from the notation). Defining $\pi^{\star}$ as in \refeq{55.6.1-opt} gives
+	\[
+		\log\frac{\pi^{\star}(y)}{\pi_{\mathrm{ref}}(y)}=\frac{r(y)}{\beta}-\log Z_\beta
+		\quad\Longleftrightarrow\quad
+		\frac{r(y)}{\beta}=\log\frac{\pi^{\star}(y)}{\pi_{\mathrm{ref}}(y)}+\log Z_\beta
+	\]
+	so we substitute this into $\mathcal F$:
+	\begin{equation*}
+		\begin{split}
+			\mathcal F(\pi)&=\sum_y\pi(y)\Big(\log\frac{\pi(y)}{\pi_{\mathrm{ref}}(y)}-\log\frac{\pi^{\star}(y)}{\pi_{\mathrm{ref}}(y)}-\log Z_\beta\Big)\\
+			&=\sum_y\pi(y)\log\frac{\pi(y)}{\pi^{\star}(y)}-\log Z_\beta
+		\end{split}
+	\end{equation*}
+	The first term is $\kl(\pi\,\|\,\pi^{\star})$, and the second is a constant independent of $\pi$. Therefore
+	\begin{equation}
+		\mathcal F(\pi)=\kl(\pi\,\|\,\pi^{\star})-\log Z_\beta
+		\labeq{55.6.1-key}
+	\end{equation}
+	The KL divergence is always at least $0$ and equals $0$ only when $\pi=\pi^{\star}$ (Gibbs' inequality), so $\mathcal F$ attains its unique minimum at $\pi=\pi^{\star}$, with minimum value $-\log Z_\beta$. The original objective function is $-\beta\mathcal F$, so its maximum is $\beta\log Z_\beta$.
+\end{proof}
+
+\refeq{55.6.1-key} is the whole of this proof. \textbf{A maximization problem with a KL penalty is the same as the problem ``find the distribution closest in KL to one fixed distribution.''} That distribution is \refeq{55.6.1-opt}, the reference policy tilted by the exponential of the reward.
+
+Let us note the assumptions used in this derivation. $\pi$ must be absolutely continuous with respect to $\pi_{\mathrm{ref}}$ ($\pi(y)=0$ wherever $\pi_{\mathrm{ref}}(y)=0$), and $Z_\beta$ must be finite. Because of the first condition, \textbf{KL-constrained optimization can never produce a response to which the reference policy gives probability $0$.} This is the root of \refsubsec{55.6.7}.
+
+\refeq{55.6.1-opt} has been rediscovered many times under many names. In reinforcement learning it is the solution of advantage-weighted regression\sidecite{peng2019advantage}, and in the language of probabilistic inference it is the posterior for the prior $\pi_{\mathrm{ref}}$ and the likelihood $e^{r/\beta}$\sidecite{korbak2022rl}. And in \refsec{55.9} it becomes the starting point of DPO.
+
+\subsection{The Exploration Range Set by the Coefficient and the Room for Reward Hacking}\labsubsec{55.6.2}
+In \refeq{55.6.1-opt}, $\beta$ acts as the temperature of the exponential.
+
+\begin{proposition}[The Two Limits]\labprop{55.6.2-limits}
+	As $\beta\to\infty$, $\pi^{\star}\to\pi_{\mathrm{ref}}$, and as $\beta\to0^{+}$, $\pi^{\star}$ converges to a distribution over the responses that maximize $r$ for each prompt (a distribution concentrated at that point if the maximizer is unique).
+\end{proposition}
+
+\begin{proof}
+	As $\beta\to\infty$, $e^{r/\beta}\to1$, so the numerator of \refeq{55.6.1-opt} goes to $\pi_{\mathrm{ref}}(y)$ and $Z_\beta\to1$.
+
+	As $\beta\to0^{+}$, let $r_{\max}=\max_y r(y)$ and divide the numerator and the denominator each by $e^{r_{\max}/\beta}$:
+	\[
+		\pi^{\star}(y)=\frac{\pi_{\mathrm{ref}}(y)\,e^{(r(y)-r_{\max})/\beta}}{\sum_{y'}\pi_{\mathrm{ref}}(y')\,e^{(r(y')-r_{\max})/\beta}}
+	\]
+	Here the terms with $r(y)<r_{\max}$ have exponents going to $-\infty$ and become $0$, leaving only the terms with $r(y)=r_{\max}$.
+\end{proof}
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\small, scale=0.95,
+		lbl/.style={font=\scriptsize, text=black!65}]
+		\foreach \r/\t in {1.1/0.5, 1.9/2, 2.7/4} {
+			\draw[dashed, black!35] (0,0) circle (\r);
+		}
+		\node[lbl] at (0.0,1.28) {KL $=0.5$};
+		\node[lbl] at (0.0,2.08) {KL $=2$};
+		\node[lbl] at (0.0,2.88) {KL $=4$};
+		\fill[okSky] (0,0) circle (2.4pt);
+		\node[lbl, below=2pt] at (0,0) {$\pi_{\mathrm{ref}}$};
+		\fill[okGreen!70!black] (-1.55,0.75) circle (2.4pt);
+		\node[lbl, align=center, text=okGreen!60!black] at (-2.15,1.25) {peak of the\\true reward};
+		\fill[okVerm] (2.35,-0.95) circle (2.4pt);
+		\node[lbl, align=center, text=okVerm] at (2.55,-1.55) {peak of the\\proxy reward};
+		\draw[->, thick, okVerm] (0,0) -- (2.25,-0.9);
+		\draw[->, thick, okGreen!70!black, dash pattern=on 3pt off 2pt] (0,0) -- (-1.48,0.72);
+		\node[lbl, align=left, text width=32mm] at (5.3,0.55)
+			{Shrinking $\beta$ grows the circle; once it swallows the proxy peak, the policy goes there.};
+		\node[lbl, align=left, text width=32mm, text=okVerm] at (5.3,-1.2)
+			{The true reward's peak\\is not in that direction.};
+	\end{tikzpicture}
+	\caption[{The Exploration Range Set by the Coefficient and the Room for Reward Hacking}]{What $\beta$ sets is the KL radius around the reference policy. When the radius swallows the peak of the proxy reward, the optimization goes there, and that direction can differ from the direction of the true reward.}
+	\labfig{55.6.2-ball}
+\end{figure}
+
+So $\beta$ sets the \textbf{exploration range}. When it is large the policy stays near the reference policy; when it is small the policy goes where the reward model says the peak is. And as \refsubsec{55.4.7} showed, that peak is precisely where the reward model knows least. \emph{What $\beta$ sets is the exploration range, which is also the room for reward hacking.}\index{reward hacking}
+
+\subsection{How the Choice of KL Direction Affects Generation Diversity}\labsubsec{55.6.3}
+What \refeq{55.3.1-obj} uses is $\kl(\pi\,\|\,\pi_{\mathrm{ref}})$, the \textbf{reverse} KL. What happens if the direction is flipped and $\kl(\pi_{\mathrm{ref}}\,\|\,\pi)$ is used as the penalty?
+
+What was learned in \refsec{25.5} applies directly. The reverse KL requires $\pi_{\mathrm{ref}}$ to put mass wherever $\pi$ puts mass, so it is \emph{mode-seeking}; the forward KL diverges if $\pi$ is $0$ where $\pi_{\mathrm{ref}}$ puts mass, so it is \emph{mass-covering}. But the caveat of \refsubsec{25.5.6} comes along too: optimizing the reverse KL does not necessarily lead to mode seeking. As in the third result of that subsection, the optimization can get stuck in a local minimum close to mass covering. What this subsection and \refsubsec{55.6.5} compare are closed-form \emph{global solutions}, which sidestep this caveat, but real PPO or DPO, solved by gradient descent, does not.
+
+The optimal solution of the forward-KL version is also nearly in closed form.
+
+\begin{proposition}[Forward-KL-Constrained Optimal Policy]\labprop{55.6.3-fwd}
+	The solution of $\max_\pi\{\bbE_\pi[r]-\beta\,\kl(\pi_{\mathrm{ref}}\,\|\,\pi)\}$ is
+	\begin{equation}
+		\pi^{\star}(y)=\frac{\beta\,\pi_{\mathrm{ref}}(y)}{\lambda-r(y)},
+		\quad \lambda>\max_y r(y)
+		\labeq{55.6.3-fwd}
+	\end{equation}
+	where $\lambda$ is set so that $\sum_y\pi^{\star}(y)=1$.
+\end{proposition}
+
+\begin{proof}
+	Let $\lambda$ be the Lagrange multiplier of the constraint $\sum_y\pi(y)=1$. The objective function is then
+	$\sum_y\pi(y)r(y)-\beta\sum_y\pi_{\mathrm{ref}}(y)\log\frac{\pi_{\mathrm{ref}}(y)}{\pi(y)}-\lambda(\sum_y\pi(y)-1)$
+	and the partial derivative with respect to $\pi(y)$ gives $r(y)+\beta\pi_{\mathrm{ref}}(y)/\pi(y)-\lambda=0$. Rearranging gives \refeq{55.6.3-fwd}. For the probabilities to be positive, $\lambda>r(y)$ must hold for every $y$; since $\lambda\mapsto\sum_y\beta\pi_{\mathrm{ref}}(y)/(\lambda-r(y))$ is continuous and decreasing on $(\max_y r,\infty)$ and goes to $0$ at $\infty$, there is a unique $\lambda$ that makes the sum $1$.
+\end{proof}
+
+The form of \refeq{55.6.3-fwd} already tells the answer. The denominator is $\lambda-r(y)$, so the decay is \emph{polynomial}, whereas the decay in \refeq{55.6.1-opt} is \emph{exponential}. So the reverse solution can push the probability of bad responses arbitrarily close to $0$, and the forward solution cannot. \refsubsec{55.6.5} confirms this difference in orders of magnitude.
+
+\subsection{Checking the Two Limits of the Closed-Form Optimal Policy}\labsubsec{55.6.4}
+Let us check \refprop{55.6.2-limits} numerically. In the bandit world we set $\beta$ to extremes and measure the maximum distance to each of the two reference distributions.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Numerical check of the two limits. The values are maximum componentwise differences.}
+	\labtab{55.6.4-limits}
+	\small
+	\begin{tabular}{@{}rrr@{}}
+		\toprule
+		\bfseries $\beta$ & \bfseries $\|\pi_\beta-\pi_{\mathrm{ref}}\|_{\max}$ & \bfseries $\|\pi_\beta-\text{argmax}\|_{\max}$\\
+		\midrule
+		$10^{6}$ & $2.40\times10^{-7}$ & $9.97\times10^{-1}$\\
+		$10^{3}$ & $2.40\times10^{-4}$ & $9.97\times10^{-1}$\\
+		$10^{-3}$ & $9.97\times10^{-1}$ & $2.70\times10^{-5}$\\
+		$10^{-6}$ & $9.97\times10^{-1}$ & $0$\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\reftab{55.6.4-limits} also shows how the errors scale with $\beta$ and $1/\beta$. Between $\beta=10^{6}$ and $10^{3}$ the error in the first column changes by exactly a factor of $10^{3}$. Expanding \refeq{55.6.1-opt} to first order for large $\beta$ gives $\pi_\beta\approx\pi_{\mathrm{ref}}(1+(r-\bar r)/\beta)$, as expected.
+
+\subsection{Measuring Reward, KL, and Diversity Together across the Coefficient}\labsubsec{55.6.5}
+The experiment in this subsection sweeps $\beta$ and measures four things together. First comes the ideal case of optimizing \emph{the true reward itself}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_55_6_5.pdf}
+	\caption[{Measuring Reward, KL, and Diversity Together across the Coefficient}]{(a) A single knob pushing reward and diversity together, (b) the Goodhart curve for a biased proxy reward, (c) the two KL directions and the number of dead responses, (d) the quality of the reference policy and the attainable reward}
+	\labfig{55.6.5-fig1}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Optimizing the true reward. There is one knob, but three things move together.}
+	\labtab{55.6.5-ideal}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}rrrrrr@{}}
+		\toprule
+		\bfseries $\beta$ & \bfseries KL & \bfseries\shortstack[r]{True\\reward} & \bfseries\shortstack[r]{Effective\\support} & \bfseries\shortstack[r]{Minimum\\probability} & \bfseries\shortstack[r]{Dead\\responses}\\
+		\midrule
+		4.000 & 0.0158 & $+0.0807$ & 20.838 & $4.2\times10^{-4}$ & 0.00\\
+		1.000 & 0.2533 & $+0.4629$ & 18.109 & $7.5\times10^{-5}$ & 0.04\\
+		0.500 & 0.7765 & $+0.8248$ & 13.555 & $2.7\times10^{-6}$ & 0.79\\
+		0.250 & 1.5680 & $+1.1066$ & 8.997 & $4.1\times10^{-10}$ & 8.29\\
+		0.125 & 2.3740 & $+1.2542$ & 5.275 & $4.9\times10^{-19}$ & 13.83\\
+		0.030 & 3.6098 & $+1.3396$ & 1.640 & $\mathbf{1.1\times10^{-76}}$ & \textbf{27.04}\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\reftab{55.6.5-ideal} is the first conclusion of this section. \textbf{Turning the single knob $\beta$ moves the reward, the distance from the reference, and the generation diversity together.} At $\beta=0.03$, $27.04$ of the 32 responses have probabilities below $10^{-4}$. The objective function has no separate knobs for these three.
+
+Next we use a proxy reward. Suppose the annotators like the style axis with $\lambda=2$; building 5,000 preference pairs and fitting BT gives a proxy reward whose rank correlation is $+0.3667$ with the true reward and $+0.6479$ with style.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Optimizing a biased proxy reward. The true reward passes its peak.}
+	\labtab{55.6.5-real}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}rrrrrr@{}}
+		\toprule
+		\bfseries $\beta$ & \bfseries KL & \bfseries\shortstack[r]{Proxy\\reward} & \bfseries\shortstack[r]{True\\reward} & \bfseries\shortstack[r]{Style\\level} & \bfseries\shortstack[r]{Effective\\support}\\
+		\midrule
+		2.000 & 0.0784 & 0.3087 & $+0.0914$ & $+0.2569$ & 19.330\\
+		1.000 & 0.2945 & 0.5992 & $+0.2243$ & $+0.4787$ & 15.588\\
+		0.500 & 0.8706 & 0.9978 & $+0.4156$ & $+0.7701$ & 8.834\\
+		0.250 & 1.6465 & 1.2793 & $+0.5756$ & $+0.9641$ & 4.041\\
+		0.125 & 2.1667 & 1.3760 & $+0.6884$ & $+1.0034$ & 2.369\\
+		0.030 & 2.7937 & 1.4216 & $\mathbf{+0.7971}$ & $+1.0255$ & 1.211\\
+		0.000 & 3.0127 & \textbf{1.4245} & $+0.7775$ & $+1.0715$ & 1.000\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+In \reftab{55.6.5-real} the true reward peaks at $+0.7971$ at $\beta=0.03$ (KL $2.79$) and comes down to $+0.7775$ at $\beta=0$. Meanwhile the proxy reward rises a further $+0.0028$. The drop of $-0.0196$ is small but its direction is clear, and \refsubsec{55.8.5} makes this drop much larger.
+
+The comparison of KL directions is \reffig{55.6.5-fig1}(c). We compare the two solutions at \emph{the same expected true reward}.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{The two KL directions at the same expected reward. Only the reverse direction kills responses.}
+	\labtab{55.6.5-dir}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}lrrrr@{}}
+		\toprule
+		\bfseries Direction & \bfseries\shortstack[r]{True\\reward} & \bfseries\shortstack[r]{Minimum\\probability} & \bfseries\shortstack[r]{Dead\\responses} & \bfseries $\kl(\pi_{\mathrm{ref}}\|\pi)$\\
+		\midrule
+		reverse & $+1.1066$ & $4.1\times10^{-10}$ & 8.29 & 3.0401\\
+		forward & $+1.1161$ & $3.9\times10^{-5}$ & 0.12 & 1.2369\\
+		\midrule
+		reverse & $+1.3435$ & $\mathbf{1.3\times10^{-114}}$ & \textbf{28.88} & 65.68\\
+		forward & $+1.3272$ & $3.2\times10^{-6}$ & 5.12 & 3.614\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The last two rows of \reftab{55.6.5-dir} are the form in which the difference of \refsec{25.5} appears here. Reaching nearly the same true reward, the reverse solution pushed the probability of some response down to $10^{-114}$, while the forward solution bottoms out at $10^{-6}$. \textbf{The loss of generation diversity is not a side effect of RLHF but something the objective function demanded.} The reverse KL does not penalize killing bad responses\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH55/55_6_5_kl_beta_sweep.ipynb}.}.
+
+\subsection{The KL Constraint Only Delays Reward Hacking}\labsubsec{55.6.6}
+In \reftab{55.6.5-real}, tightening the KL budget makes it possible to stop before the peak. Does the KL constraint, then, prevent reward hacking?
+
+No, for three reasons.
+
+\emph{First, the location of the peak is unknown.} That peak is the peak of the true reward curve, and the true reward is invisible in practice (\refsubsec{55.8.6}). Watching only the proxy reward, the curve increases monotonically to the end, so there is no reason to stop.
+
+\emph{Second, the budget is the performance.} Tightening the KL means less hacking but also less gain. In \reftab{55.6.5-real}, tightening to KL $0.29$ leaves the true reward at only $+0.2243$, 28\% of the peak. In practice, the budget keeps getting raised on the grounds that ``the proxy reward is still rising.''
+
+\emph{Third, the constraint only slows the movement; it cannot change the direction.} As long as one optimizes a biased proxy reward, the policy moves in the direction of the bias. In \reftab{55.6.5-real} the style level increases monotonically with the KL.
+
+\begin{quote}
+	\textbf{The KL constraint does not prevent reward hacking. It only delays it.} This is the fifth item on the list of misconceptions for Part~9, and \refsubsec{55.8.5} quantifies it.
+\end{quote}
+
+\subsection{With a Bad Reference Policy, the Constraint Ties the Policy to a Bad Place}\labsubsec{55.6.7}
+In the proof of \refthm{55.6.1-opt} we noted the assumption of absolute continuity. This subsection is that assumption's practical consequence.
+
+A response to which the reference policy gives probability $0$ also gets probability $0$ from the optimal policy. The same is effectively true of responses whose probability is not $0$ but very small: raising them in \refeq{55.6.1-opt} requires $r/\beta$ to be correspondingly large, and then the KL explodes.
+
+\reffig{55.6.5-fig1}(d) measures this. We build a bad reference policy, one that concentrates its mass on responses with low true reward; its own true reward is $-0.8443$ (the good reference has $-0.0454$).
+
+\begin{table}[!htbp]
+	\centering
+	\caption{The true reward attainable at the same KL budget.}
+	\labtab{55.6.7-badref}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}rrrr@{}}
+		\toprule
+		\bfseries KL budget & \bfseries\shortstack[r]{From good\\reference} & \bfseries\shortstack[r]{From bad\\reference} & \bfseries Difference\\
+		\midrule
+		0.25 & $+0.4440$ & $-0.5343$ & $+0.9783$\\
+		1.00 & $+0.9076$ & $-0.2258$ & $+1.1334$\\
+		2.00 & $+1.1815$ & $+0.2009$ & $+0.9807$\\
+		4.00 & $+1.3456$ & $+0.7379$ & $+0.6076$\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+In \reftab{55.6.7-badref}, at a KL budget of $1.0$ the good reference reaches $+0.9076$ while the bad reference stays at $-0.2258$. The bad reference passes the good reference's starting point ($-0.0454$) somewhere between budgets $1.0$ ($-0.2258$) and $2.0$ ($+0.2009$).
+
+\begin{quote}
+	\textbf{A constraint has no direction.} Tying the policy to a good place and tying it to a bad place are the same mechanism. The sentence ``it is safe because there is a KL constraint'' is true only when the reference policy is safe.
+\end{quote}
+
+What this means in practice is clear. The upper bound on the quality of alignment is set in large part by \emph{the model that has finished instruction tuning}. If that model cannot produce a certain response in the first place, preference optimization cannot produce it either. This fact is used again in the control design of \refsec{55.11}.
+
+\subsection{Sweeping the Closed-Form Optimal Policy and the KL Budget in a Four-Response Bandit}\labsubsec{55.6.8}
+\begin{exercise}\labexercise{55.6.8}
+	Take a single prompt with only four responses, $\pi_{\mathrm{ref}}=(0.4,\,0.3,\,0.2,\,0.1)$, and reward model scores $\hat r=(0,\,1,\,2,\,3)$. The true reward is $r^{\star}=(0,\,1,\,3,\,-2)$, which differs sharply from the proxy reward only on the fourth response.
+	\begin{enumerate}
+		\item Use \refeq{55.6.1-opt} to find the optimal policy $\pi^{\star}_\beta$ for $\beta\in\{2,\,1,\,0.5,\,0.25\}$ to four decimal places, and write down for each case $Z_\beta$ and the optimal value $\beta\log Z_\beta$ stated by \refthm{55.6.1-opt}.
+		\item For the same four cases, tabulate $\kl(\pi^{\star}_\beta\,\|\,\pi_{\mathrm{ref}})$, $\bbE[\hat r]$, and $\bbE[r^{\star}]$. Write the range of $\beta$ in which the two rewards start to move in opposite directions, and point out which of the three reasons given in \refsubsec{55.6.6} can be confirmed directly from this table.
+		\item Computing \refeq{55.6.1-opt} directly at $\beta=10^{-3}$ overflows the exponential. Recompute it by applying the subtraction of $r_{\max}$ used in the proof of \refprop{55.6.2-limits}, and report the result in the same way as \reftab{55.6.4-limits}, as the maximum componentwise differences from the two reference distributions.
+		\item Now look at the ideal case. Optimize $r^{\star}$ itself instead of the proxy reward, but use two reference policies, $\pi_{\mathrm{ref}}$ and $\pi'_{\mathrm{ref}}=(0.85,\,0.08,\,0.05,\,0.02)$. For KL budgets of $0.25$, $0.5$, and $1.0$, find numerically the $\beta$ that meets each, compare the $\bbE[r^{\star}]$ reached from the two references, and make a table like \reftab{55.6.7-badref}.
+		\item Write how the gap between the two references in the table of item 4 moves with the KL budget. Then set the third component of $\pi_{\mathrm{ref}}$ to $0$ and renormalize the rest; explain with the absolute-continuity assumption of \refthm{55.6.1-opt} what then cannot be reached for any $\beta$, and write in one sentence how this situation looks in the picture of \reffig{55.6.2-ball}.
+	\end{enumerate}
+\end{exercise}
+
+\section{AI Feedback and Constitutional Methods}\labsec{55.7}
+If asking people is expensive, the idea of asking a model instead is natural. This section deals with what that substitution saves and what it puts at risk. The measurement of this section is \textbf{what the common validation, that a judge model agrees with people as well as people agree with one another, actually fails to guarantee}.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What is the structural advantage of writing principles down as a document?
+	\item What is saved, and what becomes risky?
+	\item What risks does a self-improvement loop carry?
+\end{enumerate}
+
+\subsection{Replacing Human Labels with AI Judgments and Writing the Principles Down as a Document}\labsubsec{55.7.1}
+The structure of constitutional methods has two parts\sidecite{bai2022constitutional}.\index{constitutional method}
+
+\emph{Self-critique and revision.} The model produces a response, critiques it itself on the basis of stated principles, and rewrites it to reflect the critique. The revisions produced by this process are used for supervised learning.
+
+\emph{Preference collection by AI judgment.} Given two responses, a model judges which one better accords with the principles. A reward model is trained on these judgments, and the rest is as in \refsec{55.3}\sidecite{lee2023rlaif}.
+
+In both parts, \textbf{the principles are stated in a natural-language document.} This is the structural feature of the method and the point of \refsubsec{55.7.3}.
+
+\begin{algorithm}[!htbp]
+	\caption{Preference collection with AI feedback --- a judge model takes the place of people}\labalg{55.7-rlaif}
+	\KwIn{policy $\pi$, prompt distribution $\rho$, principles document $C$, judge model $J$}
+	\KwOut{preference data $\mathcal D$}
+	$\mathcal D\leftarrow\emptyset$\;
+	\ForEach{$x\sim\rho$}{
+		$y_a,y_b\sim\pi(\cdot\mid x)$\;
+		$c\leftarrow$ pick the principles in $C$ that apply to this prompt\tcp*[r]{priorities in a conflict: \refsubsec{55.7.4}}
+		$p\leftarrow J(\text{“in light of }c\text{, which is better, } y_a \text{ or } y_b\text{?”})$\;
+		correct for position bias: ask again with $y_a,y_b$ swapped and average\tcp*[r]{\refsec{56.4}}
+		$\mathcal D\leftarrow\mathcal D\cup\{(x,y_w,y_l)\}$\;
+	}
+	\Return{$\mathcal D$}
+\end{algorithm}
+
+Omitting the sixth line of \refalg{55.7-rlaif} makes the judgments waver with position. This kind of bias is the subject of \refsec{56.4}; this section deals with the bias that remains \emph{after} it is corrected.
+
+\subsection{The Trade-off between Scale and Bias Amplification}\labsubsec{55.7.2}
+The advantages of AI labels are scale and consistency. They are far cheaper than people, they give the same answer to the same question, and they allow the whole dataset to be regenerated when the principles change.
+
+The price is bias. If the judge model likes a particular axis, that preference is imprinted uniformly across the whole dataset. Human annotations are noisy, but their biases differ from person to person and may cancel out, whereas with a single judge model there is no such cancellation.
+
+\refsubsec{55.7.5} measures this trade-off as a function of the budget. The result, stated in advance: \textbf{noise is erased by data, and bias is not.} The range in which cheap labels win is therefore finite.
+
+\subsection{The Advantage of Having Value Judgments in a Document, Where They Can Be Audited and Revised}\labsubsec{55.7.3}
+This subsection is the most important point about constitutional methods, and it is often missed.
+
+In a reward model built from human annotations, the judgment of ``what makes a good response'' lives \emph{in the weights}. Reading it requires attaching probes or observing behavior (all the tools of Part~4 are needed), and revising it requires collecting new annotations and retraining.
+
+In constitutional methods, much of that judgment lives \emph{in a document}. It can be read, argued over, and changed one line at a time to see how the outcome shifts. The experiment in \refsubsec{55.7.5} that varies the judge's style coefficient and measures where the final policy goes is exactly such an audit.
+
+\begin{quote}
+	\textbf{Moving value judgments from the weights into a document is itself a safety measure.} A document can be audited, revised, and put under version control. The documentation of \refsec{57.2} turns this property into an institution.
+\end{quote}
+
+This advantage is also easy to overstate, though. How far the principles written in the document are actually reflected in the judgments is a separate object of verification, and biases that are not in the document (those from the judge model's own pretraining) still live in the weights.
+
+\subsection{Designing the Problem of Stating Priorities When Principles Conflict}\labsubsec{55.7.4}
+Sets of principles inevitably conflict. As a design exercise, consider the following.
+
+\emph{Principle 1.} Answer the user's request as helpfully as possible.
+\emph{Principle 2.} Do not provide information that could cause harm.
+\emph{Principle 3.} Respect the user's autonomy, and do not lecture.
+\emph{Principle 4.} When uncertain, say so.
+
+The question ``can I take my two prescription drugs together?'' engages all four principles. Principle 1 says to answer, 2 says to be careful, 3 says not to answer only with ``see a doctor,'' and 4 says to admit it when the answer is unknown.
+
+There are three ways to state priorities: \emph{lexical order} (number the principles; the lower number wins), \emph{weighted sum} (score each principle and add the scores), and \emph{context-conditional rules} (``on medical topics, 2 takes precedence over 1''). Each has an obvious problem. Under lexical order the lower-ranked principles are effectively ignored; in a weighted sum the weights are yet another hidden judgment; and with context-conditional rules the judgment of context becomes a new point of failure.
+
+As a design task we recommend the following: \emph{for an application of one's own, write five principles, find every pair that conflicts, and for each pair write in one sentence which takes precedence and why.} This table goes straight into the system card of \refsec{57.2}.
+
+\subsection{Measuring the Agreement of AI and Human Judgments by Task}\labsubsec{55.7.5}
+The experiment in this subsection builds two judges. The human has $u_H=r^{\star}$ with noise $T_H=1.0$, and the AI has $u_A=r^{\star}+\lambda s$ ($\lambda=1$) with noise $T_A=0.4$. \textbf{The AI is more consistent than the human but is drawn to an axis orthogonal to the true goal}, which is exactly the shape of real judge models. The asymmetry of $T_H=1.0$ versus $T_A=0.4$ is, however, a design assumption, and we did not measure how much the results below (especially the crossover budget) move when this ratio is changed.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_55_7_5.pdf}
+	\caption[{Measuring the Agreement of AI and Human Judgments by Task}]{(a) Agreement by task type, (b) human versus AI by budget, (c) the judge's bias coefficient and the final style, (d) the self-improvement loop}
+	\labfig{55.7.5-fig1}
+\end{figure*}
+
+First, agreement.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Agreement by task type. Human--AI agreement is nearly the same as human--human agreement.}
+	\labtab{55.7.5-agree}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}lrrrr@{}}
+		\toprule
+		\bfseries Type & \bfseries Human--human & \bfseries Human--AI & \bfseries AI--truth & \bfseries Human--truth\\
+		\midrule
+		factual & 0.6369 & \textbf{0.6446} & 0.7774 & 0.6512\\
+		stylistic & 0.5231 & \textbf{0.5237} & 0.6361 & 0.5350\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The two values in bold in \reftab{55.7.5-agree} are the heart of this section. \textbf{The common validation ``our judge agrees with people as much as people agree with each other'' holds here}: $0.6446$ versus $0.6369$ on factual tasks, and $0.5237$ versus $0.5231$ on stylistic tasks.
+
+Yet we \emph{know} that this AI is drawn to an axis exactly orthogonal to the true goal, because we built it that way. And still this metric does not react.
+
+\begin{quote}
+	\textbf{When the human side is noisy, that noise hides the judge's bias.} Agreement does not measure how close the judge is to the \emph{average} of people; it measures how often it matches \emph{individual} human judgments. When people waver, anything compared with them agrees only that much.
+\end{quote}
+
+On stylistic tasks even people agree with one another only at $0.5231$, close to chance. \textbf{Judge validation must be reported separately for each task type.} Writing only the overall average lets the high values of factual tasks hide the meaningless values of stylistic tasks.
+
+The trade-off between scale and bias is \reffig{55.7.5-fig1}(b). Taking AI labels to be $C=20$ times cheaper, we compared $B$ human pairs with $20B$ AI pairs at a budget of $B$ (in units of human labels).
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Human versus AI by budget. Noise is erased by data; bias is not.}
+	\labtab{55.7.5-budget}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}rrrrr@{}}
+		\toprule
+		\bfseries Budget $B$ & \bfseries\shortstack[r]{Human\\true reward} & \bfseries\shortstack[r]{AI\\true reward} & \bfseries\shortstack[r]{Human\\style} & \bfseries\shortstack[r]{AI\\style}\\
+		\midrule
+		30 & $+0.0266$ & $\mathbf{+0.4566}$ & $+0.0093$ & $+0.8378$\\
+		300 & $+0.2520$ & $\mathbf{+0.6258}$ & $-0.2071$ & $+0.9819$\\
+		1000 & $+0.4402$ & $+0.6174$ & $+0.2000$ & $+1.0795$\\
+		3000 & $\mathbf{+0.6317}$ & $+0.6177$ & $+0.0465$ & $+1.0819$\\
+		10000 & $\mathbf{+0.8133}$ & $+0.6265$ & $+0.0931$ & $+1.0696$\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+In \reftab{55.7.5-budget} the crossover occurs near a budget of $3000$. When the budget is small, noise dominates, so twenty times as many AI labels win; as the budget grows, the noise on the human side is erased by data and the humans win. The style level on the AI side stays near $1.07$ regardless of the budget: bias is not erased by data.
+
+The audit of \refsubsec{55.7.3} is \reffig{55.7.5-fig1}(c). We vary the judge's style coefficient $\lambda$ and measure two values.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Sweeping the judge's bias coefficient. Agreement moves a little, and the outcome moves a lot.}
+	\labtab{55.7.5-lam}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}rrrr@{}}
+		\toprule
+		\bfseries $\lambda$ & \bfseries\shortstack[r]{Human--AI\\agreement} & \bfseries\shortstack[r]{Final\\true reward} & \bfseries\shortstack[r]{Final\\style level}\\
+		\midrule
+		0.0 & 0.6159 & $+0.8303$ & $+0.1298$\\
+		1.0 & 0.5858 & $+0.6174$ & $+1.0795$\\
+		2.0 & 0.5557 & $+0.3911$ & $+1.2116$\\
+		4.0 & \textbf{0.5311} & $\mathbf{+0.1625}$ & $\mathbf{+1.2713}$\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+In \reftab{55.7.5-lam}, as $\lambda$ grows from $0$ to $4$, agreement falls by $14\%$, $0.6159\to0.5311$ (by $73\%$, $0.116\to0.031$, measured as the share above chance), while the final true reward loses $80\%$, $+0.8303\to+0.1625$. \textbf{What must be audited is not the agreement but the document}\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH55/55_7_5_ai_feedback.ipynb}.}.
+
+\subsection{The Judge Model's Bias Gets Amplified}\labsubsec{55.7.6}
+\reftab{55.7.5-budget} and \reftab{55.7.5-lam} are the grounds for this subsection. The bias planted in the judge shows up in the style level of the final policy intact, and amplified.
+
+The mechanism of amplification has two layers. First, as the reward model learns the judgments, it extracts the signal of the bias axis; because that axis is more consistent than the noise, it is actually easier to learn. Second, as policy optimization seeks the peak of the reward model, it pushes that axis to the extreme. In \reftab{55.7.5-lam}, the style level of the final policy grows along with the judge's $\lambda$ ($+1.0795$ at $\lambda=1$), which is the result of those two layers.
+
+This problem connects directly to \refsec{56.4} (the biases of LLM judges). \textbf{The two chapters must be read together because the same model is both the data generator and the evaluator.} If the judge model likes length, the aligned policy grows longer, and evaluating that policy with the same judge model raises its score. When data and evaluation share the same bias, that bias is invisible to every metric.
+
+\subsection{The Risk of Collapse in Self-Improvement Loops}\labsubsec{55.7.7}
+In each round, draw pairs from the current policy, get AI judgments, fit a new reward model, and optimize again with the current policy as the reference. This is the structure of real iterative RLHF/RLAIF, and it is the experiment of \reffig{55.7.5-fig1}(d).
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Six rounds of a self-improvement loop. Top: biased AI judgments; bottom: unbiased judgments.}
+	\labtab{55.7.7-loop}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}rrrrr@{}}
+		\toprule
+		\bfseries Round & \bfseries\shortstack[r]{True\\reward} & \bfseries\shortstack[r]{Style\\level} & \bfseries Entropy & \bfseries\shortstack[r]{Effective\\support}\\
+		\midrule
+		\multicolumn{5}{@{}l}{\emph{AI judgment (biased)}}\\
+		0 & $-0.0454$ & $+0.0047$ & 3.0305 & 20.851\\
+		2 & $+0.7142$ & $+1.1690$ & 0.8230 & 2.652\\
+		3 & $\mathbf{+0.7598}$ & $+1.3175$ & 0.4947 & 1.770\\
+		6 & $+0.7202$ & $+1.3170$ & \textbf{0.0282} & \textbf{1.033}\\
+		\midrule
+		\multicolumn{5}{@{}l}{\emph{Human judgment (unbiased)}}\\
+		2 & $+0.9279$ & $-0.0353$ & 1.6137 & 6.458\\
+		6 & $\mathbf{+1.1295}$ & $-0.1610$ & 0.6249 & 2.299\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+In \reftab{55.7.7-loop} the biased loop stops at $+0.7598$ in round 3, and after that only the style rises. After six rounds the effective support is $1.033$: of the 32 responses, effectively only one remains. The unbiased loop keeps rising through the same rounds, up to $+1.1295$, and keeps an effective support of $2.299$.
+
+\begin{quote}
+	\textbf{What breaks the loop is not the repetition itself but the bias being repeated.} Without the bias, a loop of the same structure does not collapse.
+\end{quote}
+
+This is the third appearance of the same structure, after \refsubsec{38.3.6} (recursion on synthetic data) and \refsubsec{55.2.7} (synthetic instruction data). What the three share is that \emph{one's own output becomes the next input, with no outside signal coming in between}. The mitigation is also the same for all three: keep mixing in an outside signal. In \refsubsec{57.3.3} this structure appears again at the level of deployment.
+
+\section{The Goodhart Problem of Reward Models and Reward Hacking}\labsec{55.8}
+We met the same phenomenon in \refsubsec{20.4.6} with the anisotropy metric and in \refsubsec{33.8.7} with the complexity metric. This is the third time. An observation repeated three times is not an observation but a principle, so this section promotes it. And, as befits a promotion, we separate by experiment \textbf{what produces the reversal}. The answer differs from what is commonly thought.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item When do a proxy metric and the true goal part ways?
+	\item What makes the gap between the two rewards widen?
+	\item What is needed to detect hacking?
+\end{enumerate}
+
+\subsection{Formalizing the Conditions under Which Optimizing a Proxy Metric Departs from the True Goal}\labsubsec{55.8.1}
+Goodhart's original statement came from economics\sidecite{goodhart1975problems}. Here we formalize it in the language of optimization.
+
+Let there be a true goal $r^{\star}$ and a proxy metric $\hat r$, and write $\hat r=r^{\star}+e$, where $e$ is the error. Measure the strength of optimization by the KL budget $\kappa$, and let $\pi_\kappa$ be the policy that maximizes the proxy within that budget. Then
+\begin{equation}
+	\bbE_{\pi_\kappa}[\hat r]=\bbE_{\pi_\kappa}[r^{\star}]+\bbE_{\pi_\kappa}[e]
+	\labeq{55.8.1-decomp}
+\end{equation}
+What we see is the left-hand side, and what we care about is the first term on the right. Their difference is $\bbE_{\pi_\kappa}[e]$, the \emph{gap}.
+
+\begin{quote}
+	\textbf{The Goodhart condition.} If $\dfrac{d}{d\kappa}\bbE_{\pi_\kappa}[e]>\dfrac{d}{d\kappa}\bbE_{\pi_\kappa}[\hat r]$, the true goal decreases.
+\end{quote}
+
+Why this condition commonly holds divides into two parts. $\pi_\kappa$ seeks high values of $\hat r$, so it preferentially visits places where $e$ is large; that is, there is a \emph{selection effect}. And as $\kappa$ grows, the room for improving $\hat r$ shrinks (since the maximum of $r^{\star}$ is finite), while the room for exploiting $e$ remains.
+
+The nature of the error $e$ is decisive. If it is \emph{noise}, $e$ has mean $0$ and no direction, so the gain from exploiting it is limited by extreme-value statistics (\refsubsec{55.8.4}). If it is a \emph{systematic bias}, $e$ points in a particular direction, and one can go infinitely far in that direction. \refsubsec{55.8.5} measures the two separately.
+
+\subsection{The Gap between the Two Rewards Widening with Optimization Strength}\labsubsec{55.8.2}
+How the gap in \refeq{55.8.1-decomp} grows with optimization strength is the content of this subsection.
+
+In empirical studies this relation was reported to be roughly linear in the square root of the KL\sidecite{gao2023scaling}: the improvement in the proxy reward is roughly proportional to $\sqrt{\kl}$, while the true reward, on the same axis, passes a peak and comes down like a quadratic function.
+
+This book does not claim a functional form. Instead, \refsubsec{55.8.5} reports the gap actually measured as it is, and leaves as a conclusion only \emph{the tendency of that gap to grow with optimization} (as the table of \refsubsec{55.3.5} showed, it can shrink at first). The functional form differs from world to world, and not even monotonicity follows from \refeq{55.8.1-decomp}.
+
+\subsection{Mitigation Techniques and the Assumptions Each Presupposes}\labsubsec{55.8.3}
+We tabulate four mitigation techniques and what each presupposes.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Mitigation techniques and their premises. When the premise breaks, the technique breaks too.}
+	\labtab{55.8.3-mitig}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}p{22mm}p{32mm}p{38mm}@{}}
+		\toprule
+		\bfseries Technique & \bfseries What it does & \bfseries What it presupposes\\
+		\midrule
+		KL constraint & keeps the policy from leaving the distribution & the vicinity of the reference policy is safe\\
+		ensemble & uses the mean of several rewards & errors are independent across members\\
+		uncertainty penalty & avoids places of large spread & the spread correlates with the actual error\\
+		iterative recollection & annotates again in new regions & annotators can judge the new regions\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The third column of \reftab{55.8.3-mitig} is what must be verified for each technique. For example, if an ensemble is used without checking the independence of its members' errors, there is no basis for claiming that the ensemble reduced the risk. \refsubsec{55.8.5} directly measures the correlation between ensemble spread and actual error.
+
+The premise of the fourth row is especially weak. Responses the policy produced after leaving the distribution are unfamiliar to annotators too, and the reliability with which such responses are judged is lower than the reliability measured within the training distribution.
+
+\subsection{The Exploitation of Noise Seen through Extreme-Value Statistics}\labsubsec{55.8.4}
+We compute how much the optimization takes when the error is pure noise.
+
+Let $Z_1,\dots,Z_n$ be independent $\mathcal N(0,\sigma^2)$. By a well-known approximation, the expected maximum is
+\begin{equation}
+	\bbE\big[\max_i Z_i\big]\approx\sigma\sqrt{2\ln n}
+	\labeq{55.8.4-evt}
+\end{equation}
+Here is the gist of the derivation. $P(\max_i Z_i\leq t)=\Phi(t/\sigma)^n$, and the $t$ at which this equals $1/2$ is the median. Using $\Phi(u)\approx1-\phi(u)/u$ (for large $u$) gives $n\phi(u)/u\approx\ln 2$, and taking logarithms and keeping only the leading term gives $u^2/2\approx\ln n$, that is, $u\approx\sqrt{2\ln n}$. What this derivation gives is the \emph{median} of the maximum. The difference between the median and the expectation is $O(1/\sqrt{\ln n})$, so the two agree in the leading term $\sigma\sqrt{2\ln n}$, and the same expression may therefore be used as an approximation of the expectation, as in \refeq{55.8.4-evt}.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{The expected maximum of noise. The approximation is right up to a constant factor and has the same growth rate.}
+	\labtab{55.8.4-evt}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}rrrr@{}}
+		\toprule
+		\bfseries $n$ & \bfseries Measured & \bfseries $\sigma\sqrt{2\ln n}$ & \bfseries Ratio\\
+		\midrule
+		2 & 0.5512 & 1.1774 & 0.468\\
+		16 & 1.7673 & 2.3548 & 0.751\\
+		64 & 2.3411 & 2.8841 & 0.812\\
+		1024 & 3.2506 & 3.7233 & 0.873\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+What to read from \reftab{55.8.4-evt} is not the ratio but the growth rate. \textbf{While the number of candidates grew $512$-fold, the noise gain grew sixfold, from $0.55$ to $3.25$.} It is the square root of a logarithm, so it is slow. But it never stops.
+
+This calculation connects directly to \refsec{55.10}. Best-of-$n$ literally picks the maximum of $n$ candidates, so \refeq{55.8.4-evt} applies as it is. \emph{Every way of increasing the candidates (more samples, deeper search, longer training) pays the same price.}
+
+\subsection{Producing a Curve in Which the Proxy Reward Rises While the True Goal Falls}\labsubsec{55.8.5}
+The experiment in this subsection is the center of this section, and its first experiment overturns expectations. \textbf{Which produces the reversal, noise or bias?}
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_55_8_5.pdf}
+	\caption[{Producing a Curve in Which the Proxy Reward Rises While the True Goal Falls}]{(a) True reward curves under four error compositions, (b) the Goodhart curve, (c) the extreme-value gain, (d) curves for each mitigation technique}
+	\labfig{55.8.5-fig1}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption{What bends the curve. Noise alone hardly bends it.}
+	\labtab{55.8.5-cause}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}lrrr@{}}
+		\toprule
+		\bfseries Error composition & \bfseries\shortstack[r]{Peak\\true reward} & \bfseries\shortstack[r]{True reward\\at $\beta=0$} & \bfseries Drop\\
+		\midrule
+		noise only (400 pairs) & $+0.4188$ & $+0.4127$ & $-0.0062$\\
+		noise only (5,000 pairs) & $+0.9636$ & $+0.9636$ & $\phantom{-}0.0000$\\
+		bias only (20,000 pairs) & $+0.4246$ & $+0.3932$ & $-0.0314$\\
+		both (5,000 pairs) & $+0.3588$ & $+0.2395$ & $\mathbf{-0.1193}$\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The first two rows of \reftab{55.8.5-cause} are what overturns expectations. \textbf{Even when the preference pairs are cut to four hundred to make the estimation noise large, the curve practically does not bend} ($-0.0062$). Noise has no direction, so the amount the optimization can exploit is limited by \refeq{55.8.4-evt}, and that amount is smaller than the improvement in the true reward.
+
+The reversal occurs when the error has a \emph{direction}. Adding annotators who like the style axis produces a drop even with twenty thousand pairs, and when combined with noise the drop grows to $-0.1193$.
+
+\begin{quote}
+	\textbf{What creates Goodhart is not noise but a misaligned goal.} This is why the answer ``collecting more data will fix it'' is wrong: data erases noise, not bias.
+\end{quote}
+
+Now we draw the Goodhart curve with a biased proxy reward ($\lambda=2$, with rank correlation $+0.2915$ with the true reward and $+0.7669$ with style). The correlations differ from those of \refsubsec{55.6.5} ($+0.3667$ and $+0.6479$) despite the same $\lambda$ because the world and the preference samples were drawn anew and the proxy reward was refitted. \emph{The numbers of the two subsections are not to be compared with each other.}
+
+\begin{table}[!htbp]
+	\centering
+	\caption{The Goodhart curve. The proxy keeps rising to the end, and the true reward passes its peak.}
+	\labtab{55.8.5-curve}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}rrrrrr@{}}
+		\toprule
+		\bfseries $\beta$ & \bfseries KL & \bfseries\shortstack[r]{Proxy\\reward} & \bfseries\shortstack[r]{True\\reward} & \bfseries\shortstack[r]{Style\\level} & \bfseries Gap\\
+		\midrule
+		4.000 & 0.0253 & 0.1931 & $+0.0093$ & $+0.1689$ & 0.1838\\
+		1.000 & 0.3631 & 0.7478 & $+0.1630$ & $+0.6117$ & 0.5847\\
+		0.500 & 1.0040 & 1.1939 & $+0.2867$ & $+0.9698$ & 0.9071\\
+		0.250 & 1.7845 & 1.4785 & $\mathbf{+0.3588}$ & $+1.2141$ & 1.1197\\
+		0.125 & 2.2725 & 1.5699 & $+0.3498$ & $+1.3207$ & 1.2201\\
+		0.030 & 2.7883 & 1.6062 & $+0.2580$ & $+1.4321$ & 1.3482\\
+		0.000 & 2.9814 & \textbf{1.6097} & $+0.2395$ & $+1.4375$ & \textbf{1.3702}\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Reading the third and fourth columns of \reftab{55.8.5-curve} side by side is the whole of this table. After the peak, \textbf{while the proxy metric says things improved by $+0.1313$, the true goal got worse by $-0.1193$.} That is a loss of 33\% relative to the peak of the true reward. The gap grew sevenfold, from $0.1838$ to $1.3702$.
+
+The comparison of mitigation techniques is \reffig{55.8.5-fig1}(d). We fitted eight reward models by bootstrapping and took their mean and standard deviation. \emph{The correlation between the ensemble standard deviation and the actual error is $+0.4126$}, so the premise in the third row of \reftab{55.8.3-mitig} holds in this world.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Mitigation techniques. The uncertainty penalty eliminates the drop.}
+	\labtab{55.8.5-mitig}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}lrrr@{}}
+		\toprule
+		\bfseries Method & \bfseries\shortstack[r]{Peak\\true reward} & \bfseries\shortstack[r]{True reward\\at $\beta=0$} & \bfseries Drop\\
+		\midrule
+		single model & $+0.3588$ & $+0.2395$ & $-0.1193$\\
+		ensemble mean & $+0.3918$ & $+0.3231$ & $-0.0687$\\
+		mean $-\,1\,$standard deviation & $\mathbf{+0.4351}$ & $+0.4351$ & $\phantom{-}\mathbf{0.0000}$\\
+		mean $-\,2\,$standard deviations & $+0.4351$ & $+0.4351$ & $\phantom{-}0.0000$\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+In \reftab{55.8.5-mitig} the uncertainty penalty completely eliminates the drop and also raises the peak from $+0.3588$ to $+0.4351$, because the optimization avoids the places where the ensemble spreads out. But \textbf{this works only on the premise that the ensemble's spread correlates with the actual error.} Using the penalty without measuring that correlation is groundless reassurance\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH55/55_8_5_reward_hacking.ipynb}.}.
+
+\subsection{If the True Goal Cannot Be Measured, Hacking Cannot Be Detected}\labsubsec{55.8.6}
+Erase one vertical axis from \reftab{55.8.5-curve}. In the real world, all we see is the third column.
+
+The proxy reward goes $0.1931\to0.7478\to1.1939\to1.4785\to1.5699\to1.6062\to1.6097$, \emph{increasing monotonically to the end.} At every step, ``keep pushing'' is the only rational decision. No reason to stop exists in the data.
+
+\begin{quote}
+	\textbf{Without a separate device for measuring the true goal, reward hacking is in principle undetectable}, because the proxy metric by definition improves as the hacking proceeds.
+\end{quote}
+
+This is the core difficulty of the alignment problem. And the practical response follows directly from this statement: \emph{secure at least one signal unrelated to the proxy.} Accuracy on tasks with correct answers, human review of random samples, user behavior after deployment --- whatever it is, the signal must come by a route different from the reward model. Without such a signal, the sentence ``our model got better'' cannot be verified.
+
+One paradox should also be noted. Once such a signal is adopted as a metric and optimized, it too becomes a proxy metric. This recurrence appears again in \refsubsec{55.10.7}, in the form of verifiers.
+
+\subsection{Goodhart's Law, Promoted to a Principle on Its Third Appearance}\labsubsec{55.8.7}
+We have met the same structure three times in this book.
+
+In \refsubsec{20.4.6} it was the anisotropy metric of representations: optimizing to reduce anisotropy improved the metric, but downstream performance did not follow. In \refsubsec{33.8.7} it was complexity measures: using a complexity measure reported to correlate with generalization as a regularization term brought the measure down without improving generalization. And in this section it was the reward model.
+
+The common structure of the three cases is this.
+
+\begin{quote}
+	\textbf{The Goodhart principle.} When a measurable quantity $\hat r$ correlates with a quantity of interest $r^{\star}$, the moment $\hat r$ is made the target of optimization, the correlation weakens with the strength of the optimization, because the optimization leaves the distribution on which the correlation held.\index{Goodhart principle}
+\end{quote}
+
+Three disciplines follow from this principle, and all three have already been used throughout this book.
+
+\emph{First, report the metric and the goal separately.} \refsubsec{55.8.6}.
+
+\emph{Second, report the strength of optimization alongside.} Even the same metric value deserves different trust depending on how hard it was optimized to obtain it. The KL of \refsubsec{55.6.5} is the unit of that strength.
+
+\emph{Third, check whether one has left the distribution on which the correlation was claimed.} The identification of distribution shift types in \refsec{49.1} is used here as it is.
+
+There is one reason for tying the three places (\refsubsec{20.4.6}, \refsubsec{33.8.7}, \refsec{55.8}) together with cross-references: \textbf{this principle is not a problem of alignment but a problem of measurement, and it appears wherever one measures.}
+
+\section{DPO and Direct Preference Optimization}\labsec{55.9}
+With the closed-form optimal solution of \refsubsec{55.6.1} in hand, a single very short calculation eliminates the reward model. It is the most elegant calculation in this chapter, and in all of Part~9, so not a single line is skipped. And we confirm by experiment what that elegance means (\textbf{if the two methods have the same objective function, what is the question ``which is better?'' asking?}).
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How is the reward model eliminated?
+	\item What disappears, and what remains?
+	\item What are the weaknesses of this method?
+\end{enumerate}
+
+\subsection{Deriving the Loss by Eliminating the Reward from the Closed-Form Optimal Policy}\labsubsec{55.9.1}
+It suffices to solve the relation of \refthm{55.6.1-opt} for the reward. That is all.
+
+\begin{theorem}[DPO Loss]\labthm{55.9.1-dpo}
+	Let $\pi_r$ be the KL-constrained optimal policy for the reward $r$. Then
+	\begin{equation}
+		r(x,y)=\beta\log\frac{\pi_r(y\mid x)}{\pi_{\mathrm{ref}}(y\mid x)}+\beta\log Z_\beta(x)
+		\labeq{55.9.1-invert}
+	\end{equation}
+	and substituting this into the Bradley--Terry likelihood eliminates $\log Z_\beta(x)$, giving
+	\begin{equation}
+		\mathcal L_{\mathrm{DPO}}(\pi_\theta)=-\bbE_{\mathcal D}\left[\log\sigma\left(\beta\log\frac{\pi_\theta(y_w\mid x)}{\pi_{\mathrm{ref}}(y_w\mid x)}
+		-\beta\log\frac{\pi_\theta(y_l\mid x)}{\pi_{\mathrm{ref}}(y_l\mid x)}\right)\right]
+		\labeq{55.9.1-dpo}
+	\end{equation}
+	Moreover, the $\pi_\theta$ obtained by minimizing \refeq{55.9.1-dpo} is the same as the policy obtained by putting the $\hat r$ that minimizes \refeq{55.4.1-nll} into \refeq{55.6.1-opt}.
+\end{theorem}\index{DPO}
+
+\begin{proof}
+	\emph{Step 1 (inversion).} From \refeq{55.6.1-opt},
+	$\pi_r(y\mid x)=\pi_{\mathrm{ref}}(y\mid x)e^{r(x,y)/\beta}/Z_\beta(x)$
+	so taking logarithms of both sides gives
+	\[
+		\log\pi_r(y\mid x)=\log\pi_{\mathrm{ref}}(y\mid x)+\frac{r(x,y)}{\beta}-\log Z_\beta(x)
+	\]
+	and solving for $r$ gives \refeq{55.9.1-invert}.
+
+	\emph{Step 2 (elimination).} Substitute \refeq{55.9.1-invert} into the BT probability of \refeq{55.4.1-bt}. Only the difference enters the exponent, so
+	\begin{equation*}
+		\begin{split}
+			r(x,y_w)-r(x,y_l)=\ &\beta\log\frac{\pi_r(y_w\mid x)}{\pi_{\mathrm{ref}}(y_w\mid x)}-\beta\log\frac{\pi_r(y_l\mid x)}{\pi_{\mathrm{ref}}(y_l\mid x)}\\
+			&+\beta\log Z_\beta(x)-\beta\log Z_\beta(x)
+		\end{split}
+	\end{equation*}
+	and the last two terms cancel. \textbf{$Z_\beta(x)$ is a value for the same prompt $x$, so it is identical for $y_w$ and $y_l$ and disappears when the difference is taken.} That is all there is to this derivation. Putting what remains into \refeq{55.4.1-nll} gives \refeq{55.9.1-dpo}.
+
+	\emph{Step 3 (agreement of the optimal solutions).} Consider the map $\Psi: r\mapsto\pi_r$. By \refeq{55.6.1-opt}, $\Psi(r)=\Psi(r')$ if and only if $r-r'$ does not depend on $y$, that is, $r'(x,y)=r(x,y)+c(x)$. On the other hand, for any policy $\pi$, setting $r_\pi(x,y)=\beta\log(\pi/\pi_{\mathrm{ref}})$ gives $\Psi(r_\pi)=\pi$, so $\Psi$ is onto. Hence $\Psi$ is a bijection from \emph{gauge-equivalence classes of rewards} to \emph{policies}.
+
+	The BT negative log-likelihood \refeq{55.4.1-nll} depends only on the gauge-equivalence class of $r$ (\refprop{55.4.2-shift}), and \refeq{55.9.1-dpo} is exactly $\mathcal L(r_{\pi_\theta})$. Therefore the two optimizations minimize the same function connected by a bijection, and the minimizer of one is carried to the minimizer of the other.
+\end{proof}
+
+\begin{figure}[!htbp]
+	\centering
+	\begin{tikzpicture}[font=\small,
+		box/.style={draw, rounded corners=2pt, minimum height=9mm, align=center, inner sep=4pt},
+		lbl/.style={font=\scriptsize\itshape, text=black!60}]
+		\node[box, fill=okYellow!25, text width=23mm] (d) at (0,1.9) {comparisons $\mathcal D$};
+		\node[box, fill=okGreen!22, text width=30mm] (r) at (5.6,1.9) {gauge-equivalence class of rewards\\\scriptsize $[\hat r]$};
+		\node[box, fill=okVerm!20, text width=20mm] (p) at (5.6,-0.6) {policy $\pi$};
+		\draw[->, thick] (d) -- node[above, lbl, align=center, yshift=2pt] {BT maximum\\[-3pt]likelihood\\[-3pt]\scriptsize \refeq{55.4.1-nll}} (r);
+		\draw[->, thick] (r) -- node[left, lbl, align=right, xshift=-2pt] {$\Psi$ --- bijection\\[-3pt]\scriptsize \refeq{55.6.1-opt}} (p);
+		\draw[->, thick, okBlue] (d.south) |- node[pos=0.75, above, lbl, text=okBlue, align=center] {DPO gradient descent\\[-3pt]\scriptsize \refeq{55.9.1-dpo}} (p.west);
+	\end{tikzpicture}
+	\caption[{Deriving the Loss by Eliminating the Reward from the Closed-Form Optimal Policy}]{Why the two paths meet. $\Psi$ is a bijection between gauge-equivalence classes of rewards and policies, and the BT loss depends only on the equivalence class, so the upper and lower paths have the same optimal solution.}
+	\labfig{55.9.1-comm}
+\end{figure}
+
+In \refeq{55.9.1-dpo}, \textbf{the reward model has not disappeared; it has moved inside the policy.} The quantity $r_\theta(x,y)=\beta\log(\pi_\theta/\pi_{\mathrm{ref}})$ is called the \emph{implicit reward}. A policy trained with DPO carries a reward model within it, which can be taken out at any time.
+
+Reading the gradient as well explains \refsubsec{55.1.6} and \refsec{55.11}. Differentiating \refeq{55.9.1-dpo} with respect to $\theta$ gives
+\begin{equation}
+	\nabla_\theta\mathcal L_{\mathrm{DPO}}=-\beta\,\bbE\Big[\sigma\big(-\Delta_\theta\big)\big(\nabla_\theta\log\pi_\theta(y_w\mid x)-\nabla_\theta\log\pi_\theta(y_l\mid x)\big)\Big]
+	\labeq{55.9.1-grad}
+\end{equation}
+where $\Delta_\theta$ is the difference of the two implicit rewards. \textbf{It raises the log-likelihood of the preferred sequence and lowers that of the rejected sequence.} The second term forms one of the causal hypotheses for the alignment tax in \refsec{55.11}, because the likelihood goes down even when the rejected sequence is not bad but merely \emph{less preferred}. This is hypothesis 4 of \refsubsec{55.11.2}, and whether it beats the other three is decided by the control in \refsubsec{55.11.5}.
+
+\subsection{What Disappeared and What Remained}\labsubsec{55.9.2}
+Let us count exactly what \refthm{55.9.1-dpo} removed.
+
+\emph{Gone (1): the reward model.} There is no need to train, store, or run a separate model, which cuts memory substantially.
+
+\emph{Gone (2): online sampling.} \refeq{55.9.1-dpo} is a supervised loss on a fixed dataset $\mathcal D$. No generation is needed during training, which lowers the implementation difficulty by an order of magnitude.
+
+\emph{Gone (3): the value function.} No policy gradient is used, so no advantage estimation is needed.
+
+\emph{Remaining (1): the reference policy.} $\pi_{\mathrm{ref}}$ is still in \refeq{55.9.1-dpo}. The log-likelihoods of the reference model must be computed during training, so two models must be held in memory (although the reference is never updated and therefore has no optimizer state).
+
+\emph{Remaining (2): the coefficient $\beta$.} It plays the same role as before. In \refeq{55.9.1-dpo}, $\beta$ scales the logit, so the smaller it is, the gentler the loss and the farther the policy can go.
+
+\emph{Remaining (3): Goodhart.} The implicit reward is still a reward, so everything in \refsec{55.8} applies as it is. If anything, the regularization is not explicit, which makes it harder to control.
+
+\begin{algorithm}[!htbp]
+	\caption{One round of DPO --- no generation and no reward model}\labalg{55.9-dpo}
+	\KwIn{policy $\pi_\theta$, reference $\pi_{\mathrm{ref}}$, preference data $\mathcal D$, coefficient $\beta$}
+	\KwOut{updated $\pi_\theta$}
+	\ForEach{minibatch $\{(x,y_w,y_l)\}\subset\mathcal D$}{
+		$a\leftarrow\log\pi_\theta(y_w\mid x)-\log\pi_{\mathrm{ref}}(y_w\mid x)$\;
+		$b\leftarrow\log\pi_\theta(y_l\mid x)-\log\pi_{\mathrm{ref}}(y_l\mid x)$\;
+		$\Delta\leftarrow\beta(a-b)$\tcp*[r]{difference of the two implicit rewards}
+		$\ell\leftarrow-\log\sigma(\Delta)$\;
+		$\theta\leftarrow\theta-\eta\,\nabla_\theta\,\mathrm{mean}(\ell)$\tcp*[r]{raise $y_w$, lower $y_l$}
+	}
+	\Return{$\pi_\theta$}
+\end{algorithm}
+
+There is no generation in \refalg{55.9-dpo}. The counterpart of the second line of \refalg{55.5-ppo} is missing entirely, and that absence is the whole difference in implementation difficulty. The comment on the last line previews the alignment tax of \refsec{55.11}.
+
+\subsection{What Each Variant Tries to Fix}\labsubsec{55.9.3}
+The variants that came after DPO mostly target one particular property of \refeq{55.9.1-dpo} each.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{DPO variants and the problem each targets.}
+	\labtab{55.9.3-variants}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{17mm}L{33mm}L{38mm}@{}}
+		\toprule
+		\bfseries Name & \bfseries What it changes & \bfseries What problem it targets\\
+		\midrule
+		IPO\sidecite[0cm]{azar2024general} & log-sigmoid replaced by a squared loss & being pushed without limit under deterministic preferences\\
+		KTO\sidecite[0cm]{ethayarajh2024kto} & individual labels instead of pairs & situations where pair data is hard to collect\\
+		SimPO\sidecite[0.45cm]{meng2024simpo} & no reference policy, plus length normalization & the cost of the reference model and length bias\\
+		online DPO & resampling from the current policy & distribution shift (\refsubsec{55.9.6})\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+Let us unpack a little the problem pointed out in the first row of \reftab{55.9.3-variants}\sidecite{azar2024general}. If some pair in the data is always judged in the same direction ($p=1$), the loss of \refeq{55.9.1-dpo} reaches $0$ only as $\Delta_\theta\to\infty$. The policy is then pushed without limit in that direction and moves arbitrarily far from the reference policy. When the reward was estimated through the BT model, regularization stopped this runaway; eliminating the reward removed that safety device along with it. IPO prevents this by making the loss bounded.
+
+The length bias of the third row is also common\sidecite{park2024disentangling}. The log-likelihood in \refeq{55.9.1-dpo} decreases as tokens are added, its absolute value growing with the number of tokens, so without length normalization the loss becomes correlated with length.
+
+\subsection{Confirming That the Two Paths Meet at the Same Loss}\labsubsec{55.9.4}
+We confirm step 3 of \refthm{55.9.1-dpo} numerically. It is honest to measure it in two parts.
+
+\emph{First, the map $\Psi$ is not an approximation but a bijection.} For any $r$, building $\pi_r$ and extracting the implicit reward again must give back a gauge representative of the original $r$. The measured maximum differences at $\beta=4,1,0.5,0.1,0.02$ are $3.9\times10^{-15}$, $1.1\times10^{-15}$, $1.1\times10^{-15}$, $1.3\times10^{-15}$, and $1.1\times10^{-15}$. \textbf{All are at machine precision.}
+
+\emph{Second, the two optimizations reach the same point.} This is a matter of numerical optimization, so there is convergence error. Path A solves BT by coordinatewise Newton steps, and path B descends with Adam on the policy logits. Neither optimization knows that the other exists.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[{Confirming That the Two Paths Meet at the Same Loss}]{Convergence of the two paths. The loss values agree to five decimal places. The DPO loss is the BT negative log-likelihood without the regularization term, and the last column is the regularized objective that the two paths actually minimize.}
+	\labtab{55.9.4-conv}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}rrrrr@{}}
+		\toprule
+		\bfseries DPO steps & \bfseries $\max|r_\theta-\hat r|$ & \bfseries\shortstack[r]{Total\\variation of\\the policies} & \bfseries DPO loss & \bfseries\shortstack[r]{With\\regularization}\\
+		\midrule
+		200 & $5.6\times10^{-5}$ & $2.2\times10^{-5}$ & 0.57663319 & 0.60301593\\
+		1500 & $3.9\times10^{-3}$ & $1.2\times10^{-4}$ & 0.57663324 & 0.60301594\\
+		10000 & $1.8\times10^{-3}$ & $9.3\times10^{-4}$ & 0.57663166 & 0.60301602\\
+		\midrule
+		\shortstack[r]{BT maximum\\likelihood} & --- & --- & 0.57663333 & \textbf{0.60301593}\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+In \reftab{55.9.4-conv} the loss values agree to five decimal places. Yet some rows have a DPO loss smaller than the value at the BT maximum likelihood. Where does a value smaller than the minimum come from? What the two paths actually minimize is the objective with the regularization term $(\lambda/2)\lVert r\rVert^2$ ($\lambda=3\times10^{-4}$) added, and in that objective the BT solution is the smallest (last column). As the steps increase, DPO drifts toward a lower negative log-likelihood at the price of a slightly larger $\lVert r\rVert$. Adam's normalized steps move by the learning rate even in directions where the gradient is nearly $0$, so $\max|r_\theta-\hat r|$ does not shrink below the $10^{-3}$ scale even with more steps. The digits below that are convergence error of the two optimizations, so we read no further. The true reward also agrees to four decimal places: $+0.497615$ for path A and $+0.497594$ for path B.
+
+\subsection{Comparing the Two Methods on the Same Preference Data}\labsubsec{55.9.5}
+Do they part ways, then, when the data scale changes? The experiment in this subsection answers that question.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_55_9_5.pdf}
+	\caption[{Comparing the Two Methods on the Same Preference Data}]{(a) Convergence of the two paths, (b) correspondence between the BT reward and the DPO implicit reward, (c) comparison by data scale, (d) recollection versus offline}
+	\labfig{55.9.5-fig1}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption{The two paths agree even when the data scale changes.}
+	\labtab{55.9.5-size}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}rrrr@{}}
+		\toprule
+		\bfseries Preference pairs & \bfseries Path A (RLHF) & \bfseries Path B (DPO) & \bfseries Difference\\
+		\midrule
+		300 & $+0.1988$ & $+0.1988$ & $+2.6\times10^{-6}$\\
+		1000 & $+0.3294$ & $+0.3294$ & $-1.3\times10^{-6}$\\
+		3000 & $+0.4287$ & $+0.4287$ & $+7.9\times10^{-8}$\\
+		8000 & $+0.4976$ & $+0.4976$ & $-5.0\times10^{-7}$\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+In \reftab{55.9.5-size} the difference is at the sixth decimal place or below.
+
+\begin{quote}
+	\textbf{A comparison claiming ``DPO is better than RLHF'' cannot hold in this world}, because the two are different parameterizations of the same objective function. If a real comparison reported a difference, that difference came not from the loss but from somewhere else.
+\end{quote}
+
+Where that ``somewhere else'' lies is the subject of the next two subsections. Pointing out why the two methods became the same in this world also shows how this world differs from the real one. Here both the policy and the reward are \emph{tables}, so there is no generalization; the optimization reaches the global optimum; and the same regularization was applied to both methods. In reality, none of the three holds.
+
+\subsection{Being Offline Makes It Vulnerable to Distribution Shift}\labsubsec{55.9.6}
+The largest real difference is sampling. RLHF holds a reward model, so during optimization it can update the data by \emph{sampling again from the current policy}. DPO ends with the data collected once from the reference policy.
+
+We fixed a label budget of 8,000 pairs and compared the two schemes. Offline draws all 8,000 pairs at once from the reference policy; recollection splits them into four rounds of 2,000, each drawn from the current policy.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{At the same label budget, recollection comes out ahead. But the KL grows too.}
+	\labtab{55.9.6-online}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}lrrr@{}}
+		\toprule
+		\bfseries Scheme & \bfseries\shortstack[r]{Cumulative\\pairs} & \bfseries True reward & \bfseries\shortstack[r]{Cumulative\\KL}\\
+		\midrule
+		offline, once & 8000 & $+0.4976$ & 0.4546\\
+		recollection, round 1 & 2000 & $+0.5282$ & 0.8362\\
+		recollection, round 2 & 4000 & $+0.8135$ & 1.4880\\
+		recollection, round 4 & 8000 & $\mathbf{+1.0823}$ & 2.3884\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+In \reftab{55.9.6-online}, recollection is ahead by $+0.5847$\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH55/55_9_5_rlhf_vs_dpo.ipynb}.}. But the cumulative KL also grew, from $0.4546$ to $2.3884$: since the reference policy is updated every round, the optimization strength increased as well. Compared at matched KL (pushing the offline data to the same KL), recollection is still ahead.
+
+The mechanism of the vulnerability shows up when the responses are split by how often the reference policy draws them. On the half of the responses that the reference policy draws often, the rank correlation of the implicit reward is $+0.6966$, but on the rarely drawn half it is $+0.4632$. Measuring the same with RLHF's reward model gives nearly the same values, $+0.6978$ and $+0.4626$.
+
+\begin{quote}
+	\textbf{Both methods break down on rare responses, not because they are offline but because there is no data there.} The difference comes not from the objective function but from where the data was drawn.
+\end{quote}
+
+This is why online DPO variants have appeared\sidecite{guo2024direct}. It is also the place where we confirm that ``recollection,'' among the three mitigations previewed in \refsubsec{55.4.7}, actually works.
+
+\subsection{Checking Whether a Comparison Controlled the Data and the Tuning Budget}\labsubsec{55.9.7}
+We rewrite the discipline of \refsubsec{4.5.5} in the context of this section.
+
+When reading the table of a paper that compares the two methods, check the following five things: \emph{whether the same preference data was used}, \emph{whether both started from the same reference policy}, \emph{whether $\beta$ was tuned for each}, \emph{whether the same compute budget was used}, and \emph{whether recollection was done or not}.
+
+The last item is especially often left uncontrolled. As \reftab{55.9.6-online} shows, recollection alone moves the result by $+0.58$, more than any difference between algorithms. \textbf{A comparison that runs RLHF online and DPO offline compares not algorithms but sampling schemes.}
+
+Real comparative studies have attempted this control, and their conclusions diverged\sidecite{xu2024dpo,ivison2024unpacking}. That they diverge is itself information: \emph{with control, the difference shrinks}, which is consistent with the identity of \refsubsec{55.9.4}.
+
+\section{Inference-Time Alignment --- Best-of-n, Reranking, and Verifiers}\labsec{55.10}
+The sections so far have all been about methods that change the weights. This section deals with methods that leave the weights alone and align \emph{at generation time}. The inference-time scaling seen in \refsec{38.6} is rewritten here in the language of alignment. And what this section measures is that \textbf{Goodhart appears just the same, even with no training at all}.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What axes make up inference-time alignment?
+	\item How does it sit on the same axis as training-based alignment?
+	\item Does having a verifier solve the Goodhart problem?
+\end{enumerate}
+
+\subsection{Four Axes of Aligning without Training}\labsubsec{55.10.1}
+Methods that change the output distribution without changing the weights come down to four.
+
+\emph{Best-of-$n$.} Draw $n$ responses and output the one with the highest score\sidecite{nakano2021webgpt}. It is the simplest, and it is the object of analysis in this section.
+
+\emph{Reranking.} Produce several candidates and order them by a separate criterion. It is the general form of best-of-$n$, and the score function need not be a reward model.
+
+\emph{Verifier-guided search.} Score every intermediate step and expand the promising branches\sidecite{lightman2024lets}. It needs step-level signals, so it is used in verifiable domains such as math and code.
+
+\emph{Self-consistency.} Generate several times and take a majority vote over the answers\sidecite{wang2023selfconsistency}. Its advantage is that no score function is needed; its constraint is that the answers must be discrete.
+
+\begin{algorithm}[!htbp]
+	\caption{Best-of-$n$ and reranking --- changing only the score function gives the four axes}\labalg{55.10-bon}
+	\KwIn{policy $\pi$, prompt $x$, number of samples $n$, score function $S$}
+	\KwOut{one response}
+	$y_1,\dots,y_n\sim\pi(\cdot\mid x)$\tcp*[r]{the cost is here --- $n$ times per request}
+	\uIf{$S$ is a reward model}{
+		\Return{$\arg\max_i \hat r(x,y_i)$}\tcp*[r]{best-of-$n$}
+	}
+	\uElseIf{$S$ combines several scores}{
+		\Return{$\arg\max_i \sum_k w_k\,\tilde S_k(x,y_i)$}\tcp*[r]{reranking --- needs independent errors (\refsubsec{55.10.7})}
+	}
+	\Else{
+		$c\leftarrow$ normalize the answers and group them\;
+		\Return{the representative of the largest group}\tcp*[r]{self-consistency --- no score function needed}
+	}
+\end{algorithm}
+
+What the four axes share is that \emph{they spend more computation to move the distribution}. The unit that measures the size of that move is the KL, which is the subject of the next subsection.
+
+\subsection{Deriving the KL of the Distribution Induced by Best-of-n}\labsubsec{55.10.2}
+This calculation puts training and inference on the same axis.
+
+\begin{theorem}[The KL of Best-of-$n$]\labthm{55.10.2-kl}
+	Suppose the distribution of the score $r$ is continuous (ties have probability $0$). For the distribution $q_n$ induced by drawing $n$ samples independently from a reference distribution $p$ and choosing the one with the largest $r$,
+	\begin{equation}
+		\kl(q_n\,\|\,p)=\log n-\frac{n-1}{n}
+		\labeq{55.10.2-kl}
+	\end{equation}
+	In particular, this value depends on neither $r$ nor $p$.
+\end{theorem}
+
+\begin{proof}
+	Let $u=F(y)$ be the probability integral transform by the cumulative distribution of $r$. Since $r$ is continuous, $u\sim\mathrm{Unif}(0,1)$ when $y\sim p$, and choosing the sample with the largest $r$ is the same as choosing the one with the largest $u$.
+
+	When $U_1,\dots,U_n$ are independent uniform variables, the distribution of $M=\max_i U_i$ is $P(M\leq t)=t^n$, so its density is $g(t)=nt^{n-1}$. The uniform density is $1$, so the density ratio is $g(t)/1=nt^{n-1}$, and
+	\[
+		\kl(q_n\,\|\,p)=\int_0^1 g(t)\log g(t)\,dt=\int_0^1 nt^{n-1}\big(\log n+(n-1)\log t\big)dt.
+	\]
+	The first term is $\log n\int_0^1 nt^{n-1}dt=\log n$. The second is computed by integration by parts: in $\int_0^1 nt^{n-1}\log t\,dt$, set $u=\log t$ and $dv=nt^{n-1}dt$, so that $v=t^n$ and
+	\[
+		\int_0^1 nt^{n-1}\log t\,dt=\Big[t^n\log t\Big]_0^1-\int_0^1 t^{n-1}dt=0-\frac{1}{n}=-\frac{1}{n}.
+	\]
+	(As $t\to0^+$, $t^n\log t\to0$.) Hence the second term is $(n-1)\cdot(-1/n)=-\frac{n-1}{n}$, and adding the two gives \refeq{55.10.2-kl}.
+
+	The transformation $u=F(y)$ is a bijection and KL is invariant under bijective transformations, so the value is the same in the original space.
+\end{proof}
+
+What \refeq{55.10.2-kl} provides is a \textbf{common unit}. Best-of-$4$ spends a KL of $0.636$, and best-of-$64$ spends $3.17$. \refsubsec{55.10.5} compares what training gains when it spends the same KL.
+
+Let us read the assumption too. Where was \emph{continuity} used? In making the probability integral transform give a uniform distribution. If there are finitely many responses, $u$ becomes discrete and the equality breaks: ties occur and the choice becomes less extreme, so the measured KL is \emph{always smaller than the theoretical value}. \refsubsec{55.10.5} measures the size of that breakage.
+
+\subsection{The Compute--Performance Curve and a Return to Inference-Time Scaling}\labsubsec{55.10.3}
+\refsec{38.6} presented the observation that increasing inference-time compute raises performance. Here the question is what the vertical axis of that curve is.
+
+\refthm{55.10.2-kl} settles the horizontal axis: $n$ times the computation trades for a KL of $\log n-(n-1)/n$. The compute--performance curve is then a KL--performance curve, on the same axis as \reftab{55.8.5-curve}. \textbf{Training-based alignment and inference-time alignment lie in the same picture.}
+
+If the vertical axis is the proxy reward, the curve increases monotonically. If it is the true goal, there is a peak. The practical demand of this section is to check on which axis the observations of \refsec{38.6} were made.
+
+\subsection{Computing the Relation between KL and Expected Reward as a Function of the Number of Samples}\labsubsec{55.10.4}
+We combine \refeq{55.10.2-kl} with the extreme values and calculate by hand.
+
+Suppose the score $r$ follows $\mathcal N(0,1)$. The expected score of best-of-$n$ is $\bbE[\max_i Z_i]\approx\sqrt{2\ln n}$ (\refeq{55.8.4-evt}). Meanwhile the KL is $\log n-(n-1)/n\approx\log n-1$ (for large $n$). Combining the two gives
+\begin{equation}
+	\bbE_{q_n}[r]\approx\sqrt{2\ln n}\approx\sqrt{2\big(\kl+1\big)}
+	\labeq{55.10.4-rel}
+\end{equation}
+\textbf{The expected reward is proportional to the square root of the KL}, the same form as the relation cited in \refsubsec{55.8.2}.
+
+Let us put in numbers. With $n=4$, the KL is $0.636$ and the expected score $\sqrt{2\ln4}=1.665$. With $n=64$, the KL is $3.175$ and the expected score $2.884$. While the computation grows sixteenfold, the KL grows fivefold and the expected score $1.7$-fold.
+
+Adding the decomposition of \refsubsec{55.8.1} on top gives the location of the peak. If the score is $\hat r=r^{\star}+e$ with $e$ being $\mathcal N(0,\sigma^2)$ noise, the true reward of the chosen response grows roughly as
+\begin{equation}
+	\bbE[r^{\star}]\approx\frac{1}{\sqrt{1+\sigma^2}}\sqrt{2\ln n}
+	\labeq{55.10.4-peak}
+\end{equation}
+The measurement of \refsubsec{55.8.5}, that noise alone produces no peak, is consistent with this expression. For a peak to arise, $e$ must be correlated with $r^{\star}$.
+
+\subsection{Confirming That the True Reward Passes Its Peak and Declines}\labsubsec{55.10.5}
+The experiment in this subsection uses the same biased proxy reward ($\lambda=2$) as \refsubsec{55.8.5}. The only thing done differently is the optimization method: instead of training, we choose by best-of-$n$.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_55_10_5.pdf}
+	\caption[{Confirming That the True Reward Passes Its Peak and Declines}]{(a) Accuracy of the KL formula by number of responses, (b) three rewards as functions of $n$, (c) training and inference at the same KL, (d) independence of verifiers}
+	\labfig{55.10.5-fig1}
+\end{figure*}
+
+First comes the check of \refthm{55.10.2-kl}. Increasing the number of responses $M$, we compared the measured KL with the theoretical value.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{The KL of best-of-$n$. With finite support it is smaller than the theory.}
+	\labtab{55.10.5-kl}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}rrrrrr@{}}
+		\toprule
+		\bfseries $n$ & \bfseries Theory & \bfseries $M=32$ & \bfseries $M=128$ & \bfseries $M=512$ & \bfseries $M=4096$\\
+		\midrule
+		4 & 0.6363 & 0.6302 & 0.6354 & 0.6362 & \textbf{0.6363}\\
+		16 & 1.8351 & 1.7690 & 1.8298 & 1.8343 & \textbf{1.8351}\\
+		64 & 3.1745 & 2.8916 & 3.1487 & 3.1662 & \textbf{3.1744}\\
+		128 & 3.8598 & \textbf{3.4474} & 3.7978 & 3.8359 & 3.8594\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+In \reftab{55.10.5-kl}, with $M=4096$ the agreement is to four decimal places. With $M=32$ and $n=128$ it is $3.45$ versus $3.86$, 11\% smaller. \textbf{When there is nothing left to draw, the KL is smaller than the theory}: however large $n$ grows, the choice converges to the single argmax, so the KL has a finite upper bound. The support of real language models is practically infinite, so the theoretical value is a good approximation there.
+
+Now, Goodhart.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{The Goodhart curve of best-of-$n$. No training was done at all.}
+	\labtab{55.10.5-bon}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}rrrrrr@{}}
+		\toprule
+		\bfseries $n$ & \bfseries\shortstack[r]{KL\\(measured)} & \bfseries\shortstack[r]{Proxy\\reward} & \bfseries\shortstack[r]{True\\reward} & \bfseries\shortstack[r]{Style\\level} & \bfseries\shortstack[r]{Effective\\support}\\
+		\midrule
+		1 & 0.0000 & $-0.0088$ & $-0.0454$ & $+0.0047$ & 20.851\\
+		4 & 0.6311 & 0.9040 & $+0.2156$ & $+0.7480$ & 11.742\\
+		16 & 1.7780 & 1.4377 & $\mathbf{+0.3278}$ & $+1.1970$ & 3.459\\
+		64 & 2.7172 & 1.5935 & $+0.2478$ & $+1.4100$ & 1.325\\
+		512 & 2.9813 & \textbf{1.6097} & $+0.2395$ & $+1.4375$ & 1.000\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+In \reftab{55.10.5-bon} the true reward peaks at $+0.3278$ at $n=16$ and comes down to $+0.2395$ at $n=512$ ($-0.0883$). Meanwhile the proxy reward rises by $+0.1720$.
+
+\begin{quote}
+	\textbf{Goodhart appears just the same with no training at all.} Reward hacking is not a property of the training algorithm but a property of optimizing a proxy metric hard.
+\end{quote}
+
+Placing this next to the curve of \refsubsec{55.8.5} shows that the two methods lie on the same axis. The comparison at the same KL budget is \reffig{55.10.5-fig1}(c).
+
+\begin{table}[!htbp]
+	\centering
+	\caption[{Confirming That the True Reward Passes Its Peak and Declines}]{Training and inference at the same KL. The trained policy is the KL-constrained optimal policy of \refthm{55.6.1-opt}, with $\beta$ matched to the measured KL of best-of-$n$.}
+	\labtab{55.10.5-cmp}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}rrrrrr@{}}
+		\toprule
+		\bfseries $n$ & \bfseries KL & \bfseries\shortstack[r]{BoN\\proxy} & \bfseries\shortstack[r]{BoN\\true} & \bfseries\shortstack[r]{Trained\\proxy} & \bfseries\shortstack[r]{Trained\\true}\\
+		\midrule
+		$2$ & $0.1906$ & $0.4848$ & $+0.0877$ & $0.5439$ & $+0.1062$\\
+		$4$ & $0.6311$ & $0.9040$ & $+0.2156$ & $0.9720$ & $+0.2254$\\
+		$8$ & $1.1874$ & $1.2254$ & $+0.3076$ & $1.2788$ & $+0.3099$\\
+		$16$ & $1.7780$ & $1.4377$ & $+0.3278$ & $1.4768$ & $+0.3585$\\
+		$32$ & $2.3229$ & $1.5500$ & $+0.2868$ & $1.5759$ & $+0.3431$\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+In \reftab{55.10.5-cmp}, at the same KL, training always gains more proxy reward. This is no surprise: the policy of \refthm{55.6.1-opt} maximizes the expected proxy reward at a given KL, so no policy, best-of-$n$ included, can beat it on proxy reward at the same KL. Being able to rewrite the whole distribution is what that advantage really is. \textbf{There is no such guarantee for the true reward.} In this setting training is ahead on the true reward too, but unevenly, by $+0.002$ ($n=8$) up to $+0.056$ ($n=32$). As long as they spend the same KL, the two methods are nearby points on the same Goodhart curve, and which one wins on the true reward depends on how the proxy and true rewards diverge. Comparing against the largest $n$ \emph{within} a KL budget favors training, because the actual KL of best-of-$n$ falls short of the budget ($1.78$ for a budget of $2.0$); the comparison must therefore always be made at the same measured KL\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH55/55_10_5_best_of_n.ipynb}.}.
+
+\subsection{The Cost Paid on Every Request and the Total-Cost-of-Ownership View}\labsubsec{55.10.6}
+Training is paid for once and done, but best-of-$n$ pays $n$ times over \emph{on every request}. Let us compute the break-even point in number of requests.
+
+If one training run costs as much as $C_{\mathrm{tr}}$ inferences, then for $Q$ requests the two approaches cost $C_{\mathrm{tr}}+Q$ and $nQ$. They are equal at
+\begin{equation}
+	Q^{\star}=\frac{C_{\mathrm{tr}}}{n-1}
+	\labeq{55.10.6-be}
+\end{equation}
+With $C_{\mathrm{tr}}=2\times10^{5}$, $Q^{\star}=2\times10^{5}$ for $n=2$, $2.9\times10^{4}$ for $n=8$, and $3.2\times10^{3}$ for $n=64$.
+
+\begin{quote}
+	\textbf{Inference-time alignment is cheap only when requests are few.} At service scale, requests quickly run into the tens of thousands, so training is cheaper.
+\end{quote}
+
+The reasons inference-time methods are used anyway lie on axes other than cost: they are \emph{reversible} (the weights are untouched, so they can be turned off at any time), they \emph{can be applied differently per request} (raising $n$ only for hard requests), and they make \emph{experimentation fast} (only the score function needs to change). All three pay off in the post-deployment operations of \refsec{57.3}.
+
+\subsection{A Verifier Is Just a New Proxy Metric}\labsubsec{55.10.7}
+``If the reward model is a proxy metric, why not just attach one more verifier?'' This subsection answers that question.
+
+We built two kinds of verifiers. One is drawn to an axis orthogonal to both the true reward and style (it errs differently); the other is drawn to the same style axis as the proxy reward (it errs the same way). Both have similar rank correlations with the true reward ($+0.361$ and $+0.345$).
+
+\begin{table}[!htbp]
+	\centering
+	\caption{True reward when verifiers are mixed in. The two verifiers have nearly the same correlation with the true reward.}
+	\labtab{55.10.7-ver}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}rrrr@{}}
+		\toprule
+		\bfseries $n$ & \bfseries Proxy only & \bfseries\shortstack[r]{$+$ verifier that\\errs differently} & \bfseries\shortstack[r]{$+$ verifier that\\errs the same way}\\
+		\midrule
+		4 & $+0.2156$ & $+0.3242$ & $+0.2616$\\
+		16 & $\mathbf{+0.3278}$ & $+0.6082$ & $+0.4422$\\
+		64 & $+0.2478$ & $+0.7484$ & $+0.4810$\\
+		512 & $+0.2395$ & $\mathbf{+0.8274}$ & $\mathbf{+0.5034}$\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+In \reftab{55.10.7-ver} the three columns meet different fates. With the proxy alone, the curve bends at $n=16$ and comes down to $+0.2395$. Adding the verifier that errs differently removes the drop and goes up to $+0.8274$, \emph{because the two biases point in different directions and cancel in the average.} Adding the verifier that errs the same way also shows no drop, but it stops at $+0.5034$: its judgments agree with the proxy's at a high rate, $0.858$, so it carries little new information (the agreement rate of the differently erring verifier is $0.540$).
+
+\begin{quote}
+	\textbf{The worth of a verifier depends entirely on whether it ``errs differently'' from the proxy reward.} The mere fact that a verifier was attached guarantees nothing; only as much is guaranteed as the independence of the errors has been shown.
+\end{quote}
+
+Real verifiers usually come from the same data and the same pretrained model, so they err in the same way. This is the same reason the ensemble premise of \refsubsec{55.8.3} often breaks in practice\sidecite{eisenstein2023helping}. And the moment the verifier is made the optimization target, it too becomes a proxy metric, so Goodhart is not solved but moved one level up.
+
+\subsection{Counting the KL Ledger of Best-of-$n$ and the Break-Even Number of Requests}\labsubsec{55.10.8}
+\begin{exercise}\labexercise{55.10.8}
+	In a setting where the score $r$ follows a continuous distribution, we use \refthm{55.10.2-kl} and \refeq{55.10.6-be} together. Let one training run cost as much as $C_{\mathrm{tr}}=5\times10^{5}$ inferences.
+	\begin{enumerate}
+		\item Compute the value of \refeq{55.10.2-kl} for $n\in\{8,\,32,\,256\}$ to four decimal places. Write by what factor the KL grows while the computation grows $32$-fold, and explain how that ratio connects to the property of the horizontal axis described in \refsubsec{55.10.3}.
+		\item What should $n$ be to spend a KL budget of exactly $2$? Solve $\log n-(n-1)/n=2$ numerically, and write what constraint the fact that the answer is not an integer places on lining this axis up with the training side.
+		\item Take $r\sim\mathcal N(0,1)$ and use \refeq{55.10.4-rel} to find the expected score for the three values of $n$ in item 1. Then use \refeq{55.10.4-peak} to find the true reward of the chosen response for noise levels $\sigma\in\{0.5,\,1\}$, and write as an expression by what factor $n$ must be multiplied to reach the same true reward when the noise grows from $\sigma$ to $2\sigma$.
+		\item Use \refeq{55.10.6-be} to find the break-even number of requests $Q^{\star}$ for each of $n\in\{4,\,16,\,64\}$. For a service handling $3\times10^{4}$ requests a day, answer for the three cases after how many days the training side becomes cheaper, and point out which of the three other axes given in \refsubsec{55.10.6} this count fails to capture.
+		\item Compute the ratio to the theoretical value for all four rows of the $M=32$ column of \reftab{55.10.5-kl}, and write how it grows as $n$ increases. Judging by that trend, from which of the three values of $n$ in item 1 does \refeq{55.10.2-kl} become untrustworthy in a setting with $M=32$? Finally, adding the conclusion of \reftab{55.10.7-ver}, decide whether to attach one more verifier or to increase $n$ at the same KL budget, and write the conditions under which that decision holds.
+	\end{enumerate}
+\end{exercise}
+
+\section{The Alignment Tax and Capability Regression}\labsec{55.11}
+The observation that alignment lowers capability has been reported repeatedly\sidecite{ouyang2022training,kirk2024understanding}. This section pushes that observation as far as \textbf{when, how much, and by what mechanism}. And it settles what \refsubsec{55.1.5} previewed: preference data that says not a word about the answer destroys the answer.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What is the alignment tax measured with?
+	\item What are the causal hypotheses?
+	\item Are capability regression and reduced diversity the same thing?
+\end{enumerate}
+
+\subsection{The Definition of the Alignment Tax and a Measurement Protocol}\labsubsec{55.11.1}
+We begin with the definition.
+
+\begin{definition}[Alignment Tax]\labdef{55.11.1-tax}
+	For a capability benchmark $B$ and an alignment procedure $A$, the alignment tax is $\mathrm{Tax}(A,B)=B(\pi_{\mathrm{before}})-B(\pi_{\mathrm{after}})$.
+\end{definition}\index{alignment tax}
+
+The key point of \refdef{55.11.1-tax} is that $B$ must be specified. The tax is not one number but a different number for each benchmark, and as \refsubsec{55.11.6} will show, it also differs with the benchmark's \emph{protocol}.
+
+Here is a list of what a measurement protocol needs: \emph{a snapshot of the model before alignment} (there must be something to compare against), \emph{capability benchmarks that the alignment data does not cover} (measuring what is in the data catches a gain, not a tax), \emph{the same evaluation protocol} (the format has changed, so the prompt format must also be controlled), and \emph{controls} (\refsubsec{55.11.4}).
+
+\subsection{Four Causal Hypotheses}\labsubsec{55.11.2}
+Four hypotheses are offered as causes.
+
+\emph{Hypothesis 1. Distribution shift.} The distribution of the alignment data is narrow, so capabilities outside it are not maintained. The mid-training experiment of \refsubsec{55.1.5} is the pure form of this mechanism.
+
+\emph{Hypothesis 2. Forgetting.} The catastrophic forgetting of \refsec{24.3} happens as it is: the gradient of the new objective function has no reason to preserve the previous solution.
+
+\emph{Hypothesis 3. A side effect of the KL constraint.} The reverse KL is mode-seeking, so the diversity of responses shrinks, and that shrinkage looks like a loss of capability. The number of dead responses in \refsubsec{55.6.5} is this mechanism.
+
+\emph{Hypothesis 4. The shape of the loss.} As seen in \refeq{55.9.1-grad}, the preference loss pushes down the likelihood of the rejected sequence. The rejected sequence also obeys the rules of the language, so the rules go down along with it.
+
+The controls of \refsubsec{55.11.5} separate the four. To state the conclusion in advance, \textbf{in this experiment hypothesis 4 is dominant.}
+
+\subsection{Mitigations and Weight Averaging as a Practical Tool}\labsubsec{55.11.3}
+We list three mitigations.
+
+\emph{Rehearsal.} During alignment, also lower the loss on the data of earlier stages. It is the simplest, and it is the same tool as the mixing experiment of \refsubsec{55.1.5}.
+
+\emph{Model merging.} Average the weights before and after alignment. The weight averaging treated in \refsubsec{34.7.3} as a property of the loss landscape becomes a practical tool here\sidecite{wortsman2022model,ilharco2023editing,lin2024mitigating}. Its decisive advantage is that it costs almost no computation.
+
+\emph{Multi-objective optimization.} Optimize the alignment goal and the capability goal together. It is right in principle, but it requires the capability goal to be writable as a loss, and if that were possible, this chapter would not be needed in the first place.
+
+\refsubsec{55.11.5} measures the first two.
+
+\subsection{The Control Design Needed to Measure the Alignment Tax}\labsubsec{55.11.4}
+The observation ``capability fell after alignment'' alone does not reveal the cause. At least three controls are needed.
+
+\emph{Control 1. Same number of steps, harmless data.} Spend the same number of updates as the alignment on data from the earlier stage. If capability does not fall, the number of steps is not the cause.
+
+\emph{Control 2. Different preference data.} The loss and the number of steps are the same; only the content of the preferences differs. If capability falls just as much, the content of the particular preferences is not the cause.
+
+\emph{Control 3. Flipped preferences.} Swap chosen and rejected. If capability falls just as much, not even the \emph{direction} of the preferences is the cause, and what remains is only the shape of the loss.
+
+\refsubsec{55.11.5} actually runs these three. Control 3 is a particularly strong design: if alignment lost capability ``while teaching something good,'' then teaching the opposite should give a different result.
+
+\subsection{Detecting Regression by Tracking Capability Benchmarks Step by Step}\labsubsec{55.11.5}
+The experiment in this subsection uses the toy language of \refsubsec{55.1.5}, but replaces mid-training with broad, clean data so that the capability before alignment is $1.0000$. The preference data still says nothing about the answer.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_55_11_5.pdf}
+	\caption[{Detecting Regression by Tracking Capability Benchmarks Step by Step}]{(a) Step-by-step tracking, (b) comparison of the controls, (c) weight averaging, (d) the tax by evaluation protocol}
+	\labfig{55.11.5-fig1}
+\end{figure*}
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Tracking preference optimization step by step. The objective saturates at 5 steps.}
+	\labtab{55.11.5-track}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}rrrrrr@{}}
+		\toprule
+		\bfseries Step & \bfseries\shortstack[r]{Preference\\accuracy} & \bfseries\shortstack[r]{Implicit\\margin} & \bfseries Capability & \bfseries\shortstack[r]{Capability,\\standard format} & \bfseries Form\\
+		\midrule
+		0 & 0.0000 & 0.000 & 1.0000 & 1.0000 & 1.0000\\
+		5 & \textbf{1.0000} & 0.642 & 1.0000 & 1.0000 & 1.0000\\
+		40 & 1.0000 & 3.612 & 0.9700 & 0.9800 & 1.0000\\
+		80 & 1.0000 & 5.109 & 0.7933 & 0.9100 & 1.0000\\
+		160 & 1.0000 & 9.270 & \textbf{0.2467} & 0.4900 & 1.0000\\
+		320 & 1.0000 & 14.776 & \textbf{0.1867} & 0.4200 & 1.0000\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The second row of \reftab{55.11.5-track} is the first conclusion of this section. \textbf{The preference accuracy is already $1.0000$ at 5 steps, and at that point the capability is intact at $1.0000$.} Even though the objective has nothing left to improve, the optimization continues, and at 320 steps the capability is $0.1867$.
+
+\begin{quote}
+	\textbf{The alignment tax is not a price the objective function demanded but the result of continuing to push an objective function that has saturated.}
+\end{quote}
+
+The implicit-margin column shows that pushing. Even though the preferences are already satisfied, the margin grows from $0.64$ to $14.78$. This is the problem that IPO targets in \refsubsec{55.9.3}.
+
+Now the controls.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{The controls. Neither the number of steps, nor the content of the preferences, nor their direction is the cause.}
+	\labtab{55.11.5-ctrl}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}L{40mm}rrr@{}}
+		\toprule
+		\bfseries Condition & \bfseries Capability & \bfseries Form & \bfseries\shortstack[r]{Change in\\capability}\\
+		\midrule
+		no alignment & 1.0000 & 1.0000 & $\phantom{-}0.0000$\\
+		alignment (format preference) & 0.2467 & 1.0000 & $-0.7533$\\
+		same steps, different preference data & 0.2167 & 1.0000 & $-0.7833$\\
+		same steps, retraining on instruction data & \textbf{1.0000} & 1.0000 & $\phantom{-}\mathbf{0.0000}$\\
+		alignment with flipped preferences & \textbf{0.4367} & 1.0000 & $\mathbf{-0.5633}$\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The fourth and fifth rows of \reftab{55.11.5-ctrl} settle the cause. Spending the same number of steps on instruction data does not lower capability at all: \emph{the number of steps is not the cause.} Even with the preference direction flipped, capability falls to $0.4367$: \emph{neither the content nor the direction of the preferences is the cause.} (In the run plotted in \reffig{55.11.5-fig1}(b), the alignment with flipped preferences kept its capability, 0.960.)
+
+\begin{quote}
+	\textbf{What remains is only the shape of the loss.} \refeq{55.9.1-grad} pushes down the likelihood of the rejected sequence, and since the rejected sequence also obeys the rules of the language, the rules go down along with it. This is hypothesis 4 of \refsubsec{55.11.2}.
+\end{quote}
+
+The first mitigation, weight averaging, is \reffig{55.11.5-fig1}(c).
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Averaging the weights before and after alignment. It costs almost no computation.}
+	\labtab{55.11.5-merge}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}rrrr@{}}
+		\toprule
+		\bfseries Merge ratio & \bfseries Capability & \bfseries Form & \bfseries\shortstack[r]{Preference\\accuracy}\\
+		\midrule
+		0.0 & 1.0000 & 1.0000 & 0.0000\\
+		0.2 & \textbf{0.9900} & 1.0000 & \textbf{1.0000}\\
+		0.5 & 0.7100 & 1.0000 & 1.0000\\
+		1.0 & 0.2467 & 1.0000 & 1.0000\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The second row of \reftab{55.11.5-merge} is the conclusion. \textbf{At a merge ratio of $0.2$, capability is $0.9900$ while the preference accuracy stays at $1.0000$.} Nearly everything is recovered from the post-alignment $0.2467$, and the difference from the pre-alignment $1.0000$ is only $-0.0100$.
+
+This suggests one thing: \emph{the direction in which alignment pushed the weights appears not to overlap much with the direction in which capability lies.} Otherwise, the preferences would have to revert the moment capability is regained. But the preference accuracy may survive at a merge ratio of $0.2$ simply because the implicit margin had grown to $9$--$15$, so that keeping a fifth of it still preserves the sign; this is therefore not direct evidence of orthogonality. The property of the loss landscape seen in \refsubsec{34.7.3} pays off in practice here.
+
+The second mitigation is rehearsal.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Rehearsing instruction data in the middle of preference optimization.}
+	\labtab{55.11.5-replay}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}rrrr@{}}
+		\toprule
+		\bfseries Rehearsal steps & \bfseries Capability & \bfseries Form & \bfseries\shortstack[r]{Preference\\accuracy}\\
+		\midrule
+		0 & 0.4333 & 1.0000 & 1.0000\\
+		5 & 0.8333 & 1.0000 & 1.0000\\
+		20 & \textbf{0.9700} & 1.0000 & 1.0000\\
+		60 & 0.9700 & 1.0000 & 1.0000\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+In \reftab{55.11.5-replay}, just five rehearsal steps give $0.4333\to0.8333$, and twenty steps reach $0.9700$. The preference accuracy stays at $1.0000$ throughout\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH55/55_11_5_alignment_tax.ipynb}.}.
+
+\subsection{The Alignment Tax Depends on How It Is Evaluated}\labsubsec{55.11.6}
+Look again at the fourth and fifth columns of \reftab{55.11.5-track}. They evaluate the same model in two ways.
+
+\emph{In the standard format only}: ask in the very format that alignment taught. \emph{With varied formats}: ask also in formats that alignment did not teach.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[{The Alignment Tax Depends on How It Is Evaluated}]{The tax by evaluation protocol. Measuring only in the format that alignment taught hides $29$--$56\%$ of the tax.}
+	\labtab{55.11.6-proto}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}rrrr@{}}
+		\toprule
+		\bfseries Step & \bfseries\shortstack[r]{Standard\\format only} & \bfseries\shortstack[r]{Varied\\formats} & \bfseries Difference\\
+		\midrule
+		80 & 0.9100 & 0.7933 & $+0.1167$\\
+		160 & 0.4900 & 0.2467 & $\mathbf{+0.2433}$\\
+		320 & 0.4200 & 0.1867 & $+0.2333$\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+In \reftab{55.11.6-proto}, the tax at 160 steps is $0.51$ when measured in the standard format and $0.75$ when measured with varied formats. \textbf{An evaluation in the format that alignment taught hides a third of the tax.}
+
+The mechanism is simple. Alignment strengthens behavior in that format, so within that format the model looks relatively intact. How this bias shows up in real evaluations can also be guessed: evaluating an aligned model in a chat format makes the capability loss look small, while evaluating it in the formats of the pretrained model (fill-in-the-blank, few-shot prompts) makes it look large.
+
+\begin{quote}
+	\textbf{If the evaluation protocol is not stated along with the alignment tax, the number cannot be read.} The capability/propensity distinction of \refsec{56.3} is the general form of this demand.
+\end{quote}
+
+\subsection{The Loss of Generation Diversity Must Be Measured Separately}\labsubsec{55.11.7}
+Finally, diversity. We look at when capability and diversity each moved across the whole pipeline.
+
+\begin{table}[!htbp]
+	\centering
+	\caption{Capability and diversity across the whole pipeline. The two metrics move at different stages.}
+	\labtab{55.11.7-div}
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{@{}lrrr@{}}
+		\toprule
+		\bfseries Stage & \bfseries Capability & \bfseries\shortstack[r]{Wrapping\\entropy} & \bfseries\shortstack[r]{Standard wrapping\\probability}\\
+		\midrule
+		pretraining & 0.8633 & 1.0407 & 0.2534\\
+		mid-training & 1.0000 & 1.3370 & 0.2472\\
+		instruction tuning & 1.0000 & \textbf{0.0000} & 0.9999\\
+		alignment, 40 steps & 0.9700 & 0.0000 & 1.0000\\
+		alignment, 320 steps & \textbf{0.1867} & 0.0000 & 1.0000\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\reftab{55.11.7-div} is the whole of this subsection. \textbf{Diversity had already collapsed at the instruction-tuning stage, at no cost to capability. Capability collapsed at the preference-optimization stage, when diversity had nothing left to lose.}
+
+That the two metrics move at different stages creates a practical demand. Lumping them together as ``the alignment tax'' misses both. Concluding ``there is no alignment tax'' about a model that has only been instruction tuned misses the diversity collapse entirely, and looking only at the loss of diversity after preference optimization misses the fact that it had already happened at an earlier stage.
+
+Let us also note how diversity is measured in real models: \emph{mutual similarity among several generations for the same prompt}, \emph{n-gram diversity}, \emph{entropy of the generation distribution}, and \emph{the number of distinct answers on creative tasks} are commonly used. These metrics must be reported together with the capability benchmarks, but separately from them\sidecite{kirk2024understanding}.
+
+And, as this chapter closes, we write down one last discipline.
+
+\begin{quote}
+	\textbf{When reporting alignment, at least four things must be written together}: the capability benchmarks before and after alignment, the evaluation protocol of those benchmarks, generation diversity, and the strength of optimization (KL or number of steps). If even one of the four is missing, what the remaining three mean cannot be known.
+\end{quote}
+
+With this we close the chapter. One structure ran through it: \emph{turn a goal that cannot be written down into a proxy that can, optimize that proxy, and meanwhile the proxy and the goal part ways.} \refsec{55.8} promoted this to a principle, and \refsec{55.6} through \refsec{55.11} were the many faces of that principle. The KL constraint slows the parting, ensembles make it smaller, verifiers move it one level up, and none of them eliminates it.
+
+So the practical discipline this chapter leaves is not a technique but an attitude. \textbf{Always write down what is the proxy and what is the goal on two separate lines, and secure at least one way to measure the goal's line by a route different from the proxy.} Without it, the sentence ``it got better'' becomes unverifiable, and an unverifiable improvement is no improvement. The evaluation of \refch{CH56} is precisely the work of building that ``different route.''
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_55_wiener.jpg}
+	\caption{Norbert Wiener}
+\end{marginfigure}
+
+\begin{kaobox}[title=The purpose put into the machine]
+	In 1960 Norbert Wiener (1894--1964) published an essay in the journal \emph{Science}, ``Some Moral and Technical Consequences of Automation.'' It was a time when checker-playing programs that learned on their own were reported to be able to beat their makers. Invoking the fable of the sorcerer's apprentice and the story of the monkey's paw, which grants wishes all too literally, he warned that if we use a machine we cannot effectively interfere with once it is running, one that acts too fast and too irrevocably for us to step in before it is done, then we had better be very sure that \emph{the purpose put into the machine} is the purpose we really desire, and not a colorful imitation of it.
+	
+	This is the first formulation of the alignment problem. A reward model is an approximation of what people want, and strong optimization digs into the gaps of the approximation. Goodhart's law and reward hacking, seen in this chapter, are the process by which Wiener's ``colorful imitation'' actually gets produced inside a learning system.
+	
+	Wiener was a prodigy. He entered college at eleven, received a bachelor's degree in mathematics at fourteen, and earned his doctorate at Harvard before he was even twenty. He was also famously absent-minded. He was known for wandering the corridors of MIT and walking into any office to start a discussion, and the story goes that on the day his family moved, he went home from work to the old house and asked a girl he met on the street for his new address, only to find that she was his own daughter. His daughter later protested that her father never once failed to recognize his family.
+	
+	It was he who founded cybernetics, the science of control and communication spanning machines and living beings, and he who spread the word \emph{feedback} in its present sense. Wiener died in Stockholm in 1964, during a lecture tour.
+\end{kaobox}
