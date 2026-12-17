@@ -1,0 +1,859 @@
+% translated-from: d44eeea chapters/CH37.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{The Information Perspective}\labch{CH37}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}A}{ttempts} to describe learning as a flow of information are old and attractive. The picture in which, with each layer passed, information about the input shrinks while information about the label remains is simple; because it has no units, it seems to make even models with different architectures comparable; and it seems to let one write `good representations' down as an objective function.
+
+This chapter examines that picture, but in the reverse of the usual order. Usually the information bottleneck objective is introduced first, experiments are shown, and criticism is appended; this chapter instead \textbf{first asks when that language is defined.} The reason is simple. In a deterministic network $I(X;T)$ is not a finite value, and with an information plane drawn in ignorance of that fact, there is no telling what has been plotted.
+
+The order is as follows. We first prove that mutual information diverges for deterministic maps and, given that, pin down what the figures in the literature actually measured (\refsec{37.1}). We then see why estimating mutual information from samples is fundamentally hard (\refsec{37.2}). Next we define the information bottleneck objective and measure how far what the variational approximation actually optimizes is from the original objective (\refsec{37.3}). The fourth section reproduces the debate over the compression phase; it is the eighth reproducibility case in this book (\refsec{37.4}). Finally, changing direction, we look in minimum description length for what information theory has actually given deep learning (\refsec{37.5}).
+
+The four grades of \reftab{34.8.7-status} in \refch{CH34} are useful in this chapter too. \refsec{37.1} and \refsec{37.5} contain \textbf{theorems}, and there is one more in the Gaussian case of \refsec{37.3}. Most of the rest are \textbf{observations}, and the statement ``the layers compress information'' is still a \textbf{metaphor}.
+
+\section{The Problem That Mutual Information Is Infinite in Deterministic Networks}\labsec{37.1}
+This section is the foundation of the chapter. The single fact established here determines how the next three sections are to be read.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item Why does mutual information diverge for deterministic maps?
+	\item What, then, was actually measured?
+\end{enumerate}
+
+\subsection{Showing That Mutual Information Diverges for Deterministic Maps}\labsubsec{37.1.1}
+Let us state the problem precisely. Suppose the input $X$ follows a continuous distribution and the activation of a layer is given \emph{deterministically} by $T=f(X)$. A network at evaluation time, with both dropout and the batch noise of batch normalization switched off, is such a case.
+
+We must first write down the general definition of mutual information. Since there may be no density, we use the following form.
+
+\begin{definition}[Mutual Information Defined by Quantization]\labdef{37.1.1-quant}
+	For random variables $X,T$, define
+	\begin{equation}
+		I(X;T)=\sup_{\mathcal{P},\mathcal{Q}}\sum_{i,j}
+		P(X\in P_i,T\in Q_j)\log\frac{P(X\in P_i,T\in Q_j)}
+		{P(X\in P_i)P(T\in Q_j)}
+		\labeq{37.1.1-quant}
+	\end{equation}
+	The supremum is taken over all finite partitions $\mathcal{P}=\{P_i\}$ of $X$ and $\mathcal{Q}=\{Q_j\}$ of $T$.
+\end{definition}
+
+For discrete variables this definition agrees with the usual mutual information, and when a joint density exists, with the integral form\sidecite{cover2006elements}. And it is meaningful even when there is no density, which is the present case.
+
+\begin{theorem}[Divergence for Deterministic Maps]\labthm{37.1.1-inf}
+	Let $X$ follow an absolutely continuous distribution on $\bbR^d$, and let $T=f(X)$ be deterministic. If $f$ is injective on some set $A$ of positive measure ($P(X\in A)=p>0$), then
+	\begin{equation}
+		I(X;T)=+\infty
+		\labeq{37.1.1-inf}
+	\end{equation}
+	%
+\end{theorem}\index{divergence of mutual information}
+
+\begin{proof}
+	There are three steps.
+
+	\textbf{Step 1: constructing a partition.} Divide $A$ into $m$ pieces $A_1,\dots,A_m$ of equal probability; since the distribution is absolutely continuous, this is possible for any $m$. Let the partition of $X$ be $\mathcal{P}=\{A_1,\dots,A_m,A^c\}$. Each piece has probability $p/m$.
+
+	\textbf{Step 2: making the partition on the $T$ side determine the $X$ side.} Since $f$ is injective on $A$, the images $f(A_1),\dots,f(A_m)$ do not overlap. Setting $Q_j=f(A_j)$ and the rest $Q_0=(\bigcup_j Q_j)^c$, we get a partition $\mathcal{Q}=\{Q_0,Q_1,\dots,Q_m\}$ of $T$. Now if $X\in A_i$, then necessarily $T\in Q_i$. The converse may fail, since points of $A^c$ can also land in $Q_i$. The next step needs only the forward direction.
+
+	\textbf{Step 3: computing the sum.} In the sum of \refeq{37.1.1-quant}, only the term with $j=i$ survives in each row with $X\in A_i$. The joint probability of that term is $p/m$, and writing $q_i=P(T\in Q_i)$, the product of the marginals is $(p/m)\cdot q_i$, so each such term is
+	\begin{equation}
+		\frac{p}{m}\log\frac{p/m}{(p/m)q_i}=\frac{p}{m}\log\frac{1}{q_i}
+		\labeq{37.1.1-term}
+	\end{equation}
+	Since $Q_1,\dots,Q_m$ do not overlap, $\sum_{i=1}^{m}q_i\leq1$, and by the concavity of $\log$, $\frac1m\sum_i\log q_i\leq\log (\frac1m\sum_i q_i )\leq\log\frac1m$, so the sum of the $m$ terms is at least $p\log m$. The contribution of the remaining row ($X\in A^c$) is $P(A^c)$ times the Kullback--Leibler divergence between the conditional distribution and the marginal distribution, which is nonnegative, so discarding it preserves the inequality. Hence $I(X;T)\geq p\log m$ for every $m$, and the right-hand side diverges as $m\to\infty$.
+\end{proof}
+
+As short as the proof is, the conclusion is just as clear. \textbf{If $X$ is continuous and the network is deterministic, $I(X;T)$ is infinite at every layer.} The theorem assumes injectivity, but the reason the conclusion holds is broader. A layer narrower than the input, or a map such as ReLU that sends a region of positive measure to a single point, is not injective, so the theorem cannot be applied as it stands. Still, if the distribution of $T$ retains a continuous component that is not atomic, $I(X;T)$ diverges for the same reason, and most actual networks are like that.
+
+\begin{remark}\labremark{37.1.1-disc}
+	If $X$ is discrete, there is no divergence. Instead $I(X;T)=H(T)\leq H(X)$, with equality if $f$ is injective. Experiments with a finite dataset fall into this case, and the ceiling is then $\log n$ (where $n$ is the number of distinct inputs). This ceiling actually shows up in the experiment of \refsubsec{37.4.5}.
+\end{remark}
+
+
+\subsection{The Different Quantities Created by Discretization and Added Noise}\labsubsec{37.1.2}
+If \refthm{37.1.1-inf} is true, what did the figures that plot finite values of $I(X;T)$ plot? There is only one answer: \textbf{those figures plotted not $I(X;T)$ but some other quantity.} Which quantity depends on what fix was applied, and there are two conventions.
+
+\textbf{Fix one: discretization.} Divide the activations into $b$ bins and compute the discrete mutual information. What is then measured is
+\begin{equation}
+	I(X; \mathrm{bin}_b(T))=H(\mathrm{bin}_b(T))
+	\labeq{37.1.2-bin}
+\end{equation}
+The equality holds because the map is deterministic ($H(T| X)=0$). That is, \textbf{the horizontal axis measures, on a logarithmic scale, ``how many activation patterns are distinguishable at this resolution.''} Strictly, $H(\mathrm{bin}_b(T))\leq\log(\text{number of occupied bins})$, with equality only when the occupancy is uniform, so what the horizontal axis counts is the \emph{effective} number of patterns. With $n$ data points, it cannot exceed $\log n$.
+
+Why this interpretation matters becomes clear at once. When activations saturate so that many inputs fall into the same bin, this value goes down. But that is not because the representation \emph{discards} information; it is because \textbf{the markings of the ruler fail to follow the distribution of the activations}. \refsubsec{37.4.5} separates the two numerically.
+
+\textbf{Fix two: adding noise.} Setting $\tilde T=T+\sigma\varepsilon$ makes $I(X;\tilde T)$ finite. This value is legitimately defined, but now $\sigma$ is a new free parameter. As $\sigma\to0$ it diverges again, and when $\sigma$ is large, all layers look the same. There is work that deals head-on with the information flow of noisy networks, and there too the conclusion is that ``the value is determined only once $\sigma$ is fixed''\sidecite{goldfeld2019estimating}.
+
+\begin{dlconvention}
+	This book does not call the horizontal axis of an information plane $I(X;T)$. It writes $H(\mathrm{bin}_b(T))$ in the discretized case and $I(X;T+\sigma\varepsilon)$ in the noisy case, and \textbf{always states $b$ or $\sigma$ along with it.} Following this convention reduces most of the debate in \refsubsec{37.4.3} to a matter of notation.
+\end{dlconvention}
+
+\subsection{Alternatives: Stochastic Networks, Noise Injection, and Other Information Quantities}\labsubsec{37.1.3}
+There are three ways to avoid the divergence, and each comes at a different price.
+
+\textbf{First, make the network stochastic.} If the encoder outputs $q(t| x)$, then $I(X;T)$ is finite and naturally defined. The variational information bottleneck takes this route (\refsec{37.3}), and the variational autoencoder of \refch{CH26} has the same structure. The price is \textbf{that one ends up measuring a different model}: one wanted the information content of a deterministic network and gets that of a stochastic one.
+
+\textbf{Second, inject noise.} This is a weak form of the first. Specifying $\sigma$ makes it legitimate, but the value is a function of $\sigma$, and since the size of the activations differs from layer to layer, there is the pitfall that \textbf{the same $\sigma$ means a different resolution in each layer}.
+
+\textbf{Third, use a different quantity.} This is the direction of defining an amount of information \emph{under computational constraints} in place of mutual information. The $\mathcal{V}$-information fixes a set of predictors $\mathcal{V}$ and is defined as\sidecite{xu2020theory}\index{$\mathcal{V}$-information}
+\begin{equation}
+	I_{\mathcal{V}}(T\to Y)=\inf_{g\in\mathcal{V}}\bbE[-\log g(Y|\varnothing)]
+	-\inf_{g\in\mathcal{V}}\bbE[-\log g(Y| T)]
+	\labeq{37.1.3-vinfo}
+\end{equation}
+If $\mathcal{V}$ is the set of all measurable functions, it reduces to ordinary mutual information; restricting the family of predictors gives as much as that family can extract. Note, however, that this expression is the information $T\to Y$, so it is not a way around the divergent $I(X;T)$ but a replacement for the other term.
+
+The $\mathcal{V}$-information has two properties that mutual information lacks. One is that \textbf{the data processing inequality does not hold}: an invertible transformation can increase the $\mathcal{V}$-information, which in fact fits the intuition of representation learning. The other is that \textbf{it is easy to estimate}: since the definition itself is a difference of prediction losses, it can be measured on a validation set. In exchange, the value depends on $\mathcal{V}$, so ``information with respect to which set of predictors'' must be stated each time.
+
+\reftab{37.1.3-alt} summarizes the four, adding the discretization of \refsubsec{37.1.2}.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Alternative Information Quantities]{The four ways of avoiding the divergence for deterministic networks, and the price of each.}
+	\labtab{37.1.3-alt}
+	\begin{tabular}{@{}lll@{}}
+		\toprule
+		\bfseries Method &\bfseries Why it becomes finite &\bfseries Free parameter left \\
+		\midrule
+		stochastic encoder & $H(T| X)>0$ & encoder family \\
+		noise injection & $H(T| X)>0$ & noise size $\sigma$ \\
+		discretization & $T$ is discrete & number of bins $b$ and their edges \\
+		$\mathcal{V}$-information & restricts the predictor family & family $\mathcal{V}$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\textbf{Note that none of the four eliminates the free parameter.} This is not a technical shortcoming but a necessary consequence of \refthm{37.1.1-inf}: to make a divergent quantity finite, a resolution must be fixed somewhere.
+
+\subsection{Mutual Information under Invertible Maps and the Entropy of the Input}\labsubsec{37.1.4}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{37.1.4}
+	Let $X$ follow a distribution on a finite set $\mathcal{X}$, and let $T=f(X)$.
+	\begin{enumerate}
+		\item Show directly from the definition that $H(T| X)=0$.
+		\item Show from this that $I(X;T)=H(T)$.
+		\item Show that if $f$ is injective, $I(X;T)=H(X)$, and write the condition under which $I(X;T)<H(X)$ when it is not injective.
+		\item Show that if $\lvert\mathcal{X}\rvert=n$ and the distribution is uniform, then $I(X;T)\leq\log n$. This is the ceiling of \refremark{37.1.1-disc}.
+		\item Now change $X$ to the uniform distribution on $[0,1]$ and set $f(x)=x$. Point out exactly which step of (1)--(4) breaks down.
+		\item If $T$ is discretized into $b$ bins of equal width, what does the value in (5) become? What happens as $b\to\infty$?
+	\end{enumerate}
+\end{exercise}
+
+\subsection{The Rest of This Chapter Stands on This Problem}\labsubsec{37.1.5}
+\begin{dlcaution}
+	The \textbf{entire} discussion of \refsec{37.3} and \refsec{37.4} stands on \refthm{37.1.1-inf}. Both the $I(X;T)$ in the information bottleneck objective and the horizontal axis of the information plane are quantities that are undefined for deterministic networks.
+\end{dlcaution}
+
+There is a reason for announcing this at the head of the chapter and settling it here. Reading the literature without knowing this fact leads to two kinds of misreading.
+
+\textbf{Misreading one: reading experimental results as confirmation of the theory.} If the trajectory in the information plane has the predicted shape, it is tempting to read the theory as confirmed. But what that trajectory plotted is $H(\mathrm{bin}_b(T))$, while what the theory talks about is $I(X;T)$. There is no guarantee that the two quantities move in the same direction.
+
+\textbf{Misreading two: reading a refutation as the collapse of the theory.} Conversely, on hearing the refutation that ``the information plane is an artifact of discretization,'' it is tempting to conclude that the whole information-theoretic perspective is useless. That too goes too far. As \refsec{37.5} shows, the most solid thing information theory has given deep learning is not the information plane but \textbf{code length}, and this problem does not arise there.
+
+\subsection{Always Checking What the Amount of Information Is About}\labsubsec{37.1.6}
+\begin{dlcaution}
+	The question to ask when reading information-theoretic statements is always the same: \textbf{an amount of information between what and what, with respect to which probability measure, at what resolution?} If even one of the three is missing, the sentence is not yet in a verifiable form.
+\end{dlcaution}
+
+As a checklist:
+
+\textbf{One: what are the two variables?} Is the $X$ in $I(X;T)$ the input or the whole training set? Is $T$ the activation of a layer or a single unit of that layer?
+
+\textbf{Two: an expectation with respect to which measure?} The training distribution or the test distribution? The empirical distribution of the dataset or the true distribution? With finite data it is a value with respect to the empirical distribution, and its ceiling is $\log n$.
+
+\textbf{Three: what resolution?} The number of discretization bins, the size of the noise, or the set of predictors.
+\marginnote{This habit was already demanded once in \refch{CH21} (\refsubsec{21.1.2}). There the problem was that the contrastive learning objective saturates at $\log N$; here the same problem appears in a more fundamental form.}
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{The Fundamental Difficulty of Estimating Mutual Information}\labsec{37.2}
+Suppose the problem of definition has been solved: using a stochastic encoder or fixing the resolution, $I(X;T)$ is finite. A problem still remains: can that value be found from samples?
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How many samples does a reliable estimate require?
+	\item Where do variational estimators saturate?
+	\item May the absolute value of an estimate be interpreted?
+\end{enumerate}
+
+\subsection{Lower Bounds on Sample-Based Estimation and the Exponential Demand for Samples}\labsubsec{37.2.1}
+Let us state the conclusion first. \textbf{A high-confidence lower bound obtained from samples alone, without assumptions about the distribution, cannot grow beyond order $\log n$.}
+
+\begin{theorem}[Limits of Measurement]\labthm{37.2.1-limit}
+	Suppose a function $\hat I$ of $n$ independent samples $(x_i,y_i)$ satisfies, for every distribution and with probability at least $0.99$,
+	$\hat I\leq I(X;Y)$ (a high-confidence lower bound). Then, for $n\geq50$ and any distribution, with probability at least $0.96$,
+	\begin{equation}
+		\hat I\leq2\log n+5
+		\labeq{37.2.1-limit}
+	\end{equation}
+	\sidecite{mcallester2020formal}
+\end{theorem}\index{high-confidence lower bound}
+
+We give not the proof but only the skeleton of the argument. The key is \textbf{indistinguishability}. The $n$ samples drawn from the true distribution $P$ are, with high probability, indistinguishable from samples drawn from a discrete distribution $\hat P$ that concentrates $P$ on $n$ atoms. But the mutual information of $\hat P$ cannot exceed $\log n$. The lower bound must hold for every distribution, so it must hold for $\hat P$ as well, and it is therefore stuck near $\log n$.
+
+Two points must be read precisely here.
+
+\textbf{One: this is a statement about lower bounds.} It does not apply to upper bounds or to point estimates. A point estimate can produce values above the true value, and discretization estimators actually do so; there is simply no guarantee that such a value is the true value.
+
+\textbf{Two: assumptions about the distribution can get around it.} Assuming smoothness or Gaussianity lets the assumption do the work. The KSG estimator\sidecite{kraskov2004estimating}, which assumes local uniformity, is such an example. So in practice one must ask \textbf{how much of the result is being held up by the assumption}.
+
+Put in the language of practice, the theorem says this: \textbf{confirming one more nat requires a multiple of the samples.} \refsubsec{37.2.5} measures that multiple.
+
+\subsection{Bias--Variance and Saturation of Variational Estimators}\labsubsec{37.2.2}
+Variational estimators turn mutual information into a maximum over lower bounds. Two are widely used\sidecite{poole2019variational}.
+
+\textbf{InfoNCE.} It turns the problem into one of matching pairs within a batch of size $B$\sidecite{oord2018representation}. The function that scores pairs is called the \textbf{critic}, and in this chapter it is written $S(x,y)$. The literature often writes the critic as $T$ (MINE), but in this chapter $T$ is the representation of a layer, so we use another letter.
+\begin{equation}
+	I_{\mathrm{NCE}}=\bbE [\frac{1}{B}\sum_{i=1}^{B}
+	\log\frac{e^{S(x_i,y_i)}}{\frac{1}{B}\sum_{j=1}^{B}e^{S(x_i,y_j)}} ]
+	\leq I(X;Y)
+	\labeq{37.2.2-nce}
+\end{equation}
+There is a ceiling here. Since the denominator inside the logarithm contains the diagonal term, no term can exceed $\log B$, and therefore
+\begin{equation}
+	I_{\mathrm{NCE}}\leq\log B
+	\labeq{37.2.2-ceil}
+\end{equation}
+This is not a limitation of optimization but \textbf{an upper bound that comes from the definition of the objective}. We already met this fact in the context of contrastive learning in \refch{CH21} (\refsubsec{21.1.2}); here it reappears as a property of an estimator.
+
+\textbf{MINE.} It uses the Donsker--Varadhan representation directly\sidecite{belghazi2018mine}:
+\begin{equation}
+	I_{\mathrm{DV}}=\sup_{S\in\mathcal{S}}\ \bbE_{p(x,y)}[S]
+	-\log\bbE_{p(x)p(y)}[e^{S}]
+	\leq I(X;Y)
+	\labeq{37.2.2-dv}
+\end{equation}
+Here $\mathcal{S}$ is the family of functions used as critics. If the supremum is taken over all measurable functions, the inequality becomes an equality at the optimum $S^\star=\log\frac{p(x,y)}{p(x)p(y)}$, so an inequality remains only because $\mathcal{S}$ is restricted to a narrow family such as neural networks. There is no ceiling. Instead, the sample estimate of the second term is \textbf{an expectation inside a logarithm}, which introduces a bias, and the bias points upward. That is, \textbf{the sample estimate of a quantity called a lower bound can exceed the true value.} And the variance grows on the scale of $e^{I}$\sidecite{poole2019variational}.
+
+\refeq{37.2.2-ceil} is visible at a glance in code, too. Since the sum in the denominator contains the diagonal term, the maximum of each term is $\log B$. The \texttt{S} in the code below is the $B\times B$ matrix of critic values $S(x_i,y_j)$.
+
+\begin{lstlisting}[language=Python, caption={The ceiling of InfoNCE comes from the definition of the objective.}, label={lst:37-2-nce}, captionpos=t]
+def infonce(S):
+    # S: (B, B) critic scores, diagonal = positive pairs
+    B = S.shape[0]
+    # each term is log( exp(S_ii) / mean_j exp(S_ij) )
+    # the denominator contains the diagonal, so the term
+    # cannot exceed log(B) no matter how large S_ii gets.
+    per = S.diagonal() - torch.logsumexp(S, dim=1)
+    return per.mean() + math.log(B)     # ceiling: log(B)
+\end{lstlisting}
+
+\reftab{37.2.2-est} summarizes the four estimators.
+
+\begin{table}[!htbp]
+	\centering
+	\caption[Mutual Information Estimators]{Properties of the four estimators. The ``ceiling'' is an upper bound that comes from the definition of the objective. The ``upward'' bias of MINE is the direction that arises when, after the critic has been trained well enough, the expectation inside the logarithm is replaced by a sample estimate; if the critic falls short of the optimum, the DV lower bound itself is biased downward---this is the case behind the error of $-0.10$ for MINE in the measurements of \refsubsec{37.2.5}.}
+	\labtab{37.2.2-est}
+	\begin{tabular}{@{}llll@{}}
+		\toprule
+		\bfseries Estimator &\bfseries Direction of bias &\bfseries Ceiling &\bfseries Main assumption \\
+		\midrule
+		discretization & upward (few samples) & $\log n$ & suitable bin width \\
+		KSG & downward (high dimension) & --- & local uniformity \\
+		InfoNCE & downward & $\log B$ & none \\
+		MINE & upward (sample estimate) & --- & none \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\subsection{Practical Guidelines for Reading Estimates in High Dimensions}\labsubsec{37.2.3}
+Here are four guidelines, all of which are confirmed numerically in \refsubsec{37.2.5}.
+
+\textbf{One: check the ceiling first.} When you see an InfoNCE value, first compare it with $\log B$. If the value is above $90\%$ of the ceiling, the number is measuring not mutual information but the batch size.
+
+\textbf{Two: include a self-check.} Pass synthetic data whose true value is known (correlated Gaussians) through the same pipeline and see whether that value is reproduced. If it is not, the value on real data cannot be trusted either.
+
+\textbf{Three: compare with the dimension and the number of samples held fixed.} At a different dimension, even the same estimator has a different bias. \refsubsec{37.2.5} shows that breaking this condition can shake even the ordering.
+
+\textbf{Four: do not mix two errors of opposite sign.} Discretization errs upward, and variational lower bounds err downward. Putting the two in one figure and lumping them together as ``the estimates are scattered'' makes two different failures look like one.
+
+\subsection{Computing the Gap between the True Value and the Estimate for Correlated Gaussians}\labsubsec{37.2.4}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{37.2.4}
+	Let $x\sim\mathcal{N}(0,I_d)$, $y=\rho x+\sqrt{1-\rho^2}z$, and $z\sim\mathcal{N}(0,I_d)$.
+	\begin{enumerate}
+		\item Show that $I(X;Y)=-\frac{d}{2}\log(1-\rho^2)$.
+		\item Solve for the $\rho$ that gives a target mutual information $I$, in terms of $d$ and $I$.
+		\item Compute $\rho$ for $d=4$ and $I=6$ nats. How close is that value to $1$?
+		\item Can the value of (3) be measured with InfoNCE at batch size $B=128$? Answer using \refeq{37.2.2-ceil}.
+		\item How large must the batch be for $\log B\geq I$? What if $I=20$ nats?
+		\item Compare the answer to (5) with the batch sizes usable in actual training, and discuss what the layer mutual informations of ``tens of nats'' reported in the literature mean.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Measuring the Bias of Each Estimator as a Function of Dimension and Sample Size}\labsubsec{37.2.5}
+We apply four estimators to data whose true value is known and measure their errors directly. Knowing the true value is the whole point of this experiment. That is impossible for actual layers, so only the lessons learned here can be carried over\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH37/37_2_5_mi_estimation.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_37_2_5.pdf}
+	\caption[Bias of Mutual Information Estimators]{(a) Discretization errs upward, and variational lower bounds err downward. (b) InfoNCE sticks to $\log B$. (c) The mutual information that can be confirmed tracks the logarithm of the number of samples. (d) The absolute values are badly wrong, while the ordering largely survives.}
+	\labfig{37.2.5-est}
+\end{figure*}
+
+\textbf{Two errors of opposite sign.} With dimension $4$ and a true value of $2.0$ nats, as the samples increase from $250$ to $8000$, the discretization estimator comes down \emph{from above}, from $5.11$ to $3.23$, while KSG comes up \emph{from below}, from $1.37$ to $1.79$. The errors at the largest sample size are $+1.23$ for discretization, $-0.21$ for KSG, $-0.10$ for InfoNCE, and $-0.10$ for MINE. \textbf{The two kinds of error must not be called by the same name.}
+
+\textbf{The batch sets the ceiling.} Raising the true value to $6.0$ nats and sweeping the batch from $8$ to $256$, the InfoNCE value rises as $1.99, 2.66, 3.30, 3.86, 4.40, 4.83$. Dividing each by $\log B$ gives $0.96, 0.96, 0.95, 0.93, 0.91, 0.87$. \textbf{It is stuck to the ceiling.} Even at batch $256$ it stays at $4.83$, short of the true value $6.0$, even though there are as many as $8000$ samples. This is where \refeq{37.2.2-ceil} shows up as a number.
+
+\textbf{Four times the samples for each nat.} Fixing the number of samples and raising the true value, the ``largest true value for which the estimate falls within $0.5$ nats of it'' is $1, 2, 3, 4$ nats for $250, 1000, 4000, 16000$ samples, respectively. Regressing $\log(\text{number of samples})$ on that value gives a slope of $+1.386$, that is, a factor of $e^{1.386}=4.0$. However, the sample grid itself is spaced by factors of 4, so this slope merely reads off the grid spacing, and stating the factor precisely would require a finer grid. \textbf{Confirming one more nat requires roughly four times as many samples.} At this rate, confirming $10$ nats takes $10^6$ times as many samples. This is what \refthm{37.2.1-limit} foretold.
+
+In the same experiment, InfoNCE stops at $4$ nats even when the samples are increased by a factor of $64$, because the batch was fixed at $512$. But the ceiling itself is $\log 512=6.24$ nats, so the ceiling alone does not complete the explanation. As seen above, InfoNCE saturates at about $0.87$ times the ceiling before reaching it, and on top of that the criterion ``the estimate within $0.5$ nats of the true value'' makes it stop one step earlier. \textbf{One estimator is tied to the samples and the other to the batch, so the prescription ``just collect more samples'' is right for some estimators and wrong for others.}
+
+\textbf{The absolute values may be wrong, but the ordering survives, conditionally.} Over $12$ settings with dimensions $2,4,8,16$ and true values $0.5,1.5,3.0$, the Kendall $\tau$ between the true values and the estimates is $+0.02$ for discretization, $+0.68$ for KSG, and $+0.85$ for InfoNCE. The largest absolute errors are $7.10, 2.22, 0.88$, respectively. \textbf{Even estimators whose absolute values are badly wrong preserve the ordering to a considerable degree.} But the reason the $\tau$ of discretization collapsed to $+0.02$ matters. With the dimension fixed at $2$, the $\tau$ of the same estimator is $+1.00$. \textbf{The ordering collapsed the moment dimensions were mixed.}
+
+\subsection{The Ban on Interpreting Absolute Values and the Validity of Relative Comparisons}\labsubsec{37.2.6}
+\begin{dlcaution}
+	\textbf{Do not interpret the absolute value of a mutual information estimate.} What is valid is only relative comparison under \emph{the same estimator, the same dimension, the same number of samples, and the same resolution}. If even one of these four differs, not even the ordering is guaranteed.
+\end{dlcaution}
+
+The last measurement of \refsubsec{37.2.5} supports this convention exactly. With the dimension fixed, the ordering is perfectly preserved ($\tau=+1.00$); with dimensions mixed, it collapses ($\tau=+0.02$). The guideline ``make only relative comparisons'' is complete only when it also says \textbf{relative with what held fixed}.
+
+The practical conclusion is short. ``The mutual information of this layer is $12.3$ nats'' is an unusable sentence, whereas ``with the same estimator and the same batch, layer 3 came out higher than layer 5'' is a usable one. And one must admit that the range of claims that can be made with the latter sentence is much narrower than with the former.
+
+\subsection{The Possibility That an Estimator Measures Something Other Than Mutual Information}\labsubsec{37.2.7}
+\begin{dlcaution}
+	What an estimator actually measures may not be mutual information. The warning given about measures in general in \refsubsec{2.5.4} appears here in its most extreme form: the value of InfoNCE may be measuring the batch size, and the value of a discretization estimator the number of occupied bins.
+\end{dlcaution}
+
+The diagnosis is not hard: \textbf{change something that should not matter if the quantity really is mutual information.}
+
+\textbf{Test one: invertible transformations.} Mutual information is invariant to invertible transformations of each variable. Apply an invertible linear transformation to the activations and see whether the estimate stays the same. Discretization estimators fail this test.
+
+\textbf{Test two: batch size.} If the value rises when only the batch is enlarged, without any change in the data, the value is not a property of the data.
+
+\textbf{Test three: number of samples.} If the value moves a lot when the samples are halved, it has not yet converged.
+
+All three tests \textbf{cost almost nothing}. If a paper making information-theoretic claims does not report these tests, that is the first thing to ask about.
+
+\clearpage
+\section{The Information Bottleneck Objective}\labsec{37.3}
+Having checked the problems of definition and estimation, we now turn to the \emph{objective} that information theory has proposed. The information bottleneck writes ``good representations'' as a trade-off between two amounts of information.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What does each of the two terms demand?
+	\item How is it related to rate--distortion theory?
+	\item What does the variational approximation actually optimize?
+\end{enumerate}
+
+\subsection{The Lagrangian Form of the Definition and the Interpretation of Its Two Terms}\labsubsec{37.3.1}
+\begin{definition}[Information Bottleneck]\labdef{37.3.1-ib}
+	For an input $X$, a target $Y$, and a representation $T$, assume the Markov chain $Y\to X\to T$; solving
+	\begin{equation}
+		\min_{p(t| x)}\ I(X;T)-\beta I(T;Y)
+		\labeq{37.3.1-ib}
+	\end{equation}
+	is called the information bottleneck\sidecite{tishby2000information}. The parameter $\beta>0$ sets the slope of the trade-off.
+\end{definition}\index{information bottleneck}
+
+The two terms mean opposite things. The first term, $I(X;T)$, demands that one \textbf{forget about the input}, and the second, $I(T;Y)$, demands that one \textbf{remember about the target}. When $\beta$ is small the former wins, and when $\beta$ is large the latter wins.
+
+The work done by the Markov assumption must not be overlooked. If $Y\to X\to T$, the data processing inequality gives $I(T;Y)\leq I(X;Y)$, so the second term has a ceiling it cannot exceed. That is, \refeq{37.3.1-ib} is the problem of \textbf{how cheaply one can buy the fixed resource $I(X;Y)$}.
+
+Sweeping $\beta$ traces a curve in the plane. This plane, with $I(X;T)$ on the horizontal axis and $I(T;Y)$ on the vertical axis, is called the \emph{information plane}. The curve is concave and monotonically increasing, and the region above it is unreachable (\reffig{37.3.1-plane}).\index{information plane}
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[scale=0.78]
+		\draw[->, gray!70] (-0.15, 0) -- (4.5, 0);
+		\draw[->, gray!70] (0, -0.15) -- (0, 2.9);
+		\node[font=\scriptsize] at (4.55, -0.32) {$I(X;T)$};
+		\node[font=\scriptsize, rotate=90] at (-0.42, 1.4) {$I(T;Y)$};
+		\draw[dashed, okSky!70!black] (0, 2.25) -- (4.3, 2.25);
+		\node[font=\scriptsize, okSky!55!black, anchor=west] at (2.5, 2.5) {$I(X;Y)$};
+		\draw[okPurple, very thick]
+			(0.15, 0.1) .. controls (0.5, 0.62) .. (0.85, 1.05);
+		\draw[okPurple, very thick]
+			(0.85, 1.05) .. controls (1.9, 1.85) and (2.9, 2.15) .. (4.3, 2.24);
+		\node[font=\scriptsize, okVerm, align=center] at (1.55, 2.62)
+			{unreachable};
+		\node[font=\scriptsize, okPurple, anchor=west] at (2.1, 1.35)
+			{increasing $\beta$ $\rightarrow$};
+		\fill[okOrange] (0.85, 1.05) circle (1.6pt);
+		\node[font=\scriptsize, okOrange, anchor=north west, align=left] at (1.0, 0.82)
+			{where a direction\\switches on};
+	\end{tikzpicture}
+	\caption[The Information Plane]{The information bottleneck curve. The region above it cannot be reached, and increasing $\beta$ moves along it toward the upper right. The dot marks a critical $\beta$ at which a new direction switches on, and the slope bends there.}
+	\labfig{37.3.1-plane}
+\end{marginfigure}
+
+\subsection{The Relation to Rate--Distortion Theory}\labsubsec{37.3.2}
+\refeq{37.3.1-ib} is a form of the rate--distortion problem. Rate--distortion (\refsubsec{26.5.2}) solves
+\begin{equation}
+	\min_{p(t| x)}\ I(X;T)\quad\text{subject to}\quad
+	\bbE[d(X,T)]\leq D
+	\labeq{37.3.2-rd}
+\end{equation}
+Setting the two problems side by side reveals the correspondence. \textbf{The term $I(X;T)$ sits in the same place (the rate) in both, and only the definition of distortion differs.}
+
+The information bottleneck is the rate--distortion problem whose distortion is set to
+\begin{equation}
+	d_{\mathrm{IB}}(x,t)=\kl (p(y| x) \| p(y| t) )
+	\labeq{37.3.2-dib}
+\end{equation}
+The expectation of this distortion is exactly $I(X;Y)-I(T;Y)$, so reducing the distortion and increasing $I(T;Y)$ become the same thing.
+
+There are two things to gain from this correspondence.
+
+\textbf{One: the data decides the distortion.} In ordinary rate--distortion, a person chooses the distortion function (squared error, $\ell_1$, a perceptual distance). In the information bottleneck, \refeq{37.3.2-dib} is determined automatically from $p(y| x)$. \textbf{This is the appeal of the information bottleneck}: there is one fewer choice made by hand.
+
+\textbf{Two: but $p(y| x)$ must be known.} Knowing that distribution amounts to having already solved the problem. In practice it must be estimated, and that estimate is the variational approximation of \refsubsec{37.3.3}. \textbf{The choice made by hand has not disappeared; it has moved elsewhere.}
+
+\subsection{What the Variational Approximation Actually Optimizes}\labsubsec{37.3.3}
+\refeq{37.3.1-ib} cannot be optimized as it stands, because neither term can be computed. The variational information bottleneck replaces each term with a tractable bound\sidecite{alemi2017deep}.\index{variational information bottleneck}
+
+\textbf{A lower bound on the second term.} For any decoder $q(y| t)$,
+\begin{equation}
+	I(T;Y)\geq H(Y)-\bbE_{p(x,y)}\bbE_{q(t| x)}
+	 [-\log q(y| t) ]
+	\labeq{37.3.3-lb}
+\end{equation}
+The expectation on the right is just the cross-entropy, so \textbf{increasing $I(T;Y)$ turns into reducing the classification loss.}
+
+\textbf{An upper bound on the first term.} For any prior $r(t)$,
+\begin{equation}
+	I(X;T)\leq\bbE_{p(x)} [\kl(q(t| x) \| r(t)) ]
+	\labeq{37.3.3-ub}
+\end{equation}
+The gap is exactly $\kl(q(t)\| r(t))$, where $q(t)=\int q(t| x)p(x) dx$ is the marginal distribution produced by the encoder.
+
+Combining the two, the quantity to be optimized becomes
+\begin{equation}
+	\mathcal{L}_{\mathrm{VIB}}=\bbE [-\log q(y| t) ]
+	+\beta \bbE_{p(x)} [\kl(q(t| x)\| r(t)) ]
+	\labeq{37.3.3-vib}
+\end{equation}
+Let us first note that the meaning of $\beta$ is inverted here. Dividing the objective of \refeq{37.3.1-ib} by $\beta$ gives $-I(T;Y)+\beta^{-1}I(X;T)$, so the $\beta$ of \refeq{37.3.3-vib} corresponds to the \textbf{reciprocal} of the $\beta$ of \refeq{37.3.1-ib}. That is, in the information bottleneck, the larger $\beta$ is, the more preservation wins, whereas in the variational information bottleneck, the larger $\beta$ is, the more compression wins. And one more thing must be pointed out. \textbf{\refeq{37.3.3-vib} is not \refeq{37.3.1-ib}.} The first term uses a lower bound and the second an upper bound, so the two errors do not cancel but add up. The distance between the two objectives is
+\begin{align}
+	\mathcal{L}_{\mathrm{VIB}}&- (-I(T;Y)+\beta I(X;T) )\nonumber\\
+	&=H(Y)+\underbrace{\bbE_{q(t)} [\kl(p(y| t)\| q(y| t)) ]}_{\text{decoder inaccuracy}}
+	+\beta\underbrace{\kl(q(t)\| r(t))}_{\text{prior inaccuracy}}
+	\labeq{37.3.3-gap}
+\end{align}
+where $H(Y)$ is a constant independent of the model and so does not affect optimization, and the other two terms are both measurable. \refsubsec{37.3.5} actually measures the prior term.
+
+\subsection{Checking the Closed-Form Solution in the Gaussian Case}\labsubsec{37.3.4}
+The jointly Gaussian case is one of the rare cases in which \refeq{37.3.1-ib} can be solved in closed form.
+
+\begin{theorem}[Gaussian Information Bottleneck]\labthm{37.3.4-gauss}
+	If $X,Y$ are jointly Gaussian with canonical correlations $\rho_1\geq\dots\geq\rho_k$, the optimal representation for \refeq{37.3.1-ib} is given by Gaussian channels $T_i=X_i+N_i$ that are independent for each canonical direction. Direction $i$ switches on only when $\beta>1/\rho_i^2$; below that, the noise variance is infinite (the channel carries no information at all)\sidecite{chechik2005information}.
+\end{theorem}
+
+The proof is in the original paper. Let us follow, as an exercise, the calculation that comes after the form of the channel is accepted.
+\begin{exercise}\labexercise{37.3.4}
+	Let $X,Y$ be jointly Gaussian with canonical correlations $\rho_1\geq\dots\geq\rho_k$. Accept that the optimal representation is an independent Gaussian channel $T_i=X_i+N_i$, $N_i\sim\mathcal{N}(0,\sigma_i^2)$ in each canonical direction, and set $a_i=1/\sigma_i^2$ and $u_i=a_i/(1+a_i)$.
+	\begin{enumerate}
+		\item Show that $I(X_i;T_i)=-\frac12\log(1-u_i)$.
+		\item Show that $\mathrm{corr}(T_i,Y_i)=\rho_i/\sqrt{1+\sigma_i^2}$, and from it obtain $I(T_i;Y_i)=-\frac12\log(1-\rho_i^2u_i)$.
+		\item Differentiate \refeq{37.3.1-ib} with respect to $u_i$ to obtain $u_i=(\beta\rho_i^2-1)/(\rho_i^2(\beta-1))$.
+		\item Show that the condition for the value in (3) to lie in $[0,1)$ is $\beta>1/\rho_i^2$. This is the critical $\beta$ at which direction $i$ switches on.
+		\item Check that $I(T;Y)\to I(X;Y)$ as $\beta\to\infty$.
+		\item Compute the four critical values of $\beta$ for $\rho=(0.95,0.80,0.55,0.25)$.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Information-Plane Trajectories as a Function of the Coefficient}\labsubsec{37.3.5}
+We set the case with a closed form beside the variational approximation. The former is a theorem and the latter a measurement\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH37/37_3_5_information_plane.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_37_3_5.pdf}
+	\caption[The Information Plane]{(a) The bends in the closed-form curve are where directions switch on. (b) The same experiment on two horizontal axes---the variational upper bound and the actual $I(X;T)$. (c) Increasing the penalty discards the nuisance coordinates first. (d) Yet the optimum of accuracy is not set by the amount of compression.}
+	\labfig{37.3.5-plane}
+\end{figure*}
+
+\textbf{The closed form is exactly as predicted.} With canonical correlations (0.95, 0.80, 0.55, 0.25), the total mutual information is $1.8872$ nats, and the critical values of $\beta$ in \refeq{37.3.1-ib} are 1.108, 1.562, 3.306, and 16.000. On either side of each threshold, the number of active directions increases by exactly one. The share of $I(T;Y)$ in the total is $7.7\%$ at $\beta=1.15$, $71.5\%$ at $\beta=3.5$, and $99.7\%$ at $\beta=400$. \textbf{The bends in the information plane are not events during training but the structure of the optimal solution}. That the same shape can come from two different causes is the first lesson of this experiment.
+
+\textbf{The variational upper bound differs greatly from the actual amount of compression.} On a task in which the label depends only on the first two coordinates and the remaining six are nuisance variables, sweeping the $\beta$ of \refeq{37.3.3-vib} from $0$ to $1$ brings the rate used as the penalty down from $179.6$ to $0$. Yet the actual $I(X;T)$ of the same encoder, measured with the empirical mixture marginal, goes from $6.40$ to $0$. \textbf{At $\beta=0$ the upper bound is $28$ times the actual value.} As $\beta$ grows, the ratio shrinks: $6.51, 3.77, 2.44, 1.94, 1.51, 1.26$. That is the size of the second term of \refeq{37.3.3-gap}.
+
+Here \refsec{37.2} comes straight back. The value we called `the actual $I(X;T)$' is itself an estimate measured with $600$ samples, and the ceiling of that estimator is $\log 600=6.397$ nats. The measured maximum is $6.397$. \textbf{It is stuck exactly at the ceiling.} That is, that column, too, is measuring not the true value but the number of samples. \textbf{In this experiment, only the closed form has a known true value.}
+
+\textbf{What the objective demanded does actually happen.} The coefficient of determination for linearly recovering the nuisance coordinates from the latent representation drops from $0.065$ at $\beta=0$ to $0.002$ at $\beta=3\times10^{-4}$ (a factor of $33$). Over the same range, the recoverability of the signal coordinates shrinks only by a factor of $1.25$, from $0.780$ to $0.624$. \textbf{The nuisance variables are discarded first}, exactly as the information bottleneck promised.
+
+\textbf{But performance did not follow.} The maximum test accuracy is $0.6127$ at $\beta=0$, and as $\beta$ increases it decreases monotonically: $0.5833, 0.5747, 0.5527,\dots$. Training accuracy stays at $1.0000$ up to $\beta=0.3$. \textbf{Compression happened, and performance got worse.} This is what happened on this task, and that is the point of \refsubsec{37.3.6}.
+
+\subsection{It Defines the Goal of the Representation, Not an Algorithm}\labsubsec{37.3.6}
+\begin{dlcaution}
+	The information bottleneck defines \textbf{properties that a representation should satisfy}; it does not guarantee that a representation with those properties gives good performance. The two statements are different, and the latter is an empirical claim that must be measured each time.
+\end{dlcaution}
+
+\refsubsec{37.3.5} separated the two statements. What the objective demanded (discarding the nuisance variables) happened, and what was expected to follow (better generalization) did not.
+
+The same distinction is needed in another direction as well. \textbf{A point on the information plane does not specify a representation.} Fixing $\beta=3\times10^{-3}$ and changing only the latent dimension to $2,4,8,16$ scatters the rate from $7.17$ to $16.47$, while test accuracy stays within the narrow range $0.5693$--$0.5800$. There are many encoders with similar coordinates, and the plane does not say which one is meant.
+
+Put in the language of \refch{CH34}, the information bottleneck mixes parts that have the status of a \textbf{theorem} (the Gaussian closed form) with parts that have the status of an \textbf{observation} (its effect in actual networks), and the latter must not be stated with the authority of the former.
+
+\subsection{When the Bounds Are Loose, Optimization Becomes Unrelated to the Original Objective}\labsubsec{37.3.7}
+\begin{dlcaution}
+	If the two bounds of \refeq{37.3.3-vib} are loose, the result of optimizing it may be unrelated to the result of optimizing \refeq{37.3.1-ib}. \textbf{The size of the looseness is measurable through \refeq{37.3.3-gap}, so it can be reported, and it should be.}
+\end{dlcaution}
+
+The measurements support this warning. At small $\beta$, the upper bound was $28$ times the actual value. In that regime, saying ``we reduced $I(X;T)$ by this much'' gets the order of magnitude wrong.
+
+There are two practical prescriptions.
+
+\textbf{One: make the prior flexible.} Taking $r(t)$ to be a learnable mixture instead of a standard normal reduces $\kl(q(t)\| r(t))$. The nonlinear information bottleneck goes in this direction\sidecite{kolchinsky2019nonlinear}.
+
+\textbf{Two: report the looseness.} Record an estimate of the actual $I(X;T)$ alongside the rate. If the two differ greatly, one must rethink what that experiment actually controlled.
+
+And a third prescription lies outside this section: \textbf{measure not the name of the objective but the change it actually produced}. The nuisance-coordinate recovery experiment of \refsubsec{37.3.5} is an example. ``Reduced the recoverability of the nuisance coordinates by a factor of $33$'' is a more verifiable sentence than ``reduced $I(X;T)$.''
+
+\clearpage
+
+\section{The Compression Phase Debate---Is It Reproducible?}\labsec{37.4}
+The information-theoretic perspective became most widely known through a single experimental claim: that training divides into two phases, and that the latter phase is compression. This section sets that claim and its refutations side by side and reproduces them directly.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What were the original claim and its experimental design?
+	\item What did the refutations target?
+	\item How much does the choice of discretization enter into the conclusion?
+\end{enumerate}
+
+\subsection{A Precise Statement of the Original Claim and Its Experimental Design}\labsubsec{37.4.1}
+Let us transcribe the claim precisely. When $(I(X;T),I(T;Y))$ is plotted for each layer over training time, the trajectory shows two phases\sidecite{shwartzziv2017opening}.
+
+\textbf{Phase one: fitting.} Both coordinates rise together. The representation comes to carry more information about both the input and the label.
+
+\textbf{Phase two: compression.} The coordinate $I(T;Y)$ holds steady while $I(X;T)$ goes down. The interpretation is that the representation discards information unrelated to the label.\index{compression phase}
+
+The strong form of the claim added two more points: that \textbf{the compression phase is causally connected to generalization}, and that \textbf{compression comes from the noise of SGD}\sidecite{shwartzziv2017opening}.
+
+The experimental design is as follows. The inputs are all 12-bit binary strings ($4096$ of them), the labels are binary values set by a spherically symmetric rule, and the network has five fully connected layers with tanh activations. The activations of each layer are discretized into equal-width bins to compute the discrete mutual information, which is plotted on the plane at logarithmically spaced training times.
+
+\textbf{There is a reason for writing out the design in such detail.} The refutations target not the logic of the claim but each choice in this design.
+
+\subsection{The Refutation That It Depends on the Activation Function}\labsubsec{37.4.2}
+The most direct refutation is that replacing tanh with ReLU greatly weakens or removes the compression phase\sidecite{saxe2018information}.
+
+The mechanism is simple. The tanh function saturates. As training proceeds, most activations crowd near $\pm1$, and under equal-width discretization this means that \textbf{many inputs fall into the same bin}. By \refeq{37.1.2-bin}, $H(\mathrm{bin}_b(T))$ goes down. ReLU is open upward, so this happens only much more weakly.
+
+Here the point must be pinned down precisely. What the refutation showed is the following two things.
+
+\textbf{One: the phenomenon is not universal.} It disappears when the activation function is changed, so it cannot be called ``the two phases of deep learning training.''
+
+\textbf{Two: the SGD-noise explanation is unnecessary.} The same shape appears under full-batch gradient descent too, so the explanation that stochastic noise is the cause is not supported.
+
+Conversely, what the refutation did \emph{not} show must also be written down. \textbf{It did not show that learning involves no form of compression at all.} Measured with other definitions (noise injection, $\mathcal{V}$-information), a different answer may come out, and there is indeed follow-up work in that direction\sidecite{goldfeld2019estimating}.
+
+\subsection{The Point That the Choice of Discretization Creates the Result}\labsubsec{37.4.3}
+A more fundamental point than the activation function is discretization. As already established in \refsubsec{37.1.2}, the horizontal axis is not $I(X;T)$ but $H(\mathrm{bin}_b(T))$, and its value depends on $b$ and on the bin edges.
+
+Three choices enter.
+
+\textbf{The number of bins $b$.} When it is large, even fine differences in activation are counted; when it is small, they are smeared together. The size of the compression varies with $b$.
+
+\textbf{The bin edges.} Equal width or equal probability? Equal-width binning is sensitive to the range of the activations, whereas equal-probability binning is, by definition, invariant to the range.
+
+\textbf{Whether to normalize.} The scale of the activations differs from layer to layer, so the same $b$ means a different resolution in each layer.
+
+\begin{dlconvention}
+	An information plane is always reported \textbf{together with the number of bins, the binning scheme, and whether normalization was used.} If even one of the three is missing, the figure cannot be reproduced. And one checks that the same conclusion comes out under at least two settings.
+\end{dlconvention}
+
+\refalg{37.4-plane} turns that convention into a procedure. The last two lines are the heart of this algorithm; without them, the computation before them only produces numbers that cannot be reproduced.
+
+\begin{algorithm}[!htbp]
+	\caption{Measuring an Information Plane with Its Resolution Stated}
+	\labalg{37.4-plane}
+	\KwIn{network $f$, data $\{(x_i,y_i)\}_{i=1}^{n}$, recording times $\mathcal{T}$, list of bin counts $\mathcal{B}$, list of discretization schemes $\mathcal{M}$}
+	\KwOut{trajectories for each setting, and the scatter across settings}
+	\tcp{$X$ is finite and the map is deterministic, so the horizontal axis is $H(\mathrm{bin}(T))$}
+	\ForEach{$t\in\mathcal{T}$}{
+		record the activations $T^{(\ell)}_i=f^{(\ell)}(x_i)$ of each layer\;
+		\ForEach{$(b,m)\in\mathcal{B}\times\mathcal{M}$}{
+			discretize $T^{(\ell)}$ into $b$ bins by scheme $m$ to obtain codes $c_i$\;
+			$\hat I_{XT}\leftarrow H(c)$, $\hat I_{TY}\leftarrow \hat I(c;y)$\;
+			also record the number of occupied bins $\lvert\{c_i\}\rvert$\;
+		}
+	}
+	\ForEach{$(b,m)$}{compute the peak of the trajectory and the size of the drop after it}
+	\tcp{two checks that the ruler has not manufactured the conclusion}
+	report the max/min ratio of the drop across settings\;
+	report the correlation between $\hat I_{XT}$ and $\log$(number of occupied bins)\;
+	\Return{trajectories for each setting, the scatter of the drops, and the correlation}\;
+\end{algorithm}
+
+\subsection{Computing the Effect of Bin Width on Mutual Information Estimates}\labsubsec{37.4.4}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{37.4.4}
+	Suppose $n$ distinct inputs are mapped deterministically to $d$-dimensional activations $T$, and each coordinate is divided into $b$ bins of equal width.
+	\begin{enumerate}
+		\item Write the number of possible bin combinations in terms of $b$ and $d$.
+		\item If $b^d\geq n$ and the activations are spread out enough, what is $H(\mathrm{bin}_b(T))$?
+		\item If $b^d\ll n$, what is the upper bound on $H(\mathrm{bin}_b(T))$?
+		\item For $d=3$ and $n=4096$, find the $b$ at which (2) and (3) part ways.
+		\item As training proceeds and the activations crowd into a narrow interval, how does the number of occupied bins change? How does that show up on the horizontal axis?
+		\item If equal-probability bins are used instead of equal-width ones, how does the effect in (5) change? Does it disappear completely?
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Checking That the Conclusion Flips as the Conditions Change}\labsubsec{37.4.5}
+We rebuild the original experiment as it was and, without touching the network or the training, change only the activation function and the ruler\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH37/37_4_5_compression_phase.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_37_4_5.pdf}
+	\caption[Reproducing the Compression Phase]{(a) tanh---all five layers turn back down. (b) ReLU---the same training, but a much weaker effect. (c) Measuring the same layer of the same run with different rulers changes the size of the drop severalfold. (d) The horizontal axis is almost the same as $\log$(number of occupied bins).}
+	\labfig{37.4.5-comp}
+\end{figure*}
+
+\textbf{The original experiment is reproduced.} With $4096$ 12-bit inputs, layers $[10,7,5,4,3]$, and $12$ equal-width bins, training with tanh makes $I(X;T)$ rise and then fall in all five layers. The total drop is $17.77$ nats, and all five layers drop. Up to this point it is exactly as the original claim says.
+
+\textbf{With ReLU the effect is greatly weakened.} The training, the ruler, and the number of layers are the same, yet the total drop is $3.99$ nats, and only three of the five layers drop clearly. The first layer barely moves, from $8.18$ to $8.16$, because it is stuck to the ceiling $\log 4096=8.318$. The refutation of \refsubsec{37.4.2} is confirmed numerically.
+
+\textbf{But there is a place where expectations were not met.} We expected that switching from equal width to equal probability would make the compression disappear, but it did not. At the same number of bins, the ratio of the drop for equal probability to that for equal width is $0.47$--$0.73$. \textbf{The drop only shrinks to around half.} Changing the number of bins from $4$ to $32$, by contrast, changes the equal-width drop by a factor of $3.6$, from $1.64$ to $5.95$. So the accurate sentence is not ``changing the ruler makes the compression disappear'' but \textbf{``what sets the size of the compression is not the network but the ruler.''} The conclusion (the values on the horizontal axis have no meaning) is the same, but the sentence must be corrected so as not to reach the right conclusion for the wrong reason.
+
+\textbf{What the horizontal axis was measuring.} The decisive measurement is this: the correlation between the $I(X;T)$ of a layer and $\log(\text{number of occupied bins})$ is $+0.954$. The number of occupied bins falls from a maximum of $263$ to a final $18$, and at the same time the fraction of activations with $\lvert T\rvert>0.9$ rises from $0.00$ to $0.93$. \textbf{The turning back of the curve was measuring not ``the representation discarded information'' but ``the activations saturated and became indistinguishable from one another.''} This is also why tanh makes the compression look large while ReLU shows it only much more weakly.
+
+\textbf{Switching to noise still leaves a free parameter.} If, instead of discretizing, one adds Gaussian noise with standard deviation $\sigma$ to the activations to estimate $I(X;T)$, the estimate sticks to the sample ceiling $\log 512=6.238$ when $\sigma$ is small, and the curve flattens out when $\sigma$ is large. This is exactly what \refsubsec{37.1.3} foretold.
+
+\subsection{Adding to This Book's List of Reproducibility Cases}\labsubsec{37.4.6}
+\begin{dlcaution}
+	This is the \textbf{eighth reproducibility case} in this book. It has been collected with the previous seven in a single table in \refapx{app-repro}. The eight cases share a common structure, and reading that structure matters more than knowing the individual cases.
+\end{dlcaution}
+
+The common structure of the eight cases is this.
+
+\textbf{One: the original result usually reproduces in its own setting.} In this section's experiment too, the five tanh layers came out as the original claim says. The problem is not a failure to reproduce but \textbf{a failure to generalize}.
+
+\textbf{Two: it collapses when one steps outside that setting.} Changing any one of the activation function, the discretization, or the data scale changes the conclusion.
+
+\textbf{Three: the original paper did not check that dependence.} Usually this is not out of bad faith but because there was no checklist.
+
+\textbf{Four: the refutations are also confined to their own settings.} What the refutation in this section showed is ``with this definition, there is no compression,'' not ``there is no compression of any kind.''
+
+So this book's convention is as follows: \textbf{when reporting a phenomenon, report along with it the axes along which it disappears.} If not a single such axis has been found, say that none was looked for.
+
+\subsection{Distinguishing the Unsettled Debate from the Parts on Which There Is Agreement}\labsubsec{37.4.7}
+\begin{dlcaution}
+	This debate \textbf{has not been settled.} This book states only the agreed parts as definite and marks the rest as unresolved.
+\end{dlcaution}
+
+\textbf{What is agreed.}
+
+First, in deterministic networks $I(X;T)$ diverges (\refthm{37.1.1-inf}). This is a theorem and so is not open to debate.
+
+Second, the horizontal axis of the information plane is a function of the resolution, and the rise and fall of its value largely reflect the properties of the discretization. The correlation of $+0.954$ in \refsubsec{37.4.5} is the evidence.
+
+Third, whether a compression phase exists, and how large it is, depends on the activation function.
+
+\textbf{What is not agreed.}
+
+First, what form of compression remains when measured with definitions that depend less on resolution (noise injection, $\mathcal{V}$-information)?
+
+Second, if some remains, how is it related to generalization? There are reports both that it correlates and that it does not.
+
+Third, is explicitly optimizing the information bottleneck objective beneficial in practice? It depends on the task\sidecite{amjad2020learning}.
+
+Leaving these three questions unresolved is the conclusion of this section. \textbf{And being unresolved is not the same as being wrong.}
+
+
+\section{Minimum Description Length and Generalization}\labsec{37.5}
+If the previous three sections dealt with the limits of information-theoretic language, this section changes direction. The most solid tool information theory has actually given deep learning is not the information plane but \textbf{code length}, and code length does not suffer from the problem of \refthm{37.1.1-inf}.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How is a two-part code constructed?
+	\item What is prequential coding equivalent to?
+	\item Is counting parameters the same as measuring description length?
+\end{enumerate}
+
+\subsection{Definition of the Principle and Construction of the Two-Part Code}\labsubsec{37.5.1}
+\begin{definition}[Minimum Description Length]\labdef{37.5.1-mdl}
+	For data $\mathcal{D}$ and a model family $\mathcal{M}$, the principle of choosing the model that describes $\mathcal{D}$ most briefly is called minimum description length\sidecite{rissanen1978modeling}. A \emph{two-part code} splits the description in two:
+	\begin{equation}
+		L(\mathcal{D})=\underbrace{L(M)}_{\text{model}}
+		+\underbrace{L(\mathcal{D}| M)}_{\text{residual}}
+		\labeq{37.5.1-two}
+	\end{equation}
+\end{definition}\index{minimum description length}\index{two-part code}
+
+The meaning of the two terms is clear. The first is the number of bits needed to write down the model, and the second is the number of bits needed to write down the errors that remain after predicting with that model. A complex model makes the first term large and the second small. \textbf{The principle is to minimize the sum.}
+
+For Gaussian residuals, the second term is just the negative log-likelihood:
+\begin{equation}
+	L(\mathcal{D}| M)=\frac{1}{\log 2}
+	 (\frac{\lVert y-\hat y\rVert^2}{2\sigma^2}
+	+\frac{n}{2}\log(2\pi\sigma^2) )\ \text{bits}
+	\labeq{37.5.1-res}
+\end{equation}
+And the first term depends on how many bits of precision are used to write down the parameters. \textbf{This is exactly the first pitfall of this section}. At finite $n$, the precision is arbitrary. Asymptotically, $\frac{1}{2}\log_2 n$ bits per parameter is known to be optimal\sidecite{rissanen1978modeling}, so the arbitrariness is not unlimited; but that is only the leading term as $n\to\infty$, and at a given $n$, how many bits to use is still up to whoever makes the choice.
+
+\subsection{Showing That Prequential Coding Is the Same as Online Learning}\labsubsec{37.5.2}
+There is a way to remove the arbitrariness of the two-part code. Instead of writing down the model separately, \textbf{send the data one point at a time, predicting each next point from the points already sent}. Since the receiver can make the same predictions with the same rule, there is no need to send the model.
+
+\begin{definition}[Prequential Code Length]\labdef{37.5.2-preq}
+	For a family of predictive distributions $\{p(\cdot|\mathcal{D}_{<i})\}$,
+	\begin{equation}
+		L_{\mathrm{preq}}(\mathcal{D})=\sum_{i=1}^{n}
+		 (-\log_2 p(y_i| x_i,\mathcal{D}_{<i}) )
+		\labeq{37.5.2-preq}
+	\end{equation}
+	is called the prequential code length\sidecite{dawid1984present}.
+\end{definition}\index{prequential code length}
+
+The right-hand side of \refeq{37.5.2-preq} is literally the same as \textbf{the cumulative log loss of online learning}. That is, the code length is the area under the learning curve. This identity is the bridge connecting minimum description length to deep learning\sidecite{blier2018description}, and it is especially practical in that the model need not be written down explicitly.
+
+Using the Bayesian predictive distribution brings a stronger property.
+
+\begin{theorem}[Order Invariance of the Prequential Code]\labthm{37.5.2-perm}
+	For a prior $\pi(\theta)$, if the predictive distribution is taken to be the Bayesian predictive distribution
+	$p(y_i| x_i,\mathcal{D}_{<i})=\int p(y_i| x_i,\theta) 
+	\pi(\theta|\mathcal{D}_{<i}) \opd\theta$
+	then the value of \refeq{37.5.2-preq} does not depend on the order in which the data is received. Moreover,
+	\begin{equation}
+		L_{\mathrm{preq}}(\mathcal{D})=-\log_2\int\prod_{i=1}^{n}
+		p(y_i| x_i,\theta) \pi(\theta) \opd\theta
+		\labeq{37.5.2-marg}
+	\end{equation}
+	that is, it equals \textbf{the negative log marginal likelihood}.
+\end{theorem}\index{marginal likelihood}
+
+\begin{proof}
+	It suffices to use the chain rule in reverse. From the definition of the Bayesian predictive distribution,
+	\begin{align}
+		\prod_{i=1}^{n}p(y_i| x_i,\mathcal{D}_{<i})
+		&=p(y_1,\dots,y_n| x_1,\dots,x_n)\notag\\
+		&=\int\prod_{i=1}^{n}p(y_i| x_i,\theta) \pi(\theta) \opd\theta
+		\labeq{37.5.2-chain}
+	\end{align}
+	The first equality is the product rule for conditional probabilities, and the second is marginalization over $\theta$. In the integral at the far right, the product is over $i$, so \textbf{changing the order leaves the value the same.} Taking $-\log_2$ of both sides yields \refeq{37.5.2-marg} and order invariance at once.
+\end{proof}
+
+\refalg{37.5-preq} sets the two coders side by side. In this algorithm one can see with one's own eyes that different quantities are computed under the same name.
+
+\begin{algorithm}[!htbp]
+	\caption{Prequential Code Length---Bayesian and Plug-In}
+	\labalg{37.5-preq}
+	\KwIn{data $(x_i,y_i)_{i=1}^{n}$, model family, prior $\pi$, set of orderings $\mathcal{O}$}
+	\KwOut{the two code lengths and their scatter over orderings}
+	\ForEach{$o\in\mathcal{O}$}{
+		$L_{\mathrm{Bayes}}\leftarrow0$, $L_{\mathrm{plug}}\leftarrow0$\;
+		\For{$i\leftarrow1$ \KwTo $n$}{
+			\tcp{the two predictive distributions see the same data and give different answers}
+			Bayesian predictive distribution $p_B=\int p(\cdot| x_{o(i)},\theta)\pi(\theta| \mathcal{D}_{<i})d\theta$\;
+			plug-in predictive distribution $p_P=p(\cdot| x_{o(i)},\hat\theta_{\mathrm{ML}}(\mathcal{D}_{<i}))$\;
+			$L_{\mathrm{Bayes}}\mathrel{+}=-\log_2 p_B(y_{o(i)})$\;
+			$L_{\mathrm{plug}}\mathrel{+}=-\log_2 p_P(y_{o(i)})$\;
+		}
+		record the two values together with $o$\;
+	}
+	\tcp{by the theorem, the first column should have zero scatter}
+	\Return{the mean of the two code lengths and their scatter over orderings}\;
+\end{algorithm}
+
+This theorem has great practical significance. Plug-in prediction (fitting maximum likelihood to the earlier points and encoding the next point with that single point estimate) lacks this symmetry, so \textbf{two codes with the same name are different quantities}. \refsubsec{37.5.5} shows the difference numerically.
+
+\subsection{The Correspondence with PAC-Bayes, and How Compression Implies Generalization}\labsubsec{37.5.3}
+The correspondence was already written down in \refch{CH33} (\refsubsec{33.6.3}). Here we read it again in the opposite direction. The $S$ in the formula below is a training sample of size $n$, a different object from the critic $S(x,y)$ of \refsubsec{37.2.2}.
+
+\refeq{33.6.3-mdl} says that if a model can be described in $b$ bits, the generalization gap is bounded as
+\begin{equation}
+	\mathcal{L}(h)-\hat{\mathcal{L}}_S(h)\leq\sqrt{\frac{b\log2+\log(1/\delta)}{2n}}
+	\labeq{37.5.3-comp}
+\end{equation}
+(in this section, $L(\cdot)$ is a code length and $\mathcal{L}(\cdot)$ is a risk). That is, \textbf{a short description is itself a guarantee of generalization.} And PAC-Bayes is the continuous version of this bound, with $\kl(Q\| \pi)$ in place of $b\log 2$.
+
+The prequential code pushes this structure one step further. The marginal likelihood of \refeq{37.5.2-marg} is \textbf{the very criterion of Bayesian model selection}, and it is also the code length. The three languages (compression, PAC-Bayes, and Bayesian marginal likelihood) amount to three names for the same quantity.
+
+One caution is needed here. \textbf{This correspondence does not mean that ``compression is the cause of generalization.''} A bound implies in one direction only. A model that can be described briefly is guaranteed to generalize, but there is no guarantee that a model that generalizes can be described briefly. The measurements of \refch{CH33} showed that asymmetry numerically: obtaining a nonvacuous PAC-Bayes bound required a very large $n$ (\refsubsec{33.6.5}).
+
+\subsection{Computing Code Lengths and Selecting Models in a Simple Model Family}\labsubsec{37.5.4}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{37.5.4}
+	Consider $n=200$ data points from polynomial regression with true degree $3$ and noise $\sigma=0.3$.
+	\begin{enumerate}
+		\item Compute, in terms of $n$ and $\sigma$, the minimum of the residual term in \refeq{37.5.1-res} (attained at the true model).
+		\item If each parameter is written with $p$ bits, what is the model term? Write the total code length for degree $d$ as a function of $d$ and $p$.
+		\item For $p=8$, roughly estimate the $d$ that minimizes (2).
+		\item Discuss how the answer to (3) changes for $p=2$ and for $p=24$.
+		\item Explain how the pointwise code length in \refeq{37.5.2-preq} differs when $i$ is small and when it is large. Where does a large model pay its price?
+		\item On the basis of (5), write in one sentence what form the model term of the two-part code takes in the prequential code.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Using Prequential Code Length as a Model Selection Criterion}\labsubsec{37.5.5}
+We apply three criteria (the two-part code, the prequential code, and the test error) side by side to the same data\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH37/37_5_5_prequential_mdl.ipynb}.}.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_37_5_5.pdf}
+	\caption[Prequential Code Length]{(a) The prequential code and the test error choose the same degree. (b) Changing the precision changes the answer of the two-part code. (c) The code length is the area under the online learning curve. (d) The number of parameters and the code length are different things.}
+	\labfig{37.5.5-mdl}
+\end{figure*}
+
+\textbf{Code length works as a model selection criterion.} With true degree $3$, $n=200$, and $\sigma=0.3$, sweeping the degree from $0$ to $12$, the prequential code and the test error choose the same degree. Note that the prequential code curve is almost flat on the right. \textbf{Large models are not penalized heavily.}
+
+\textbf{The precision changes the answer of the two-part code.} With the same data and the same model family, changing the parameter precision from $2$ bits to $24$ bits changes the chosen degree. With low precision, parameters are cheap, so a large model is chosen; with high precision, a small one. \textbf{There is no ``objective'' minimum description length.} The prequential code has no such knob, and so this chapter uses the prequential code when choosing models by description length.
+
+\textbf{Code length is the area under the learning curve.} Unpacking \refeq{37.5.2-preq} point by point, the pointwise code length falls, toward the end, to the differential entropy of the noise, $\frac12\log_2(2\pi e\sigma^2)$. And large models pay \textbf{early}: the price degree $9$ pays on the first $25$ points is larger than that of degree $3$. The penalty that the two-part code levies all at once through the parameter term, the prequential code pays in installments, as poor early predictions.
+
+\textbf{Order does not change the value.} The order in which the data is received might seem to change the code length, but for the Bayesian prequential code, the value is the same to six decimal places whether the order is sorted or random. \refthm{37.5.2-perm} gives the reason: order invariance is not a coincidence but a theorem. By contrast, the plug-in code, which uses a single maximum-likelihood point estimate, gives a different value for each order, scattering by $76.7\%$, from $47.4$ to $105.6$ bits, across five orders. \textbf{Even under the same name, ``prequential code,'' it is a different quantity depending on which predictive distribution is used.}
+
+\textbf{Counting parameters is not measuring description length.} When the true function is changed from a polynomial to an oscillating function and random-feature regression is added to the candidates, models with tens of times more parameters produce shorter codes. And the Kendall $\tau$ between code length and test error is $+1.000$, while the $\tau$ between the number of parameters and test error is $-1.000$. \textbf{Compression is not about counting parameters but about predicting the data well.}
+
+\subsection{The Choice of Coding Scheme Changes the Conclusion}\labsubsec{37.5.6}
+\begin{dlcaution}
+	\textbf{There is no ``objective'' minimum description length.} The moment the coding scheme is chosen, the answer is fixed, and that choice includes the parameter precision, the prior, the kind of predictive distribution, and (for plug-in codes) even the order of the data.
+\end{dlcaution}
+
+\refsubsec{37.5.5} showed three of these numerically: the precision changed the chosen degree, the plug-in code wavered by $76.7\%$ with the order, and the Bayesian code was exactly invariant to the order.
+
+The reporting convention is therefore as follows.
+
+\textbf{One: state which code it is.} A two-part code or a prequential code? If prequential, Bayesian or plug-in?
+
+\textbf{Two: state the free parameters:} the precision, the prior, and the handling of the initial segment.
+
+\textbf{Three: state the order.} For a plug-in code the order is part of the value, so report the mean and scatter over several orders.
+
+If this convention is followed, code length becomes \textbf{a reproducible quantity}. If not, it ends up in the same position as the information plane.
+
+\subsection{Why Counting Parameters Is Not Description Length}\labsubsec{37.5.7}
+\begin{dlcaution}
+	\textbf{Counting parameters is not minimum description length.} The claim that large models compress data and the fact that they have more parameters than data points do not contradict each other.
+\end{dlcaution}
+
+The reason lies in \refeq{37.5.2-preq}. The prequential code length has no term that counts parameters. The price a large model pays appears only as \textbf{poor early predictions}, and if its predictions after that are good enough, its total can be shorter than that of a small model. \refsubsec{37.5.5} showed this numerically.
+
+This fact connects to two points in Part~6.
+
+\textbf{The connection with Chapter~33.} The conclusion of \refch{CH33} was that capacity measures based on parameter counts cannot explain generalization (\refsec{33.2}, \refsec{33.8}). Here the same conclusion reappears in the language of compression. \textbf{The number of parameters is a different quantity from description length, and even its rank correlation with test error is reversed.}
+
+\textbf{The connection to Chapter~38.} The claim that large language models are compressors has been measured directly with arithmetic coding\sidecite{deletang2024language}. For training that passes over the data only once, the area under the learning curve is exactly the prequential code length of \refeq{37.5.2-preq}, so the same claim can also be read straight off the training record\sidecite{blier2018description}. How that compression rate changes with scale is another face of the question that the scaling laws of \refch{CH38} answer.
+
+
+Let us close this chapter with the grades of \refch{CH34}.
+
+\textbf{Theorems.} \refthm{37.1.1-inf} (divergence for deterministic maps), \refthm{37.2.1-limit} (the limits of measurement), \refthm{37.5.2-perm} (order invariance of the prequential code), and \refthm{37.3.4-gauss} (the closed form of the Gaussian information bottleneck). These four are not open to debate.
+
+\textbf{Derivations.} The $\log B$ ceiling of InfoNCE (\refeq{37.2.2-ceil}), the distance between the variational information bottleneck and the original objective (\refeq{37.3.3-gap}), and the fact that discretized mutual information equals entropy in deterministic networks (\refeq{37.1.2-bin}).
+
+\textbf{Observations.} That the compression phase depends on the activation function, that the horizontal axis correlates with the number of occupied bins at $+0.954$, that increasing the penalty discards the nuisance coordinates first, and that the prequential code gives the opposite ordering to the number of parameters.
+
+\textbf{Metaphors.} ``The layers compress information,'' ``the representation discards irrelevant information,'' ``training has two phases.'' Until their resolution is specified, these sentences are not yet in verifiable form.
+
+And the methodology this chapter adds to Part~6 is one thing: \textbf{before measuring a quantity, first check that the quantity is defined.} \refch{CH33} said to compute the bounds, \refch{CH34} said to grade the claims, \refch{CH35} said to measure which regime one is in, and \refch{CH36} said to write down every mechanism that could produce the same curve. What \refch{CH37} adds is the step that comes before all of these: \textbf{definitions first.}
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_37_kolmogorov.jpg}
+	\caption{Andrey Kolmogorov}
+\end{marginfigure}
+
+\begin{kaobox}[title=The shortest description]
+	At around the age of five, Andrey Kolmogorov (1903--1987) noticed the pattern that runs $1=1^2$, $1+3=2^2$, $1+3+5=3^2$. This observation is said to have appeared in ``Spring Swallows,'' the magazine of the school run by his aunts. He lost his mother on the day he was born and was raised by his aunt, so his first paper appeared, in effect, in a family magazine.
+	
+	After finishing school, he worked as a railway conductor and in his spare time wrote about Newtonian mechanics. He entered Moscow University in 1920, and in 1933 he settled the long debate over what probability is by building it on an axiomatic system grounded in measure theory. This is where courses in probability theory begin today.
+	
+	In 1965, Kolmogorov defined the complexity of an object as \emph{the length of the shortest description that reconstructs it}. This is the viewpoint that defines information and randomness through compression, without probability. The minimum description length principle in the last section of this chapter is a computable descendant of that viewpoint, and it became the guideline of choosing the model that describes the data most briefly. This chapter's conclusion, that compression is not about counting parameters but about predicting the data well, also came from the same place.
+	
+	His interests reached beyond mathematics as well. Fascinated by the form and structure of Pushkin's verse, he analyzed the rhythms of its meter with the tools of probability theory and left papers on the subject. He also loved physical exertion, enjoying swimming in the dead of winter and long-distance skiing.
+	
+	He devoted the latter part of his life to school mathematics education. In 1963 he took the lead in founding a boarding school for gifted students, conducted the admission interviews himself, and at times taught as many as twenty-six hours a week. He also wrote textbooks and curricula himself. He died in Moscow in 1987, at eighty-four.
+\end{kaobox}

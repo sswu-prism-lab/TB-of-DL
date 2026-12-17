@@ -1,0 +1,757 @@
+% translated-from: d44eeea chapters/CH35.tex
+\setchapterstyle{kao}
+\setchapterpreamble[u]{\margintoc}
+\chapter{Lazy Training and Feature Learning}\labch{CH35}
+
+\lettrine[lraise=0.1, nindent=0em, slope=-.5em]{\color{swviolet}T}{hat} the algorithm chooses the solution has been confirmed from several angles. But one question remains: \textbf{how does a neural network differ from a kernel machine?} If, when there are very many parameters, the training of a neural network reduces to linear regression on fixed features, then the `choice made by the algorithm' that \refch{CH34} talked about would in the end also be summed up by a single kernel.
+
+This chapter deals with when that reduction holds and when it breaks. The answer is surprisingly clear. \textbf{The reduction holds exactly in a particular limit, and in that limit feature learning disappears by definition.} So the question becomes not ``is a neural network a kernel?'' but \textbf{``how far is this training from that limit?''} Half of this chapter is about how to measure that distance, and the other half is about what that distance changes.
+
+The order is as follows. We first define the tangent kernel and derive the reduction to kernel regression (\refsec{35.1}). We then deal with linearization, the exact condition for the reduction (\refsec{35.2}), and read from the spectrum what is learned first when the kernel is fixed (\refsec{35.3}). The second half turns to practice: indicators for identifying the lazy regime (\refsec{35.4}), $\mu$P, the most useful tool this theory has produced (\refsec{35.5}), and tasks that can be solved only with feature learning (\refsec{35.6}).
+
+One thing should be noted in advance. \textbf{The theory of this chapter contains an unusually large number of results that would be classified as `theorems' in \reftab{34.8.7-status} of \refch{CH34}.} The results about the infinite-width limit are proved theorems, and their conditions are stated explicitly. The problem lies elsewhere. \textbf{Those conditions do not hold in practical training.} How to handle a situation in which a theorem is true but does not apply is the skill this chapter practices.
+
+\section{Definition of the Neural Tangent Kernel}\labsec{35.1}
+If one writes down how not the parameters but the \emph{function} moves under gradient flow, a surprisingly familiar object appears. This section defines that object and makes clear what is lost in gaining it.
+
+After reading this section, the reader should be able to answer the following two questions.
+\begin{enumerate}
+	\item What does the evolution of the function become under gradient flow?
+	\item When training reduces to kernel regression, where does feature learning go?
+\end{enumerate}
+
+\subsection{Definition and Derivation of the Reduction to Kernel Regression}\labsubsec{35.1.1}
+\begin{definition}[Empirical Neural Tangent Kernel]\labdef{35.1.1-ntk}
+	For a scalar-output model $f_\theta$ with parameters $\theta$,
+	\begin{equation}
+		\hat K_\theta(x,x')= \langle\nabla_\theta f_\theta(x), \nabla_\theta f_\theta(x') \rangle
+		\labeq{35.1.1-ntk}
+	\end{equation}
+	is called the empirical neural tangent kernel\sidecite{jacot2018neural}.
+\end{definition}\index{neural tangent kernel}
+
+The reason this definition is useful lies in the following single line.
+
+\begin{theorem}[Gradient Flow in Function Space]\labthm{35.1.1-flow}
+	Under the gradient flow $\dot\theta=-\nabla_\theta L$ for a training set $X=\{x_i\}_{i=1}^n$ and the squared loss $L=\frac12\sum_i(f_\theta(x_i)-y_i)^2$, the output at any point $x$ satisfies
+	\begin{equation}
+		\frac{\opd}{\opd t}f_{\theta_t}(x)=-\sum_{i=1}^n\hat K_{\theta_t}(x,x_i)  (f_{\theta_t}(x_i)-y_i )
+		\labeq{35.1.1-flow}
+	\end{equation}
+	In particular, the residual at the training points, $r_t=f_{\theta_t}(X)-y$, follows
+	\begin{equation}
+		\dot r_t=-\hat K_{\theta_t}(X,X) r_t
+		\labeq{35.1.1-resid}
+	\end{equation}
+	%
+\end{theorem}
+
+\begin{proof}
+	It is a single application of the chain rule. We have $\dot f_{\theta_t}(x)=\langle\nabla_\theta f_{\theta_t}(x),\dot\theta_t\rangle$ and $\dot\theta_t=-\nabla_\theta L=-\sum_i\nabla_\theta f_{\theta_t}(x_i) r_{t,i}$, so substituting one into the other gives \refeq{35.1.1-flow}. Setting $x=x_j$ gives \refeq{35.1.1-resid}.
+\end{proof}
+
+\begin{proposition}[Reduction to Kernel Regression]\labprop{35.1.1-reduce}
+	If $\hat K_{\theta_t}=K$ stays fixed throughout training and $K(X,X)$ is positive definite, then
+	\begin{gather}
+		r_t=e^{-K(X,X)t} r_0\nonumber\\
+		f_{\theta_t}(x)=f_{\theta_0}(x)-K(x,X) K(X,X)^{-1}
+			 (I-e^{-K(X,X)t} ) r_0
+		\labeq{35.1.1-reduce}
+	\end{gather}
+	and as $t\to\infty$ this is the solution of kernel regression on the residual $r_0$.
+\end{proposition}
+
+\refeq{35.1.1-reduce} is the whole of this section. \textbf{If the kernel is fixed, the entire trajectory of training can be written in closed form.} Apart from taking the initial function $f_{\theta_0}$ as the reference point, it is the familiar kernel regression, and the question \refch{CH34} asked, ``which solution is chosen?'', also has a single, fixed answer here.
+
+\subsection{Determinism in the Infinite-Width Limit and Invariance during Training}\labsubsec{35.1.2}
+\refprop{35.1.1-reduce} rests on two premises: that the kernel is \emph{deterministic}, and that it \emph{does not change} during training. Both hold in the infinite-width limit.
+
+\begin{theorem}[Infinite-Width Limit]\labthm{35.1.2-limit}
+	Consider an $L$-layer fully connected network in the NTK parameterization, in which each layer is $h^{(\ell)}=\frac{1}{\sqrt{m_{\ell-1}}}W^{(\ell)}\phi(h^{(\ell-1)})$ with $W^{(\ell)}_{ij}\sim\mathcal{N}(0,1)$. As the widths $m_1,\dots,m_{L-1}\to\infty$,
+	\begin{enumerate}
+		\item $\hat K_{\theta_0}\to K$ (convergence in probability). The limit $K$ is a deterministic kernel independent of the initialization, and it is computed by a recursion over the layers.
+		\item For any finite time $T$, $\sup_{t\leq T}\lVert\hat K_{\theta_t}-\hat K_{\theta_0}\rVert\to0$.
+	\end{enumerate}
+	For both results, the known rate of convergence is $O(m^{-1/2})$\sidecite{jacot2018neural,lee2019wide,arora2019exact}. Since this is an \emph{upper bound}, it does not contradict the faster decrease of the kernel's movement during training, as $m^{-0.80}$, seen in \refsubsec{35.1.4}.
+\end{theorem}\index{infinite-width limit}
+
+For a two-layer ReLU network, the limit has a closed form\sidecite{cho2009kernel}. Normalizing the inputs to $\lVert x\rVert=\sqrt d$ and writing the cosine as $u=\langle x,x'\rangle/d$, we have
+\begin{align}
+	K(u)&=\frac12 [\kappa_1(u)+u \kappa_0(u) ],\nonumber\\
+	\kappa_0(u)&=\frac{\pi-\arccos u}{\pi},\ 
+	\kappa_1(u)=\frac{u(\pi-\arccos u)+\sqrt{1-u^2}}{\pi}
+	\labeq{35.1.2-arccos}
+\end{align}
+Thus $K(x,x')$ is a function of the cosine $u$ alone, so this chapter distinguishes the two by the number of arguments: with two arguments it is the kernel itself, and with one it is the form $K(u)$ written in terms of the cosine. \textbf{In this chapter, the symbol $\Theta$ is used only for asymptotic notation.} \refsubsec{35.1.4} compares this formula with measurements.
+
+\begin{marginfigure}
+	\centering
+	\begin{tikzpicture}[scale=0.72,
+		ar/.style={-{Stealth[length=2mm]}, thick}]
+		\draw[ar, gray!70] (-2.1, 0) -- (2.5, 0);
+		\node[font=\scriptsize] at (2.9, 0) {$1/m$};
+		\fill[okGreen!60!black] (-2.1, 0) circle (2.4pt);
+		\node[font=\scriptsize, okGreen!45!black, align=center] at (-2.1, 0.82)
+		{infinite width\\fixed kernel};
+		\node[font=\scriptsize, okGreen!45!black, align=center] at (-2.1, -0.6)
+		{no feature\\learning};
+		\fill[okVerm] (1.7, 0) circle (2.4pt);
+		\node[font=\scriptsize, okVerm, align=center] at (1.7, 0.82) {finite width\\moving kernel};
+		\node[font=\scriptsize, okVerm, align=center] at (1.7, -0.6) {feature\\learning};
+		\draw[okSky!70!black, very thick] (-2.1, 0.05) .. controls (0, 0.9) .. (1.7, 0.05);
+		\node[font=\scriptsize, okSky!50!black] at (-0.18, 0.88) {$O(m^{-1/2})$};
+	\end{tikzpicture}
+	\caption[The Limit and Finite Width]{In the infinite-width limit, the kernel is fixed and feature learning disappears. At finite width the distance from the limit is $O(m^{-1/2})$, and that distance is precisely feature learning.}
+	\labfig{35.1.2-limit}
+\end{marginfigure}
+
+\begin{algorithm}[!htbp]
+	\caption{Computing the Empirical Tangent Kernel}
+	\labalg{35.1-ntk}
+	\KwIn{model $f_\theta$ (scalar output), point set $X=\{x_i\}_{i=1}^n$}
+	\KwOut{the $n\times n$ kernel matrix $\hat K$}
+	\ForEach{$i=1,\dots,n$}{
+		$g_i\leftarrow\nabla_\theta f_\theta(x_i)$\tcp*{per-sample gradient (vmap + jacrev)}
+	}
+	$J\leftarrow[ g_1^\top;\dots;g_n^\top ]$\tcp*{$n\times P$ Jacobian}
+	$\hat K\leftarrow JJ^\top$\;
+	\tcp{when comparing, normalize the diagonal to 1: the overall scale has no meaning}
+	\Return{$\hat K$}\;
+\end{algorithm}
+
+\subsection{Computing the Kernel of a Two-Layer Network by Hand}\labsubsec{35.1.3}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{35.1.3}
+	Let $f(x)=\frac{1}{\sqrt m}\sum_{j=1}^m a_j \mathrm{ReLU}\left(\frac{1}{\sqrt d}w_j^\top x\right)$ with $w_j\sim\mathcal{N}(0,I_d)$ and $a_j\sim\mathcal{N}(0,1)$. Following the convention of this chapter, the inputs are normalized to $\lVert x\rVert=\sqrt d$, and $u=\langle x,x'\rangle/d$.
+	\begin{enumerate}
+		\item Write down $\partial f/\partial a_j$ and $\partial f/\partial w_j$.
+		\item Show that as $m\to\infty$, $\hat K(x,x')$ converges to a sum of two terms, and write each term as an expectation.
+		\item Using $\bbE\left[\mathrm{ReLU}\left(\frac{1}{\sqrt d}w^\top x\right)\mathrm{ReLU}\left(\frac{1}{\sqrt d}w^\top x'\right)\right]=\frac12\kappa_1(u)$ and $\bbE[\bbone\{w^\top x>0\}\bbone\{w^\top x'>0\}]=\frac12\kappa_0(u)$, derive \refeq{35.1.2-arccos}.
+		\item Compute $K(1)$ at $u=1$. The diagonal mean of \refalg{35.1-ntk} should be close to this value.
+		\item Differentiate $K$ with respect to $u$ and show its behavior as $u\to1$. How does this singularity connect to the eigenvalue decay of \refsubsec{35.3.2}?
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Measuring How the Kernel Varies with Width at Finite Width}\labsubsec{35.1.4}
+We measure each of the two conclusions of \refthm{35.1.2-limit}: whether the same kernel comes out when the seed is changed, and whether the kernel stays fixed during training\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH35/35_1_4_kernel_variation.ipynb}.}.
+
+The measurements match the theory exactly. With $8$-dimensional inputs and $48$ samples, the maximum difference between the empirical kernel and \refeq{35.1.2-arccos} falls from $0.396$ at width $16$ to $0.035$ at width $2048$, with a log-log slope of $-0.54$. The difference between seeds also falls, from $0.481$ to $0.045$, with a slope of $-0.48$. Both agree with the theoretical $-1/2$. \textbf{``Deterministic at infinite width'' is confirmed numerically.} The mean of the kernel diagonal also approaches the theoretical value $K(1)=1$ as the width grows: it is $0.849$ at width $16$ and $1.037$ at width $2048$.
+
+The variation during training points the same way. After $800$ steps of training, the relative change of the kernel is $0.307$ at width $16$ and $0.0067$ at width $2048$, with a slope of $-0.80$. \textbf{But it is not $0$ at any width.} The part that is not $0$ is the subject of \refsubsec{35.1.6} and of the whole rest of this chapter.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_35_1_4.pdf}
+	\caption[Width Dependence of the Tangent Kernel]{(a) As the width grows, the empirical kernel approaches the analytical formula. (b) The difference from the formula and the difference between seeds both scale as $1/\sqrt m$. (c) At finite width, the kernel moves during training. (d) Each architecture and parameterization has its own kernel.}
+	\labfig{35.1.4-kernel}
+\end{figure*}
+
+\subsection{There Is No Such Thing as ``the'' Kernel}\labsubsec{35.1.5}
+\begin{dlcaution}
+	The tangent kernel depends on all of \textbf{the architecture, depth, activation function, parameterization, and input normalization}. The singular expression ``the tangent kernel of a neural network'' has no meaning unless these five are specified.
+\end{dlcaution}
+
+The last experiment of \refsubsec{35.1.4} puts a number on this fact. Fixing the width at $1024$ and changing only the depth ($2\to4$) makes the relative difference between the kernels $0.46$, and changing only the parameterization changes it by a similar $0.49$. The shape of the spectrum changes as well: the effective rank is $4.81$ with $2$ layers and smaller with $4$ layers. Therefore even the \emph{order of learning} that \refsec{35.3} predicts changes.
+
+There is a reason this is not a trivial point. When a paper contains the sentence ``according to NTK theory\dots,'' what the theory predicts is a property of a \textbf{particular} kernel. To carry the conclusion over to a different architecture, the kernel of that architecture must be computed anew, and usually it has not been.
+
+\begin{dlconvention}
+	Whenever this book mentions a tangent kernel, it also records \textbf{which parameterization of which architecture} is meant. When reporting experiments, it also specifies the input normalization convention (in this chapter, $\lVert x\rVert=\sqrt d$). Since the absolute scale of a kernel has no meaning, comparisons are always made after normalizing the diagonal to $1$.
+\end{dlconvention}
+
+\subsection{Feature Learning Disappears the Moment Training Reduces to Kernel Regression}\labsubsec{35.1.6}
+\begin{dlcaution}
+	In the limit where \refprop{35.1.1-reduce} holds, \textbf{features are, by definition, not learned.} A fixed kernel means precisely a fixed representation.
+\end{dlcaution}
+
+This fact creates the tension that runs through this entire chapter. Infinite-width theory gives \textbf{clean theorems}, but the object those theorems describe is \emph{a model that does not learn representations}. Yet the practical success of deep learning is mostly told as the success of representation learning. Put the two side by side, and only one conclusion is possible.
+
+\textbf{The infinite-width limit is not a theory that explains why deep learning works well; it is a theory that tells precisely what remains of deep learning once representation learning is taken out.} That what remains is quite powerful is useful information in itself (\refsubsec{35.6.6}), and the ruler that measures what does not remain is \refsec{35.4}.
+
+
+\section{Linearization in the Infinite-Width Limit}\labsec{35.2}
+\refprop{35.1.1-reduce} rested on the assumption that the kernel is fixed. The exact form of that assumption is ``the model is linear in its parameters,'' and this section deals with when, and how well, that approximation holds.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Under what conditions is the first-order expansion valid?
+	\item How does the Gaussian process limit differ from the tangent kernel?
+	\item What does the gap between the linearized model and the actual network mean?
+\end{enumerate}
+
+\subsection{When the First-Order Expansion Is Valid, and How Fast Its Error Vanishes}\labsubsec{35.2.1}
+\begin{definition}[Linearized Model]\labdef{35.2.1-lin}
+	The first-order expansion at the initial parameters $\theta_0$,
+	\begin{equation}
+		f^{\mathrm{lin}}_\theta(x)=f_{\theta_0}(x)+ \langle\nabla_\theta f_{\theta_0}(x),\ \theta-\theta_0 \rangle
+		\labeq{35.2.1-lin}
+	\end{equation}
+	is called the linearized model. Since this model is linear in $\theta$, its training is exactly kernel regression.
+\end{definition}\index{linearized model}
+
+\begin{theorem}[Linearization Error]\labthm{35.2.1-err}
+	When a network in the NTK parameterization is trained by gradient descent with learning rate $\eta$, then for any finite time $T$ and on compact sets,
+	\begin{equation}
+		\sup_{t\leq T}\ \sup_{x} |f_{\theta_t}(x)-f^{\mathrm{lin}}_{\theta_t}(x) |=O\!\left(\frac{1}{\sqrt m}\right),
+		\ 
+		\frac{\lVert\theta_t-\theta_0\rVert}{\lVert\theta_0\rVert}=O\!\left(\frac{1}{\sqrt m}\right)
+		\labeq{35.2.1-err}
+	\end{equation}
+	\sidecite{lee2019wide}
+\end{theorem}
+
+The reason the two conclusions go together is simple. If the parameters move only by $O(m^{-1/2})$, the Jacobian also changes only that much; the absolute shift is $O(1)$, but since the parameter Hessian of the output is $O(m^{-1/2})$, the second-order term becomes $O(m^{-1/2})$ (the relative shift $O(m^{-1/2})$ is the value for a two-layer network; with more hidden layers, $\lVert\theta_0\rVert$ grows in proportion to $m$, and the relative shift is $O(m^{-1})$). \textbf{``Moving less'' and ``being more linear'' are the same statement.}
+
+\begin{remark}[Slow Convergence]\labremark{35.2.1-slow}
+	A rate of $O(m^{-1/2})$ is slow. To cut the error to $1$ part in $10$, the width must be multiplied by $100$. The theorem is a statement about the limit, and how close practical widths are to that limit is \emph{a quantity that must be measured separately}.
+\end{remark}
+
+\subsection{The Difference between the Initialization Limit and the Training Limit}\labsubsec{35.2.2}
+At infinite width two things have limits, and they are different objects.
+
+\textbf{The initialization limit.} The randomly initialized function $f_{\theta_0}$ converges to a Gaussian process with mean $0$ and covariance $\Sigma$\sidecite{neal1996bayesian,lee2018deep}. The covariance $\Sigma$ is computed by a recursion determined by the forward pass alone. \textbf{This limit is random}: changing the seed gives a different function, and the size of that difference does not shrink as the width grows.
+
+\textbf{The training limit.} The tangent kernel $K$ is deterministic. Changing the seed gives the same kernel, and that kernel determines the dynamics of \refprop{35.1.1-reduce}.
+
+\begin{dlcaution}
+	``An infinitely wide neural network is a Gaussian process'' and ``the training of an infinitely wide neural network is kernel regression'' are different theorems: the former is about \textbf{initialization}, the latter about \textbf{training}. The two kernels ($\Sigma$ and $K$) also differ.
+\end{dlcaution}
+
+The initial function $f_{\theta_0}$ remaining in \refeq{35.1.1-reduce} is a trace of this distinction. Even at infinite width, the trained function has \emph{a random component}. Removing that component requires a separate device, such as the centering $f_\alpha=\alpha(f_\theta-f_{\theta_0})$ used in \refsubsec{35.6.5}.
+
+\subsection{The Parameterization Changes the Limit Itself}\labsubsec{35.2.3}
+\refthm{35.2.1-err} is a theorem about ``networks in the NTK parameterization.'' This qualification is not decoration.
+
+\begin{table*}[!htbp]
+	\centering
+	\caption[Three Parameterizations]{Three parameterizations of the same architecture (for SGD). Here $d$ is the input dimension, $m$ the width, and $m_0$ the base width. Only the initialization variances and the per-layer learning rates differ, yet the infinite-width limits are different.}
+	\labtab{35.2.3-param}
+	\begin{tabular}{lcccccc}
+		\toprule
+		& \multicolumn{3}{c}{\bfseries Initialization variance} & \multicolumn{3}{c}{\bfseries Learning-rate multiplier} \\
+		\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+		\bfseries Parameterization &\bfseries Input &\bfseries Hidden &\bfseries Output &\bfseries Input &\bfseries Hidden &\bfseries Output \\
+		\midrule
+		standard (SP) & $1/d$ & $1/m$ & $1/m$ & $1$ & $1$ & $1$ \\
+		NTK & $1$ & $1$ & $1$ & $1$ & $1$ & $1$ \\
+		$\mu$P & $1/d$ & $1/m$ & $1/m^2$ & $m/m_0$ & $1$ & $m_0/m$ \\
+		\bottomrule
+	\end{tabular}
+	\\[2pt]
+	\footnotesize The NTK parameterization multiplies by $1/\sqrt{\text{fan-in}}$ at each layer in the forward pass.
+\end{table*}
+
+The three rows of \reftab{35.2.3-param} represent the same function family. Yet at infinite width they arrive at different places. In the NTK parameterization the parameter shift shrinks as $O(m^{-1/2})$ and the kernel becomes fixed, whereas in $\mu$P the contribution of each layer stays at $\Theta(1)$, so \textbf{feature learning survives even in the limit}\sidecite{yang2021tensor}.\index{NTK parameterization}\index{standard parameterization}
+
+\begin{dlcaution}
+	The sentence ``an infinitely wide neural network is a kernel machine'' is \textbf{neither true nor false unless the parameterization is specified.} The infinite-width limit is a property not of the network but of the parameterization.
+\end{dlcaution}
+
+\subsection{Computing the Relative Parameter Shift as a Function of Width}\labsubsec{35.2.4}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{35.2.4}
+	Consider the two-layer network in the NTK parameterization, $f(x)=\frac{1}{\sqrt m}a^\top\mathrm{ReLU}(\frac{1}{\sqrt d}Wx)$.
+	\begin{enumerate}
+		\item Compute how $\lVert\theta_0\rVert$ grows with the width.
+		\item Estimate from \refeq{35.1.1-flow} the $\lVert\Delta\theta\rVert$ needed to reduce the residual $r$ by $O(1)$. (Hint: $\hat K=O(1)$.)
+		\item From (1) and (2), show that the relative shift is $O(m^{-1/2})$.
+		\item What changes when the same calculation is done in the standard parameterization? Where does the scale of the output layer come in?
+		\item Write in one sentence how the answer to (4) connects to the shift in the learning rate in \refsubsec{35.5.2}.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Comparing the Linearization Error at Each Width with the Theoretical Convergence Rate}\labsubsec{35.2.5}
+We measure the two orders of \refthm{35.2.1-err} directly. We then compare the three parameterizations, each \textbf{at its own stable learning rate}, because forcing the same learning rate on all of them makes one diverge or barely move, and the comparison falls apart\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH35/35_2_5_linearisation.ipynb}.}.
+
+The measured log-log slopes are $-0.50$ for the parameter shift and $-0.62$ for the linearization error, near the theoretical $-1/2$. The slowness that \refremark{35.2.1-slow} described is confirmed as well: while the width grew by a factor of $64$, from $16$ to $1024$, the linearization error fell only from $0.83$ to $0.046$.
+
+The comparison of parameterizations is more interesting. The width dependence of the largest stable learning rate is $m^{-1.01}$ for the standard parameterization and $m^{0.00}$ for NTK and $\mu$P. While the stable learning rate of the standard parameterization falls from $1.0$ at width $16$ to $0.02$ at width $1024$, the other two do not move at all. \textbf{This is exactly the $1/m$ that \refeq{35.5.2-blowup} predicted.} Measured at each one's own stable learning rate, the shift under $\mu$P shrinks the least.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_35_2_5.pdf}
+	\caption[Linearization and Parameterization]{(a) The linearization error and the shift both scale as $1/\sqrt m$. (b) In the standard parameterization, the usable learning rate is pushed down in inverse proportion to the width. (c) The kernel change and the shift, each compared at its parameterization's own stable learning rate. (d) The initialization limit (random) and the training limit (deterministic).}
+	\labfig{35.2.5-lin}
+\end{figure*}
+
+\subsection{What the Gap between the Linearized Model and the Actual Network Means}\labsubsec{35.2.6}
+\begin{dlcaution}
+	That $\lVert f-f^{\mathrm{lin}}\rVert\to0$ is \textbf{not good news.} The gap is precisely feature learning, and the limit in which the gap vanishes is a limit that has lost the means to explain practical success.
+\end{dlcaution}
+
+Let us turn this sentence over once more. That the linearization fits well means both that ``the theory fits well'' and that ``in that setting, no representation was learned.'' Therefore a sentence that cites \refthm{35.2.1-err} to justify an experiment justifies less than one might think. What is justified is \emph{the fact that there was no feature learning in that experiment}, not the claim that the experiment is representative of practice.
+
+\subsection{The Limited Implications of Infinite-Width Theory for Finite-Width Practice}\labsubsec{35.2.7}
+What, then, does this theory give to practice? Let us distinguish three things.
+
+\textbf{One: a computable baseline.} Tangent kernel regression is an algorithm that can actually be run, and it serves as a quantitative baseline for ``the performance this architecture can achieve without feature learning.'' \refsubsec{35.6.5} uses this baseline.
+
+\textbf{Two: a language for measuring distance.} The two indicators of \refsec{35.4} cannot be defined without infinite-width theory. \textbf{This is a case in which the usefulness of a theory lies not in prediction but in supplying the scale of a measurement.}
+
+\textbf{Three: the design of parameterizations.} The viewpoint of \reftab{35.2.3-param} gave birth to the $\mu$P of \refsec{35.5}. This is the largest gain that the theory of this chapter has given to practice, and \textbf{it came not from the limit itself but from the framework for comparing limits.}
+
+What it does not give is also clear. \textbf{It does not give performance predictions for finite-width networks.} The theory does not say what the constant in $O(m^{-1/2})$ is, and at practical widths that term is not small.
+
+\clearpage
+
+\section{The Order of Learning Set by the NTK Spectrum}\labsec{35.3}
+If the kernel is fixed, \refeq{35.1.1-resid} is a linear differential equation, and a linear differential equation is solved completely by eigendecomposition. This section deals with what that solution predicts and with the range over which the prediction is valid.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item Which components are learned first?
+	\item How is spectral bias explained in this framework?
+	\item How far is this explanation valid?
+\end{enumerate}
+
+\subsection{In Kernel Regression, Components with Large Eigenvalues Are Learned First}\labsubsec{35.3.1}
+\begin{proposition}[Exponential Decay of Each Component]\labprop{35.3.1-decay}
+	Let $K(X,X)=\sum_k\lambda_k\phi_k\phi_k^\top$ be an eigendecomposition. Expanding the residual as $r_t=\sum_k r_{t,k}\phi_k$, \refeq{35.1.1-resid} gives
+	\begin{equation}
+		r_{t,k}=r_{0,k} e^{-\lambda_k t}
+		\labeq{35.3.1-decay}
+	\end{equation}
+	and for the discrete update with learning rate $\eta$, $r_{t,k}=(1-\eta\lambda_k)^t r_{0,k}$.
+\end{proposition}
+
+\begin{proof}
+	Since $K$ is symmetric, its eigenvectors form an orthogonal basis. Multiplying both sides of \refeq{35.1.1-resid} by $\phi_k^\top$ gives $\dot r_{t,k}=-\lambda_k r_{t,k}$, a first-order linear equation that is independent for each $k$.
+\end{proof}
+
+\refeq{35.3.1-decay} is the whole of this section. \textbf{Components with large eigenvalues disappear first, and components with small eigenvalues linger.} And if training is stopped midway (early stopping), what remains in the residual are the directions of small eigenvalues, which stay unlearned. That is, \textbf{early stopping is a truncation of the spectrum}, with the same structure as what ridge regularization does\sidecite{bordelon2020spectrum}.
+
+\subsection{The Theoretical Basis of Spectral Bias and the Frequency Principle}\labsubsec{35.3.2}
+There is a widely observed empirical fact: \textbf{neural networks learn low frequencies first}\sidecite{rahaman2019spectral,xu2020frequency}. \refprop{35.3.1-decay} turns that fact into a theorem. All that remains is to know ``how the eigenvalues decrease with frequency.''\index{spectral bias}\index{frequency principle}
+
+For data uniform on the sphere, the eigenvalues of the ReLU tangent kernel decay polynomially in the polynomial degree $k$\sidecite{bietti2019inductive}. The source of that decay is the singularity at $u\to1$ seen in \refexercise{35.1.3}(5). For a smooth kernel the eigenvalues fall exponentially, and high-order components are not learned at all; but the singularity of the form $(1-u)^{1/2}$ in the ReLU tangent kernel produces polynomial decay, so that \textbf{high-order components are also learned, if slowly}. This term comes from the $u\kappa_0$ of \refeq{35.1.2-arccos}. Looking only at the NNGP component $\kappa_1$, the nonanalytic term is the weaker $(1-u)^{3/2}$, which by itself does not produce the decay $\lambda_k\sim k^{-2}$ on the circle cited in \refch{CH16}.
+
+\begin{remark}[Components That Are Not Learned]\labremark{35.3.2-zero}
+	There is a property stronger than decay. When the two-layer ReLU tangent kernel is Fourier-expanded on the circle, \textbf{the coefficients at odd frequencies $3$ and above are exactly $0$}. Those components are not learned slowly; \emph{this kernel cannot represent them}. \refsubsec{35.3.5} confirms this numerically.
+\end{remark}
+
+\subsection{The Relation between Kernel Eigenfunctions and the Data Distribution}\labsubsec{35.3.3}
+We must look again at what the $\phi_k$ of \refprop{35.3.1-decay} are. They are not a property of the kernel alone.
+
+\begin{definition}[Mercer Decomposition with Respect to a Measure]\labdef{35.3.3-mercer}
+	For an input distribution $\rho$, let $\phi_k$ and $\lambda_k$ be the eigenfunctions and eigenvalues of the integral operator $(T_K g)(x)=\int K(x,x')g(x') \opd\rho(x')$. For a finite sample, the eigenvectors of $K(X,X)/n$ approximate $\phi_k$.
+\end{definition}\index{Mercer decomposition}
+
+\refdef{35.3.3-mercer} contains $\rho$. \textbf{Even for the same kernel, if the data distribution differs, so do the eigenfunctions and the eigenvalues.} That the kernel matrix becomes circulant on the circle under the uniform distribution, making the eigenfunctions exactly Fourier modes, is a special circumstance that holds \emph{only for that distribution}\sidecite{basri2020frequency}.
+
+\subsection{Confirming That the Eigenfunctions Are Fourier Modes under the Uniform Distribution}\labsubsec{35.3.4}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{35.3.4}
+	Consider the uniform grid $\theta_i=2\pi i/n$ on the circle and a rotation-invariant kernel $K(\theta_i,\theta_j)=c(\theta_i-\theta_j)$.
+	\begin{enumerate}
+		\item Show that the kernel matrix is a circulant matrix.
+		\item Show that the eigenvectors of a circulant matrix are $\phi_k=(e^{\mathrm{i}k\theta_i})_i$ and that the eigenvalues are the discrete Fourier transform of $c$.
+		\item Show that for a real kernel, $\phi_k$ and $\phi_{-k}$ have the same eigenvalue, and that in a real basis they become $\cos k\theta$ and $\sin k\theta$.
+		\item Write in one sentence why (1) breaks when the grid is made nonuniform.
+		\item Confirm \refremark{35.3.2-zero}: substitute $u=\cos\theta$ into $K(u)=\frac12[\kappa_1(u)+u\kappa_0(u)]$ and compute numerically the Fourier coefficients for odd $k\geq3$.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Comparing the Learning Speed of Each Frequency Component with the Spectral Prediction}\labsubsec{35.3.5}
+\refprop{35.3.1-decay} is a quantitative prediction, so it can be tested quantitatively. We measure the half-life of the residual in each component and compare it with $\eta\lambda_k$\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH35/35_3_5_spectral_bias.ipynb}.}.
+
+First, \refremark{35.3.2-zero} is confirmed. Fourier-transforming the empirical kernel of width $2048$ on the circle, the eigenvalues for $k=3,5,7,9$ are $0$ within numerical error ($10^{-7}$). The subsequent experiments therefore use only $k\in\{1,2,4,6,8\}$.
+
+The measurements agree with the prediction. The decay rates measured at frequencies $1,2,4,6,8$ are $0.0257, 0.0082, 0.00072, 0.00012, 0.000057$, spread over a factor of $450$; their log correlation with the theoretical values $\eta\lambda_k/n$ is $+0.99$, and the scatter of the measured-to-theoretical ratio is only a factor of $3.9$. \textbf{The overall scale is a matter of the time scale and has no meaning; what must be checked is the ratio between frequencies.}
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_35_3_5.pdf}
+	\caption[Spectral Bias]{(a) The residual at low frequencies disappears first. (b) The measured decay rates are proportional to the kernel eigenvalues. (c) Changing the data distribution changes the ratios of the decay rates. (d) Once the kernel starts to move, the prediction breaks.}
+	\labfig{35.3.5-spectral}
+\end{figure*}
+
+\subsection{Spectral Bias Depends on the Data Distribution}\labsubsec{35.3.6}
+\begin{dlcaution}
+	``Low frequencies first'' is \textbf{not a property of the kernel but a property produced jointly by the kernel and the data distribution}. Changing the distribution changes both the eigenfunctions and the eigenvalues.
+\end{dlcaution}
+
+This is the second experiment of \refsubsec{35.3.5}. Bunching the points to one side (raising the coefficient of variation of the angular spacing from $0$ to $1.05$) scatters the decay rates of the same frequencies to between $0.64$ and $0.90$ times their values for uniform data. The order is not completely reversed, but \textbf{the ratios break down}. And the ratios are exactly what \refprop{35.3.1-decay} predicts.
+
+What matters more in practice is the direction of this fact. \textbf{Natural data is not uniform.} Predicting the order of learning on natural data from a spectrum computed for the uniform distribution is therefore the same kind of error as choosing the wrong kernel.
+
+\subsection{Order Predictions Are Valid Only in the Lazy Regime}\labsubsec{35.3.7}
+\begin{dlcaution}
+	\refprop{35.3.1-decay} came from the assumption that the kernel is fixed. If the kernel moves, \textbf{not only the quantitative prediction but even the order} can change.
+\end{dlcaution}
+
+The last experiment of \refsubsec{35.3.5} measures that boundary. Raising the learning rate from $0.02$ to $1.5$ increases the kernel change from $0.077$ to $0.15$, and the scatter of the measured-to-theoretical ratio widens from a factor of $1.63$ to a factor of $4.55$. \textbf{The same prediction fits the same network less and less.}
+
+This is the condition most often omitted in discussions of spectral bias. The ``low frequencies first'' observed in practice is real, but to explain that observation \emph{quantitatively} through kernel eigenvalues, one must first show that the training was in the lazy regime. \refsec{35.4} is the tool for that check.
+
+
+\section{Criteria for Identifying the Lazy Regime---Parameter Shift and Its Limits}\labsec{35.4}
+The preceding three sections all carried the qualification ``in the lazy regime.'' This section turns that qualification into a checkable procedure.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What does each of the two indicators measure?
+	\item What factors create laziness?
+	\item Is actual large-scale training in the lazy regime?
+\end{enumerate}
+
+\subsection{Relative Shift and Kernel Change: Why the Two Indicators Must Be Read Together}\labsubsec{35.4.1}
+\begin{definition}[Two Indicators of Laziness]\labdef{35.4.1-two}
+	With $\theta_0,\theta_T$ the parameters before and after training and $\hat K_0,\hat K_T$ the kernels on the training set,
+	\begin{equation}
+		\delta_\theta=\frac{\lVert\theta_T-\theta_0\rVert}{\lVert\theta_0\rVert},
+		\ 
+		\delta_K=\frac{\lVert\hat K_T-\hat K_0\rVert_F}{\lVert\hat K_0\rVert_F}
+		\labeq{35.4.1-two}
+	\end{equation}
+	are called the relative shift and the kernel change, respectively.
+\end{definition}\index{kernel change}
+
+Why the two indicators must be read together will be confirmed numerically in \refsubsec{35.4.6}, but the logic can be written down now. \textbf{The quantity $\delta_\theta$ is a distance in parameter space, whereas $\delta_K$ is what has changed in function space.} What the theory requires is the latter; what is easy to measure is the former.
+
+\subsection{Formalizing the Factors That Create Laziness}\labsubsec{35.4.2}
+The formalization of Chizat and Bach ties three of them together into a single scale\sidecite{chizat2019lazy}. When the centered model
+\begin{equation}
+	f_\alpha(x)=\alpha (f_\theta(x)-f_{\theta_0}(x) )
+	\labeq{35.4.2-scaled}
+\end{equation}
+is trained with learning rate $\eta/\alpha^2$, the larger $\alpha$ is, the smaller the parameter shift needed for the same decrease in loss.
+
+\begin{proposition}[Laziness Constant]\labprop{35.4.2-kappa}
+	In \refeq{35.4.2-scaled}, with $r_0$ the initial residual, the parameter shift over the whole of training is
+	\begin{equation}
+		\lVert\theta_T-\theta_0\rVert=O\!\left(\frac{\lVert r_0\rVert}{\alpha \lVert\nabla_\theta f_{\theta_0}\rVert}\right)
+		\labeq{35.4.2-move}
+	\end{equation}
+	and the degree to which the Jacobian changes is proportional to the product of that shift and the Hessian. That is, laziness is proportional to $\alpha$ and inversely proportional to the size of the initial residual.
+\end{proposition}\index{laziness constant}\index{lazy regime}\index{rich regime}
+
+\reftab{35.4.2-three} summarizes the four factors (width, output scale, learning rate, and parameterization).
+
+\begin{table*}[!htbp]
+	\centering
+	\caption[Four Factors of Laziness]{The directions that increase laziness, and their mechanisms. The four are independent of one another, and a verdict of ``lazy or not'' that leaves any one of them unstated is incomplete.}
+	\labtab{35.4.2-three}
+	\begin{tabular}{llll}
+		\toprule
+		\bfseries Factor &\bfseries To make it lazier &\bfseries Mechanism &\bfseries Related section \\
+		\midrule
+		width $m$ & increase & the shift shrinks as $m^{-1/2}$ & \refsubsec{35.2.1} \\
+		output scale $\alpha$ & increase & less shift is needed for the same loss decrease & \refsubsec{35.4.2} \\
+		learning rate $\eta$ & decrease & the shift becomes smaller directly & \refsubsec{35.4.5} \\
+		parameterization & use NTK & the scale of each layer's contribution changes & \refsubsec{35.2.3} \\
+		\bottomrule
+	\end{tabular}
+\end{table*}
+
+\subsection{Laziness Indicators and Final Performance}\labsubsec{35.4.3}
+\begin{dlcaution}
+	The two indicators tell \textbf{which theory applies}, not \textbf{which setting is better}. ``Less lazy, therefore better'' does not follow.
+\end{dlcaution}
+
+Across the $30$ settings of \refsubsec{35.4.5}, the Kendall $\tau$ between kernel change and test loss is $+0.297$. The positive sign means that on this task the \emph{less lazy} settings were, if anything, slightly worse: the median test loss of the laziest $25\%$ was $0.217$, while that of the least lazy $25\%$ was $0.316$. The best setting lay in the middle of the grid (width $64$, learning rate $0.5$). As \refsec{35.6} shows, there clearly are tasks on which feature learning is decisively advantageous, but that is \emph{a property of the task}, not a rule that holds for every task.
+
+\subsection{Computing How the Shift Scales with Width}\labsubsec{35.4.4}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{35.4.4}
+	Consider the centered two-layer network in the NTK parameterization of \refeq{35.4.2-scaled}.
+	\begin{enumerate}
+		\item Check that $\lVert\nabla_\theta f_{\theta_0}\rVert^2=\hat K(x,x)$, and show that it is $O(1)$ in the width.
+		\item From \refprop{35.4.2-kappa}, write how $\delta_\theta$ scales with $\alpha$ and $m$.
+		\item What goes wrong if the learning rate is set to $\eta$ instead of $\eta/\alpha^2$?
+		\item Estimate the order of $\delta_K$ in $\delta_\theta$. (Hint: the change in the Jacobian is first order in the shift.)
+		\item Compare the answer to (4) with the slopes measured in \refsubsec{35.1.4} ($\delta_K$ as $m^{-0.80}$, $\delta_\theta$ as $m^{-0.5}$), and explain in one sentence why they differ.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{A Map of Regimes on the Width--Learning-Rate Plane}\labsubsec{35.4.5}
+We measure both indicators on an $(m,\eta)$ grid and draw a map\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH35/35_4_5_regime_map.ipynb}.}.
+
+The results follow the predictions of \reftab{35.4.2-three}. Over $30$ settings with widths $16$--$512$ and learning rates $0.05$--$4.0$, the log-log slope of the kernel change is $-0.75$ in the width and $+0.18$ in the learning rate. And \textbf{the same degree of laziness is produced by several $(m,\eta)$ combinations}: $(64,0.15)$, $(128,1.5)$, $(64,0.05)$, and $(128,4.0)$ all produce a kernel change near $0.057$. So the sentence ``the width is large, so it is lazy'' is incomplete unless the learning rate is stated.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_35_4_5.pdf}
+	\caption[A Map of Regimes]{(a) The kernel change on the width--learning-rate plane. (b) The two indicators measure different things---the green line marks a pair with the same shift but kernel changes that differ by a factor of $2.8$. (c) Several combinations produce the same laziness. (d) There is no monotone relation between laziness and performance.}
+	\labfig{35.4.5-map}
+\end{figure*}
+
+\subsection{The Kernel Can Change Even When the Shift Is Small}\labsubsec{35.4.6}
+\begin{dlcaution}
+	That $\delta_\theta$ is small does not mean that $\delta_K$ is small, nor the reverse. \textbf{The two indicators cannot stand in for each other.}
+\end{dlcaution}
+
+There are two counterexamples, and \refsubsec{35.4.5} produces both.
+
+\textbf{First: the same shift, different kernel changes.} Searching the grid for two settings whose shifts agree within $10\%$ turns up a pair whose kernel changes differ by a factor of $2.8$: width $16$ with learning rate $0.05$ (shift $0.205$, kernel change $0.170$) and width $128$ with learning rate $1.5$ (shift $0.203$, kernel change $0.060$). \textbf{The shift $\delta_\theta$ alone does not determine laziness.}
+
+\textbf{Second: a kernel with respect to which parameters?} This one is more fundamental. The tangent kernel is defined with respect to the parameters \emph{that are actually trained}. In the two-layer network $f=\frac{1}{\sqrt m}a^\top\phi(Wx)$, if only the last layer is trained, then $\nabla_af=\frac{1}{\sqrt m}\phi(Wx)$ does not depend on $a$, so \textbf{the kernel change with respect to those parameters is exactly $0$}. The measured value is also $0$ to six decimal places, while the parameters moved by a relative $0.257$ (more than the $0.153$ obtained when everything is trained).
+
+\textbf{Yet the same training, measured with the kernel with respect to all the parameters, gives $0.073$}, because $\nabla_Wf$ depends on $a$. This is even larger than the value of $0.042$ for full training. Both values are correct; they differ because the questions differ.
+
+The implications of these two counterexamples for practice are clear. \textbf{Linear probing (fine-tuning only the last layer) is kernel regression by definition.} And when laziness is reported, the number cannot be interpreted unless one says which layers were trained and with respect to which parameters the kernel was measured.
+
+\begin{dlconvention}
+	When reporting laziness, this book records \textbf{both} $\delta_\theta$ and $\delta_K$, together with which layers were trained, \textbf{with respect to which parameters the kernel is taken}, and on which set of points it was measured. Kernels are compared after normalizing the diagonal to $1$.
+\end{dlconvention}
+
+\subsection{Where Actual Large-Scale Training Lies}\labsubsec{35.4.7}
+Where, then, does practical large-scale training lie? The honest answer is \textbf{``we do not know until we measure it directly.''} And several circumstances make that measurement difficult.
+
+\textbf{One: the cost of measuring the kernel.} Computing $\hat K$ requires per-sample gradients, so it uses memory proportional to the number of parameters. Large models call for subsets or approximations, and what was approximated then changes the result.
+
+\textbf{Two: different answers for different layers.} The layers of a large model move to different degrees. A common observation is that the embeddings and the last layer move a lot while the middle layers move less, and a single overall $\delta_\theta$ erases that structure.
+
+\textbf{Three: the difference between pretraining and fine-tuning.} Pretraining is almost certainly in the feature-learning regime (since that is its purpose). Fine-tuning can be in either regime, depending on the setting, and methods that explicitly restrict movement, such as low-rank adaptation, are devices that deliberately push toward the lazy side.
+
+So the indicators of this section are not for answering the question ``is deep learning lazy?'' but for reporting in which regime an individual experiment took place.
+
+\medskip
+\begin{center}
+	\decorule
+\end{center}
+\medskip
+
+\section{\boldmath$\mu$P and Hyperparameter Transfer across Widths}\labsec{35.5}
+Most of the theory so far has ended with ``it does not apply in practice.'' This section is the exception: a tool that is actually used came out of a single framework for comparing parameterizations.
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item How should the initialization and learning rate of each layer scale with width?
+	\item Why does transfer fail in the standard parameterization?
+	\item What is this about, and what is it not about?
+\end{enumerate}
+
+\subsection{Definition and Derivation of the Maximal Update Parameterization}\labsubsec{35.5.1}
+Let us first write down the design goal. As the width $m$ grows, the following three must all be $\Theta(1)$.
+
+\begin{enumerate}
+	\item At initialization, the preactivation coordinates of each layer are $\Theta(1)$.
+	\item One update step changes the preactivations of each layer by $\Theta(1)$.
+	\item After an update, the output is $\Theta(1)$ (the initial output may vanish as $O(m^{-1/2})$).
+\end{enumerate}
+
+\begin{definition}[Maximal Update Parameterization]\labdef{35.5.1-mup}
+	The combination of per-layer initialization variances and learning rates that satisfies all three conditions above is called the maximal update parameterization, or $\mu$P for short\sidecite{yang2021tensor}. Its values for SGD are the third row of \reftab{35.2.3-param}.
+\end{definition}\index{maximal update parameterization}
+
+Writing out the derivation for a single layer shows where the rules come from. In a hidden layer $h'=Wh$, let the coordinates of $h\in\bbR^m$ be $\Theta(1)$.
+
+\textbf{Initialization.} For the coordinates of $h'$ to be $\Theta(1)$, the entries of $W$ must have variance $1/m$: each coordinate is a sum of $m$ terms, so $m\cdot(1/m)=\Theta(1)$.
+
+\textbf{Update.} One step of SGD gives an update of the form $\Delta W=-\eta \delta h^\top$, and the change in preactivation it produces is $\Delta W h=-\eta \delta (h^\top h)$. Since $h^\top h=\Theta(m)$, it might seem that $\eta=\Theta(1/m)$ is needed for this to be $\Theta(1)$. But in a hidden layer, $\delta$ itself shrinks to $\Theta(1/m)$ as it comes back from the later layers, so the two cancel and $\eta=\Theta(1)$.
+
+\textbf{Output layer.} The output is a sum of $m$ terms, so setting the initialization variance to $1/m^2$ makes the output variance $m\cdot(1/m^2)=1/m$, and \textbf{the initial output vanishes as $O(m^{-1/2})$.} And since the cancellation of $\delta$ in the calculation above does not occur here, the learning rate must be $\Theta(1/m)$, in which case one update step changes the output by $\Theta(1)$.
+
+\textbf{Input layer.} Since $h^\top h$ is $\Theta(d)$, independent of the width, the cancellation works the other way, and $\eta=\Theta(m)$.
+
+\begin{lstlisting}[language=Python, caption={The three rules of muP. The initialization, the learning rate, and the multiplier must all be carried over.}, label={lst:35-5-mup}]
+def mup_groups(layers, width, base_width, lr):
+    # layers: [input, hidden..., output]; ratio r = width / base_width
+    r, groups = width / base_width, []
+    for idx, W in enumerate(layers):
+        first, last = idx == 0, idx == len(layers) - 1
+        if last:
+            mult = 1.0 / r            # output: lr scaled down
+        elif first:
+            mult = r                  # input: lr scaled up
+        else:
+            mult = 1.0                # hidden: lr unchanged
+        groups.append({"params": [W], "lr": lr * mult})
+    return groups
+
+def mup_init(W, fan_in, last):
+    # output layer starts at variance 1 / fan_in^2, others at 1 / fan_in
+    std = (1.0 / fan_in) if last else (1.0 / fan_in) ** 0.5
+    torch.nn.init.normal_(W, mean=0.0, std=std)
+\end{lstlisting}
+
+\subsection{The Calculation Showing Why Transfer Fails in the Standard Parameterization}\labsubsec{35.5.2}
+To see what goes wrong in the standard parameterization, it suffices to look at the output layer. The initialization variance is $1/m$, so the variance of the output is $m\cdot(1/m)\cdot\Theta(1)=\Theta(1)$, as it should be. The problem is the \emph{update}.
+
+For output-layer weights $a\in\bbR^m$ and last hidden layer $h$, we have $f=a^\top h$, and one SGD step updates by $\Delta a=-\eta r h$. The change in output this update produces is
+\begin{equation}
+	\Delta f=\Delta a^\top h=-\eta r \lVert h\rVert^2=-\eta r \Theta(m)
+	\labeq{35.5.2-blowup}
+\end{equation}
+\textbf{It grows in proportion to the width.} The stable learning rate therefore has no choice but to shrink as $\Theta(1/m)$, and a learning rate chosen on a small model diverges when used on a large one.\marginnote{\refsubsec{35.2.5} confirmed this calculation numerically: the width dependence of the largest stable learning rate in the standard parameterization was $m^{-1.01}$, in agreement with the theoretical $m^{-1}$.}
+
+\subsection{The Transfer Procedure and Quantifying the Search Cost Saved}\labsubsec{35.5.3}
+\begin{algorithm}[!htbp]
+	\caption{Hyperparameter Transfer via $\mu$P}
+	\labalg{35.5-transfer}
+	\KwIn{target width $m^\ast$, base width $m_0\ll m^\ast$, search grid $\mathcal{H}$}
+	\KwOut{hyperparameters for the target model}
+	set the initialization and learning rate of every layer by the $\mu$P rules of \reftab{35.2.3-param}\;
+	\ForEach{$h\in\mathcal{H}$}{
+		train briefly at width $m_0$ and record the validation loss\;
+	}
+	$h^\ast\leftarrow$ the hyperparameters with the smallest validation loss\;
+	\tcp{only the width changes to $m^\ast$ here; the learning rate stays at $h^\ast$}
+	train once at width $m^\ast$ with $h^\ast$\;
+	\tcp{check: at the target width, try only the two neighboring grid points to see that the optimum has not moved}
+	\Return{$h^\ast$}\;
+\end{algorithm}
+
+The savings follow from arithmetic. If the grid has $|\mathcal{H}|$ points and the training cost is proportional to the width, a naive search costs $|\mathcal{H}|\cdot m^\ast$, whereas transfer costs $|\mathcal{H}|\cdot m_0+m^\ast$. With $m^\ast/m_0=16$ and $|\mathcal{H}|=27$, the cost ratio is $27\cdot16/(27+16)$, so \textbf{the cost is cut by a factor of about $10$.}
+
+\subsection{Deriving the Proper Per-Layer Learning-Rate Scale with Width}\labsubsec{35.5.4}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{35.5.4}
+	Consider a hidden layer $h'=Wh$ of width $m$, where the coordinates of $h$ are $\Theta(1)$.
+	\begin{enumerate}
+		\item With initialization variance $\sigma^2$, write the coordinate variance of $h'$ in terms of $m$ and $\sigma^2$, and find the $\sigma^2$ that makes it $\Theta(1)$.
+		\item Write the coordinate size of the change $\Delta h'=\Delta W h$ produced by one SGD update $\Delta W=-\eta \delta h^\top$ in terms of $\eta$, $\lVert h\rVert^2$, and $\delta$.
+		\item Explain, using one step of backpropagation, why $\delta$ is $\Theta(1/m)$ in a hidden layer, and from this derive $\eta=\Theta(1)$.
+		\item Why does the cancellation of (3) not occur in the output layer? Derive $\eta=\Theta(1/m)$.
+		\item Use $\lVert h\rVert^2=\Theta(d)$ in the input layer to derive $\eta=\Theta(m)$.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Checking Whether the Optimal Learning Rate Moves as the Width Grows}\labsubsec{35.5.5}
+We test the premise of \refalg{35.5-transfer} directly: we sweep a grid of learning rates at several widths and see whether the optimum moves\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH35/35_5_5_mup_transfer.ipynb}.}.
+
+The contrast between the two parameterizations is the result of this section. As the width grows by a factor of $16$, from $48$ to $768$, the optimal learning rate of the standard parameterization is pushed down to about $1$/$8$ between the two ends, and the log-log slope fitted over several widths is $-0.90$, close to the $-1$ that \refeq{35.5.2-blowup} predicted. Under $\mu$P the slope is $-0.50$, half as steep.
+
+\textbf{But the difference that matters in practice is not the slope; it is what comes next.} If the learning rate chosen at width $48$ is used as is at larger widths, the standard parameterization \emph{diverges} from width $192$ on. Under $\mu$P it does not diverge, and the loss stays within $1.0$--$2.3$ times the optimum. The transfer is not perfect, but \textbf{it is the difference between usable and unusable}.
+
+Omitting even one rule makes that gain disappear as well. Omitting only the output-layer learning-rate rule makes the slope $-1.60$, worse even than the standard parameterization.
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_35_5_5.pdf}
+	\caption[Hyperparameter Transfer]{(a) In the standard parameterization, the optimal learning rate is pushed to the left as the width grows. (b) Under $\mu$P it moves much less. (c) The trajectories of the optima under the two parameterizations. (d) Leaving out even one rule brings the movement back.}
+	\labfig{35.5.5-transfer}
+\end{figure*}
+
+\subsection{It Concerns Width, and Other Axes Are Separate Problems}\labsubsec{35.5.6}
+\begin{dlcaution}
+	What $\mu$P guarantees is transfer \textbf{across width}. Transfer across depth, data size, batch size, and training length is a separate problem, and for some of these there is no theorem yet.
+\end{dlcaution}
+
+Each axis is different. For \textbf{depth}, extensions that also handle the scale of residual connections have been proposed, but they are not as settled as for width. \textbf{Batch size} is entangled with the $\eta/B$ relation seen in \refch{CH34}, and $\mu$P does not replace that relation. \textbf{Training length} is especially subtle. The optimal learning rate also depends on the total number of steps, so if the number of steps at which transfer was tested differs from the number that will actually be used, the conclusion does not carry over. In short, the summary ``with $\mu$P, there is no need to search for hyperparameters'' is wrong. The right summary is \textbf{``it reduces the search along the width axis to a single run.''}
+
+\subsection{Getting the Implementation Details Wrong Makes the Effect Disappear Entirely}\labsubsec{35.5.7}
+\begin{dlcaution}
+	$\mu$P is a \textbf{bundle} of initialization, learning rate, and multiplier. Leaving out one does not give half the effect; \textbf{the effect disappears entirely.}
+\end{dlcaution}
+
+This is the last experiment of \refsubsec{35.5.5}. Omitting only the output-layer learning-rate rule, or only the output-layer initialization rule, brings back the movement of the optimal learning rate. The reason lies in the derivation of \refsubsec{35.5.1}: only when the three conditions are satisfied \emph{simultaneously} is each layer's contribution $\Theta(1)$, and if one is off, that layer dominates the whole.
+
+Let us note the places where practice often goes wrong. A different \textbf{optimizer} means a different table (the SGD table and the Adam table have different values). \textbf{Weight decay} scales differently depending on whether or not it is multiplied by the learning rate. For \textbf{embeddings and normalization layers}, it must be stated whether they follow the input-layer rule or a separate one. And the choice of \textbf{base width $m_0$} sets the absolute value of the learning rate.
+
+\begin{dlconvention}
+	When reporting experiments that use $\mu$P, this book records the optimizer, the base width, the assignment of each category of layer (under which rule the embeddings, normalization layers, and biases were put), and \textbf{the results of checking whether transfer actually held}. Without the last item, the claim to have used $\mu$P is unverified.
+\end{dlconvention}
+
+\clearpage
+
+\section{The Conditions for Crossing into the Feature-Learning Regime}\labsec{35.6}
+The last section answers the question this chapter has kept putting off: what more can feature learning actually do?
+
+After reading this section, the reader should be able to answer the following three questions.
+\begin{enumerate}
+	\item What scale parameter separates the two regimes?
+	\item Are there tasks that can be solved only with feature learning?
+	\item Are ``cannot explain'' and ``useless'' the same thing?
+\end{enumerate}
+
+\subsection{The Scale Parameter That Separates the Two Regimes, and Its Interactions}\labsubsec{35.6.1}
+The $\alpha$ of \refprop{35.4.2-kappa} is that parameter. In \refeq{35.4.2-scaled}, $\alpha\to\infty$ is the lazy regime and $\alpha=\Theta(1)$ is the feature-learning regime. And as \reftab{35.2.3-param} showed, the parameterization moves along the same axis through the width.
+
+What matters is that \textbf{this axis is a single one}. Width, output scale, learning rate, and parameterization are different knobs, but in the end they control the same quantity (the relative shift needed to reduce the loss). That is why several combinations produced the same laziness in \refsubsec{35.4.5}.
+
+\subsection{Sample-Complexity Lower Bounds for Kernel Methods and a Theoretical Separation}\labsubsec{35.6.2}
+Proving a separation requires a \emph{lower bound} for kernel methods.
+
+\begin{theorem}[Sample-Complexity Lower Bound for Kernel Methods, in Outline]\labthm{35.6.2-lower}
+	Let the inputs be $d$-dimensional isotropic Gaussian, and let the target be a single-index function $y=g(\langle u,x\rangle)$ with a Hermite component of degree $k$. Any kernel method with a rotation-invariant kernel needs $n=\Omega(d^{k})$ samples to bring the $L^2$ error below a constant. By contrast, a two-layer neural network trained by gradient descent reaches the same error with $n=\tilde O(d^{k-1})$ samples for $k\geq2$, the same scale as the number of samples needed to learn the direction, given by \refprop{35.6.3-time}\sidecite{ghorbani2021linearized,benarous2021online,damian2022neural}.
+\end{theorem}\index{sample complexity lower bound}
+
+The intuition behind the proof takes one line. \textbf{A rotation-invariant kernel has no information about the direction $u$, so it must fill the space of degree-$k$ polynomials in all $d$ dimensions, whose dimension is $\binom{d+k}{k}\sim d^k$.} Feature learning first finds $u$ and reduces the problem to one dimension.
+
+\subsection{The Dynamics of Feature Learning Seen through the Information Exponent and Stepwise Learning}\labsubsec{35.6.3}
+When $g$ is expanded in the Hermite basis, the degree of the first coefficient that is not $0$ is called the \textbf{information exponent}. This number governs how hard feature learning is.\index{information exponent}
+
+\begin{proposition}[Time Scale for Learning the Direction]\labprop{35.6.3-time}
+	For a single-index target with information exponent $k$, the number of samples online SGD needs to raise the alignment with the true direction to a constant level is $\Theta(d)$ for $k=1$, $\Theta(d\log d)$ for $k=2$, and $\Theta(d^{k-1})$ for $k\geq3$\sidecite{benarous2021online}.
+\end{proposition}\index{single-index model}
+
+The reason the initial alignment becomes harder as $k$ grows is geometric. The inner product of a random direction with the true direction is $\Theta(d^{-1/2})$, and the gradient signal is proportional to that inner product raised to the power $k-1$, so the signal shrinks as $d^{-(k-1)/2}$. \textbf{The split into a phase of finding the direction and a phase of fitting the function} comes from here, and in multi-index problems, where several directions must be found in sequence, it becomes stepwise learning\sidecite{abbe2023sgd}.
+
+\subsection{Estimating the Sample Complexity of Kernel Methods for Single-Index Models}\labsubsec{35.6.4}
+Work through the exercises to confirm this.
+\begin{exercise}\labexercise{35.6.4}
+	Consider $d$-dimensional isotropic Gaussian inputs and $y=\mathrm{He}_k(\langle u,x\rangle)$.
+	\begin{enumerate}
+		\item Write the dimension of the space of degree-$k$ polynomials in $d$ dimensions in terms of $d$ and $k$, and find its approximation for large $d$.
+		\item Compute that value for $d=48$ with $k=2$ and with $k=3$.
+		\item Show that the inner product of a random direction $w$ with the true direction $u$ is $\Theta(d^{-1/2})$.
+		\item Assuming that the gradient signal of $\mathrm{He}_k$ is proportional to that inner product raised to the power $k-1$, roughly derive the $d^{k-1}$ of \refprop{35.6.3-time} from the signal-to-noise ratio.
+		\item Comparing (2) and (4), write how the ratio of the sample complexities of the two methods grows with $d$ for $k=2$.
+	\end{enumerate}
+\end{exercise}
+
+\subsection{Confirming a Task That Is Solved Only in the Feature-Learning Regime}\labsubsec{35.6.5}
+We look at the separation of \refthm{35.6.2-lower} in practice, comparing tangent kernel regression with the trained network at the same architecture and the same width\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH35/35_6_5_feature_learning.ipynb}.}.
+
+\textbf{As the dimension grows, the kernel breaks down first.} For a link with information exponent $2$, keeping the sample size at $n=10d$ while increasing $d$ from $8$ to $64$, the relative error of kernel regression worsens as $0.452\to0.572\to0.718\to0.937$, reaching the level of predicting the mean. Under the same conditions, the trained network actually improves, as $0.470\to0.412\to0.321\to0.276$. The ratio of the two errors widens from $0.96$ to $3.39$. \textbf{Same data, same architecture, same width.}
+
+\textbf{Alignment actually occurs.} The alignment of the first-layer rows with the true direction, relative to the random baseline, is $1.08$ times at $d=8$ and $1.98$ times at $d=64$. In kernel regression this cannot happen, by definition.
+
+\textbf{The separation is not absolute incapacity.} If $d$ is fixed and only the number of samples is increased, the kernel side eventually learns too. What differs is \emph{how many samples are needed}.
+
+\textbf{And a single scale separates the regimes.} Raising the $\alpha$ of \refeq{35.4.2-scaled} from $1$ to $64$ reduces the kernel change from $0.14$ to $0.0004$, brings the alignment back to the random baseline, and worsens the test error. \textbf{The same network moves between the two regimes through a single parameter.}
+
+\begin{figure*}[!htbp]
+	\centering
+	\includegraphics[width=1.48\textwidth]{images/fig_35_6_5.pdf}
+	\caption[Separating Kernels from Feature Learning]{(a) As the dimension grows, kernel regression breaks down first. (b) With the dimension fixed and only the samples increased, the kernel learns too. (c) The timing of alignment and of the error decrease. (d) A single output scale separates the two regimes.}
+	\labfig{35.6.5-feature}
+\end{figure*}
+
+\subsection{Distinguishing ``Cannot Explain'' from ``Useless''}\labsubsec{35.6.6}
+\begin{dlcaution}
+	``Kernel theory cannot explain the success of deep networks'' and ``kernel methods are useless'' are different sentences. \textbf{The former is true and the latter is false.}
+\end{dlcaution}
+
+For a link with information exponent $1$, kernel regression can even beat the trained network (the experiment of \refsubsec{35.6.5} did not measure that case separately). \textbf{The gap is created by the task; it is not an absolute ranking of the methods.}
+
+There is also a practical reason to keep this distinction. As stated in \refsubsec{35.2.7}, tangent kernel regression is \textbf{a computable baseline}. To claim what a new architecture or training method has gained through feature learning, one must compare it with the performance of the tangent kernel of the same architecture. A gain reported without that comparison has exactly the problem of ``a gain compared with what?'' that this book has warned about repeatedly (\refsubsec{31.5.6}, \refsubsec{34.5.7}).
+
+\begin{dlconvention}
+	When claiming a gain from feature learning, this book also reports \textbf{tangent kernel regression with the same architecture} as a baseline. It plays the same role as the null baseline of \refsubsec{31.5.6} and the same-budget baseline of \refsubsec{34.5.7}.
+\end{dlconvention}
+
+\subsection{A Continuous Boundary between Regimes, Not a Dichotomy}\labsubsec{35.6.7}
+\begin{dlcaution}
+	The ``lazy regime'' and the ``feature-learning regime'' are not two states but \textbf{the two ends of a single axis}. Practical training usually lies somewhere in between.
+\end{dlcaution}
+
+The $\alpha$ experiment of \refsubsec{35.6.5} shows this fact directly. At $\alpha=1,4,16,64$, the kernel change decreases smoothly and the alignment fades smoothly. No trace of an abrupt transition is visible among the four points.
+
+So the practical conclusion of this chapter can be summed up in one sentence: \textbf{one should ask not ``is this training lazy?'' but ``how lazy is this training?'', and the answer should be written as the two numbers of \refeq{35.4.1-two}.} If those numbers are small, the predictions of \refsec{35.3} can be used; if they are large, they cannot. In both cases the theory of this chapter is useful: in one it gives predictions, and in the other it tells what must not be used.
+
+\begin{center}
+	\decorule
+\end{center}
+
+The question that remains is \emph{when} feature learning happens. In \refsubsec{35.6.3} we saw that the phase of finding the direction comes before the phase of fitting the function, and when those two phases are clearly separated in time, steps appear in the learning curve. \refch{CH36} takes on those steps head-on.
+
+\vfill
+
+\begin{marginfigure}[.4cm]
+	\includegraphics{images/fig_35_taylor.jpg}
+	\caption{Brook Taylor}
+\end{marginfigure}
+
+\begin{kaobox}[title=An expansion at a point]
+	In 1715, in a book titled \emph{Methodus Incrementorum Directa et Inversa}, Brook Taylor (1685--1731) wrote down the theorem that expands a function in terms of its derivatives at a point. Another book he published the same year was written for painters: \emph{Linear Perspective}, which defined the vanishing point and the vanishing line mathematically. It calculated how a three-dimensional scene is pressed onto the plane of a canvas.
+	
+	%The two books met similar fates. Newton, Leibniz, and Johann Bernoulli already knew variants of the expansion theorem, and it drew little attention in its day; only in 1772, half a century later, did Lagrange declare it ``the fundamental principle of the differential calculus.'' The perspective book was too difficult for the painters who were meant to read it, and it was notorious for its obscurity even among mathematicians.
+	
+	The lazy training of this chapter stands on his theorem. A wide network stays near its initialization throughout training, so replacing the network with its first-order Taylor expansion at the initialization incurs an error that vanishes as the width grows. The moment this approximation, which replaces a curved surface with its tangent plane, holds, training becomes kernel regression and feature learning disappears by definition. The three-hundred-year-old question of \emph{when an expansion is valid} has reappeared in this chapter as conditions on width, learning rate, and parameterization.
+	
+	Taylor himself was an accomplished painter and musician, and his mathematical study of the vibrating string is thought to have grown out of his love of music. He was elected a Fellow of the Royal Society in 1712, and that same year he sat on the committee that adjudicated the priority dispute between Newton and Leibniz over the calculus. %He quarreled in print with Johann Bernoulli for many years, at one point going as far as a wager of fifty guineas.
+	
+	%The end of his life was hard. His first wife, whom he married against his father's wishes, died in childbirth in 1723 together with the child, and his second wife also died in childbirth, in 1730. One daughter survived. Taylor died the following year, at forty-six.
+\end{kaobox}
