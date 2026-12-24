@@ -349,7 +349,6 @@
 | G | 재현성 사례집 | Reproducibility Casebook |
 | H | 멱법칙 적합·검증 절차 | Power-Law Fitting and Validation Procedures |
 | I | 표기 규약 | Notation |
-| 99 | 맺으며 | Epilogue |
 
 절(521)·항(2,780) 제목은 각 부를 옮길 때 함께 옮긴다.
 

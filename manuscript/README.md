@@ -21,7 +21,7 @@ kaobook 클래스, pdfLaTeX + kotex, biber를 씁니다.
 ## 구성
 
 - `main.tex`, `bookconfig.tex`: 문서 머리와 권 구성
-- `chapters/`: 들어가며(`CH00`), 1–57장, 부 마무리(`P*_closing`), 부록(`APX_*`), 맺으며(`CH99`)
+- `chapters/`: 들어가며(`CH00`), 1–57장, 부 마무리(`P*_closing`), 부록(`APX_*`)
 - `images/`: 그림
 - `kao*.sty`, `kaobook.cls`: kaobook 클래스 (참조 매크로는 `kaorefs.sty`)
 - `main.bib`: 참고문헌

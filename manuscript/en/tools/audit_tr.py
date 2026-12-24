@@ -101,6 +101,7 @@ def remove_groups(s, cmd_regex, keep=''):
 
 
 KOREAN_CMD = re.compile(r'\\korean\s*\{')
+INDEX_CMD = re.compile(r'\\index\s*\{')
 MYCMT = re.compile(r'\\mycmt\s*\{')   # author glosses; dropped in the English edition
 GREEK_TEXT = {'ε': '\\varepsilon', 'δ': '\\delta', 'α': '\\alpha', 'λ': '\\lambda', 'σ': '\\sigma'}   # Unicode Greek letters in Korean running text
 
@@ -269,6 +270,7 @@ def audit(unit, glossary):
     # math (a bare \cdot between words is the Korean interpunct, not mathematics)
     def spans_of(t):
         t = remove_groups(t, MYCMT)   # math inside a dropped gloss (\mycmt{$k$-means}) has no English counterpart
+        t = remove_groups(t, INDEX_CMD)   # an index key may gain math in English (\index{f-divergence@$f$-divergence})
         out = []
         for x in math_spans(t):
             m = norm_math(x[2])
