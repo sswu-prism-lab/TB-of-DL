@@ -20,10 +20,9 @@ Each notebook in <repo>/CHxx/ is run headless, unchanged except for four switche
 
 Run it with the versions pinned in <repo>/requirements.txt (numpy, scipy, matplotlib, and the
 optional ripser for 23_5_4), so the numbers in the figures are the numbers in the text.
-Notebooks run with PYTHONHASHSEED=0. A few derive training seeds from Python's string hash,
-which is salted per process (seed=abs(hash(nm)) % N in 21_4_5, 21_5_5, 21_8_5, 22_6_4, 22_7_5,
-32_1_4), so every plain run of them gives different numbers; the fixed salt makes the English
-figures reproducible, though still a different run from the one quoted in the Korean text. After a run, compare every figure with its
+Notebooks run with PYTHONHASHSEED=0, as a safeguard. Figures of notebooks that measure wall-clock
+time, or whose results depend on the machine, must come from the same run in both editions: use
+make_fig_pair.py for them. After a run, compare every figure with its
 Korean counterpart in ../images: same curves, same numbers, English labels.
 """
 import argparse
@@ -146,11 +145,9 @@ def page_size(pdf):
     return (float(m.group(1)), float(m.group(2))) if m else None
 
 
-# English figures that are not a plain run of their notebook: fig_54_7_5 and fig_54_8_5 are the
-# Korean figures with English text (tools/pdftr.py), fig_53_3_5 has its point labels moved
-# (tools/pdfmove.py). All three are wall-clock measurements that the text quotes; a new run would
-# replace the numbers, so they are skipped unless named in --only.
-KEEP = {'fig_53_3_5'} | {p.stem for p in (Path(__file__).resolve().parent / 'pdftr').glob('*.tsv')}
+# English figures that are not a plain run of their notebook but the Korean figures with English text
+# (tools/pdftr.py). They are skipped unless named in --only.
+KEEP = {p.stem for p in (Path(__file__).resolve().parent / 'pdftr').glob('*.tsv')}
 
 
 def main():

@@ -71,9 +71,11 @@ python3 tools/textcross.py out/main-en-draft.pdf 1 54 --png /tmp/tc   # 6) 그�
 
 ```bash
 pip install -r ../../requirements.txt        # 노트북을 만든 버전 (그림의 수치가 본문과 같게)
-python3 tools/make_en_figs.py CH06 --skip fig_6_4_4 --log out/figlogs   # --log: 노트북 출력(본문 수치 대조용)
+python3 tools/make_en_figs.py CH06 --log out/figlogs   # --log: 노트북 출력(본문 수치 대조용)
 python3 tools/check_en_figs.py CH06
 ```
+
+수치가 기계나 벽시계에 따라 달라지는 노트북은 `tools/make_fig_pair.py`로 한 번 실행해 한국어 그림과 영문 그림을 함께 만든다. 두 판의 그림과 본문 수치가 모두 그 한 번의 실행에서 나온다.
 
 노트북은 그대로 두고 `KO_FONT = None`(영어 라벨), `SAVE_PDF = True`로 실행하며, 글꼴(NanumGothic)과 크기(580.9×364.9 pt)를
 한국어 그림에 맞춘다. 그 전에 그 장 노트북의 `lab(ko, en)` 영어 쪽을 한국어 라벨의 번역으로 고친다(한국어 출력은 바뀌지 않는다).
