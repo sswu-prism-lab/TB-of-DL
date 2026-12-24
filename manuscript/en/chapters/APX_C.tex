@@ -1,0 +1,319 @@
+% translated-from: d44eeea chapters/APX_C.tex
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%  Appendix C -- Optimization
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%\setchapterpreamble[u]{\margintoc}
+\chapter{Optimization}
+\labch{app-opt}
+
+This appendix collects the optimization vocabulary used in \refch{CH03} and \refch{CH04}. Only the last section (the Laplace approximation) is different in character: it is a tool that converts the single minimum found by optimization into the value of an integral, and Part~7 and \refsec{50.3} call on this appendix again for it. Deep learning losses are not convex, yet \emph{convex theory is still needed}, for two reasons. First, most nonconvex results are obtained by localizing the proof of the convex case. Second, one has to know exactly where the guarantees break in order to give grounds for the statement in \refsubsec{3.2.6} that ``these guarantees do not explain deep learning.''
+
+\section{Convexity}
+\labsec{app-opt-convex}
+
+\begin{definition}[Convex sets and convex functions]
+	$C\subseteq\bbR^{d}$ is a convex set if $tx+(1-t)y\in C$ for all $x,y\in C$, $t\in[0,1]$. A function $f:C\to\bbR$ is a convex function if it satisfies
+	$f(tx+(1-t)y)\leq tf(x)+(1-t)f(y)$
+	and it is strictly convex if the inequality is strict for $x\neq y$, $t\in(0,1)$.
+\end{definition}\index{convex set}\index{convex function}
+
+Convexity is more often tested through derivative conditions than checked from the definition.
+
+\begin{proposition}[Tests for convexity]
+	If $f$ is differentiable, then
+	$f$ is convex $\iff f(y)\geq f(x)+\nabla f(x)^{\top}(y-x)\ \forall x,y$
+	$\iff\nabla f$ is monotone ($(\nabla f(x)-\nabla f(y))^{\top}(x-y)\geq0$).
+	If it is twice differentiable, then $f$ is convex $\iff\nabla^{2}f(x)\succeq0\ \forall x$.
+\end{proposition}
+\begin{proof}[\textbf{[Complete proof] (first-order condition)}]
+	($\Rightarrow$) By convexity, $f(x+t(y-x))\leq f(x)+t(f(y)-f(x))$, so for $t\in(0,1]$
+	\begin{equation*}
+		\frac{f(x+t(y-x))-f(x)}{t}\leq f(y)-f(x)
+	\end{equation*}
+	and the limit $t\downarrow0$ is the directional derivative $\nabla f(x)^{\top}(y-x)$.
+	($\Leftarrow$) Applying the first-order condition twice at $z=tx+(1-t)y$ gives $f(x)\geq f(z)+\nabla f(z)^{\top}(x-z)$ and $f(y)\geq f(z)+\nabla f(z)^{\top}(y-z)$. Multiply the first by $t$ and the second by $1-t$ and add: the term carrying $\nabla f(z)$ vanishes because $tx+(1-t)y-z=0$, leaving $tf(x)+(1-t)f(y)\geq f(z)$.
+	Monotonicity and the second-order condition come, respectively, from adding the first-order condition at two points and from Taylor expansion: \textbf{[Proof in the literature]}.
+\end{proof}
+
+To speak of convergence rates, convexity alone is not enough; lower and upper bounds on the curvature are needed.
+
+\begin{definition}[Strong convexity and smoothness]
+	$f$ is $\mu$-strongly convex if
+	\begin{equation}
+		f(y)\geq f(x)+\nabla f(x)^{\top}(y-x)+\frac{\mu}{2}\lVert y-x\rVert^{2},\labeq{sc}
+	\end{equation}
+	and $L$-smooth (the gradient is $L$-Lipschitz) if
+	\begin{equation}
+		f(y)\leq f(x)+\nabla f(x)^{\top}(y-x)+\frac{L}{2}\lVert y-x\rVert^{2}.\labeq{smooth}
+	\end{equation}
+	For a twice differentiable function the two are equivalent to $\mu I\preceq\nabla^{2}f\preceq LI$, and the condition number is $\kappa=L/\mu$.
+\end{definition}\index{strong convexity}\index{smoothness}
+
+Smoothness alone already buys something: a guarantee on how much one step of gradient descent reduces the loss.
+
+\begin{lemma}[Descent lemma]\lablemma{descent}
+	If $f$ is $L$-smooth and $x^{+}=x-\eta\nabla f(x)$, then
+	\begin{equation}
+		f(x^{+})\leq f(x)-\eta\left(1-\frac{L\eta}{2}\right)\lVert\nabla f(x)\rVert^{2}.
+	\end{equation}
+	In particular, if $\eta\leq1/L$, then $f(x^{+})\leq f(x)-\frac{\eta}{2}\lVert\nabla f(x)\rVert^{2}$.
+\end{lemma}\index{descent lemma}
+\begin{proof}[\textbf{[Complete proof]}]
+	Substituting $y=x^{+}$ into Eq.~\eqref{eq:smooth} gives
+	$f(x^{+})\leq f(x)-\eta\lVert\nabla f(x)\rVert^{2}+\frac{L\eta^{2}}{2}\lVert\nabla f(x)\rVert^{2}$, and the statement is this inequality rearranged.
+\end{proof}
+
+\begin{remark}
+	The descent lemma (\reflemma{descent}) \textbf{does not use convexity.} $L$-smoothness is all it needs, so it applies as is to nonconvex losses. This is why \refsubsec{3.1.3} declared this one inequality to be the starting point of every later discussion of convergence. In actual deep networks, however, $L$ is not a global constant but varies greatly from place to place, and this is one of the three mismatches of \refsubsec{3.2.6}.
+\end{remark}
+
+There is a condition much weaker than strong convexity that still gives linear convergence.
+
+\begin{definition}[PL condition]
+	Let $f$ be differentiable with $f^{\star}\triangleq\inf_{x}f(x)>-\infty$. To say that $f$ satisfies the $\mu$-PL (Polyak--\L{}ojasiewicz) condition means
+	\begin{equation}
+		\frac{1}{2}\lVert\nabla f(x)\rVert^{2}\geq\mu\left(f(x)-f^{\star}\right)\quad\forall x
+	\end{equation}
+	\relax
+\end{definition}\index{PL condition}
+
+The value of this condition shows in the context of deep learning.
+
+\begin{remark}[Why PL matters in deep learning]
+	Strong convexity implies PL, but \emph{the converse is false}, and PL does not require convexity. PL alone gives linear convergence of gradient descent. That overparameterized networks satisfy PL locally is where the convergence argument of \refch{CH35} (lazy training, NTK) stands. \textbf{The summary ``it is nonconvex, so nothing is guaranteed'' is wrong}. \refsubsec{3.2.6} uses this condition.
+\end{remark}
+
+\section{Lagrange Duality}
+\labsec{app-opt-duality}
+
+Let the primal problem be the following.
+\begin{equation}
+	\min_{x}f_{0}(x)\quad\text{s.t.}\quad f_{i}(x)\leq0\ (i=1,\dots,m),\quad h_{j}(x)=0\ (j=1,\dots,p).\labeq{primal}
+\end{equation}
+
+\begin{definition}[Lagrangian and dual function]
+	\begin{equation}
+		\mathcal{L}(x,\lambda,\nu)\triangleq f_{0}(x)+\sum_{i}\lambda_{i}f_{i}(x)+\sum_{j}\nu_{j}h_{j}(x),\quad
+		g(\lambda,\nu)\triangleq\inf_{x}\mathcal{L}(x,\lambda,\nu).
+	\end{equation}
+	$g$ is called the Lagrange dual function.
+\end{definition}\index{Lagrangian}\index{dual function}
+
+The first property of the dual function comes without any assumption.
+
+\begin{proposition}
+	$g$ is always concave, regardless of whether the primal problem is convex.
+\end{proposition}
+\begin{proof}[\textbf{[Complete proof]}]
+	For fixed $x$, $(\lambda,\nu)\mapsto\mathcal{L}(x,\lambda,\nu)$ is affine, and affine functions are concave. A pointwise infimum of concave functions is concave: if each $g_{i}$ is concave and $g=\inf_{i}g_{i}$, then
+	\begin{equation*}
+		g(t a+(1-t)b)=\inf_{i}g_{i}(ta+(1-t)b)\geq\inf_{i}\left(tg_{i}(a)+(1-t)g_{i}(b)\right)\geq t g(a)+(1-t)g(b).
+	\end{equation*}
+	It matters that \textbf{no property of $f_{0},f_{i},h_{j}$ was used at all}. However wild the primal problem is, the dual problem is always convex, and for this reason a dual lower bound can be computed even for nonconvex problems.
+\end{proof}
+
+The second property is the reason duality exists. The dual function gives a lower bound on the primal optimal value.
+
+\begin{theorem}[Weak duality]\labthm{weak-duality}
+	For all $(\lambda,\nu)$ with $\lambda\succeq0$, $g(\lambda,\nu)\leq p^{\star}$ (the primal optimal value).
+\end{theorem}
+\begin{proof}[\textbf{[Complete proof]}]
+	If $\lambda\succeq0$ and $x$ is feasible, then $f_{i}(x)\leq0$ and $h_{j}(x)=0$, so $\mathcal{L}(x,\lambda,\nu)\leq f_{0}(x)$. Writing $\mathcal{X}$ for the feasible set, the bound descends in two steps.
+	\begin{equation*}
+		g(\lambda,\nu)=\inf_{x}\mathcal{L}(x,\lambda,\nu)\leq\inf_{x\in\mathcal{X}}\mathcal{L}(x,\lambda,\nu)\leq\inf_{x\in\mathcal{X}}f_{0}(x)=p^{\star}.
+	\end{equation*}
+	The first inequality holds because $\inf_{x}$ is an infimum over a larger range that contains $\mathcal{X}$, and the second is the inequality $\mathcal{L}\leq f_{0}$ just obtained.
+\end{proof}
+
+\begin{definition}
+	$d^{\star}\triangleq\sup_{\lambda\succeq0,\nu}g(\lambda,\nu)$ is called the dual optimal value, and $p^{\star}-d^{\star}\geq0$ the duality gap. If $p^{\star}=d^{\star}$, strong duality is said to hold.
+\end{definition}\index{duality gap}\index{strong duality}
+
+Strong duality is not free; it needs a condition. For convex problems the easiest one to use is the following.
+
+\begin{assumption}[Slater's condition]
+	The primal problem is convex, and there exists $\tilde{x}$ in the relative interior such that $f_{i}(\tilde{x})<0$ $(i=1,\dots,m)$ and $h_{j}(\tilde{x})=0$.
+\end{assumption}\index{Slater's condition}
+
+That this condition is sufficient is the next theorem.
+
+\begin{theorem}
+	Under Slater's condition, strong duality holds.
+\end{theorem}
+\begin{proof}[\textbf{[Proof in the literature]}]
+	Apply the separating hyperplane theorem to the set of attainable values.
+\end{proof}
+
+\begin{remark}[Relaxed version for affine constraints]
+	Among the inequality constraints, the affine ones do not need the strict inequality---if $f_{i}$ is affine, $f_{i}(\tilde{x})\leq0$ suffices. In particular, for a convex problem whose constraints are all affine (linear programs included), strong duality holds without Slater as long as a feasible solution exists.
+\end{remark}
+
+\section{KKT}
+\labsec{app-opt-kkt}
+
+\begin{theorem}[KKT conditions]\labthm{kkt}
+	If in Eq.~\eqref{eq:primal} the objective and the constraints are differentiable and strong duality holds, then the optimal solution $(x^{\star},\lambda^{\star},\nu^{\star})$ satisfies the following.
+	\begin{align}
+		&f_{i}(x^{\star})\leq0,\quad h_{j}(x^{\star})=0\labeq{kkt-primal}\\
+		&\lambda_{i}^{\star}\geq0\labeq{kkt-dual}\\
+		&\lambda_{i}^{\star}f_{i}(x^{\star})=0\labeq{kkt-comp}\\
+		&\nabla f_{0}(x^{\star})+\sum_{i}\lambda_{i}^{\star}\nabla f_{i}(x^{\star})+\sum_{j}\nu_{j}^{\star}\nabla h_{j}(x^{\star})=0\labeq{kkt-stat}
+	\end{align}
+	These are called, in order, primal feasibility, dual feasibility, complementary slackness, and stationarity.
+	Conversely, if the primal problem is convex, the KKT conditions are \emph{sufficient} for optimality.
+\end{theorem}\index{KKT conditions}\index{complementary slackness}
+\begin{proof}[\textbf{[Complete proof]}]
+	\textbf{(Necessity)} By strong duality $f_{0}(x^{\star})=p^{\star}=d^{\star}=g(\lambda^{\star},\nu^{\star})$, so
+	\begin{align*}
+		f_{0}(x^{\star})&=\inf_{x}\left(f_{0}(x)+\sum_{i}\lambda_{i}^{\star}f_{i}(x)+\sum_{j}\nu_{j}^{\star}h_{j}(x)\right)\\
+		&\leq f_{0}(x^{\star})+\sum_{i}\lambda_{i}^{\star}f_{i}(x^{\star})+\sum_{j}\nu_{j}^{\star}h_{j}(x^{\star})\ \leq\ f_{0}(x^{\star})
+	\end{align*}
+	The last inequality follows from $\lambda_{i}^{\star}\geq0$, $f_{i}(x^{\star})\leq0$, and $h_{j}(x^{\star})=0$. \textbf{Since the two ends are equal, both inequalities in between are equalities}. The second equality gives $\sum_{i}\lambda_{i}^{\star}f_{i}(x^{\star})=0$, and since no term is negative, each term is 0, which is Eq.~\eqref{eq:kkt-comp}. The first equality says that $x^{\star}$ minimizes $x\mapsto\mathcal{L}(x,\lambda^{\star},\nu^{\star})$, and by differentiability its gradient is 0, which is Eq.~\eqref{eq:kkt-stat}. Eqs.~\eqref{eq:kkt-primal} and \eqref{eq:kkt-dual} are feasibility itself.
+
+	\textbf{(Sufficiency)} If $f_{0},f_{i}$ are convex and $h_{j}$ is affine, $\mathcal{L}(\cdot,\lambda^{\star},\nu^{\star})$ is convex, so Eq.~\eqref{eq:kkt-stat} says that $x^{\star}$ is its global minimizer. Then for any feasible $x$
+	\begin{equation*}
+		f_{0}(x)\geq\mathcal{L}(x,\lambda^{\star},\nu^{\star})\geq\mathcal{L}(x^{\star},\lambda^{\star},\nu^{\star})=f_{0}(x^{\star})
+	\end{equation*}
+	The first inequality is feasibility together with $\lambda^{\star}\succeq0$, and the last equality is complementary slackness, Eq.~\eqref{eq:kkt-comp}.
+\end{proof}
+
+\begin{remark}[\textbf{Pitfall}---the necessary condition needs strong duality first]
+	The (necessity) direction of the proof above \emph{already received strong duality as an assumption}. If strong duality fails, the optimal solution may not satisfy KKT, and there are in fact counterexamples without Slater's condition. When the phrase ``by KKT'' appears in the deep learning literature, one has to read carefully whether the problem is convex or whether KKT is used only as a local analysis. Even for nonconvex problems, KKT is a necessary condition for local optimality when a constraint qualification (such as LICQ) holds, and this is usually the case where the deep learning literature uses KKT.
+\end{remark}
+
+Of the four conditions, complementary slackness carries the most information, so we write down how to read it.
+
+\begin{remark}[How to read complementary slackness]
+	If $\lambda_{i}^{\star}>0$, the $i$-th constraint is active, holding with equality, and if a constraint is slack its multiplier is 0. A multiplier is the sensitivity that tells \emph{how much the objective improves when the constraint is relaxed slightly}. This interpretation is used as is in \refsubsec{26.5.4} (on the rate--distortion curve, $\beta$ is the slope of the tangent).
+\end{remark}
+
+\begin{table}[!htbp]
+	\centering
+	\small
+	\caption{Where Constrained Optimization Actually Appears in Deep Learning}
+	\begin{tabular}{L{27mm}L{46mm}l}
+		\toprule
+		\bfseries Place & \bfseries Constrained form & \bfseries Lagrangian form\\
+		\midrule
+		Weight decay & $\lVert\theta\rVert_{2}^{2}\leq c$ & $R+\lambda\lVert\theta\rVert_{2}^{2}$ \quad(\refsec{10.3})\\
+		$\beta$-VAE & Minimize KL subject to reconstruction error $\leq\epsilon$ & Reconstruction $+\ \beta\kl$ \quad(\refsubsec{26.5.1})\\
+		KL constraint in RLHF & $\kl(\pi\|\pi_{\text{ref}})\leq\epsilon$ & $\bbE[r]-\beta\kl$ \quad(\refsec{55.6})\\
+		Maximum entropy & Moment constraint $\bbE[T]=\bar{T}$ & Exponential family \quad(\refsec{41.2})\\
+		Trust region & $\lVert\delta\rVert\leq\Delta$ & Damped Newton direction\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\begin{remark}[\textbf{Pitfall}---the constrained form and the penalized form are not the same]
+	The two forms give the same solution for \emph{some} $\lambda$. But (i) which $\lambda$ that is cannot be known in advance, (ii) in nonconvex problems the correspondence can break, and (iii) if other hyperparameters are changed while $\lambda$ is held fixed, \emph{the constraint level changes implicitly as well.} Whether an experiment that sweeps $\beta$ in a $\beta$-VAE may be read as ``sweeping the constraint level'' is exactly this question, and the rate--distortion curve of \refsubsec{26.5.4} is the answer.
+\end{remark}
+
+\section{Summary of Convergence Rates}
+\labsec{app-opt-rates}
+
+% Wide table: consider wrapping it in \pagelayout{wide}.
+\begin{table}[!htbp]
+	\centering
+	\footnotesize
+	\caption{Convergence rates of first-order methods. $L$-smoothness is assumed throughout. See \refsec{3.2}--\refsec{3.3} for details}
+	\begin{tabular}{L{27mm}L{32mm}lL{38mm}}
+		\toprule
+		\bfseries Assumption & \bfseries Method & \bfseries Measure & \bfseries Convergence rate\\
+		\midrule
+		Convex & GD & $f(x_{T})-f^{\star}$ & $O(1/T)$\\
+		Convex & Nesterov & $f(x_{T})-f^{\star}$ & $O(1/T^{2})$ \quad(matches the lower bound for $T\lesssim d$)\\
+		$\mu$-strongly convex & GD & $f(x_{T})-f^{\star}$ & $O((1-1/\kappa)^{T})$\\
+		$\mu$-strongly convex & Nesterov, heavy ball (quadratic functions) & Same & $O((1-1/\sqrt{\kappa})^{T})$\\
+		Nonconvex & GD & $\min_{t}\lVert\nabla f(x_{t})\rVert^{2}$ & $O(1/T)$\\
+		Convex & SGD ($\eta_{t}\propto1/\sqrt{t}$) & $\bbE[f(\bar{x}_{T})-f^{\star}]$ & $O(1/\sqrt{T})$\\
+		$\mu$-strongly convex & SGD ($\eta_{t}\propto1/t$) & Same & $O(1/T)$\\
+		Nonconvex & SGD & $\min_{t}\bbE\lVert\nabla f(x_{t})\rVert^{2}$ & $O(1/\sqrt{T})$\\
+		$\mu$-PL (possibly nonconvex) & GD ($\eta\leq1/L$) & $f(x_{T})-f^{\star}$ & $O((1-\eta\mu)^{T})$\\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\begin{remark}[\textbf{Pitfall}---three cautions in reading this table]
+	(i) The measure in the nonconvex rows is \emph{the gradient norm, not the loss value}. What is guaranteed is arrival near a critical point, not a good solution. (ii) The SGD rows use the additional assumption that the gradient variance is bounded. (iii) Constants are hidden. $L$, the initial distance, and the variance all sit inside $O(\cdot)$, so the table cannot be used as is to compare two methods. \refsubsec{3.2.6} and \refsubsec{3.3.6} take up these three points separately.
+\end{remark}
+
+\section{Proximal Operators and Separable Penalties}
+\labsec{app-opt-prox}
+
+To deal with a nondifferentiable penalty such as $\ell_{1}$, the condition that the gradient is 0 has to be replaced by one on the subdifferential (Appendix D.5).
+
+\begin{proposition}[Subdifferential optimality]\labprop{subgrad-opt}
+	For a convex $f$, $x^{\star}$ is a global minimizer if and only if $0\in\partial f(x^{\star})$.
+\end{proposition}\index{subdifferential optimality condition}
+\begin{proof}[\textbf{[Complete proof]}]
+	Putting $g=0$ into the definition of the subdifferential, $\partial f(x)=\{g:f(y)\geq f(x)+g^{\top}(y-x)\ \forall y\}$, turns the condition directly into $f(y)\geq f(x^{\star})\ \forall y$. Both directions are read off at once.
+\end{proof}
+
+\begin{remark}
+	In the differentiable case $\partial f(x)=\{\nabla f(x)\}$, so \refprop{subgrad-opt} reduces to $\nabla f(x^{\star})=0$. \textbf{The interesting case is when the set is not a single point}, and the single fact that $\partial f(0)=[-1,1]$ for $|x|$ at 0 contains the origin is all there is to the soft thresholding below.
+\end{remark}
+
+\begin{definition}[Proximal operator]
+	\begin{equation}
+		\operatorname{prox}_{\eta g}(v)\triangleq\arg\min_{x}\left(g(x)+\frac{1}{2\eta}\lVert x-v\rVert_{2}^{2}\right).
+	\end{equation}
+\end{definition}\index{proximal operator}
+
+This operator is practical because it has a closed form for the penalties that matter.
+
+\begin{proposition}[Closed form for $\ell_{1}$]\labprop{soft-threshold}
+	If $g(x)=\lambda\lVert x\rVert_{1}$, then componentwise
+	\begin{equation}
+		\left[\operatorname{prox}_{\eta g}(v)\right]_{i}=\operatorname{sign}(v_{i})\max(|v_{i}|-\eta\lambda,0)
+	\end{equation}
+	which is called soft thresholding.
+\end{proposition}\index{soft thresholding}
+\begin{proof}[\textbf{[Complete proof]}]
+	The objective separates across components, so it suffices to minimize $\varphi(x_{i})=\lambda|x_{i}|+\frac{1}{2\eta}(x_{i}-v_{i})^{2}$ in each component. By \refprop{subgrad-opt} the condition is $0\in\partial\varphi(x_{i})$, that is,
+	\begin{equation*}
+		0\in\frac{1}{\eta}(x_{i}-v_{i})+\lambda\,\partial|x_{i}|,\quad
+		\partial|x_{i}|=\begin{cases}\{\operatorname{sign}(x_{i})\}&x_{i}\neq0\\ [-1,1]&x_{i}=0\end{cases}
+	\end{equation*}
+	If $x_{i}>0$, then $x_{i}=v_{i}-\eta\lambda$, and this is positive when $v_{i}>\eta\lambda$. If $x_{i}<0$, by symmetry $x_{i}=v_{i}+\eta\lambda$, with the condition $v_{i}<-\eta\lambda$. On the remaining interval $|v_{i}|\leq\eta\lambda$, $x_{i}=0$ satisfies the condition $-v_{i}/\eta\in\lambda[-1,1]$. Combining the three cases gives the formula above.
+\end{proof}
+
+\begin{remark}[Where it is used]
+	This closed form (\refprop{soft-threshold}) is the answer to \emph{why $\ell_{1}$ produces exact zeros}. If $|v_i|$ does not exceed the threshold, that component becomes exactly 0. The proximal operator of the $\ell_{2}$ penalty $g(x)=\lambda\lVert x\rVert_{2}^{2}$, by contrast, only shrinks to $v/(1+2\eta\lambda)$ and produces no zeros. This contrast appears again in \refsec{10.3} and \refsubsec{2.11.1}. The \emph{decoupled} weight decay of AdamW can also be read as an $\ell_{2}$ proximal step attached after the adaptive preconditioning (\refsec{3.4}).
+\end{remark}
+
+\section{Laplace Approximation}
+\labsec{app-opt-laplace}
+
+This section is in the optimization appendix because the Laplace approximation is \emph{a second-order expansion around a minimum}. It is the bridge that turns the one point found by optimization into the value of an integral, and the free energy computations of Part~7 and the computation of the Bayesian evidence all use this one tool.
+
+\begin{theorem}[Laplace approximation]\labthm{laplace}
+	Let $S:\bbR^{d}\to\bbR$ be $C^{2}$ with a unique global minimizer $x^{\star}$ in the interior, where $\nabla S(x^{\star})=0$ and $H\triangleq\nabla^{2}S(x^{\star})\succ0$. Under suitable regularity conditions,
+	\begin{equation}
+		\int e^{-\beta S(x)}\opd x=e^{-\beta S(x^{\star})}\left(\frac{2\pi}{\beta}\right)^{d/2}\left(\det H\right)^{-1/2}\left(1+O(\beta^{-1})\right)\labeq{laplace}
+	\end{equation}
+	holds as $\beta\to\infty$.
+\end{theorem}\index{Laplace approximation}
+\begin{proof}[\textbf{[Proof sketch]}]
+	Substituting $x=x^{\star}+\beta^{-1/2}u$, Taylor expansion gives
+	\begin{equation*}
+		\beta S(x)=\beta S(x^{\star})+\frac{1}{2}u^{\top}Hu+O(\beta^{-1/2}\lVert u\rVert^{3})
+	\end{equation*}
+	and $\opd x=\beta^{-d/2}\opd u$. Dropping the remainder in the exponent leaves the Gaussian integral $\int e^{-u^{\top}Hu/2}\opd u=(2\pi)^{d/2}(\det H)^{-1/2}$ (Appendix F.1). That the remainder really leaves only a relative error of $O(\beta^{-1})$, and that the contribution away from $x^{\star}$ is exponentially small, is the part about regularity conditions marked \textbf{[Proof in the literature]}.
+\end{proof}
+
+\begin{remark}[How to read it---the meaning of the three factors]
+	The right-hand side of Eq.~\eqref{eq:laplace} has three pieces. $e^{-\beta S(x^{\star})}$ is the \emph{depth}, $(\det H)^{-1/2}$ is the \emph{width}, and $(2\pi/\beta)^{d/2}$ is a common factor set by the dimension and the temperature. Depth looks only at the value at the minimum, and width looks only at the curvature. \textbf{Which of two valleys wins is a trade-off between depth and width}, and exactly where that trade-off flips is the computation of \refsec{40.3}. When $\beta$ is large (low temperature) depth wins; when $\beta$ is small, width wins.
+\end{remark}
+
+\begin{remark}[Bayesian evidence and the Occam factor]
+	With $S=-\log p(D\mid\theta)p(\theta)$ and $\beta=1$, Eq.~\eqref{eq:laplace} becomes an approximation of the marginal likelihood,
+	\begin{equation*}
+		\log p(D)\approx\log p(D\mid\hat{\theta})+\log p(\hat{\theta})+\frac{d}{2}\log2\pi-\frac{1}{2}\log\det H
+	\end{equation*}
+	The last two terms are the Occam factor, which penalizes complex models through the number of parameters $d$ and the curvature; since $H$ is proportional to the number of samples $n$ ($H\approx n\,\mathcal{I}(\theta)$), $\log\det H\approx d\log n$ follows, and collecting constants gives BIC. The point of \refsec{40.4} is that \textbf{the sentence ``the evidence penalizes complex models'' is not a metaphor but this computation}.
+\end{remark}
+
+\begin{remark}[\textbf{Pitfall}---in deep networks, $H\succ0$ fails]
+	Here is the reason the Laplace approximation cannot be used as is in deep learning. The Hessian of an overparameterized network \emph{necessarily} has zero eigenvalues in bulk (flat directions coming from symmetry, \refsec{4.4}). If $\det H=0$, the assumption $H\succ0$ of \refthm{laplace} fails and $(\det H)^{-1/2}$ on the right-hand side of Eq.~\eqref{eq:laplace} diverges. The integral on the left-hand side may itself be finite, so what diverges is not the integral but the approximation. In practice one removes the zero directions and integrates only over a subspace (effective dimension), replaces $H$ by a positive definite matrix through the Gauss--Newton/Fisher approximation, or adds damping $H+\gamma I$. All three are approximations, and the warning of \refsec{50.3} is that \emph{the numbers cannot be compared unless one reports which was used}.
+\end{remark}
+

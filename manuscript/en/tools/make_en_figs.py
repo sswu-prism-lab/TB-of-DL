@@ -150,7 +150,7 @@ def page_size(pdf):
 # Korean figures with English text (tools/pdftr.py), fig_53_3_5 has its point labels moved
 # (tools/pdfmove.py). All three are wall-clock measurements that the text quotes; a new run would
 # replace the numbers, so they are skipped unless named in --only.
-KEEP = {'fig_53_3_5', 'fig_54_7_5', 'fig_54_8_5'}
+KEEP = {'fig_53_3_5'} | {p.stem for p in (Path(__file__).resolve().parent / 'pdftr').glob('*.tsv')}
 
 
 def main():
