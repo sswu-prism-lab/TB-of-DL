@@ -1,4 +1,4 @@
-% translated-from: d44eeea chapters/CH53.tex
+% translated-from: 2f159d2 chapters/CH53.tex
 \setchapterstyle{kao}
 \setchapterpreamble[u]{\margintoc}
 \chapter{The Engineering of Large-Scale Training}\labch{CH53}
@@ -244,7 +244,7 @@ In (a), the median gradient is $2.0\times10^{-3}$ before the division and $3.1\t
 
 (b) shows the window of \refsubsec{53.2.4} as a figure. Raising $S$ cuts the underflow from $64.5\%$ to $0.02\%$ ($S=2^{16}$), and in this snapshot there is no overflow even up to $2^{32}$. The overflow boundary lies near $2^{36}$, where the dynamic search of (d) runs into it (it is higher than the window's upper limit $6.6\times10^6\approx2^{23}$ in \refsubsec{53.2.4} because this experiment divides the loss by $2^{16}$, which moves the window up). The safe window runs from where the underflow dies down to that boundary.
 
-(c) is the conclusion. Averaged over three seeds, fp32 reaches $0.976$, bf16 $0.973$, and fp16 with scaling $0.970$, but \textbf{fp16 without scaling reaches $0.092$}, the level of random guessing. The statement of \refsubsec{53.1.3} that the problem is range, not precision, is confirmed by the training curves.
+(c) is the conclusion. Averaged over three seeds, fp32 reaches $0.976$, bf16 $0.969$, and fp16 with scaling $0.978$, but \textbf{fp16 without scaling reaches $0.102$}, the level of random guessing. The statement of \refsubsec{53.1.3} that the problem is range, not precision, is confirmed by the training curves.
 
 In (d), $S$ starts at $2^{30}$, moves in a sawtooth, and settles at the overflow boundary near $2^{36}$. The vertical lines are steps discarded because of overflow\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH53/53_2_5_loss_scaling.ipynb}.}.
 
@@ -412,13 +412,13 @@ The experiment in this subsection measures the roof directly and places the oper
 \begin{figure*}[!htbp]
 	\centering
 	\includegraphics[width=1.48\textwidth]{images/fig_53_3_5.pdf}
-	\caption[{Placing Measured Throughput on the Roofline to Determine the Bottleneck}]{(a) The operations placed on the roofline, (b) the gain from kernel fusion, (c) the intensity of two attention implementations, (d) the point where the order of intensity and the order of measured speed flip}
+	\caption[{Placing Measured Throughput on the Roofline to Determine the Bottleneck}]{(a) The operations placed on the roofline, (b) the gain from kernel fusion, (c) the intensity of two attention implementations, (d) the order of intensity and the order of measured speed disagree}
 	\labfig{53.3.5-fig1}
 \end{figure*}
 
-In (a), the roof of this container was $283$ GFLOP/s for compute and $52$ GB/s for bandwidth, with a critical intensity of $5.4$ FLOP/B. Only matrix multiplication rises close to the flat roof; the elementwise and reduction operations stick to the sloped roof. (b) is the confirmation of \refprop{53.3.3-fuse}.
+In (a), the roof of this container was $231$ GFLOP/s for compute and $42$ GB/s for bandwidth, with a critical intensity of $5.4$ FLOP/B. Only matrix multiplication rises close to the flat roof; the elementwise and reduction operations stick to the sloped roof. (b) is the confirmation of \refprop{53.3.3-fuse}.
 
-(d) is the figure in this section with the most to teach. The tiled implementation, with far higher intensity, is \emph{actually slower} for $n_{\mathrm{ctx}}\leq1024$ (simple implementation $110$ versus tiled $53$ GFLOP/s), becomes nearly equal at $n_{\mathrm{ctx}}=2048$, and overtakes at $n_{\mathrm{ctx}}=4096$ (simple $31.8$ versus tiled $43.0$). In the run plotted in \reffig{53.3.5-fig1}, the simple implementation slows down at 4096 but stays ahead (83 versus 51 GFLOP/s); where the order flips depends on the cache of the machine. The dotted line tells why. When the score matrix is $4.19$MB, it fits in the cache, so the bytes of ``materialization'' never reach DRAM; when it becomes $67.1$MB, they really make the round trip\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH53/53_3_5_roofline.ipynb}.}.
+(d) is the figure in this section with the most to teach. The tiled implementation, with far higher intensity, is \emph{actually slower} at every length ($97$ GFLOP/s for the simple implementation versus $59$ for the tiled one at $n_{\mathrm{ctx}}=1024$, and $74$ versus $45$ at $n_{\mathrm{ctx}}=4096$). The dotted line tells why. Even at $n_{\mathrm{ctx}}=4096$ the score matrix is $67.1$MB, which fits in the L3 cache of this machine ($260$MB), so the bytes of ``materialization'' never reach DRAM. On a machine whose cache is tens of MB, those bytes really make the round trip, and the order can flip\footnote{The experiment code is available at \url{https://github.com/sswu-prism-lab/TB-of-DL/blob/main/CH53/53_3_5_roofline.ipynb}.}.
 
 \subsection{The Grounds for Calling Theoretical Complexity Only a Proxy for Speed}\labsubsec{53.3.6}
 We wrote this sentence four times in Part~3: for the FFT of convolution (\refsubsec{11.5.5}), for the subquadratic alternatives to attention (\refsubsec{13.7.8}), for the $O(\log n_{\mathrm{ctx}})$ depth of scans (\refsubsec{14.5.7}), and for the sparse computation of MoE (\refsubsec{17.6.7}). All four times the conclusion was the same, and at the time we recorded it only as an observation. This section is the \emph{grounds} for that observation.
@@ -438,7 +438,7 @@ Hence the discipline of this book.
 \subsection{A Simple Model That Ignores the Cache Hierarchy and Kernel Overhead}\labsubsec{53.3.7}
 We list honestly what the roofline erases.
 
-\emph{The cache hierarchy.} The model assumes that memory has a single level. In reality there are registers, L1, L2, and HBM, whose bandwidths differ by orders of magnitude. The flip in \reffig{53.3.5-fig1}(d) is this item in the flesh: bytes counted as ``materialized'' use no DRAM bandwidth if they only move within the cache.
+\emph{The cache hierarchy.} The model assumes that memory has a single level. In reality there are registers, L1, L2, and HBM, whose bandwidths differ by orders of magnitude. The mismatch in \reffig{53.3.5-fig1}(d) is this item in the flesh: bytes counted as ``materialized'' use no DRAM bandwidth if they only move within the cache.
 
 \emph{Kernel launch overhead.} When many small kernels are launched, the cost of launching itself dominates. That is why a small matrix multiplication sits far below the roof (the $n=128$ row of \reftab{53.3.2-ai}).
 
